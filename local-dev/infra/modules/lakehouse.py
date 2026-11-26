@@ -274,8 +274,11 @@ def create_lakehouse(
         "lakehouse-databases",
         metadata={"name": "lakehouse-databases", "namespace": NAMESPACE},
         spec={
+            # No ttlSecondsAfterFinished: the finished Job stays in the
+            # cluster. With a TTL, Kubernetes would delete it, the next refresh
+            # (each Tilt start) would drop it from the state, and `pulumi up`
+            # would create it again and wait for it to finish.
             "backoffLimit": 6,
-            "ttlSecondsAfterFinished": 600,
             "template": {
                 "metadata": {
                     "labels": {"app": "lakehouse-databases"},
@@ -494,7 +497,7 @@ def create_lakehouse(
             # The script's wait loops never exit by themselves, so backoffLimit
             # cannot end a run where Gravitino or StarRocks never comes up.
             "activeDeadlineSeconds": 600,
-            "ttlSecondsAfterFinished": 600,
+            # No ttlSecondsAfterFinished, as on lakehouse-databases above.
             "template": {
                 "metadata": {
                     "labels": {"app": "lakehouse-catalogs"},
