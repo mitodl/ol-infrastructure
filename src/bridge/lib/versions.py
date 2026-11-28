@@ -223,7 +223,7 @@ LITELLM_VERSION = "1.110.2"
 # renovate: datasource=docker depName=rustfs packageName=rustfs/rustfs
 RUSTFS_VERSION = "1.0.6"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
-LOKI_VERSION = "3.7.10"
+LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
 MIMIR_VERSION = "3.2.5"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
