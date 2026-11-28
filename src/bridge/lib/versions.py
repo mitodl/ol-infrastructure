@@ -120,7 +120,7 @@ CLICKHOUSE_OPERATOR_VERSION = "release-0.27.4"
 # previous line pins clickhouse:version; a stack rolling to a new line sets
 # clickhouse:compatibility to the line it is leaving.
 # renovate: datasource=docker depName=altinity/clickhouse-server packageName=altinity/clickhouse-server
-CLICKHOUSE_SERVER_VERSION = "26.3.60.10002.altinitystable"
+CLICKHOUSE_SERVER_VERSION = "26.3.64.10001.altinitystable"
 # renovate: datasource=docker depName=clickhouse/clickhouse-keeper packageName=clickhouse/clickhouse-keeper
 CLICKHOUSE_KEEPER_VERSION = "26.9-alpine"
 # renovate: datasource=helm depName=traefik packageName=traefik registryUrl=https://traefik.github.io/charts
