@@ -15,6 +15,7 @@ from ol_infrastructure.lib import data_lake_access
 from ol_infrastructure.lib.data_lake_access import (
     DATA_LAKE_LAYERS,
     GOVERNANCE_TABLE_ACCESS,
+    SUPERSET_ONLY_DATASET_ROLES,
     layer_database,
     validate_governance_access,
 )
@@ -45,7 +46,23 @@ def test_superset_allowed_datasets_match_table_access() -> None:
         }
         for role, table_layers in GOVERNANCE_TABLE_ACCESS.items()
     }
-    assert _superset_allowed_datasets() == expected
+    engine_backed = {
+        role: datasets
+        for role, datasets in _superset_allowed_datasets().items()
+        if role not in SUPERSET_ONLY_DATASET_ROLES
+    }
+    assert engine_backed == expected
+
+
+def test_superset_only_roles_are_dataset_scoped() -> None:
+    # A schema-wide grant would hand them every dataset in the layer, most of
+    # which no RLS policy narrows.
+    roles = {
+        role["name"]: role for role in json.loads(GOVERNANCE_ROLES_JSON.read_text())
+    }
+    for role in SUPERSET_ONLY_DATASET_ROLES:
+        assert roles[role]["allowed_schemas"] == []
+        assert roles[role]["allowed_datasets"]
 
 
 def test_superset_allowed_schemas_are_lake_layers() -> None:
@@ -68,6 +85,7 @@ def test_superset_allowed_schemas_are_lake_layers() -> None:
         ({"ol_business_analyst": {"mart": ("t",)}}, "reads \\['mart'\\] whole"),
         ({"ol_commerce_operations": {"mart": ()}}, "empty or invalid"),
         ({"ol_commerce_operations": {"mart": ("t; DROP",)}}, "empty or invalid"),
+        ({"ol_instructor": {"mart": ("t",)}}, "only through Superset RLS"),
     ],
 )
 def test_invalid_table_access_is_refused(

@@ -10,8 +10,9 @@ The layer table is derived from the ``+grants`` blocks of
 ``src/ol_dbt/dbt_project.yml`` in ol-data-platform. The single-table grants have
 no dbt counterpart; Superset's copy of them is each role's ``allowed_datasets``
 in applications/superset/ol_governance_roles.json, which a test holds equal to
-``GOVERNANCE_TABLE_ACCESS``. Consumers render their own syntax from it; nothing
-here knows about Gravitino privileges or StarRocks SQL.
+``GOVERNANCE_TABLE_ACCESS``, except for the ``SUPERSET_ONLY_DATASET_ROLES``.
+Consumers render their own syntax from it; nothing here knows about Gravitino
+privileges or StarRocks SQL.
 """
 
 import re
@@ -97,6 +98,14 @@ GOVERNANCE_TABLE_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+# Roles whose Superset allowed_datasets have no engine counterpart. Every
+# dataset Superset gives them carries an RLS filter (ol-data-platform
+# src/ol_superset/policies/ol_rls_policies.json) narrowing rows to the user's
+# own course runs. The engines can't apply that filter, so a matching
+# StarRocks or Gravitino grant would hand the role every course's learners.
+# These roles therefore hold no layer or table grants here.
+SUPERSET_ONLY_DATASET_ROLES: tuple[str, ...] = ("ol_instructor",)
+
 # Single tables taken out of GOVERNANCE_TABLE_ACCESS. StarRocks GRANTs are
 # additive and a table cannot be enumerated from the mapping once it is gone,
 # so deleting an entry above leaves its SELECT ON TABLE in place on every lake
@@ -164,6 +173,10 @@ def _validate_tables(
 
 
 def _validate_table_access() -> None:
+    for role in SUPERSET_ONLY_DATASET_ROLES:
+        if GOVERNANCE_LAYER_ACCESS.get(role) or role in GOVERNANCE_TABLE_ACCESS:
+            msg = f"{role} reads only through Superset RLS; give it no lake grants"
+            raise ValueError(msg)
     for role, table_layers in GOVERNANCE_TABLE_ACCESS.items():
         if role not in GOVERNANCE_LAYER_ACCESS:
             msg = f"{role} is granted single tables but is not a layer-scoped role"
