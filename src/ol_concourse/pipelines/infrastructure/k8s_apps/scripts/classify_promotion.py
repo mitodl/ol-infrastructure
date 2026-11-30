@@ -37,6 +37,16 @@ was previewed. Closing the issue approves that diff, and the Production job's
 marker leads the body because the issue put truncates an oversized body from
 the end.
 
+The infrastructure section lists, as a checklist, the ol-infrastructure pull
+requests the Production deploy would apply: the commits between the one
+Production's stack was last deployed from and the one previewed, limited to
+the paths this app's pipeline watches. Each item has the shape the release
+resource gives an application commit, ``- [ ] **<title>** (<link>) by
+<email>``, so the release bot counts it and names its author. Links are full
+URLs: a bare ``#n`` in an app repository's issue links to that repository's
+pull request. When the deployed commit is unknown, or is not an ancestor of the
+previewed one, the section says so and lists none, rather than a guess.
+
 A tag-only release deploys no ol-infrastructure code and has no preview. It
 leaves ``PREVIEW_SUMMARY_FILE`` unset, and then the issue is the checklist
 alone, with no revision marker, and only a new release gets one.
@@ -55,12 +65,20 @@ Environment:
     NO_CHANGES_MARKER_FILE: written next to the summary when it found no changes.
     INFRA_REF_FILE: ``<ol-infra>/.git/ref``, the commit that was previewed.
     INFRA_REPO_URL: the ol-infrastructure repository's web URL, for the link.
+    INFRA_REPO_DIR: the ol-infrastructure checkout that was previewed. Optional,
+        with the next two: without it no pull requests are listed.
+    INFRA_PATHS: JSON list of the paths the app's ol-infrastructure resource
+        watches; empty lists every commit.
+    DEPLOYED_REVISION_FILE: written by the Pulumi resource next to the summary,
+        naming the commit Production was last deployed from. May be missing.
     OUTPUT_DIR: directory to write ``title``, ``release_tag``, ``body.md``
         and maybe ``skip`` into.
 """
 
+import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,6 +86,14 @@ NO_INFRA_CHANGES = "No infrastructure changes: Production already matches this c
 #: Kept in step with ``approved_revision`` in ``assert_gate_names_deploy.py``.
 REVISION_MARKER = "<!-- ol-infrastructure-revision: {sha} -->"
 _SHA = re.compile(r"[0-9a-f]{40}")
+# A squash merge's subject ends with the pull request number.
+_SQUASH_PR = re.compile(r"^(?P<title>.*?)\s*\(#(?P<number>\d+)\)$")
+_MERGE_PR = re.compile(r"^Merge pull request #(?P<number>\d+) from \S+$")
+# More than this and the list would push the Pulumi diff out of an issue body,
+# which the issue put truncates from the end; the comparison link has the rest.
+MAX_LISTED_CHANGES = 50
+_FIELD = "\x1f"
+_RECORD = "\x1e"
 
 
 def infra_revision(ref: str) -> str:
@@ -112,6 +138,138 @@ def classify(
     return "", True
 
 
+def _git(repo_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
+    # The task may not own the checkout, and git refuses a repository owned by
+    # another user unless it is marked safe on the command line or globally.
+    return subprocess.run(  # noqa: S603
+        ["git", "-c", "safe.directory=*", "-C", repo_dir, *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def infra_changes(
+    repo_dir: str, base: str, head: str, paths: list[str]
+) -> list[dict[str, str]] | None:
+    """Return the commits *head* adds over *base* under *paths*, newest first.
+
+    Each is ``{"sha", "author_name", "author", "title", "pr_number"}``, with
+    ``pr_number`` empty for a commit pushed without a pull request. Only
+    first-parent commits count, so a merged pull request is one item, not one
+    per commit it merged. Returns None when the range cannot be read: *base*
+    is not a commit in the checkout, or not an ancestor of *head*, which is
+    what a Production deployed from somewhere other than this branch looks
+    like.
+    """
+    if (
+        not _SHA.fullmatch(base)
+        or _git(repo_dir, "merge-base", "--is-ancestor", base, head).returncode
+    ):
+        return None
+    log = _git(
+        repo_dir,
+        "log",
+        "--first-parent",
+        f"--format=%H{_FIELD}%an{_FIELD}%ae{_FIELD}%s{_FIELD}%b{_RECORD}",
+        f"{base}..{head}",
+        "--",
+        *paths,
+    )
+    if log.returncode:
+        return None
+    changes = []
+    for record in log.stdout.split(_RECORD):
+        if not record.strip():
+            continue
+        sha, author_name, author, subject, body = record.strip("\n").split(_FIELD, 4)
+        title, number = subject, ""
+        if squash := _SQUASH_PR.match(subject):
+            title, number = squash["title"], squash["number"]
+        elif merge := _MERGE_PR.match(subject):
+            number = merge["number"]
+            title = next((line for line in body.splitlines() if line.strip()), subject)
+        changes.append(
+            {
+                "sha": sha,
+                "author_name": author_name or author,
+                "author": author,
+                "title": title.strip(),
+                "pr_number": number,
+            }
+        )
+    return changes
+
+
+def _change_line(change: dict[str, str], repo_url: str) -> str:
+    """Render one ol-infrastructure change as a checklist item."""
+    if change["pr_number"]:
+        number = change["pr_number"]
+        link = f"[ol-infrastructure#{number}]({repo_url}/pull/{number})"
+    else:
+        link = f"[`{change['sha'][:8]}`]({repo_url}/commit/{change['sha']})"
+    return f"- [ ] **{change['title']}** ({link}) by {change['author']}"
+
+
+def render_infra_changes(
+    changes: list[dict[str, str]] | None,
+    *,
+    base: str,
+    head: str,
+    repo_url: str,
+) -> str:
+    """Render the ol-infrastructure checklist, grouped by author.
+
+    Authors are ordered by their newest change, as the release resource orders
+    an application checklist.
+    """
+    repo_url = repo_url.rstrip("/")
+    lines = ["### ol-infrastructure changes", ""]
+    history = f"[history up to the previewed commit]({repo_url}/commits/{head})"
+    deployed = f"[`{base[:8]}`]({repo_url}/commit/{base})"
+    if changes is None:
+        why = (
+            f"Production was last deployed from {deployed}, which could not be "
+            "traced to the previewed commit"
+            if base
+            else "Production's last deploy recorded no ol-infrastructure commit"
+        )
+        lines.append(
+            f"{why}, so the pull requests in this preview are not listed. The "
+            f"{history} has them."
+        )
+        return "\n".join(lines)
+    compare = f"[compare]({repo_url}/compare/{base[:12]}...{head[:12]})"
+    if not changes:
+        lines.append(
+            "No ol-infrastructure changes to this app's code since Production "
+            f"was last deployed, from {deployed}. Any diff below comes from the "
+            "application image, from files this app's pipeline does not watch, "
+            "or from drift."
+        )
+        return "\n".join(lines)
+    lines += [
+        f"Pull requests that change this app's code since Production was last "
+        f"deployed, from {deployed} ({compare}). Authors: check yours off once "
+        "you have confirmed it is ready for Production.",
+        "",
+    ]
+    listed = changes[:MAX_LISTED_CHANGES]
+    by_author: dict[str, list[dict[str, str]]] = {}
+    for change in listed:
+        by_author.setdefault(change["author_name"], []).append(change)
+    for author_name, authored in by_author.items():
+        lines += [f"#### {author_name}", ""]
+        lines += [_change_line(change, repo_url) for change in authored]
+        lines.append("")
+    if len(changes) > len(listed):
+        lines.append(
+            f"> Showing {len(listed)} of {len(changes)} changes. The {compare} "
+            "lists them all."
+        )
+    return "\n".join(lines).rstrip()
+
+
 def compose_body(  # noqa: PLR0913
     checklist: str,
     summary: str,
@@ -120,11 +278,13 @@ def compose_body(  # noqa: PLR0913
     has_diff: bool,
     revision: str,
     repo_url: str,
+    infra_checklist: str = "",
 ) -> str:
     """Compose the issue body: the revision marker, then the checklist, then the diff.
 
     The marker is an HTML comment, so the checklist's version header is still
-    the first thing a reader sees.
+    the first thing a reader sees. *infra_checklist* goes between the
+    infrastructure section's preamble and the diff it explains.
     """
     parts = [REVISION_MARKER.format(sha=revision)]
     if new_release:
@@ -135,6 +295,7 @@ def compose_body(  # noqa: PLR0913
         f"({repo_url.rstrip('/')}/commit/{revision}). Closing this issue "
         "approves that commit: if a newer one reaches QA first, Production "
         "refuses to deploy and QA posts a new issue to approve.\n\n"
+        + (f"{infra_checklist}\n\n" if infra_checklist else "")
         + (summary.strip() if has_diff else NO_INFRA_CHANGES)
     )
     return "\n\n".join(parts) + "\n"
@@ -156,6 +317,24 @@ def write_tag_only(app: str, version: str, *, new_release: bool) -> None:
 
 def _read(name: str) -> str:
     return Path(os.environ[name]).read_text().strip()
+
+
+def _infra_checklist(revision: str, repo_url: str) -> str:
+    """Return the ol-infrastructure checklist, or "" when it is not wired."""
+    repo_dir = os.environ.get("INFRA_REPO_DIR")
+    if not repo_dir:
+        return ""
+    deployed_file = Path(os.environ.get("DEPLOYED_REVISION_FILE", ""))
+    base = deployed_file.read_text().strip() if deployed_file.is_file() else ""
+    paths = json.loads(os.environ.get("INFRA_PATHS") or "[]")
+    try:
+        changes = infra_changes(repo_dir, base, revision, paths) if base else None
+    except OSError as error:
+        # The list explains the diff; failing to read it must not hold back
+        # the issue that approves it.
+        print(f"could not list the ol-infrastructure changes: {error}")  # noqa: T201
+        changes = None
+    return render_infra_changes(changes, base=base, head=revision, repo_url=repo_url)
 
 
 def main() -> None:
@@ -201,13 +380,15 @@ def main() -> None:
         return
 
     checklist = Path(os.environ["CHECKLIST_FILE"]).read_text() if new_release else ""
+    repo_url = os.environ["INFRA_REPO_URL"]
     body = compose_body(
         checklist,
         summary_file.read_text(),
         new_release=new_release,
         has_diff=has_diff,
         revision=revision,
-        repo_url=os.environ["INFRA_REPO_URL"],
+        repo_url=repo_url,
+        infra_checklist=_infra_checklist(revision, repo_url),
     )
     (output / "body.md").write_text(body)
     print(  # noqa: T201

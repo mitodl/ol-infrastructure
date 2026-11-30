@@ -297,6 +297,7 @@ def _classify(  # noqa: PLR0913
     no_changes: bool,
     version: str = VERSION,
     revision: str = SHA,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     (tmp_path / "version").write_text(version + "\n")
     (tmp_path / "ref").write_text(revision + "\n")
@@ -322,6 +323,7 @@ def _classify(  # noqa: PLR0913
             "INFRA_REF_FILE": str(tmp_path / "ref"),
             "INFRA_REPO_URL": "https://github.com/mitodl/ol-infrastructure",
             "OUTPUT_DIR": str(out),
+            **(extra_env or {}),
         },
         capture_output=True,
         text=True,
@@ -551,3 +553,274 @@ def test_classify_tag_only_still_fails_closed_when_production_is_unknown(tmp_pat
     assert result.returncode != 0
     assert "could not tell" in result.stderr
     assert not (out / "title").exists()
+
+
+def test_classify_reads_the_ol_infra_history_since_production_was_deployed():
+    """The checklist is built from the checkout, its watched paths, and the
+    commit the Pulumi resource says Production was last deployed from.
+    """
+    pipeline = json.loads(build_app_pipeline(APP).model_dump_json())
+    (infra,) = [r for r in pipeline["resources"] if r["name"] == f"ol-infra-{APP}"]
+    plan = _job(APP, "-qa")["plan"]
+    params = plan[_index(plan, "task", CLASSIFY_TASK_NAME)]["config"]["params"]
+
+    assert params["INFRA_REPO_DIR"] == f"ol-infra-{APP}"
+    assert json.loads(params["INFRA_PATHS"]) == infra["source"]["paths"]
+    assert params["DEPLOYED_REVISION_FILE"] == (
+        f"{PULUMI}/preview_summary.md.deployed-revision"
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _commit(repo: Path, path: str, message: str, author: str = "Ann Author") -> str:
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(target.read_text() + "x\n" if target.exists() else "x\n")
+    _git(repo, "add", path)
+    email = author.lower().replace(" ", ".") + "@example.com"
+    _git(
+        repo,
+        "-c",
+        f"user.name={author}",
+        "-c",
+        f"user.email={email}",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def infra_repo(tmp_path: Path) -> tuple[Path, str]:
+    """Return a repository with one commit, and that commit as the base."""
+    repo = tmp_path / "ol-infra"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    return repo, _commit(repo, "app/a.py", "initial")
+
+
+def test_infra_changes_lists_pull_requests_under_the_watched_paths(infra_repo):
+    repo, base = infra_repo
+    _commit(repo, "app/a.py", "feat: change the app (#12)", author="Ann Author")
+    _commit(repo, "other/b.py", "feat: another app (#13)")
+    _commit(repo, "lib/c.py", "fix: shared code (#14)", author="Bo Builder")
+    head = _commit(repo, "app/a.py", "direct push")
+
+    changes = classify_promotion.infra_changes(str(repo), base, head, ["app", "lib"])
+
+    assert changes is not None
+    assert [(c["title"], c["pr_number"]) for c in changes] == [
+        ("direct push", ""),
+        ("fix: shared code", "14"),
+        ("feat: change the app", "12"),
+    ]
+    assert changes[1]["author"] == "bo.builder@example.com"
+    assert changes[1]["author_name"] == "Bo Builder"
+
+
+def test_infra_changes_counts_a_merged_pull_request_once(infra_repo):
+    """A merge commit is one item, titled from the pull request, not one per commit."""
+    repo, base = infra_repo
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "app/a.py", "wip one")
+    _commit(repo, "app/a.py", "wip two")
+    _git(repo, "checkout", "-q", "main")
+    _git(
+        repo,
+        "-c",
+        "user.name=Merger",
+        "-c",
+        "user.email=merger@example.com",
+        "merge",
+        "-q",
+        "--no-ff",
+        "feature",
+        "-m",
+        "Merge pull request #20 from someone/feature\n\nAdd the feature",
+    )
+    head = _git(repo, "rev-parse", "HEAD")
+
+    changes = classify_promotion.infra_changes(str(repo), base, head, ["app"])
+
+    assert changes is not None
+    assert [(c["title"], c["pr_number"]) for c in changes] == [
+        ("Add the feature", "20")
+    ]
+
+
+def test_infra_changes_refuses_a_base_that_is_not_an_ancestor(infra_repo):
+    """Production deployed from another branch: there is no range to list."""
+    repo, base = infra_repo
+    _git(repo, "checkout", "-q", "-b", "elsewhere")
+    stray = _commit(repo, "app/a.py", "on another branch (#30)")
+    _git(repo, "checkout", "-q", "main")
+    head = _commit(repo, "app/a.py", "on main (#31)")
+
+    assert classify_promotion.infra_changes(str(repo), stray, head, []) is None
+    assert classify_promotion.infra_changes(str(repo), "f" * 40, head, []) is None
+    assert classify_promotion.infra_changes(str(repo), "main", head, []) is None
+
+
+def test_render_infra_changes_is_a_checklist_with_full_links():
+    """Full URLs: a bare #n in an app repository links to the app's own PR."""
+    base, head = "a" * 40, "b" * 40
+    rendered = classify_promotion.render_infra_changes(
+        [
+            {
+                "sha": "1" * 40,
+                "author_name": "Ann Author",
+                "author": "ann@example.com",
+                "title": "feat: newer",
+                "pr_number": "12",
+            },
+            {
+                "sha": "2" * 40,
+                "author_name": "Bo Builder",
+                "author": "bo@example.com",
+                "title": "direct push",
+                "pr_number": "",
+            },
+            {
+                "sha": "3" * 40,
+                "author_name": "Ann Author",
+                "author": "ann@example.com",
+                "title": "fix: older",
+                "pr_number": "9",
+            },
+        ],
+        base=base,
+        head=head,
+        repo_url="https://github.com/mitodl/ol-infrastructure/",
+    )
+    repo = "https://github.com/mitodl/ol-infrastructure"
+
+    assert rendered.startswith("### ol-infrastructure changes\n")
+    assert f"{repo}/compare/{base[:12]}...{head[:12]}" in rendered
+    ann = rendered.index("#### Ann Author")
+    bo = rendered.index("#### Bo Builder")
+    newer = rendered.index(
+        f"- [ ] **feat: newer** ([ol-infrastructure#12]({repo}/pull/12))"
+        " by ann@example.com"
+    )
+    older = rendered.index(
+        f"- [ ] **fix: older** ([ol-infrastructure#9]({repo}/pull/9))"
+        " by ann@example.com"
+    )
+    pushed = rendered.index(
+        f"- [ ] **direct push** ([`22222222`]({repo}/commit/{'2' * 40}))"
+        " by bo@example.com"
+    )
+    assert ann < newer < older < bo < pushed
+
+
+def test_render_infra_changes_caps_the_list():
+    change = {
+        "sha": "1" * 40,
+        "author_name": "Ann",
+        "author": "ann@example.com",
+        "title": "t",
+        "pr_number": "1",
+    }
+    total = classify_promotion.MAX_LISTED_CHANGES + 5
+    rendered = classify_promotion.render_infra_changes(
+        [change] * total, base="a" * 40, head="b" * 40, repo_url="https://x"
+    )
+
+    assert rendered.count("- [ ]") == classify_promotion.MAX_LISTED_CHANGES
+    assert f"Showing {classify_promotion.MAX_LISTED_CHANGES} of {total}" in rendered
+
+
+@pytest.mark.parametrize(
+    ("changes", "base", "expected"),
+    [
+        ([], "a" * 40, "No ol-infrastructure changes to this app's code"),
+        (None, "a" * 40, "could not be traced to the previewed commit"),
+        (None, "", "recorded no ol-infrastructure commit"),
+    ],
+)
+def test_render_infra_changes_says_when_there_is_nothing_to_list(
+    changes, base, expected
+):
+    rendered = classify_promotion.render_infra_changes(
+        changes, base=base, head="b" * 40, repo_url="https://x"
+    )
+
+    assert expected in rendered
+    assert "- [ ]" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("production", "has_checklist"), [(LIVE, True), (VERSION, False)]
+)
+def test_classify_lists_the_ol_infra_changes_before_the_diff(
+    tmp_path, infra_repo, production, has_checklist
+):
+    """Release and infrastructure-only issues both get the infra checklist."""
+    repo, base = infra_repo
+    head = _commit(repo, "app/a.py", "feat: change the app (#12)")
+    (tmp_path / "deployed").write_text(base + "\n")
+
+    result, out = _classify(
+        tmp_path,
+        production=production,
+        state="known",
+        summary="+ 1 to update",
+        no_changes=False,
+        revision=head,
+        extra_env={
+            "INFRA_REPO_DIR": str(repo),
+            "INFRA_PATHS": json.dumps(["app"]),
+            "DEPLOYED_REVISION_FILE": str(tmp_path / "deployed"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    body = (out / "body.md").read_text()
+    item = (
+        "- [ ] **feat: change the app** ([ol-infrastructure#12]"
+        "(https://github.com/mitodl/ol-infrastructure/pull/12))"
+        " by ann.author@example.com"
+    )
+    assert item in body
+    assert (
+        body.index("## Infrastructure changes")
+        < body.index(item)
+        < body.index("+ 1 to update")
+    )
+    assert ("- [ ] a by b" in body) is has_checklist
+    assert assert_gate_names_deploy.approved_revision(body) == head
+
+
+def test_classify_without_a_deployed_revision_still_posts(tmp_path, infra_repo):
+    """An older Pulumi resource writes no revision file; the issue still posts."""
+    repo, _ = infra_repo
+    head = _commit(repo, "app/a.py", "feat: change the app (#12)")
+
+    result, out = _classify(
+        tmp_path,
+        production=LIVE,
+        state="known",
+        summary="+ 1 to update",
+        no_changes=False,
+        revision=head,
+        extra_env={
+            "INFRA_REPO_DIR": str(repo),
+            "INFRA_PATHS": "[]",
+            "DEPLOYED_REVISION_FILE": str(tmp_path / "missing"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    body = (out / "body.md").read_text()
+    assert "recorded no ol-infrastructure commit" in body
+    assert "ol-infrastructure#12" not in body

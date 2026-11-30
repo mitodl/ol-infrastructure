@@ -1306,6 +1306,36 @@ async def test_ready_to_promote_skips_either_ready_label_name(
     app.client.chat_postMessage.assert_not_awaited()
 
 
+async def test_ready_to_promote_skips_a_checked_infrastructure_only_issue(
+    repos, monkeypatch, caplog
+):
+    """Its checklist is its ol-infrastructure PRs; it has no version to promote."""
+    issue = {
+        "number": 2,
+        "title": "Release my-app infrastructure @ 2026.9.1.1",
+        "url": "https://github.com/mitodl/my-app/issues/2",
+        "body": (
+            "## Infrastructure changes (Production preview)\n\n"
+            "- [x] **Infra** ([ol-infrastructure#7]"
+            "(https://github.com/mitodl/ol-infrastructure/pull/7)) by carol@example.com"
+        ),
+        "labels": ["ops:release"],
+    }
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[issue])
+    )
+    add = AsyncMock()
+    monkeypatch.setattr(bot.github, "add_issue_label", add)
+    app = MagicMock()
+    app.client.chat_postMessage = AsyncMock()
+
+    assert await bot._notify_ready_to_promote(app, repos) is True
+
+    app.client.chat_postMessage.assert_not_awaited()
+    add.assert_not_awaited()
+    assert "no version header" not in caplog.text
+
+
 async def test_ready_to_promote_writes_the_ops_label(repos, monkeypatch):
     monkeypatch.setattr(
         bot.github, "open_release_issues", AsyncMock(return_value=[_ready_issue()])
