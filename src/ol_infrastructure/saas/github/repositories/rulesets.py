@@ -350,23 +350,21 @@ def build_release_branches(repo: dict[str, Any], repository: github.Repository) 
 def build_copilot_review(repo: dict[str, Any], repository: github.Repository) -> None:
     """Request a Copilot code review on every PR to the repo's default branch.
 
-    Per repo rather than an org ruleset targeting `tier` (decision 2026-10-26, closing
-    the Copilot governance task in plan section 4.6). Six repos had a hand-made
-    "Copilot review for default branch" ruleset, and this codifies exactly those six
-    without extending the review to the rest of tier-1. Copilot reviews draw on the
-    org's premium-request budget and add a reviewer to every PR, so widening it is a
-    team decision, not a cleanup.
+    Opt-in per repo, by declaring `copilot_code_review` in its YAML. No repo does:
+    automatic Copilot review was turned off org-wide on 2026-11-30. Per repo rather
+    than an org ruleset targeting `tier` (decision 2026-10-26, closing the Copilot
+    governance task in plan section 4.6), because Copilot reviews draw on the org's
+    premium-request budget and add a reviewer to every PR, so which repos get it is a
+    team decision.
 
-    THE `deletion` AND `non_fast_forward` RULES AND THE EMPTY BYPASS LIST ARE CARRIED
-    OVER ON PURPOSE. The hand-made rulesets had both rules and no bypass actors, so on
-    these six repos nobody, org owners included, can delete or force-push the default
-    branch. `baseline-default-branch` has the same two rules but lets owners bypass
-    `always`. Dropping them here as duplicates of the baseline would hand owners that
-    bypass on six repos where they do not have it today.
-
-    Pulumi creates this ruleset next to the hand-made one rather than importing it.
-    The hand-made rulesets are deleted by hand once this ruleset exists, the same way
-    as the hand-made required-check rulesets on lehrer and ol-analytics-api.
+    THE `deletion` AND `non_fast_forward` RULES AND THE EMPTY BYPASS LIST were carried
+    over from the hand-made "Copilot review for default branch" rulesets this replaced,
+    so a repo that opts in also gets a default branch nobody, org owners included, can
+    delete or force-push. Without it, `baseline-default-branch` covers both rules but
+    lets `odl-engineering-owners`, ol-release-bot and ol-data-platform bypass `always`.
+    Turning Copilot review off on the original six repos (agent-kit, lehrer, mit-learn,
+    ol-data-platform, ol-infrastructure, open-edx-plugins) accepted that fallback
+    rather than keeping a separate lock for them.
     """
     parameters = repo.get(archetypes.COPILOT_REVIEW_KEY)
     if not parameters:
