@@ -731,20 +731,26 @@ open_metadata_bedrock_iam_policy = iam.Policy(
 )
 
 # The platform LLM (LLM_* in extraEnvs below). In 2.1 its only enabled caller is
-# Context Center memory extraction: on an article's create or body change, and
-# on a document upload, the server sends that text to the model to derive
-# memories. Nothing sends column metadata or sample data. The client calls the
+# Context Center memory extraction: on an article's create or body change (or
+# its manual Extract), and on a document upload, the server sends that text to
+# the model to derive memories, then sends each new memory with similar
+# existing ones to judge duplicates. Nothing sends column metadata or sample
+# data. The client calls the
 # Converse API, which is authorized as bedrock:InvokeModel. Through a
 # cross-region inference profile that needs the profile itself, plus the
 # foundation model in every region the profile routes to (`aws bedrock
 # get-inference-profile`), limited to requests made through the profile.
 # OpenMetadata defaults to an eu. profile, which would send the text to EU
 # regions, so the model is always set here.
+# The server's AWS region (AWS_DEFAULT_REGION and AWS_REGION in extraEnvs), and
+# so the region whose inference profile the platform LLM calls.
+OPEN_METADATA_AWS_REGION = "us-east-1"
 OPEN_METADATA_LLM_PROFILE = "us.anthropic.claude-haiku-5-5"
 OPEN_METADATA_LLM_MODEL = "anthropic.claude-haiku-5-5"
 OPEN_METADATA_LLM_PROFILE_REGIONS = ["us-east-1", "us-east-2", "us-west-2"]
 open_metadata_llm_profile_arn = (
-    f"arn:aws:bedrock:us-east-1:{aws_account.account_id}:inference-profile/"
+    f"arn:aws:bedrock:{OPEN_METADATA_AWS_REGION}:{aws_account.account_id}:"
+    "inference-profile/"
     f"{OPEN_METADATA_LLM_PROFILE}"
 )
 open_metadata_llm_policy_document = {
@@ -1192,11 +1198,11 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # the IRSA credentials exchange only recognizes AWS_REGION.
                 {
                     "name": "AWS_DEFAULT_REGION",
-                    "value": "us-east-1",
+                    "value": OPEN_METADATA_AWS_REGION,
                 },
                 {
                     "name": "AWS_REGION",
-                    "value": "us-east-1",
+                    "value": OPEN_METADATA_AWS_REGION,
                 },
                 # The platform LLM, for Context Center memory extraction from the
                 # articles ol-data-platform publishes (see
@@ -1356,6 +1362,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             open_metadata_irsa_role,
             open_metadata_glue_policy_attachment,
             open_metadata_bedrock_policy_attachment,
+            open_metadata_llm_policy_attachment,
             open_metadata_assets_policy_attachment,
             *connector_secrets,
         ],
