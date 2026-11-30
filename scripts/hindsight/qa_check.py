@@ -51,6 +51,7 @@ FORBIDDEN = 403
 UNAUTHORIZED = 401
 NOT_FOUND = 404
 CONFLICT = 409
+QA_KIND = "stated-preference"
 
 app = App(help=__doc__)
 results: list[tuple[str, bool, str]] = []
@@ -211,10 +212,14 @@ async def run(base_url: str, *, forget: bool) -> None:
 
     lai = MemoryClient(base_url, "learn-ai")
     mle = MemoryClient(base_url, "mit-learn")
-    key = f"qa-check-{uuid.uuid4().hex[:8]}"
-    text = f"QA end-to-end check {key}: the learner prefers worked examples."
+    # A kind the deployed registry lets learn-ai write, with no subject, so the
+    # note's key is the kind and its document id learn-ai.<kind>. It replaces the
+    # test learner's own note of that kind.
+    key = QA_KIND
+    run = f"qa-check-{uuid.uuid4().hex[:8]}"
+    text = f"QA end-to-end check {run}: the learner prefers worked examples."
     try:
-        await lai.put(tokens["learn-ai"], key, text)
+        await lai.put(tokens["learn-ai"], QA_KIND, text)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == CONFLICT:
             msg = (
@@ -311,7 +316,7 @@ async def run(base_url: str, *, forget: bool) -> None:
             str(gone.status_code),
         )
         try:
-            await lai.put(tokens["learn-ai"], key, "late write after forget")
+            await lai.put(tokens["learn-ai"], QA_KIND, "late write after forget")
             check("a write after forget is refused (fence)", False, "accepted")
         except httpx.HTTPStatusError as exc:
             check(

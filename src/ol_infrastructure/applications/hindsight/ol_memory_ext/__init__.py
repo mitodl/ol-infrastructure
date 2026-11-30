@@ -23,14 +23,19 @@ stack mounts this package from a ConfigMap and selects each class with a
 
 ``LearnerBankValidator``
     Confines a learner caller to the learner's own bank (``u-<keycloak sub>``).
-    The bank is shared: every app reads all of it. Every write must carry exactly
-    the tag ``app:<name>`` for the writing app (the write tag scope refuses
-    anything else), and only items carrying an app's tag can be changed or
-    deleted by it. General banks are readable by every app and writable only
-    under the general grant, on the same terms. Apps may retain their own notes,
-    change a note's tags or observation scopes, and delete them, and nothing
-    else. A note is replaced by retaining it again, not edited: memory unit
-    edits would skip Memory Defense, which screens only retain. Config changes,
+    The bank is shared: every app reads all of it. Every write is a note under
+    the note contract (spec §5.5): tags ``app:<name>`` for the writing app,
+    ``kind:<kind>`` for a kind the registry (``note_kinds.json``) lists for that
+    app and bank, ``source:<the kind's source>`` and, for a kind that takes one,
+    ``course:<course key>``; the document id ``<app>.<kind>[.<subject>]``,
+    with a subject the registry allows for the kind; and an explicit event
+    time. Only items carrying an app's tag can be deleted by it, and a note is
+    replaced only by one with a later or equal event. General banks are
+    readable by every app and writable only under the general grant, on the
+    same terms. Apps may retain their own notes and delete them, and nothing
+    else. A note is replaced by retaining it again, not edited or retagged:
+    memory unit edits would skip Memory Defense, which screens only retain, and
+    a retag carries no payload for the validator to check. Config changes,
     server-side LLM features, knowledge pages, directives and the other bank
     operations are refused. The admin client is limited to the forget sequence,
     and a deleted bank is fenced so nothing can recreate it until in-flight work
@@ -47,15 +52,21 @@ Config (lowercased, prefix stripped by the loader):
     HINDSIGHT_API_TENANT_ISSUER, _AUDIENCE, _JWKS_URL, _CLIENTS
     ("client_id=app,..."), _ADMIN_CLIENTS ("client_id,..."), _GENERAL_SCOPE
     (default "ol-memory-general"), _SCHEMA (default "public").
-    HINDSIGHT_API_OPERATION_VALIDATOR_DATABASE_URL, _FENCE_SECONDS (default 3600).
+    HINDSIGHT_API_OPERATION_VALIDATOR_DATABASE_URL, _FENCE_SECONDS (default 3600),
+    _KINDS_FILE (default the ``note_kinds.json`` beside this file; the local
+    harness points it at a registry that adds ol-llm's conformance kinds).
 """
 
 import asyncio
+import json
 import logging
 import re
+from collections.abc import Mapping
 from contextvars import ContextVar
-from datetime import timedelta
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
 
 import asyncpg
 import jwt
@@ -112,21 +123,115 @@ GENERAL_BANK_RE = re.compile(r"^g-[a-z0-9][a-z0-9-]{0,61}$")
 DEFAULT_FENCE_SECONDS = 3600
 JWKS_CACHE_SECONDS = 600
 
+# The note kind registry, a JSON copy of ol-llm's python/src/ol_llm/memory/kinds.toml
+# made with ``load_note_kinds().to_json()`` (spec §5.5). Refresh it whenever kinds.toml
+# changes, in the same release as the ol-llm version that writes the new kinds: the
+# validator refuses any kind it does not list.
+DEFAULT_KINDS_FILE = Path(__file__).with_name("note_kinds.json")
+# The patterns ol-llm builds notes from (kinds.py and interface.py there). Tags and
+# document ids are not redacted, so each part comes from a closed set or a pattern
+# with no room for free text.
+NOTE_SUBJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+COURSE_KEY_RE = re.compile(
+    r"course-v1:[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+"
+)
+# The write tag scope's course pattern: fnmatch has no repetition, so the full
+# pattern above is checked per item in validate_retain.
+COURSE_TAG_PATTERN = "course:course-v1:*+*+*"
+NOTE_TAG_NAMESPACES = ("app", "kind", "source", "course")
+
+BankScope = Literal["learner", "general"]
+
+
+@dataclass(frozen=True)
+class NoteKind:
+    """One registry entry: who may write a kind, where, and what it carries."""
+
+    name: str
+    source: str
+    apps: frozenset[str]
+    scope: BankScope
+    course: bool
+    max_chars: int
+    # The subjects a note may name: a closed set, or any slug when open. A kind
+    # with neither takes no subject.
+    subjects: frozenset[str]
+    open_subjects: bool
+
+    def subject_allowed(self, subject: str | None) -> bool:
+        """Whether a note of this kind may carry ``subject`` (None for none).
+
+        No subject is always allowed: it is the kind's one general note, e.g. a
+        bot instruction for every bot.
+        """
+        if subject is None:
+            return True
+        if self.open_subjects:
+            return NOTE_SUBJECT_RE.fullmatch(subject) is not None
+        return subject in self.subjects
+
+
+def load_note_kinds(path: Path) -> dict[str, NoteKind]:
+    """Read the registry ol-llm's ``NoteKinds.to_json`` writes.
+
+    :param path: the JSON file.
+    :returns: the kinds by name.
+    :rtype: dict[str, NoteKind]
+    """
+    raw: Mapping[str, Mapping[str, Any]] = json.loads(path.read_text())["kinds"]
+    return {
+        name: NoteKind(
+            name=name,
+            source=fields["source"],
+            apps=frozenset(fields["apps"]),
+            scope=fields["scope"],
+            course=fields["course"],
+            max_chars=fields["max_chars"],
+            subjects=frozenset(fields["subjects"]),
+            open_subjects=fields["open_subjects"],
+        )
+        for name, fields in raw.items()
+    }
+
+
+def _bank_scope(bank_id: str) -> BankScope:
+    return "learner" if bank_id.startswith(BANK_PREFIX) else "general"
+
+
+def _event_time(item: Mapping[str, Any]) -> datetime | None:
+    """Return a retain item's timezone-aware event time, or None without one.
+
+    The API turns ``timestamp`` into ``event_date``: absent when omitted (the
+    engine then stamps the retain time), None for ``"unset"``, and a datetime
+    otherwise (``MemoryItem`` and the content dict in api/http.py). A queued
+    retain's worker sees the ISO string the operation row stored.
+    """
+    value = item.get("event_date")
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return None
+    return value
+
+
 # The app whose retain or recall the validator last passed in this context. The
 # engine embeds after validating, in the same task or one started from it, so
 # EmbeddingMeter reads it there; a recall has no document id to name the app.
 caller_app: ContextVar[str | None] = ContextVar("ol_memory_caller_app", default=None)
 
 # The bank writes an app or general-grant caller may make, beyond retain: its
-# own notes, retagged or removed. Everything else (memory unit edits, knowledge
-# pages and folders, directives, mental models, webhooks, config, imports,
-# consolidation) is refused. Memory Defense screens only retain, so a unit edit
-# would store its text unredacted; an app replaces a note by retaining it again.
-# A delete stays allowed while the bank is fenced.
-_APP_WRITES = {
-    BankWriteOperation.DELETE_DOCUMENT,
-    BankWriteOperation.UPDATE_DOCUMENT,
-}
+# own notes, removed. Everything else (memory unit edits, document retags,
+# knowledge pages and folders, directives, mental models, webhooks, config,
+# imports, consolidation) is refused. Memory Defense screens only retain, so a
+# unit edit would store its text unredacted. A retag (UPDATE_DOCUMENT) carries no
+# payload in BankWriteContext, so the validator could not hold the new tags to
+# the note contract, and the write scope alone cannot require an app tag. An app
+# replaces a note by retaining it again. A delete stays allowed while the bank is
+# fenced.
+_APP_WRITES = {BankWriteOperation.DELETE_DOCUMENT}
 _FENCE_EXEMPT_WRITES = {BankWriteOperation.DELETE_DOCUMENT}
 
 # What the forget sequence needs to see: the bank's operations, to drain them.
@@ -216,6 +321,105 @@ BEGIN
             );
         END IF;
     END LOOP;
+END
+$do$;
+RESET lock_timeout;
+"""
+
+# A note is replaced only by one with a later or equal event (spec §5.5), checked
+# in the transaction that writes it. Equal replaces: an inferred note's event is
+# its oldest evidence, so a recomputed one usually has the same time, and a retry
+# with the same time carries the same content.
+#
+# A note is a documents row. Its event time is retain_params->>'event_date', the
+# first item's timestamp as an ISO string (_build_retain_params in
+# engine/retain/orchestrator.py:685-701, written by upsert_document_row in
+# engine/memories/pg/retain.py:266-281); a retain with no timestamp stores no key.
+# A retain to an existing id reaches that row one of two ways, each in a single
+# transaction on one connection:
+#
+# - A full replace. The first batch's transaction (orchestrator.py:3552-3606)
+#   locks the row (an INSERT .. ON CONFLICT DO UPDATE that changes nothing), then
+#   handle_document_tracking deletes the old units and the row and inserts the new
+#   row (fact_storage.py:300-320), and the batch's chunks and units follow before
+#   it commits. So BEFORE DELETE stashes the old row's event in a
+#   transaction-local setting, and BEFORE INSERT of the same id compares against
+#   it. Raising rolls the whole replace back, old units included.
+# - A metadata-only update, when the text is unchanged (_delta_metadata_only,
+#   orchestrator.py:4842-4880): the row is updated in place, then its units, in
+#   one transaction. BEFORE UPDATE compares OLD and NEW. The lock above, and any
+#   update that leaves the hash and the retain params alone, is not a note write
+#   and is let through.
+#
+# A note over one chunk (3000 characters by default) could take a delta path that
+# commits changed chunks in batches before the row moves (orchestrator.py:4573),
+# out of this check's reach; every registry kind's max_chars is under that.
+#
+# The trigger refuses a strictly older event. validate_retain drops an app's
+# older one before the write, so the trigger only fires for a retain that raced
+# a later one past that check (or a queued one a later note overtook), and that
+# retain fails rather than replacing the note: a sync one with a 500, a queued
+# one as a failed operation, since the engine does not retry an integrity error
+# (_is_non_retryable_task_error in engine/memory_engine.py).
+#
+# It also refuses a row with two tags in one note namespace. validate_retain
+# checks each item's tags, but the request-level document_tags are merged into
+# every document without reaching the validator (RetainContext carries none);
+# the write tag scope limits them to the caller's own tags, and this stops one
+# from adding a second kind or source to a note.
+_NOTE_SCHEMA_SQL = """
+SET lock_timeout = '5s';
+DO $do$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('ol_memory_note_event'));
+    CREATE OR REPLACE FUNCTION public.ol_memory_keep_later_event() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, public AS $fn$
+    DECLARE
+        stashed jsonb;
+        old_event timestamptz;
+        new_event timestamptz;
+    BEGIN
+        IF TG_OP = 'DELETE' THEN
+            PERFORM set_config('ol_memory.replaced_note', jsonb_build_object(
+                'bank_id', OLD.bank_id, 'id', OLD.id,
+                'event', OLD.retain_params->>'event_date')::text, true);
+            RETURN OLD;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM unnest(NEW.tags) AS tag
+            WHERE split_part(tag, ':', 1) IN ('app', 'kind', 'source', 'course')
+            GROUP BY split_part(tag, ':', 1) HAVING count(*) > 1
+        ) THEN
+            RAISE EXCEPTION 'note % has two tags in one namespace', NEW.id
+                USING ERRCODE = 'check_violation';
+        END IF;
+        new_event := (NEW.retain_params->>'event_date')::timestamptz;
+        IF TG_OP = 'UPDATE' THEN
+            IF NEW.content_hash IS NOT DISTINCT FROM OLD.content_hash
+                AND NEW.retain_params IS NOT DISTINCT FROM OLD.retain_params THEN
+                RETURN NEW;
+            END IF;
+            old_event := (OLD.retain_params->>'event_date')::timestamptz;
+        ELSE
+            stashed := nullif(
+                current_setting('ol_memory.replaced_note', true), '')::jsonb;
+            IF stashed IS NULL OR stashed->>'bank_id' <> NEW.bank_id
+                OR stashed->>'id' <> NEW.id THEN
+                RETURN NEW;
+            END IF;
+            PERFORM set_config('ol_memory.replaced_note', '', true);
+            old_event := (stashed->>'event')::timestamptz;
+        END IF;
+        IF new_event < old_event THEN
+            RAISE EXCEPTION 'note % holds a later event', NEW.id
+                USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+    END
+    $fn$;
+    CREATE OR REPLACE TRIGGER ol_memory_keep_later_event
+        BEFORE INSERT OR UPDATE OR DELETE ON public.documents
+        FOR EACH ROW EXECUTE FUNCTION public.ol_memory_keep_later_event();
 END
 $do$;
 RESET lock_timeout;
@@ -432,12 +636,13 @@ class LearnerBankValidator(OperationValidatorExtension):
     """Decide which banks a caller may read and write, and fence deleted ones."""
 
     def __init__(self, config: dict[str, str]):
-        """Read the fence database and duration from the extension config."""
+        """Read the fence database and duration, and the note kind registry."""
         super().__init__(config)
         self.database_url = config["database_url"]
         self.fence = timedelta(
             seconds=int(config.get("fence_seconds", DEFAULT_FENCE_SECONDS))
         )
+        self.kinds = load_note_kinds(Path(config.get("kinds_file", DEFAULT_KINDS_FILE)))
         self._pool: asyncpg.Pool | None = None
         self._pool_lock = asyncio.Lock()
 
@@ -453,6 +658,7 @@ class LearnerBankValidator(OperationValidatorExtension):
                     )
                     try:
                         await pool.execute(_FENCE_SCHEMA_SQL)
+                        await pool.execute(_NOTE_SCHEMA_SQL)
                     except BaseException:
                         await pool.close()
                         raise
@@ -547,16 +753,132 @@ class LearnerBankValidator(OperationValidatorExtension):
             return await self._write(ctx.bank_id, ctx.request_context)
         return self._access(ctx.bank_id, ctx.request_context, write=False)
 
+    def _writable_kinds(self, app: str, scope: BankScope) -> list[NoteKind]:
+        return [k for k in self.kinds.values() if app in k.apps and k.scope == scope]
+
+    def _note_kind(
+        self, item: Mapping[str, Any], app: str, scope: BankScope
+    ) -> NoteKind | str:
+        """Return the kind a retain item's tags name, or the tag rule they break."""
+        tags: dict[str, list[str]] = {}
+        for tag in item.get("tags") or []:
+            namespace, colon, value = str(tag).partition(":")
+            if not colon or namespace not in NOTE_TAG_NAMESPACES:
+                return "notes carry only app, kind, source and course tags"
+            tags.setdefault(namespace, []).append(value)
+        if tags.get("app") != [app]:
+            return f"a note carries exactly one app tag, app:{app}"
+        kinds = tags.get("kind", [])
+        kind = self.kinds.get(kinds[0]) if len(kinds) == 1 else None
+        if kind is None or kind not in self._writable_kinds(app, scope):
+            return (
+                "a note carries exactly one kind tag, naming a kind registered "
+                f"for {app} in {scope} memory"
+            )
+        courses = tags.get("course", [])
+        rules = [
+            (
+                tags.get("source") == [kind.source],
+                f"{kind.name} notes carry exactly one source tag, source:{kind.source}",
+            ),
+            (
+                len(courses) == 1 and bool(COURSE_KEY_RE.fullmatch(courses[0]))
+                if kind.course
+                else not courses,
+                f"{kind.name} notes carry exactly one course tag with a course key"
+                if kind.course
+                else f"{kind.name} notes carry no course tag",
+            ),
+        ]
+        return next((rule for ok, rule in rules if not ok), kind)
+
+    def _note_error(
+        self, item: Mapping[str, Any], app: str, scope: BankScope
+    ) -> str | None:
+        """Return the note contract rule a retain item breaks, or None.
+
+        The message names the rule and the registry's values, never the item's
+        content or a tag value the registry does not list.
+        """
+        kind = self._note_kind(item, app, scope)
+        if isinstance(kind, str):
+            return kind
+        base = f"{app}.{kind.name}"
+        document_id = str(item.get("document_id") or "")
+        subject = document_id.removeprefix(f"{base}.")
+        if kind.open_subjects:
+            subject_rule = "a slug"
+        elif kind.subjects:
+            subject_rule = f"one of {', '.join(sorted(kind.subjects))}"
+        else:
+            subject_rule = "none"
+        rules = [
+            (
+                document_id == base
+                or (subject != document_id and kind.subject_allowed(subject)),
+                f"{kind.name} notes have the document id {base} or "
+                f"{base}.<subject>, where the subject is {subject_rule}",
+            ),
+            (
+                _event_time(item) is not None,
+                "a note needs an explicit, timezone-aware event time (timestamp)",
+            ),
+            (
+                len(str(item.get("content") or "")) <= kind.max_chars,
+                f"{kind.name} notes are at most {kind.max_chars} characters",
+            ),
+        ]
+        return next((rule for ok, rule in rules if not ok), None)
+
+    async def _drop_superseded(
+        self, bank_id: str, contents: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Drop the items whose note already holds a later event.
+
+        The trigger in _NOTE_SCHEMA_SQL is what holds; this keeps the common case,
+        a delayed retry, from failing the request. Every item has passed
+        _note_error, so each has a document id and an event time.
+        """
+        events = {str(item["document_id"]): _event_time(item) for item in contents}
+        rows = await (await self._db()).fetch(
+            """
+            SELECT id, (retain_params->>'event_date')::timestamptz AS event
+            FROM public.documents
+            WHERE bank_id = $1 AND id = ANY($2::text[])
+              AND retain_params->>'event_date' IS NOT NULL
+            """,
+            bank_id,
+            list(events),
+        )
+        stored = {row["id"]: row["event"] for row in rows}
+        superseded = {
+            document_id
+            for document_id, event in events.items()
+            if document_id in stored
+            and event is not None
+            and event < stored[document_id]
+        }
+        if superseded:
+            logger.info(
+                "dropped retains of %s in %s: the stored notes hold later events",
+                sorted(superseded),
+                bank_id,
+            )
+        return [item for item in contents if item.get("document_id") not in superseded]
+
     async def validate_retain(self, ctx: RetainContext) -> ValidationResult:
-        """Allow a text retain into a bank the caller may write, not fenced.
+        """Allow a text retain of notes under the contract, into a writable bank.
 
         Notes are text. Attachment bytes live in a table with no bank_id, out of
         the fence trigger's reach, and refusing here reclaims bytes the engine
         has already stored.
 
-        An app's document ids carry its name, so one app cannot take a key
-        another app will write: the engine refuses to replace a document under
-        another app's tag.
+        Each item from an app must be a note under the note contract (spec §5.5,
+        ``_note_error``). The engine's write tag scope cannot require a tag, only
+        refuse ones outside it, so the per-item rules are checked here. An app's
+        document ids carry its name, so one app cannot take a key another app
+        will write: the engine refuses to replace a document under another app's
+        tag. An item whose note holds a later event is dropped.
 
         Every item is redacted here, before the engine stores anything: Memory
         Defense runs later and screens only ``content``.
@@ -567,19 +889,29 @@ class LearnerBankValidator(OperationValidatorExtension):
             )
         rc = ctx.request_context
         caller_app.set(rc.tenant_id)
-        prefix = f"{rc.tenant_id}."
-        if not rc.internal and not all(
-            str(item.get("document_id") or "").startswith(prefix)
-            for item in ctx.contents
-        ):
-            return ValidationResult.reject(
-                f"document ids must start with {prefix!r}", status_code=403
-            )
         result = await self._write(ctx.bank_id, rc)
         if not result.allowed:
             return result
+        contents = ctx.contents
+        # A worker replaying a queued retain is internal: its items were checked
+        # when it was queued, and the trigger stops one a later note overtook.
+        if not rc.internal:
+            scope = _bank_scope(ctx.bank_id)
+            for item in contents:
+                if error := self._note_error(item, str(rc.tenant_id), scope):
+                    return ValidationResult.reject(error, status_code=403)
+            contents = await self._drop_superseded(ctx.bank_id, contents)
+            # Nothing left to write. Handing the engine an empty retain is not a
+            # no-op: in the harness it stored an empty, untagged document under a
+            # generated id (sync) or queued a parent operation with no children
+            # that stays pending (async). A refusal with 204 answers the caller
+            # with success and no body, which the generated client accepts.
+            if not contents:
+                return ValidationResult.reject(
+                    "the stored notes hold later events", status_code=204
+                )
         return ValidationResult.accept_with(
-            contents=[_redact_item(item) for item in ctx.contents]
+            contents=[_redact_item(item) for item in contents]
         )
 
     async def validate_recall(self, ctx: RecallContext) -> ValidationResult:
@@ -606,7 +938,7 @@ class LearnerBankValidator(OperationValidatorExtension):
         )
 
     async def validate_bank_write(self, ctx: BankWriteContext) -> ValidationResult:
-        """Allow an app's own note changes; only the platform deletes a bank."""
+        """Allow an app to delete its own notes; only the platform deletes a bank."""
         rc = ctx.request_context
         if ctx.operation == BankWriteOperation.DELETE_BANK:
             if not rc.internal and rc.tenant_id != ADMIN_APP:
@@ -650,11 +982,17 @@ class LearnerBankValidator(OperationValidatorExtension):
         return await self._write(ctx.bank_id, ctx.request_context)
 
     async def resolve_write_tag_scope(self, ctx: TagScopeContext) -> list[str] | None:
-        """Require every app write to carry exactly the app's own tag.
+        """Limit app writes to the app's own tag and its registered note tags.
 
-        The engine refuses an untagged write, or one with any other tag, and lets
-        an app change or delete only items carrying its tag. There is no read
-        tag scope: a learner's memory is shared, so every app
+        The engine refuses a write with a tag outside these patterns (fnmatch,
+        ``tags_writable`` in engine/search/tags.py), or an untagged one, and lets
+        an app delete only items whose every tag is in them, so never another
+        app's. It cannot require a tag; validate_retain does that per item.
+        The kinds, and their sources, are the ones the registry lists for the
+        app in this bank's scope rather than ``kind:*``: a retain's request-level
+        ``document_tags`` are merged into every note without reaching the
+        validator, and this keeps them to tags the app could write anyway.
+        There is no read tag scope: a learner's memory is shared, so every app
         reads all of it. A write scope also makes app callers tag-scoped to the
         engine, which refuses them whole-bank operations (export, config, clear,
         delete, statistics, operation logs).
@@ -662,7 +1000,13 @@ class LearnerBankValidator(OperationValidatorExtension):
         rc = ctx.request_context
         if rc.internal or rc.tenant_id == ADMIN_APP:
             return None
-        return [f"app:{rc.tenant_id}"]
+        kinds = self._writable_kinds(str(rc.tenant_id), _bank_scope(ctx.bank_id))
+        return [
+            f"app:{rc.tenant_id}",
+            *sorted({f"kind:{kind.name}" for kind in kinds}),
+            *sorted({f"source:{kind.source}" for kind in kinds}),
+            *([COURSE_TAG_PATTERN] if any(kind.course for kind in kinds) else []),
+        ]
 
     async def bank_list_scope(
         self, request_context: RequestContext
