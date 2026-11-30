@@ -148,6 +148,69 @@ Same process but for `clickhouse:admin_password`. The admin password change take
 effect when ClickHouse reloads the users.xml (happens automatically within ~60s
 of VSO syncing the new secret).
 
+### Vault's ClickHouse mount (`vault_admin`)
+
+`clickhouse:vault_database_enabled` adds the `database-clickhouse` mount and the
+`vault_admin` user it logs in as. Each replica reads `vault_admin`'s hash from
+an environment variable (`secretKeyRef` on the `vault_admin_double_sha1` key of
+the `clickhouse-users` Secret), so a replica sees a new hash only when it
+restarts, and a replica that restarts before VSO has written the key fails
+with `CreateContainerConfigError`. Pulumi can't wait for VSO, so each change
+below is staged by hand.
+
+Turning it on:
+
+1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`
+   (alphanumeric: it sits in a Go MySQL DSN) and
+   `pulumi config set clickhouse:vault_database_enabled true`.
+2. Apply only the KV write and the `clickhouse-users-config` VaultStaticSecret
+   under `clickhouse-users-secret-<env>`, with a `pulumi up --target` for each
+   (`pulumi stack --show-urns` lists them; the KV write is
+   `clickhouse-vault-kv-secrets-<env>`).
+3. Confirm the key landed:
+   `kubectl -n clickhouse get secret clickhouse-users -o jsonpath='{.data.vault_admin_double_sha1}'`
+   prints a non-empty value.
+4. `pulumi up`. The operator restarts every replica once.
+5. `vault write -f database-clickhouse/reset/clickhouse`, then issue and revoke
+   a test credential (step 5 of [Before the window](#before-the-window)).
+
+Rotating `vault_admin`'s password, outside a cutover window, since Vault can
+neither issue nor revoke between steps 2 and 4:
+
+1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`.
+2. `pulumi up`. This writes the new hash to KV and the new password to Vault's
+   connection config, but the pod template does not change, so no replica
+   restarts.
+3. Force a VSO sync (the `kubectl annotate` under
+   [Rotate a per-tool password](#rotate-a-per-tool-password)) and confirm
+   `vault_admin_double_sha1` in `clickhouse-users` changed.
+4. Delete each `chi-clickhouse-default-0-<n>-0` pod in turn, waiting for it to
+   be Ready before the next.
+5. `vault write -f database-clickhouse/reset/clickhouse` and issue and revoke a
+   test credential.
+
+Don't use `vault write -f database-clickhouse/rotate-root/clickhouse`: ALTER
+USER can't change a users.xml user.
+
+Turning it off: setting `vault_database_enabled` to false deletes the mount's
+connection config before the mount, so Vault can't drop the users its
+outstanding leases created. Revoke them first:
+
+```bash
+vault lease revoke -prefix database-clickhouse/creds/
+```
+
+then confirm no issued user is left on any replica (issued names start with
+`v-`) before applying:
+
+```sql
+SELECT hostName(), name FROM clusterAllReplicas('default', system.users)
+WHERE name LIKE 'v-%';
+```
+
+The apply removes `vault_admin` and its environment variable, which restarts
+every replica once.
+
 ---
 
 ## Tiered Storage and the Opik v2 Cutover
@@ -201,10 +264,35 @@ so we run the equivalent statements ourselves (step 7).
    change) and confirm with `kubectl -n opik rollout status`:
    - `ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED=true`
    - `ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED=true`
-5. Provision the least-privilege cutover user described under "Required
-   privileges" upstream (column-scoped `ALTER UPDATE(_row_exists)`, the
-   four-privilege `RENAME`/`EXCHANGE` rule). Then run `delta_replay.sh` once
-   anchored at the current instant as the privilege smoke test.
+5. Issue the cutover user from Vault. The `opik-cutover` role on the
+   `database-clickhouse` mount holds the forward path of upstream's "Required
+   privileges" (all four privileges on every `RENAME`/`EXCHANGE` name,
+   `ALTER DELETE` plus column-scoped `ALTER UPDATE(_row_exists)` for the
+   lightweight deletes, no `TRUNCATE`); the statements are in
+   `applications/clickhouse/vault_database_roles.py`. The mount exists only
+   where `clickhouse:vault_database_enabled` is true.
+   ```bash
+   cutover_creds=$(vault read -format=json database-clickhouse/creds/opik-cutover)
+   export CLICKHOUSE_USER=$(printf '%s' "$cutover_creds" | jq -er .data.username)
+   export CLICKHOUSE_PASSWORD=$(printf '%s' "$cutover_creds" | jq -er .data.password)
+   export CUTOVER_LEASE=$(printf '%s' "$cutover_creds" | jq -er .lease_id)
+   unset cutover_creds
+   ```
+   This keeps the password off disk. A here-string (`<<<`) would not, since
+   zsh backs one with a temporary file.
+   Pass the password through `CLICKHOUSE_PASSWORD`, as the drivers do, not
+   `--password <value>`: Vault's passwords can start with `-`. The user may
+   log in from loopback (the port-forward) and the data cluster's pod
+   subnets. The lease lasts 8 hours; `vault lease renew "$CUTOVER_LEASE"`
+   extends it, up to 7 days, and a lapsed lease drops the user mid-backfill.
+   `vault lease revoke "$CUTOVER_LEASE"` when the window closes. Issue it
+   only with every replica up: each statement runs `ON CLUSTER`, so a down
+   replica fails the request part way and leaves a user with no lease (drop
+   it with `DROP USER ... ON CLUSTER '{cluster}'`). A replica rebuilt from an
+   empty volume during the window does not get the user back; issue a new
+   one. Then run
+   `delta_replay.sh` once anchored at the current instant as the privilege
+   smoke test.
 6. Freeze Opik chart upgrades (Renovate) from the backfill until `finalize.sh`.
    A Liquibase change to `traces` or `spans` mid-window races the swap.
 7. Take an on-demand SQL backup and don't start until it has finished:

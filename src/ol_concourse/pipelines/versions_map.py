@@ -41,6 +41,7 @@ PROJECT_VERSIONS: dict[str, list[str]] = {
         "CLICKHOUSE_KEEPER_VERSION",
         "CLICKHOUSE_OPERATOR_VERSION",
         "CLICKHOUSE_SERVER_VERSION",
+        "VAULT_PLUGIN_STARROCKS_SHA256",
     ],
     "applications/codejail/": [],
     "applications/concourse/": [],
