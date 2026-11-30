@@ -837,9 +837,11 @@ learn-ai user row is deleted, since `UserChatSession.user` cascades
 (`ai_chatbots/models.py`). Whether deleting an account in Keycloak, or through learn-ai's SCIM
 endpoint, deletes that row has not been checked.
 
-Proposed: conversation retention and per-learner deletion come before any new memory writer
-goes to Production. Account deletion has to reach conversations whether or not the learner
-ever had a memory bank. The deployed forget job finds deleted learners by listing banks
+Proposed: account deletion reaches conversations whether or not the learner ever had a memory
+bank. A conversation retention period does not gate memory writers. The long expiry is
+deliberate until the data-handling policy sets a shorter one (mbertrand, 2026-11-23), and an
+Open edX grading write touches no conversation. The account-deletion signal below does come
+before service writers, because the deletion ledger they check (§5.7) is written from it. The deployed forget job finds deleted learners by listing banks
 (§5.11), so it would miss a learner who chatted but never had a note written, or whose bank a
 clear already removed, and a consent record (§5.6) left without a bank. Deletion is driven
 instead by a durable account-deletion signal (Keycloak's deletion of the user, recorded where
@@ -1299,6 +1301,8 @@ Decided by the project owner:
    - The tutor may write derived performance observations if problems and solutions reliably
      stay out of its notes, after a design of its own (§5.3, §5.13).
    - Agent working memory waits for an agent that needs it (§5.8).
+   - A conversation retention period does not gate memory writers. learn-ai's long expiry
+     stands until the data-handling policy sets a shorter one (§5.9).
 
 ### 5.13 Open, with owners
 
@@ -1342,6 +1346,8 @@ owner decides it. Each open item names where it is tracked.
     account-deletion signal that reaches conversations and consent records whether or not a
     bank exists (§5.9). Retention waits on the data-handling policy
     (`llm-usage-policies-spec.md` §3); no task covers learn-ai's per-learner delete yet.
+    Retention and learn-ai's per-learner delete do not gate memory writers; the signal gates
+    service writers through the deletion ledger (item 13).
 11. Whether `pydantic-ai-harness` (0.x) implements history and compaction for A and B
     (`tk-evaluate-pydantic-ai-harness-for-in-session-stat-926e93`). Where history lives is
     answered by §5.9: in the app's own database, as conversation state.
