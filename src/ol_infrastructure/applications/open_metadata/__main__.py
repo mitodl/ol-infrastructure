@@ -46,7 +46,9 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
+    BEDROCK_PARLIAMENT_CONFIG,
     IAM_POLICY_VERSION,
+    bedrock_invoke_statements,
     cross_environment_glue_denial,
     data_lake_glue_resources,
     lint_iam_policy,
@@ -735,46 +737,16 @@ open_metadata_bedrock_iam_policy = iam.Policy(
 # its manual Extract), and on a document upload, the server sends that text to
 # the model to derive memories, then sends each new memory with similar
 # existing ones to judge duplicates. Nothing sends column metadata or sample
-# data. The client calls the
-# Converse API, which is authorized as bedrock:InvokeModel. Through a
-# cross-region inference profile that needs the profile itself, plus the
-# foundation model in every region the profile routes to (`aws bedrock
-# get-inference-profile`), limited to requests made through the profile.
-# OpenMetadata defaults to an eu. profile, which would send the text to EU
-# regions, so the model is always set here.
-# The server's AWS region (AWS_DEFAULT_REGION and AWS_REGION in extraEnvs), and
-# so the region whose inference profile the platform LLM calls.
+# data. OpenMetadata defaults to an eu. profile, which would send the text to
+# EU regions, so the model is always set here.
+# The server's AWS region (AWS_DEFAULT_REGION and AWS_REGION in extraEnvs).
 OPEN_METADATA_AWS_REGION = "us-east-1"
 OPEN_METADATA_LLM_PROFILE = "us.anthropic.claude-haiku-5-5"
-OPEN_METADATA_LLM_MODEL = "anthropic.claude-haiku-5-5"
-OPEN_METADATA_LLM_PROFILE_REGIONS = ["us-east-1", "us-east-2", "us-west-2"]
-open_metadata_llm_profile_arn = (
-    f"arn:aws:bedrock:{OPEN_METADATA_AWS_REGION}:{aws_account.account_id}:"
-    "inference-profile/"
-    f"{OPEN_METADATA_LLM_PROFILE}"
-)
 open_metadata_llm_policy_document = {
     "Version": IAM_POLICY_VERSION,
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": ["bedrock:InvokeModel"],
-            "Resource": [open_metadata_llm_profile_arn],
-        },
-        {
-            "Effect": "Allow",
-            "Action": ["bedrock:InvokeModel"],
-            "Resource": [
-                f"arn:aws:bedrock:{region}::foundation-model/{OPEN_METADATA_LLM_MODEL}"
-                for region in OPEN_METADATA_LLM_PROFILE_REGIONS
-            ],
-            "Condition": {
-                "ArnEquals": {
-                    "bedrock:InferenceProfileArn": open_metadata_llm_profile_arn
-                }
-            },
-        },
-    ],
+    "Statement": bedrock_invoke_statements(
+        aws_account.account_id, inference_profiles=[OPEN_METADATA_LLM_PROFILE]
+    ),
 }
 
 open_metadata_llm_iam_policy = iam.Policy(
@@ -788,9 +760,7 @@ open_metadata_llm_iam_policy = iam.Policy(
     policy=lint_iam_policy(
         open_metadata_llm_policy_document,
         stringify=True,
-        # Parliament doesn't recognize Bedrock's foundation-model and
-        # inference-profile resource types for bedrock:InvokeModel.
-        parliament_config={"RESOURCE_MISMATCH": {}},
+        parliament_config=BEDROCK_PARLIAMENT_CONFIG,
     ),
     tags=aws_config.tags,
 )
