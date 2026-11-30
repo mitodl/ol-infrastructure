@@ -33,7 +33,8 @@ account also gets `text-embedding-3-large`, for the embeddings it computes of Le
 content, which have to be comparable with Learn's vectors for the same reason.
 
 learn-ai also gets a second account, `ol-decision-learn-ai-{env}`, of kind `AIServices`,
-holding a deployment of `Microsoft-Decision-1.1` (`azure_openai:consumer_decision_models`).
+holding a deployment of `Microsoft-Decision-1.1` (`azure_openai:consumer_decision_models`),
+named `Decision-1.1` because Azure refuses a deployment name containing "Microsoft".
 Azure offers that model only on `AIServices` and `MaaS` accounts, with format
 `Microsoft`, and the accounts above are kind `OpenAI`. Changing an account's kind
 replaces it, which would take down the GPT deployments on it, so the decision model gets
