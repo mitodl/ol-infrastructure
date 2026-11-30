@@ -16,6 +16,7 @@ from ol_infrastructure.lib.data_lake_access import (
     DATA_LAKE_LAYERS,
     GOVERNANCE_TABLE_ACCESS,
     SUPERSET_ONLY_DATASET_ROLES,
+    LakeAccess,
     layer_database,
     validate_governance_access,
 )
@@ -61,8 +62,33 @@ def test_superset_only_roles_are_dataset_scoped() -> None:
         role["name"]: role for role in json.loads(GOVERNANCE_ROLES_JSON.read_text())
     }
     for role in SUPERSET_ONLY_DATASET_ROLES:
-        assert roles[role]["allowed_schemas"] == []
-        assert roles[role]["allowed_datasets"]
+        assert roles[role].get("allowed_schemas") == []
+        assert roles[role].get("allowed_datasets")
+
+
+@pytest.mark.parametrize(
+    ("superset_only", "layer_access"),
+    [
+        (("ol_instructor",), {"ol_instructor": {"mart": LakeAccess.read}}),
+        # Catalog-wide roles have no GOVERNANCE_LAYER_ACCESS entry; a typo'd
+        # name has none either.
+        (("ol_data_engineer",), {}),
+        (("ol_instructr",), {}),
+    ],
+)
+def test_superset_only_roles_with_lake_access_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    superset_only: tuple[str, ...],
+    layer_access: dict[str, dict[str, LakeAccess]],
+) -> None:
+    monkeypatch.setattr(data_lake_access, "SUPERSET_ONLY_DATASET_ROLES", superset_only)
+    monkeypatch.setitem(
+        data_lake_access.GOVERNANCE_LAYER_ACCESS,
+        "ol_instructor",
+        layer_access.get("ol_instructor", {}),
+    )
+    with pytest.raises(ValueError, match="only through Superset RLS"):
+        validate_governance_access()
 
 
 def test_superset_allowed_schemas_are_lake_layers() -> None:

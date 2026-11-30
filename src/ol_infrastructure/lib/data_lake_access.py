@@ -174,7 +174,11 @@ def _validate_tables(
 
 def _validate_table_access() -> None:
     for role in SUPERSET_ONLY_DATASET_ROLES:
-        if GOVERNANCE_LAYER_ACCESS.get(role) or role in GOVERNANCE_TABLE_ACCESS:
+        if (
+            role not in GOVERNANCE_LAYER_ACCESS
+            or GOVERNANCE_LAYER_ACCESS[role]
+            or role in GOVERNANCE_TABLE_ACCESS
+        ):
             msg = f"{role} reads only through Superset RLS; give it no lake grants"
             raise ValueError(msg)
     for role, table_layers in GOVERNANCE_TABLE_ACCESS.items():
