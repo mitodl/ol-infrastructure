@@ -665,8 +665,9 @@ server is effectively frozen.
 
 It is **not** deployed by default. The core Pulumi stack brings it up only when
 `enabled_apps` contains an app listed in `OBJECT_STORE_APPS`
-(`local-dev/infra/modules/objectstore.py`), which today means `ocw-studio` or
-`data-platform`.
+(`local-dev/infra/modules/objectstore.py`), which today means `mit-learn`,
+`ocw-studio` or `data-platform`. `mit-learn` is in the default `enabled_apps`, so
+most setups get RustFS.
 
 Two addresses, and apps generally need both:
 
@@ -678,11 +679,20 @@ Two addresses, and apps generally need both:
 Credentials are the fixed local-dev pair `localdevaccess` / `localdevsecret123`,
 defined in `objectstore.py` and repeated in each app's `secrets.yaml`.
 
-A bootstrap Job creates the buckets of every enabled app. ocw-studio's are each
-granted anonymous read with a bucket policy; the data lake's bucket is left private. The policy matters: RustFS does not implement S3 ACLs, so the canned
-`public-read` header boto3 sends is accepted and ignored, and a bucket policy is the
-only grant that actually takes effect. Published sites are served with no credentials,
-so without it every page would 403.
+A bootstrap Job creates the buckets of every enabled app. ocw-studio's buckets and
+mit-learn's `ol-mitlearn-app-local` are each granted anonymous read with a bucket
+policy; the data lake's bucket is left private. The policy matters: RustFS does not
+implement S3 ACLs, so the canned `public-read` header boto3 sends is accepted and
+ignored, and a bucket policy is the only grant that actually takes effect. Published
+sites and mit-learn's unsigned media URLs (such as figures cropped from OCR'd PDFs)
+are fetched with no credentials, so without it they would 403.
+
+mit-learn uses the bucket as its default file storage. Its storage credentials come
+from `AWS_S3_ACCESS_KEY_ID` / `AWS_S3_SECRET_ACCESS_KEY` in `secrets.yaml`, so real
+AWS keys set as `AWS_ACCESS_KEY_ID` in `app-env.local.yaml` (for the OCW ETL) do not
+redirect storage away from RustFS. This needs a mit-learn image whose `settings.py`
+reads the `AWS_S3_*` endpoint settings; an older image sends storage to real AWS
+and uploads fail.
 
 To add buckets for another app, add it to `OBJECT_STORE_BUCKETS` with an
 `AppBuckets` saying which of its buckets are public, private or versioned.
