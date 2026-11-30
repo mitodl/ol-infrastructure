@@ -135,18 +135,24 @@ open_metadata_service_account_name = "openmetadata"
 # hour and clears isAdmin on anyone outside adminPrincipals, after which a
 # user's tokens carry only what they now hold.
 #
-# To demote an admin: remove them from initialAdmins below and from
-# adminPrincipals in the authorizerConfiguration row. That job then clears their
-# isAdmin within the hour (or OpenMetadata does at their next login); revoke
-# their personal access tokens by hand if they should lose those too.
+# To demote an admin: remove them from initialAdmins below. The om-auth-config
+# Job writes the shortened list into the authorizerConfiguration row, and the
+# team-keycloak-sync job then clears their isAdmin within the hour (or
+# OpenMetadata does at their next login); revoke their personal access tokens by
+# hand if they should lose those too.
 open_metadata_use_roles_from_provider = True
 # CI's authenticationConfiguration row was seeded while this was still "public",
 # and public means the implicit flow, which ol-open_metadata-client no longer
 # allows. The auth-config Job reconciles the row to this value.
 open_metadata_client_type = "confidential"
+# The label on the login page's sign-in button. 2.1's login page refuses a
+# Custom OIDC configuration without one, and our stored rows were seeded empty,
+# so the auth-config Job writes it into the row as well.
+open_metadata_provider_name = "MIT Open Learning"
 # The chart renders this into AUTHORIZER_ADMIN_PRINCIPALS in a Secret the server
-# reads through envFrom, with no checksum on the pods, so its hash is a pod
-# annotation below: the server only creates the admins at startup.
+# reads through envFrom, with no checksum on the pods. It is an input to the
+# om-auth-config hash, whose pod annotation rolls the server when this changes:
+# the server only creates the admins at startup.
 open_metadata_initial_admins = [
     "tmacey",
     "shaidar",
@@ -615,29 +621,7 @@ if stack_info.name != "CI":
 # server running to read the tokens, had written them.
 _OM_BOTS = ("ingestion-bot", "lineage-bot", "profiler-bot")
 
-# The substructure stack owns these Vault secrets' data now. The resources stay
-# for one release so retain_on_delete reaches this stack's state; deleting them
-# without it would delete the secrets the substructure stack writes. Remove them
-# (and the SOPS keys they read) in the next release, once that is deployed.
-_retained_vault_secret_opts = ResourceOptions(
-    retain_on_delete=True, ignore_changes=["data_json"]
-)
-
 for _bot_name in _OM_BOTS if stack_info.name != "CI" else ():
-    vault.generic.Secret(
-        f"open-metadata-{_bot_name}-vault-secret-{stack_info.env_suffix}",
-        path=f"secret-openmetadata/{_bot_name}",
-        data_json=Output.secret(
-            json.dumps(open_metadata_connector_secrets[_bot_name.replace("-", "_")])
-        ),
-        opts=ResourceOptions.merge(
-            _retained_vault_secret_opts,
-            ResourceOptions(
-                depends_on=[open_metadata_connector_vault_mount],
-                parent=vault_k8s_resources,
-            ),
-        ),
-    )
     OLVaultK8SSecret(
         f"open-metadata-{stack_info.name}-{_bot_name}-secret",
         OLVaultK8SStaticSecretConfig(
@@ -656,23 +640,6 @@ for _bot_name in _OM_BOTS if stack_info.name != "CI" else ():
             delete_before_replace=True,
             parent=vault_k8s_resources,
         ),
-    )
-
-# Retained for one release like the bot secrets above; the substructure stack
-# writes it now.
-if stack_info.env_suffix == "production":
-    vault.generic.Secret(
-        f"open-metadata-concourse-contracts-bot-secret-{stack_info.env_suffix}",
-        path="secret-concourse/infrastructure/openmetadata_contracts_bot",
-        data_json=Output.secret(
-            json.dumps(
-                {
-                    "token": open_metadata_connector_secrets["ingestion_bot"]["token"],
-                    "server_url": f"https://{open_metadata_config.require('domain')}/api",
-                }
-            )
-        ),
-        opts=_retained_vault_secret_opts,
     )
 
 # IRSA trust role granting the OpenMetadata server pod read access to AWS Glue and S3.
@@ -726,12 +693,14 @@ open_metadata_glue_iam_policy = iam.Policy(
 )
 
 # Grants the server pod access to invoke the Bedrock embedding model used for
-# semantic search (see EMBEDDING_PROVIDER below). The DJL provider is unusable
-# on the official OpenMetadata image: DJL downloads a glibc-linked PyTorch
-# native runtime, but the image is Alpine/musl, so it fails every time with
-# `UnsatisfiedLinkError: ... initial-exec TLS resolves to dynamic definition`.
-# Unresolved upstream as of 1.13.1 -
-# https://github.com/open-metadata/OpenMetadata/issues/29576
+# semantic search (see EMBEDDING_PROVIDER below). Through 2.0.x the DJL
+# provider was unusable on the official OpenMetadata image: DJL downloads a
+# glibc-linked PyTorch native runtime, but the image was Alpine/musl, so it
+# failed every time with
+# `UnsatisfiedLinkError: ... initial-exec TLS resolves to dynamic definition`
+# (https://github.com/open-metadata/OpenMetadata/issues/29576). 2.1 moved the
+# server to a glibc distroless Debian base; staying on Bedrock keeps the
+# existing vector index, which Titan embeddings built.
 open_metadata_bedrock_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
@@ -848,9 +817,10 @@ open_metadata_assets_policy_attachment = iam.RolePolicyAttachment(
     opts=ResourceOptions(parent=open_metadata_irsa_role),
 )
 
-# Reconcile the two 2.0 session settings, clientType and useRolesFromProvider into the
-# database rows the server actually reads.  The AUTHENTICATION_* entries in
-# extraEnvs below and the authorizer Helm values only bind on an install whose
+# Reconcile the two 2.0 session settings, clientType, useRolesFromProvider and
+# adminPrincipals into the database rows the server actually reads.  The
+# AUTHENTICATION_* entries in extraEnvs below and the authorizer Helm values only
+# bind on an install whose
 # `authenticationConfiguration` / `authorizerConfiguration` row does not exist
 # yet, because `SettingsCache.createDefaultConfiguration` seeds each row from the
 # YAML only when it is absent and `SecurityConfigurationManager` reads them back
@@ -874,7 +844,9 @@ _auth_config_hash = hashlib.sha256(
             str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
             str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
             open_metadata_client_type,
+            open_metadata_provider_name,
             json.dumps(open_metadata_use_roles_from_provider),
+            json.dumps(open_metadata_initial_admins),
         ]
     ).encode()
 ).hexdigest()[:8]
@@ -929,8 +901,16 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
                                 value=open_metadata_client_type,
                             ),
                             kubernetes.core.v1.EnvVarArgs(
+                                name="OM_PROVIDER_NAME",
+                                value=open_metadata_provider_name,
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
                                 name="OM_USE_ROLES_FROM_PROVIDER",
                                 value=json.dumps(open_metadata_use_roles_from_provider),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_ADMIN_PRINCIPALS",
+                                value=json.dumps(open_metadata_initial_admins),
                             ),
                         ],
                         env_from=[
@@ -980,9 +960,6 @@ open_metadata_application = kubernetes.helm.v3.Release(
             "commonLabels": k8s_labels.workload_labels(alert_tier=AlertTier.notify),
             "podAnnotations": {
                 "ol.mit.edu/om-auth-config": _auth_config_hash,
-                "ol.mit.edu/om-initial-admins": hashlib.sha256(
-                    json.dumps(open_metadata_initial_admins).encode()
-                ).hexdigest()[:8],
             },
             "openmetadata": {
                 "config": {
@@ -992,8 +969,9 @@ open_metadata_application = kubernetes.helm.v3.Release(
                         "className": "org.openmetadata.service.security.DefaultAuthorizer",  # noqa: E501
                         "containerRequestFilter": "org.openmetadata.service.security.JwtFilter",  # noqa: E501
                         # Not bootstrap-only. The chart renders this into
-                        # adminPrincipals, which the authorizerConfiguration row
-                        # keeps (om_auth_config.py merges around it), and every
+                        # adminPrincipals, the om-auth-config Job writes the same
+                        # list into the authorizerConfiguration row (the copy the
+                        # API and logins read), and every
                         # OIDC login makes anyone in adminPrincipals an admin
                         # again (AuthenticationCodeFlowHandler.getOrCreateOidcUser).
                         # These are the only admins: no Keycloak role maps to
@@ -1101,12 +1079,10 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # name below remains except AWS_BEDROCK_REGION. llmConfiguration's own
             # `enabled` flag gates only the chat/completion client, not embeddings, so
             # semantic search needs no LLM_* vars.
-            # EMBEDDING_PROVIDER=bedrock (not djl): DJL is unusable on the official
-            # Alpine/musl-based server image - it fails to load its glibc-linked
-            # PyTorch native runtime every time. Unresolved upstream as of 1.13.1:
-            # https://github.com/open-metadata/OpenMetadata/issues/29576
+            # EMBEDDING_PROVIDER=bedrock (not djl): see
+            # open_metadata_bedrock_policy_document above for why.
             # Bedrock auth uses the pod's IRSA role (open_metadata_bedrock_iam_policy
-            # below) via the AWS default credential provider chain - no API key
+            # above) via the AWS default credential provider chain - no API key
             # needed, just the region and the IAM-auth flag below.
             # LOG_FORMAT=json enables JSON-structured Dropwizard server logs.
             "extraEnvs": [
@@ -1197,6 +1173,14 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 {
                     "name": "AUTHENTICATION_MAX_ACTIVE_SESSIONS_PER_USER",
                     "value": str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
+                },
+                # conf/openmetadata.yaml reads providerName from this var and
+                # defaults it to "". The chart has no value for it. Like the two
+                # above, it only seeds a new install's row; om-auth-config writes
+                # it into existing ones.
+                {
+                    "name": "CUSTOM_OIDC_AUTHENTICATION_PROVIDER_NAME",
+                    "value": open_metadata_provider_name,
                 },
                 # Asset uploader, see open_metadata_assets_bucket above. Objects
                 # are keyed by asset id under the prefix. AES256 (SSE-S3) because

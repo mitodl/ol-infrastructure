@@ -12,6 +12,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older pytest run. Without this, every
+# superseded commit kept its jobs in the queue: on 2026-11-23, 96 of 142 open
+# pytest runs were for commits their PR had already replaced, and PR jobs
+# waited a median of 22 minutes for a runner. Pushes to main group by run ID,
+# so each one gets its own group and nothing cancels or replaces a main run.
+# ci-gate keeps `if: always()`, so a cancelled run still reports a failing
+# ci-gate on its own commit and a manual cancel of a PR's head cannot pass as
+# skipped. The group is per PR, not per commit: re-running an older commit's
+# run cancels the head's run, which then needs re-running by hand.
+concurrency:
+  group: pytest-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -50,11 +63,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every APISIX release a cluster runs. Production is split while the
-        # chart upgrade rolls out: 3.18.0 on the applications and residential
-        # clusters, 3.19.0 on data and operations (2026-10-07). Drop a version
-        # once no cluster runs it. 3.20.0 ships with chart 2.19.0.
-        apisix: ["3.18.0", "3.19.0", "3.20.0"]
+        # Every APISIX release a cluster runs. While chart 3.1.0 rolls out,
+        # applications-ci runs 3.21.0 and every other cluster 3.20.0
+        # (2026-11-20). Drop a version once no cluster runs it.
+        apisix: ["3.20.0", "3.21.0"]
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:

@@ -1,27 +1,27 @@
 # renovate: datasource=docker depName=aws-cli packageName=amazon/aws-cli
-AWS_CLI_VERSION = "2.39.6"
+AWS_CLI_VERSION = "2.40.3"
 # renovate: datasource=github-releases depName=concourse packageName=concourse/concourse
 CONCOURSE_VERSION = "8.3.3"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
 # renovate: datasource=github-releases depName=consul packageName=hashicorp/consul
 CONSUL_VERSION = "2.1.0"
 # renovate: datasource=github-releases depName=dagger packageName=dagger/dagger
-DAGGER_VERSION = "v0.21.11"
+DAGGER_VERSION = "v0.21.12"
 # renovate: datasource=github-releases depName=keycloak packageName=keycloak/keycloak
-KEYCLOAK_VERSION = "26.8.1"
+KEYCLOAK_VERSION = "26.8.2"
 # renovate: datasource=docker depName=leek packageName=kodhive/leek
 LEEK_VERSION = "0.7.7"
 # renovate: datasource=docker depName=meilisearch packageName=getmeili/meilisearch
-MEILISEARCH_VERSION = "v1.56.2"
+MEILISEARCH_VERSION = "v1.57.0"
 # renovate: datasource=helm depName=open-metadata packageName=openmetadata registryUrl=https://helm.open-metadata.org
-OPEN_METADATA_VERSION = "2.0.8"
+OPEN_METADATA_VERSION = "2.1.0"
 # renovate: datasource=docker depName=openapi-generator-cli packageName=openapitools/openapi-generator-cli
 OPENAPI_GENERATOR_VERSION = "v7.27.0"
 # renovate: datasource=github-releases depName=traefik packageName=traefik/traefik
-TRAEFIK_VERSION = "3.7.17"
+TRAEFIK_VERSION = "3.7.19"
 # renovate: datasource=docker depName=typesense packageName=typesense/typesense
 TYPESENSE_VERSION = "30.2"
 # renovate: datasource=github-releases depName=vault packageName=hashicorp/vault
-VAULT_VERSION = "2.2.1"
+VAULT_VERSION = "2.2.2"
 # renovate: datasource=docker depName=vector packageName=timberio/vector
 VECTOR_VERSION = "0.40.1"
 
@@ -40,24 +40,34 @@ TIKA_CHART_VERSION = "3.2.2"
 # PRs never automerge: run `cosign verify` on the new digest before approving.
 # The two assignments must stay adjacent and in this order for that manager.
 # renovate-digest: datasource=docker depName=orchestration-adapters packageName=stripe/orchestration-adapters
-PAYPAL_ADAPTER_VERSION = "2.4.2"
-PAYPAL_ADAPTER_IMAGE_DIGEST = "sha256:89ef36f0a06aa83788c1a465f95ffabd9b5b1a1e9e8e99eef57e484d67c28ba8"  # pragma: allowlist secret
+PAYPAL_ADAPTER_VERSION = "2.5.0"
+PAYPAL_ADAPTER_IMAGE_DIGEST = "sha256:6c1142f4cd5d004d07b533756fb31d541ad181da74ffa73e4d6321ad96491667"  # pragma: allowlist secret
+# The Keycloak image local-dev runs by default (local-dev/infra/core) and the
+# base local-dev/scripts/kc-theme-image.sh builds a theme image on. It follows
+# the tag the Keycloak pipeline pushes on every build, so Renovate moves the
+# digest when a build lands, which can be ahead of Production (that deploys
+# through the CI, QA and Production gates). Hosted stacks take their digest from
+# Concourse, not from here. The two assignments must stay adjacent and in this
+# order for the renovate-digest manager.
+# renovate-digest: datasource=docker depName=mitodl-keycloak packageName=mitodl/keycloak
+LOCAL_DEV_KEYCLOAK_IMAGE_VERSION = "latest"
+LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:dccce37b6550894f601967c544ada45536fd83dbf7a22cfc1d8fa1f2aa3a38fb"  # pragma: allowlist secret
 # renovate: datasource=helm depName=apisix packageName=apisix registryUrl=https://apache.github.io/apisix-helm-chart
-APISIX_CHART_VERSION = "2.19.0"
+APISIX_CHART_VERSION = "3.1.0"
 # renovate: datasource=helm depName=aws-load-balancer-controller packageName=aws-load-balancer-controller registryUrl=https://aws.github.io/eks-charts
-AWS_LOAD_BALANCER_CONTROLLER_CHART_VERSION = "3.6.2"
+AWS_LOAD_BALANCER_CONTROLLER_CHART_VERSION = "3.6.3"
 # renovate: datasource=helm depName=aws-node-termination-handler packageName=aws-node-termination-handler registryUrl=https://aws.github.io/eks-charts
 AWS_NODE_TERMINATION_HANDLER_CHART_VERSION = "0.27.2"
 # renovate: datasource=helm depName=cert-manager packageName=cert-manager registryUrl=https://charts.jetstack.io
 CERT_MANAGER_CHART_VERSION = "v1.21.3"
 # renovate: datasource=helm depName=dagster packageName=dagster registryUrl=https://dagster-io.github.io/helm
-DAGSTER_CHART_VERSION = "1.13.30"
+DAGSTER_CHART_VERSION = "1.13.31"
 # renovate: datasource=aws-eks-addon depName=aws-ebs-csi-driver versioning=aws-eks-addon
 EBS_CSI_DRIVER_VERSION = "v1.66.0-eksbuild.1"
 # renovate: datasource=aws-eks-addon depName=aws-efs-csi-driver versioning=aws-eks-addon
 EFS_CSI_DRIVER_VERSION = "v3.4.2-eksbuild.1"
 # renovate: datasource=helm depName=external-dns packageName=external-dns registryUrl=https://kubernetes-sigs.github.io/external-dns/
-EXTERNAL_DNS_CHART_VERSION = "1.23.0"
+EXTERNAL_DNS_CHART_VERSION = "1.24.0"
 # renovate: datasource=github-releases depName=gateway-api packageName=kubernetes-sigs/gateway-api
 GATEWAY_API_VERSION = "v1.7.0"
 # Every chart bump needs its entity-store upgrade SQL applied first; see
@@ -75,17 +85,17 @@ GRAVITINO_VERSION = "1.3.1"
 # Renovate marker. Move it by hand when the image crosses a minor version.
 GRAVITINO_SCHEMA_VERSION = "1.3.0"
 # renovate: datasource=docker depName=karpenter packageName=public.ecr.aws/karpenter/karpenter
-KARPENTER_CHART_VERSION = "1.15.1"
+KARPENTER_CHART_VERSION = "1.15.3"
 # renovate: datasource=helm depName=keda packageName=keda registryUrl=https://kedacore.github.io/charts
-KEDA_CHART_VERSION = "2.21.0"
+KEDA_CHART_VERSION = "2.21.1"
 # renovate: datasource=helm depName=kubewatch packageName=kubewatch registryUrl=https://robusta-charts.storage.googleapis.com
 KUBEWATCH_CHART_VERSION = "3.5.0"
 # renovate: datasource=helm depName=label-studio packageName=label-studio registryUrl=https://charts.heartex.com
-LABEL_STUDIO_CHART_VERSION = "2.0.12"
+LABEL_STUDIO_CHART_VERSION = "2.0.13"
 # renovate: datasource=helm depName=meilisearch packageName=meilisearch registryUrl=https://meilisearch.github.io/meilisearch-kubernetes
 MEILISEARCH_CHART_VERSION = "0.42.0"
 # renovate: datasource=helm depName=opik packageName=opik registryUrl=https://comet-ml.github.io/opik
-OPIK_CHART_VERSION = "2.2.143"
+OPIK_CHART_VERSION = "2.2.144"
 # renovate: datasource=helm depName=operator packageName=operator registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
 STARROCKS_OPERATOR_CHART_VERSION = "1.11.8"
 # renovate: datasource=helm depName=operator packageName=starrocks registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
@@ -93,7 +103,7 @@ STARROCKS_CHART_VERSION = "1.11.8"
 # The FE entrypoint compiles applications/starrocks/files/CaFileTLSConfigurer.java
 # against this image, which needs javac and Iceberg's TLSConfigurer in it.
 # renovate: datasource=docker depName=starrocks packageName=starrocks/fe-ubuntu
-STARROCKS_VERSION = "4.1.7"
+STARROCKS_VERSION = "4.1.8"
 # renovate: datasource=github-releases depName=starrocks-vault-plugin packageName=mitodl/vault-plugin-database-starrocks
 VAULT_PLUGIN_STARROCKS_VERSION = "0.1.0"
 # Checksum of that release's `vault-plugin-database-starrocks` asset, which
@@ -112,17 +122,17 @@ CLICKHOUSE_OPERATOR_VERSION = "release-0.27.4"
 # renovate: datasource=docker depName=altinity/clickhouse-server packageName=altinity/clickhouse-server
 CLICKHOUSE_SERVER_VERSION = "26.3.60.10002.altinitystable"
 # renovate: datasource=docker depName=clickhouse/clickhouse-keeper packageName=clickhouse/clickhouse-keeper
-CLICKHOUSE_KEEPER_VERSION = "26.8-alpine"
+CLICKHOUSE_KEEPER_VERSION = "26.9-alpine"
 # renovate: datasource=helm depName=traefik packageName=traefik registryUrl=https://traefik.github.io/charts
 TRAEFIK_CHART_VERSION = "42.3.2"
 # renovate: datasource=helm depName=vantage-kubernetes-agent packageName=vantage-kubernetes-agent registryUrl=https://vantage-sh.github.io/helm-charts
-VANTAGE_K8S_AGENT_CHART_VERSION = "1.10.2"
+VANTAGE_K8S_AGENT_CHART_VERSION = "1.10.3"
 # renovate: datasource=helm depName=vault-secrets-operator packageName=vault-secrets-operator registryUrl=https://helm.releases.hashicorp.com
 VAULT_SECRETS_OPERATOR_CHART_VERSION = "1.6.2"
 # renovate: datasource=docker depName=nginx
-NGINX_VERSION = "1.31.8"
+NGINX_VERSION = "1.31.9"
 # renovate: datasource=github-releases depName=prometheus-operator packageName=prometheus-operator/prometheus-operator
-PROMETHEUS_OPERATOR_CRD_VERSION = "v0.95.1"
+PROMETHEUS_OPERATOR_CRD_VERSION = "v0.95.2"
 # renovate: datasource=github-tags depName=keycloak-k8s-resources packageName=keycloak/keycloak-k8s-resources
 KEYCLOAK_OPERATOR_CRD_VERSION = "26.8.1"
 # renovate: datasource=helm depName=jupyterhub packageName=jupyterhub registryUrl=https://hub.jupyter.org/helm-chart
@@ -136,17 +146,17 @@ MARIMO_OPERATOR_VERSION = "v0.3.0"
 # renovate: datasource=docker depName=marimo-jupyterlab packageName=ghcr.io/mitodl/marimo-jupyterlab
 MARIMO_JUPYTERLAB_VERSION = "2026.11.18.286.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
-GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.0"
+GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.1"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts
-LOKI_CHART_VERSION = "7.6.0"
+LOKI_CHART_VERSION = "7.7.0"
 # renovate: datasource=helm depName=mimir-distributed packageName=mimir-distributed registryUrl=https://grafana.github.io/helm-charts
 MIMIR_DISTRIBUTED_CHART_VERSION = "6.2.2"
 # renovate: datasource=docker depName=pdc-agent packageName=grafana/pdc-agent
-PDC_AGENT_VERSION = "0.0.68"
+PDC_AGENT_VERSION = "0.0.69"
 # renovate: datasource=helm depName=dcgm-exporter packageName=dcgm-exporter registryUrl=https://nvidia.github.io/dcgm-exporter/helm-charts
 NVIDIA_DCGM_EXPORTER_CHART_VERSION = "4.9.0"
 # renovate: datasource=helm depName=nvidia-device-plugin packageName=nvidia-device-plugin registryUrl=https://nvidia.github.io/k8s-device-plugin
-NVIDIA_K8S_DEVICE_PLUGIN_CHART_VERSION = "0.20.1"
+NVIDIA_K8S_DEVICE_PLUGIN_CHART_VERSION = "0.20.2"
 # renovate: datasource=docker depName=pgbouncer packageName=ghcr.io/cloudnative-pg/pgbouncer
 PGBOUNCER_VERSION = "1.26.1"
 # Keep at >= v0.12.1: earlier releases report the reserve_pool metric incorrectly
@@ -154,15 +164,15 @@ PGBOUNCER_VERSION = "1.26.1"
 # renovate: datasource=docker depName=pgbouncer-exporter packageName=quay.io/prometheuscommunity/pgbouncer-exporter
 PGBOUNCER_EXPORTER_VERSION = "v0.12.1"
 # renovate: datasource=docker depName=sql-exporter packageName=burningalchemist/sql_exporter
-SQL_EXPORTER_VERSION = "0.24.13"
+SQL_EXPORTER_VERSION = "0.24.14"
 # renovate: datasource=github-releases depName=local-path-provisioner packageName=rancher/local-path-provisioner
 LOCAL_PATH_PROVISIONER_CHART_VERSION = "0.0.37"
 # renovate: datasource=github-releases depName=qdrant packageName=qdrant/qdrant
-QDRANT_VERSION = "v1.20.1"
+QDRANT_VERSION = "v1.20.2"
 # renovate: datasource=helm depName=typesense-operator packageName=typesense-operator registryUrl=https://akyriako.github.io/typesense-operator
 TYPESENSE_OPERATOR_CHART_VERSION = "0.4.2"
 # renovate: datasource=helm depName=vertical-pod-autoscaler packageName=vertical-pod-autoscaler registryUrl=https://kubernetes.github.io/autoscaler
-VPA_CHART_VERSION = "0.16.0"
+VPA_CHART_VERSION = "0.17.0"
 # renovate: datasource=docker depName=toolhive-operator-crds packageName=ghcr.io/stacklok/toolhive/toolhive-operator-crds
 TOOLHIVE_OPERATOR_CRDS_CHART_VERSION = "0.65.0"
 # renovate: datasource=docker depName=toolhive-operator packageName=ghcr.io/stacklok/toolhive/toolhive-operator
@@ -176,7 +186,7 @@ MCP_SENTRY_VERSION = "0.42.0"
 # ToolHive-built npx wrapper image for the Context7 MCP server (upstash/context7
 # stdio mode). Tag tracks the dockyard build, not the upstream npm pkg.
 # renovate: datasource=docker depName=context7 packageName=ghcr.io/stacklok/dockyard/npx/context7
-MCP_CONTEXT7_VERSION = "4.4.4"
+MCP_CONTEXT7_VERSION = "4.7.3"
 # AWS's official SigV4 proxy image, the stdio bridge to the managed AWS MCP Server
 # endpoint. Image tags track the PyPI package (mcp-proxy-for-aws) one-for-one.
 # renovate: datasource=docker depName=mcp-proxy-for-aws packageName=public.ecr.aws/mcp-proxy-for-aws/mcp-proxy-for-aws
@@ -186,39 +196,39 @@ MCP_PROXY_FOR_AWS_VERSION = "1.8.0"
 # or nothing in these places; everything local-dev shares with a deployed stack
 # reads the deployed constant above instead.
 # renovate: datasource=helm depName=cloudnative-pg packageName=cloudnative-pg registryUrl=https://cloudnative-pg.github.io/charts
-CNPG_CHART_VERSION = "0.29.1"
+CNPG_CHART_VERSION = "0.29.2"
 # The local-pg Cluster's image. Without it the operator applies its own default,
 # which moves with the chart above (17.2 under 0.23.0, 18.4 under 0.29.0), so a
 # chart bump would give new clusters a different Postgres major from existing
 # ones and pg-backup.sh dumps would stop restoring between them.
 # renovate: datasource=docker depName=cnpg-postgresql packageName=ghcr.io/cloudnative-pg/postgresql
-CNPG_POSTGRES_VERSION = "18.6-system-trixie"
+CNPG_POSTGRES_VERSION = "18.7-system-trixie"
 # renovate: datasource=helm depName=opensearch packageName=opensearch registryUrl=https://opensearch-project.github.io/helm-charts
-OPENSEARCH_CHART_VERSION = "3.9.0"
+OPENSEARCH_CHART_VERSION = "3.10.0"
 # Held to 7.2, the ElastiCache engine_version of every app local-dev runs, by
 # the valkey/valkey packageRule in renovate.json5.
 # renovate: datasource=docker depName=valkey packageName=valkey/valkey
-VALKEY_VERSION = "7.2.15-alpine"
+VALKEY_VERSION = "7.2.16-alpine"
 # renovate: datasource=docker depName=mailpit packageName=axllent/mailpit
-MAILPIT_VERSION = "v1.33.1"
+MAILPIT_VERSION = "v1.34.0"
 # renovate: datasource=docker depName=litellm packageName=ghcr.io/berriai/litellm
-LITELLM_VERSION = "v1.108.3"
+LITELLM_VERSION = "1.110.2"
 # Keep this on a plain release tag. Renovate never proposes an update from a
 # prerelease pin (a -rc.N suffix only matches the same suffix), and the same
 # rule keeps it from proposing the -preview.N tags RustFS also publishes.
 # renovate: datasource=docker depName=rustfs packageName=rustfs/rustfs
-RUSTFS_VERSION = "1.0.4"
+RUSTFS_VERSION = "1.0.6"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
-LOKI_VERSION = "3.7.9"
+LOKI_VERSION = "3.7.10"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
-MIMIR_VERSION = "3.2.3"
+MIMIR_VERSION = "3.2.5"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
-ALLOY_VERSION = "v1.21.3"
+ALLOY_VERSION = "v1.22.0"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
-GRAFANA_VERSION = "13.3.0"
+GRAFANA_VERSION = "13.3.1"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
 # renovate: datasource=docker depName=hindsight-api packageName=ghcr.io/vectorize-io/hindsight-api
-HINDSIGHT_VERSION = "1.2.1-slim"
+HINDSIGHT_VERSION = "1.2.3-slim"
 # The stock uv image the Hindsight forget job runs its locked script on.
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
 UV_IMAGE_TAG = "0.12.24-python3.13-trixie-slim"
