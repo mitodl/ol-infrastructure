@@ -550,7 +550,7 @@ Production. A new row also registers the note kinds it writes (§5.5).
 | Use case | App | Kinds | Writes from | Reads | State on 2026-11-19 |
 | --- | --- | --- | --- | --- | --- |
 | Recommendation, syllabus and video bots remember what a learner tells them | learn-ai | Stated preference, instruction | The learner's request: a gate call, then a rewrite call, through ol-llm | All of the learner's notes, ahead of the system prompt | learn-ai#201, back in draft until this revision settles |
-| The tutor personalizes instruction | learn-ai | Reads performance observations and knowledge state | Open: see the state column | The learner's notes for the course | mbertrand ruled on 2026-11-17 that the tutor never writes, because problem text and answers appear in tutor chats. The 2026-11-19 content rule (§5.4 item 2) allows derived observations, so the ruling goes back to him |
+| The tutor personalizes instruction | learn-ai | Writes performance observations; reads them and knowledge state | The learner's tutor session, once its design exists | The learner's notes for the course | mbertrand ruled on 2026-11-17 that the tutor never writes, because problem text and answers appear in tutor chats. After the 2026-11-19 content rule (§5.4 item 2) he allowed it on 2026-11-23, if problems and solutions reliably stay out of its notes. Tutor writes get a design of their own before they ship (§5.13) |
 | A knowledge profile from graded work | Open edX | Performance observation | Server-side grading, with no Keycloak session | | `tk-open-edx-writes-learner-performance-observations-efd73d`, blocked on this revision and the session-less grant (§5.7) |
 | Knowledge state | Unassigned | Knowledge state | | The tutor and recommendation bots | No producer. Hindsight's consolidation is a candidate, but its output does not fit the note contract yet (§5.8, condition 6) |
 | Behavioral records | ol-data-platform | To be decided per item | Batch jobs | | Named as a writer on 2026-10-20. Aggregates of records the warehouse holds are context under §5.1; only inferences that exist nowhere else belong in memory |
@@ -1307,6 +1307,9 @@ Decided by the project owner:
    - The rule that every call site goes through ol-llm covers code we own. Model calls inside a
      third-party service are allowed, with the visibility §5.8 requires. The gateway is still
      evaluated, at unchanged priority.
+9. 2026-11-23, from mbertrand's review of the 2026-11-19 revision:
+   - The tutor may write derived performance observations if problems and solutions reliably
+     stay out of its notes, after a design of its own (§5.3, §5.13).
 
 ### 5.13 Open, with owners
 
@@ -1329,8 +1332,11 @@ owner decides it. Each open item names where it is tracked.
 5. Whether performance observations are education records under institutional policy (§5.4
    item 2), for the owners of the data-handling policy
    (`tk-policy-data-handling-and-retention-for-prompts-c-76830f`).
-6. Whether learn-ai's tutor writes derived performance observations, reopening mbertrand's
-   2026-11-17 ruling (§5.3), on `tk-learn-ai-read-and-write-learner-memory-through-o-fd3d0a`.
+6. A design for learn-ai's tutor writing derived performance observations (§5.3). Problem
+   text and answers appear in tutor chats, so the design shows how problems and solutions stay
+   out of the tutor's notes, and whether the shared gate is enough for that or the tutor needs
+   more. mbertrand allowed tutor writes on that condition on 2026-11-23. On
+   `tk-learn-ai-read-and-write-learner-memory-through-o-fd3d0a`.
 7. How an Open edX user maps to a Keycloak user id in each deployment (§5.7), on
    `tk-open-edx-writes-learner-performance-observations-efd73d`.
 8. Autoscaling, the API and worker split, and a service SLO (§5.8), on
