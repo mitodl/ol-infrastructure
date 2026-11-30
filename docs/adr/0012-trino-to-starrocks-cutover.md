@@ -3,7 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-09-25
 **Amended:** 2026-11-20 (batch-cluster trigger in decision 3; status of the stale-read
-cost in decision 1; soft-isolation consequence)
+cost in decision 1; soft-isolation consequence), 2026-11-30 (which lake a QA build
+reads, in decision 6)
 **Deciders:** tmacey, Data Platform team
 **Technical Story:** `wp-trino-starburst-galaxy-starrocks-migration-decom-62b677` /
 `tk-e1-architecture-decisions-and-adr-for-the-trino--6f3075`
@@ -312,6 +313,16 @@ correctness only. Tracking-log-scale models have never run on StarRocks. That ri
 stays open until the scale spike and the M2 production parallel run. The parallel run
 also assumes Trino can read StarRocks-written Iceberg tables, which is unverified
 (`tk-verify-trino-can-read-starrocks-written-iceberg--1eb5e2`).
+
+The M1 build reads the QA lake, not production's. QA's StarRocks registers only QA
+catalogs (`query_engine_lake_access` in `lib/aws/iam_helper.py` gives QA no foreign
+lake), and `cross_environment_glue_denial` denies its role every Glue action on
+production's databases and tables. Sources with no QA deployment (edX.org, Emeritus, Global Alumni, IRx,
+Salesforce, Zendesk) reach the QA lake as a masked copy that ol-data-platform's
+`qa_mirror` assets push from the production cluster, per
+[RFC 12711](https://github.com/mitodl/hq/discussions/12711). Parity against production
+data is checked on the production cluster in the M2 parallel run. QA is not pointed at
+production to get it.
 
 ## Milestones
 
