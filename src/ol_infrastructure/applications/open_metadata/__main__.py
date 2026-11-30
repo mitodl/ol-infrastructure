@@ -730,6 +730,65 @@ open_metadata_bedrock_iam_policy = iam.Policy(
     tags=aws_config.tags,
 )
 
+# The platform LLM (LLM_* in extraEnvs below). In 2.1 its only enabled caller is
+# Context Center memory extraction: on an article's create or body change, and
+# on a document upload, the server sends that text to the model to derive
+# memories. Nothing sends column metadata or sample data. The client calls the
+# Converse API, which is authorized as bedrock:InvokeModel. Through a
+# cross-region inference profile that needs the profile itself, plus the
+# foundation model in every region the profile routes to (`aws bedrock
+# get-inference-profile`), limited to requests made through the profile.
+# OpenMetadata defaults to an eu. profile, which would send the text to EU
+# regions, so the model is always set here.
+OPEN_METADATA_LLM_PROFILE = "us.anthropic.claude-haiku-5-5"
+OPEN_METADATA_LLM_MODEL = "anthropic.claude-haiku-5-5"
+OPEN_METADATA_LLM_PROFILE_REGIONS = ["us-east-1", "us-east-2", "us-west-2"]
+open_metadata_llm_profile_arn = (
+    f"arn:aws:bedrock:us-east-1:{aws_account.account_id}:inference-profile/"
+    f"{OPEN_METADATA_LLM_PROFILE}"
+)
+open_metadata_llm_policy_document = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel"],
+            "Resource": [open_metadata_llm_profile_arn],
+        },
+        {
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel"],
+            "Resource": [
+                f"arn:aws:bedrock:{region}::foundation-model/{OPEN_METADATA_LLM_MODEL}"
+                for region in OPEN_METADATA_LLM_PROFILE_REGIONS
+            ],
+            "Condition": {
+                "ArnEquals": {
+                    "bedrock:InferenceProfileArn": open_metadata_llm_profile_arn
+                }
+            },
+        },
+    ],
+}
+
+open_metadata_llm_iam_policy = iam.Policy(
+    f"open-metadata-bedrock-llm-policy-{stack_info.env_suffix}",
+    name=f"open-metadata-bedrock-llm-policy-{stack_info.env_suffix}",
+    path=f"/ol-applications/open-metadata/open_metadata/{stack_info.env_suffix}/",
+    description=(
+        "Allows the OpenMetadata server to call the Bedrock model behind its"
+        " platform LLM through a US inference profile"
+    ),
+    policy=lint_iam_policy(
+        open_metadata_llm_policy_document,
+        stringify=True,
+        # Parliament doesn't recognize Bedrock's foundation-model and
+        # inference-profile resource types for bedrock:InvokeModel.
+        parliament_config={"RESOURCE_MISMATCH": {}},
+    ),
+    tags=aws_config.tags,
+)
+
 # Backs 2.0's asset uploader (Context Center Documents and attachments). The
 # server builds its S3 client from the AWS default credential chain whenever no
 # custom endpoint is set, so the pod's IRSA role is what authenticates;
@@ -806,6 +865,13 @@ open_metadata_glue_policy_attachment = iam.RolePolicyAttachment(
 open_metadata_bedrock_policy_attachment = iam.RolePolicyAttachment(
     f"open-metadata-bedrock-policy-attachment-{stack_info.env_suffix}",
     policy_arn=open_metadata_bedrock_iam_policy.arn,
+    role=open_metadata_irsa_role.role.name,
+    opts=ResourceOptions(parent=open_metadata_irsa_role),
+)
+
+open_metadata_llm_policy_attachment = iam.RolePolicyAttachment(
+    f"open-metadata-bedrock-llm-policy-attachment-{stack_info.env_suffix}",
+    policy_arn=open_metadata_llm_iam_policy.arn,
     role=open_metadata_irsa_role.role.name,
     opts=ResourceOptions(parent=open_metadata_irsa_role),
 )
@@ -1131,6 +1197,26 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 {
                     "name": "AWS_REGION",
                     "value": "us-east-1",
+                },
+                # The platform LLM, for Context Center memory extraction from the
+                # articles ol-data-platform publishes (see
+                # open_metadata_llm_policy_document above). Ontology AI is a
+                # separate switch (RDF_AI_ENABLED) and stays off.
+                {
+                    "name": "LLM_ENABLED",
+                    "value": "true",
+                },
+                {
+                    "name": "LLM_PROVIDER",
+                    "value": "bedrock",
+                },
+                {
+                    "name": "LLM_MEMORY_EXTRACTION_ENABLED",
+                    "value": "true",
+                },
+                {
+                    "name": "LLM_BEDROCK_MODEL_ID",
+                    "value": OPEN_METADATA_LLM_PROFILE,
                 },
                 {
                     "name": "LOG_FORMAT",
