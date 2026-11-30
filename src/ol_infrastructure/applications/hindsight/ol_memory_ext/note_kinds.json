@@ -1,0 +1,73 @@
+{
+  "kinds": {
+    "bot-instruction": {
+      "apps": [
+        "learn-ai"
+      ],
+      "course": false,
+      "max_chars": 2000,
+      "meaning": "How the learner asked a bot to behave, e.g. keep answers short. The subject names the bot when the instruction is for one bot only.",
+      "model_check": true,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": [
+        "recommendation",
+        "syllabus",
+        "tutor",
+        "video-gpt"
+      ]
+    },
+    "episode": {
+      "apps": [],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "Something the learner did with an app, e.g. worked through the recursion problem set with the tutor.",
+      "model_check": true,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "knowledge-state": {
+      "apps": [],
+      "course": true,
+      "max_chars": 1000,
+      "meaning": "What the learner is comfortable with or unsure of, concluded from many observations, e.g. comfortable with loops, unsure of recursion.",
+      "model_check": true,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "inferred",
+      "subjects": []
+    },
+    "performance-observation": {
+      "apps": [],
+      "course": true,
+      "max_chars": 500,
+      "meaning": "What an app saw in the learner's graded work, e.g. misses base cases on recursion problems in unit 3. Never the problem, the answer, a hint or a solution.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "stated-preference": {
+      "apps": [
+        "learn-ai"
+      ],
+      "course": false,
+      "max_chars": 2000,
+      "meaning": "A goal or preference the learner stated in an interaction, e.g. wants examples in Python, or is preparing for a data science job.",
+      "model_check": true,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": []
+    }
+  }
+}

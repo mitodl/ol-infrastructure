@@ -2,14 +2,19 @@
 
 The shape ol-llm exposes (shared-llm-library-spec.md section 5.4 item 7), kept here
 as the tests' client. A learner has one bank, shared by every app; each note
-is stamped with the app that wrote it, and its key is its document id, so
-``put`` with an existing key replaces the note.
+is stamped with the app that wrote it, and its key is its document id without
+the app, ``<kind>[.<subject>]``, so ``put`` with an existing key replaces the
+note when its event is later. Notes follow the note contract (section 5.5),
+with the kinds in the harness's registry, note_kinds.json.
 """
 
 import asyncio
+import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,7 +28,12 @@ FORGET_BACKOFF_SECONDS = 2.0
 HTTP_TIMEOUT_SECONDS = 30
 MEMORIES_PAGE_SIZE = 100
 OPERATIONS_PAGE_SIZE = 100
-_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_SUBJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+KINDS_FILE = Path(__file__).with_name("note_kinds.json")
+SOURCES = {
+    name: kind["source"]
+    for name, kind in json.loads(KINDS_FILE.read_text())["kinds"].items()
+}
 
 
 @dataclass(frozen=True)
@@ -44,6 +54,40 @@ def bank_for(learner_id: str) -> str:
     :rtype: str
     """
     return f"{BANK_PREFIX}{learner_id}"
+
+
+def note_item(
+    app: str,
+    kind: str,
+    text: str,
+    *,
+    subject: str | None = None,
+    course: str | None = None,
+    event_time: datetime | None = None,
+) -> dict[str, Any]:
+    """Return the retain item for one note under the note contract.
+
+    :param app: The writing app.
+    :param kind: A kind in the harness's registry; it fixes the source tag.
+    :param text: The note.
+    :param subject: What the note is about, for a kind that holds many notes.
+    :param course: The course key, for a kind that takes one.
+    :param event_time: When what the note describes happened; now by default.
+    :returns: The item.
+    :rtype: dict[str, Any]
+    """
+    if subject is not None and not _SUBJECT_RE.match(subject):
+        msg = f"invalid note subject {subject!r}"
+        raise ValueError(msg)
+    tags = [f"app:{app}", f"kind:{kind}", f"source:{SOURCES[kind]}"]
+    if course is not None:
+        tags.append(f"course:{course}")
+    return {
+        "content": text,
+        "document_id": ".".join(part for part in (app, kind, subject) if part),
+        "tags": tags,
+        "timestamp": (event_time or datetime.now(UTC)).isoformat(),
+    }
 
 
 def _note(item: dict[str, Any], score: float | None = None) -> Note:
@@ -84,24 +128,33 @@ class MemoryClient:
             "authorization": f"Bearer {learner_token}"
         }
 
-    async def put(self, learner_token: str, key: str, text: str) -> None:
-        """Store or replace the app's note ``key`` for the token's learner."""
-        if not _KEY_RE.match(key):
-            msg = f"invalid note key {key!r}"
-            raise ValueError(msg)
+    async def put(
+        self,
+        learner_token: str,
+        kind: str,
+        text: str,
+        *,
+        subject: str | None = None,
+        course: str | None = None,
+        event_time: datetime | None = None,
+    ) -> None:
+        """Store the app's note of ``kind`` for the token's learner.
+
+        It replaces the stored note with the same kind and subject when its
+        event is later, and is dropped otherwise. The note's parts are as
+        ``note_item`` takes them.
+        """
+        item = note_item(
+            self.app,
+            kind,
+            text,
+            subject=subject,
+            course=course,
+            event_time=event_time,
+        )
         base, headers = self._route(learner_token)
         response = await self._http.post(
-            f"{base}/memories",
-            headers=headers,
-            json={
-                "items": [
-                    {
-                        "content": text,
-                        "document_id": f"{self.app}.{key}",
-                        "tags": [f"app:{self.app}"],
-                    }
-                ]
-            },
+            f"{base}/memories", headers=headers, json={"items": [item]}
         )
         response.raise_for_status()
 
