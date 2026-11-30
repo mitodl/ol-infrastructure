@@ -1,7 +1,7 @@
 # renovate: datasource=docker depName=aws-cli packageName=amazon/aws-cli
-AWS_CLI_VERSION = "2.40.3"
+AWS_CLI_VERSION = "2.42.1"
 # renovate: datasource=github-releases depName=concourse packageName=concourse/concourse
-CONCOURSE_VERSION = "8.3.3"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
+CONCOURSE_VERSION = "8.3.4"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
 # renovate: datasource=github-releases depName=consul packageName=hashicorp/consul
 CONSUL_VERSION = "2.1.0"
 # renovate: datasource=github-releases depName=dagger packageName=dagger/dagger
@@ -27,7 +27,7 @@ VECTOR_VERSION = "0.40.1"
 
 # EKS Specific Versions
 # renovate: datasource=helm depName=airbyte packageName=airbyte registryUrl=https://airbytehq.github.io/charts
-AIRBYTE_CHART_VERSION = "2.5.0"
+AIRBYTE_CHART_VERSION = "2.6.0"
 # renovate: datasource=helm depName=superset packageName=superset registryUrl=https://apache.github.io/superset
 SUPERSET_CHART_VERSION = "0.22.8"
 # renovate: datasource=helm depName=tika packageName=tika registryUrl=https://apache.jfrog.io/artifactory/tika
@@ -51,7 +51,7 @@ PAYPAL_ADAPTER_IMAGE_DIGEST = "sha256:6c1142f4cd5d004d07b533756fb31d541ad181da74
 # order for the renovate-digest manager.
 # renovate-digest: datasource=docker depName=mitodl-keycloak packageName=mitodl/keycloak
 LOCAL_DEV_KEYCLOAK_IMAGE_VERSION = "latest"
-LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:dccce37b6550894f601967c544ada45536fd83dbf7a22cfc1d8fa1f2aa3a38fb"  # pragma: allowlist secret
+LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:3682a48a8a79d03fbd464e3f1f7b78a7a41c4b5b5c5dc447436485f9974d3797"  # pragma: allowlist secret
 # renovate: datasource=helm depName=apisix packageName=apisix registryUrl=https://apache.github.io/apisix-helm-chart
 APISIX_CHART_VERSION = "3.1.0"
 # renovate: datasource=helm depName=aws-load-balancer-controller packageName=aws-load-balancer-controller registryUrl=https://aws.github.io/eks-charts
@@ -120,7 +120,7 @@ CLICKHOUSE_OPERATOR_VERSION = "release-0.27.4"
 # previous line pins clickhouse:version; a stack rolling to a new line sets
 # clickhouse:compatibility to the line it is leaving.
 # renovate: datasource=docker depName=altinity/clickhouse-server packageName=altinity/clickhouse-server
-CLICKHOUSE_SERVER_VERSION = "26.3.60.10002.altinitystable"
+CLICKHOUSE_SERVER_VERSION = "26.3.64.10001.altinitystable"
 # renovate: datasource=docker depName=clickhouse/clickhouse-keeper packageName=clickhouse/clickhouse-keeper
 CLICKHOUSE_KEEPER_VERSION = "26.9-alpine"
 # renovate: datasource=helm depName=traefik packageName=traefik registryUrl=https://traefik.github.io/charts
@@ -134,7 +134,7 @@ NGINX_VERSION = "1.31.9"
 # renovate: datasource=github-releases depName=prometheus-operator packageName=prometheus-operator/prometheus-operator
 PROMETHEUS_OPERATOR_CRD_VERSION = "v0.95.2"
 # renovate: datasource=github-tags depName=keycloak-k8s-resources packageName=keycloak/keycloak-k8s-resources
-KEYCLOAK_OPERATOR_CRD_VERSION = "26.8.1"
+KEYCLOAK_OPERATOR_CRD_VERSION = "26.8.2"
 # renovate: datasource=helm depName=jupyterhub packageName=jupyterhub registryUrl=https://hub.jupyter.org/helm-chart
 JUPYTERHUB_CHART_VERSION = "4.4.5"
 # renovate: datasource=github-releases depName=marimo-operator packageName=marimo-team/marimo-operator
@@ -144,7 +144,7 @@ MARIMO_OPERATOR_VERSION = "v0.3.0"
 # marker to sit on the line directly above the assignment, so any explanation
 # has to go above the marker.
 # renovate: datasource=docker depName=marimo-jupyterlab packageName=ghcr.io/mitodl/marimo-jupyterlab
-MARIMO_JUPYTERLAB_VERSION = "2026.11.18.286.1"
+MARIMO_JUPYTERLAB_VERSION = "2026.11.24.312.1"
 # The image published marimo apps run in (MarimoNotebook spec.image), from
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
@@ -194,7 +194,7 @@ MCP_CONTEXT7_VERSION = "4.7.3"
 # AWS's official SigV4 proxy image, the stdio bridge to the managed AWS MCP Server
 # endpoint. Image tags track the PyPI package (mcp-proxy-for-aws) one-for-one.
 # renovate: datasource=docker depName=mcp-proxy-for-aws packageName=public.ecr.aws/mcp-proxy-for-aws/mcp-proxy-for-aws
-MCP_PROXY_FOR_AWS_VERSION = "1.8.0"
+MCP_PROXY_FOR_AWS_VERSION = "2.0.0"
 
 # Local-dev only (local-dev/infra). Deployed environments use a managed service
 # or nothing in these places; everything local-dev shares with a deployed stack
@@ -225,7 +225,7 @@ RUSTFS_VERSION = "1.0.6"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
 LOKI_VERSION = "3.7.10"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
-MIMIR_VERSION = "3.2.5"
+MIMIR_VERSION = "3.2.6"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
 ALLOY_VERSION = "v1.22.0"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
