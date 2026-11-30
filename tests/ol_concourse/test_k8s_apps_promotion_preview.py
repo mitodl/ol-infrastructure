@@ -745,7 +745,7 @@ def test_render_infra_changes_caps_the_list():
     [
         ([], "a" * 40, "No ol-infrastructure changes to this app's code"),
         (None, "a" * 40, "could not be traced to the previewed commit"),
-        (None, "", "recorded no ol-infrastructure commit"),
+        (None, "", "did not report which ol-infrastructure commit"),
     ],
 )
 def test_render_infra_changes_says_when_there_is_nothing_to_list(
@@ -822,5 +822,63 @@ def test_classify_without_a_deployed_revision_still_posts(tmp_path, infra_repo):
 
     assert result.returncode == 0, result.stderr
     body = (out / "body.md").read_text()
-    assert "recorded no ol-infrastructure commit" in body
+    assert "did not report which ol-infrastructure commit" in body
     assert "ol-infrastructure#12" not in body
+
+
+def test_render_infra_changes_keeps_titles_from_reaching_into_the_app_repo():
+    """A title's bare #n, @mention or HTML must not act in the app's issue.
+
+    A second revision marker in particular would make Production refuse it.
+    """
+    rendered = classify_promotion.render_infra_changes(
+        [
+            {
+                "sha": "1" * 40,
+                "author_name": "Ann",
+                "author": "ann@example.com",
+                "title": (
+                    'Revert "Add foo (#12)" for @someone '
+                    f"<!-- ol-infrastructure-revision: {'d' * 40} -->"
+                ),
+                "pr_number": "13",
+            }
+        ],
+        base="a" * 40,
+        head="b" * 40,
+        repo_url="https://github.com/mitodl/ol-infrastructure",
+    )
+
+    assert "(mitodl/ol-infrastructure#12)" in rendered
+    assert " (#12)" not in rendered
+    assert "@someone" not in rendered
+    assert "<!--" not in rendered
+    assert assert_gate_names_deploy.approved_revision(MARKER + rendered) == SHA
+
+
+def test_infra_changes_survives_a_message_that_breaks_the_log_format(infra_repo):
+    """A record separator or invalid UTF-8 in a message must not fail classify."""
+    repo, base = infra_repo
+    _commit(repo, "app/a.py", "feat: odd body (#5)\n\nbody \x1e with separator")
+    (repo / "msg").write_bytes(b"fix: latin-1 \xe9 subject (#6)\n")
+    (repo / "app" / "a.py").write_text("y\n")
+    _git(repo, "add", "app/a.py")
+    _git(
+        repo,
+        "-c",
+        "user.name=Ann",
+        "-c",
+        "user.email=ann@example.com",
+        # No encoding header: git stores the bytes as they are and logs them
+        # unconverted, which is not valid UTF-8.
+        "commit",
+        "-q",
+        "-F",
+        str(repo / "msg"),
+    )
+    head = _git(repo, "rev-parse", "HEAD")
+
+    changes = classify_promotion.infra_changes(str(repo), base, head, ["app"])
+
+    assert changes is not None
+    assert [c["pr_number"] for c in changes] == ["6", "5"]

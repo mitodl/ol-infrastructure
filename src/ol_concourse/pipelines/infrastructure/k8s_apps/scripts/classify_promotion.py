@@ -145,6 +145,8 @@ def _git(repo_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
         ["git", "-c", "safe.directory=*", "-C", repo_dir, *args],  # noqa: S607
         capture_output=True,
         text=True,
+        # A commit message is not guaranteed to be valid UTF-8.
+        errors="replace",
         check=False,
     )
 
@@ -182,7 +184,12 @@ def infra_changes(
     for record in log.stdout.split(_RECORD):
         if not record.strip():
             continue
-        sha, author_name, author, subject, body = record.strip("\n").split(_FIELD, 4)
+        fields = record.strip("\n").split(_FIELD, 4)
+        # A commit body holding the record separator splits its record; the
+        # part before it is still the whole commit, and the rest is skipped.
+        if len(fields) != 5 or not _SHA.fullmatch(fields[0]):  # noqa: PLR2004
+            continue
+        sha, author_name, author, subject, body = fields
         title, number = subject, ""
         if squash := _SQUASH_PR.match(subject):
             title, number = squash["title"], squash["number"]
@@ -201,6 +208,21 @@ def infra_changes(
     return changes
 
 
+_BARE_REFERENCE = re.compile(r"(?<![\w/])#(\d+)")
+
+
+def _safe_title(title: str, repo_slug: str) -> str:
+    """Return *title* safe to put in an app repository's issue.
+
+    A bare ``#n`` (as in GitHub's ``Revert "X (#12)"``) would link the app
+    repository's #n, so it is qualified with *repo_slug*. ``<`` is escaped so a
+    title cannot add HTML, or a second revision marker, which would make
+    Production refuse the issue. ``@`` is kept from mentioning anyone.
+    """
+    title = title.replace("&", "&amp;").replace("<", "&lt;").replace("@", "&#64;")
+    return _BARE_REFERENCE.sub(rf"{repo_slug}#\1", title)
+
+
 def _change_line(change: dict[str, str], repo_url: str) -> str:
     """Render one ol-infrastructure change as a checklist item."""
     if change["pr_number"]:
@@ -208,7 +230,9 @@ def _change_line(change: dict[str, str], repo_url: str) -> str:
         link = f"[ol-infrastructure#{number}]({repo_url}/pull/{number})"
     else:
         link = f"[`{change['sha'][:8]}`]({repo_url}/commit/{change['sha']})"
-    return f"- [ ] **{change['title']}** ({link}) by {change['author']}"
+    repo_slug = "/".join(repo_url.split("/")[-2:])
+    title = _safe_title(change["title"], repo_slug)
+    return f"- [ ] **{title}** ({link}) by {change['author']}"
 
 
 def render_infra_changes(
@@ -232,7 +256,8 @@ def render_infra_changes(
             f"Production was last deployed from {deployed}, which could not be "
             "traced to the previewed commit"
             if base
-            else "Production's last deploy recorded no ol-infrastructure commit"
+            else "The Production preview did not report which ol-infrastructure "
+            "commit Production was last deployed from"
         )
         lines.append(
             f"{why}, so the pull requests in this preview are not listed. The "
@@ -329,7 +354,7 @@ def _infra_checklist(revision: str, repo_url: str) -> str:
     paths = json.loads(os.environ.get("INFRA_PATHS") or "[]")
     try:
         changes = infra_changes(repo_dir, base, revision, paths) if base else None
-    except OSError as error:
+    except (OSError, ValueError) as error:
         # The list explains the diff; failing to read it must not hold back
         # the issue that approves it.
         print(f"could not list the ol-infrastructure changes: {error}")  # noqa: T201
