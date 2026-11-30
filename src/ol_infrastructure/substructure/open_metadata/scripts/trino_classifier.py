@@ -13,12 +13,14 @@ suggests tags where ol-data-platform's `ol-dbt pii sync` set none: that sync
 writes the PII tags declared on dbt sources and carries them through dbt
 lineage. OpenMetadata itself does not propagate tags along lineage.
 
-The raw schema, and history, which keeps raw's columns, are not scanned. Their
-user-identifying columns are declared on the dbt sources instead, and every
-loader bookkeeping column (`_airbyte_*`, `_ab_cdc_*`, `_dlt_*`) is in them,
-which the classifier mislabels (e.g. `_airbyte_raw_id` as Sensitive through
-the medical license recognizer). The auto-classification pipeline has no
-column filter to exclude those columns alone.
+OM_CLASSIFIER_EXCLUDED_SCHEMAS (a JSON list of schema regexes) leaves schemas
+out of the scan. Production excludes raw, and history, which keeps raw's
+columns: their user-identifying columns are declared on the dbt sources and
+synced, and every loader bookkeeping column (`_airbyte_*`, `_ab_cdc_*`,
+`_dlt_*`) is in them, which the classifier mislabels (e.g. `_airbyte_raw_id`
+as Sensitive through the medical license recognizer). The auto-classification
+pipeline has no column filter to exclude those columns alone. Excluding a
+schema does not remove the suggestions already on it.
 
 Sample rows are *not* stored in OM to avoid persisting the PII values the
 workflow is trying to detect.
@@ -26,6 +28,7 @@ workflow is trying to detect.
 Runs weekly (Sunday) after the profiler job.
 """
 
+import json
 import os
 
 from metadata.workflow.classification import AutoClassificationWorkflow
@@ -48,10 +51,9 @@ config = {
                 "type": "AutoClassification",
                 "schemaFilterPattern": {
                     "includes": [r"^ol_warehouse_production_.*$"],
-                    "excludes": [
-                        r"^ol_warehouse_production_raw$",
-                        r"^ol_warehouse_production_history$",
-                    ],
+                    "excludes": json.loads(
+                        os.environ["OM_CLASSIFIER_EXCLUDED_SCHEMAS"]
+                    ),
                 },
                 "enableAutoClassification": True,
                 "storeSampleData": False,

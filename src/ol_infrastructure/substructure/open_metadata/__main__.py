@@ -972,7 +972,10 @@ _make_cronjob(
 # Trino PII auto-classifier — uses OM's built-in AutoClassificationWorkflow,
 # which combines column-name regex (ColumnNameScanner) and Presidio NLP on
 # sampled rows (NERScanner) to suggest PII.Sensitive / PII.NonSensitive tags.
-# Suggested tags propagate via OM lineage once a data steward confirms them.
+# OpenMetadata does not carry tags along lineage; ol-data-platform's
+# `ol-dbt pii sync` does that for declared tags, in Production only (the
+# ol-data-pii-sync pipeline). So only Production stops scanning the schemas
+# whose PII is declared instead (classifier_excluded_schemas, regexes).
 # Runs weekly (Sunday 08:00 UTC, after the profiler).
 _make_cronjob(
     name="trino-classifier",
@@ -983,6 +986,10 @@ _make_cronjob(
     extra_env=[
         _plain_env("OM_SERVER_URL", OM_SERVER_URL),
         _plain_env("OM_SERVICE_NAME", service_name_trino),
+        _plain_env(
+            "OM_CLASSIFIER_EXCLUDED_SCHEMAS",
+            json.dumps(om_config.require_object("classifier_excluded_schemas")),
+        ),
         _secret_env("om-connector-trino", "OM_TRINO_HOST_PORT"),
         _secret_env("om-connector-trino", "OM_TRINO_USERNAME"),
         _secret_env("om-connector-trino", "OM_TRINO_PASSWORD"),
