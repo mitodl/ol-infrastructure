@@ -621,6 +621,42 @@ async def test_an_equal_event_replaces_a_note():
 
 
 @pytest.mark.parametrize(
+    ("ahead", "status"),
+    [(timedelta(days=1), FORBIDDEN), (timedelta(seconds=30), OK)],
+    ids=["a-day", "within-clock-skew"],
+)
+async def test_an_event_time_cannot_be_in_the_future(seeded, ahead, status):
+    """A far-future event would freeze the note, since nothing older replaces it."""
+    a, _, _, _ = seeded
+    item = note_item(
+        "learn-ai", NOTE, "x", subject="ahead", event_time=datetime.now(UTC) + ahead
+    )
+    r = await retain(a.token("learn-ai"), a.bank, item)
+    assert r.status_code == status, (ahead, r.text)
+
+
+async def test_a_later_event_with_the_same_text_moves_the_event_time():
+    """Unchanged text takes Hindsight's metadata-only path; the units move with it."""
+    # That path rewrites the document row but not its units' mentioned_at, which
+    # readers take a note's event time from, so the trigger shifts them.
+    a = new_learner()
+    token = a.token("learn-ai")
+    lai = MemoryClient(BASE, "learn-ai")
+    await lai.put(token, NOTE, "Studies before work.", event_time=EARLIER)
+    await lai.put(token, NOTE, "Studies before work.", event_time=LATER)
+    async with http(token) as c:
+        units = (
+            await c.get(
+                f"{a.bank}/memories/list", params={"document_id": f"learn-ai.{NOTE}"}
+            )
+        ).json()["items"]
+    assert units, units
+    earliest = min(datetime.fromisoformat(u["mentioned_at"]) for u in units)
+    assert earliest == LATER, [u["mentioned_at"] for u in units]
+    await lai.aclose()
+
+
+@pytest.mark.parametrize(
     ("kind", "subject"),
     [
         ("bot-instruction", "made-up-bot"),

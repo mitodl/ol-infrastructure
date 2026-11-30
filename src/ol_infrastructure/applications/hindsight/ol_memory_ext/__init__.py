@@ -64,7 +64,7 @@ import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -196,6 +196,12 @@ def load_note_kinds(path: Path) -> dict[str, NoteKind]:
 
 def _bank_scope(bank_id: str) -> BankScope:
     return "learner" if bank_id.startswith(BANK_PREFIX) else "general"
+
+
+# How far past the server's clock a note's event time may be, as in ol-llm
+# (MAX_CLOCK_SKEW in ol_llm/memory/service.py). A later one is refused: since an
+# older event never replaces a note, a far-future one would freeze the note.
+MAX_CLOCK_SKEW = timedelta(minutes=1)
 
 
 def _event_time(item: Mapping[str, Any]) -> datetime | None:
@@ -438,6 +444,18 @@ BEGIN
         IF new_event < old_event THEN
             RAISE EXCEPTION 'note % holds a later event', NEW.id
                 USING ERRCODE = 'check_violation';
+        END IF;
+        -- A metadata-only update leaves the units' mentioned_at alone
+        -- (update_memory_units_metadata_and_tags), and readers take a note's event
+        -- time from it, so move it with the event, keeping each chunk's offset.
+        -- The relabel that follows in the same transaction (relabel_document_memories
+        -- in engine/memories/pg/retain.py) sets only tags, metadata, scopes and
+        -- updated_at, so it keeps the shift. A full replace never gets here: it
+        -- deletes and inserts the row, and inserts units with the new event.
+        IF TG_OP = 'UPDATE' AND new_event > old_event THEN
+            UPDATE public.memory_units
+            SET mentioned_at = mentioned_at + (new_event - old_event)
+            WHERE bank_id = NEW.bank_id AND document_id = NEW.id;
         END IF;
         RETURN NEW;
     END
@@ -862,8 +880,12 @@ class LearnerBankValidator(OperationValidatorExtension):
                 f"{base}.<subject>, where the subject is {subject_rule}",
             ),
             (
-                _event_time(item) is not None,
+                (event := _event_time(item)) is not None,
                 "a note needs an explicit, timezone-aware event time (timestamp)",
+            ),
+            (
+                event is None or event <= datetime.now(UTC) + MAX_CLOCK_SKEW,
+                "a note's event time cannot be in the future",
             ),
             (
                 len(str(item.get("content") or "")) <= kind.max_chars,

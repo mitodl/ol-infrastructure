@@ -213,11 +213,21 @@ async def run(base_url: str, *, forget: bool) -> None:
     lai = MemoryClient(base_url, "learn-ai")
     mle = MemoryClient(base_url, "mit-learn")
     # A kind the deployed registry lets learn-ai write, with no subject, so the
-    # note's key is the kind and its document id learn-ai.<kind>. It replaces the
-    # test learner's own note of that kind.
+    # note's key is the kind and its document id learn-ai.<kind>. The registry has
+    # no kind learn-ai can write under a per-run subject, so the check would
+    # replace, and its cleanup delete, a real note of that kind; it refuses to run
+    # for a learner who has one.
     key = QA_KIND
-    run = f"qa-check-{uuid.uuid4().hex[:8]}"
-    text = f"QA end-to-end check {run}: the learner prefers worked examples."
+    if any(
+        n.app == "learn-ai" and n.key == key for n in await lai.get(tokens["learn-ai"])
+    ):
+        msg = (
+            f"this learner has a learn-ai {key} note, which the check would replace "
+            "and delete; log in as a QA learner without one"
+        )
+        raise SystemExit(msg)
+    run_id = f"qa-check-{uuid.uuid4().hex[:8]}"
+    text = f"QA end-to-end check {run_id}: the learner prefers worked examples."
     try:
         await lai.put(tokens["learn-ai"], QA_KIND, text)
     except httpx.HTTPStatusError as exc:
@@ -286,8 +296,12 @@ async def run(base_url: str, *, forget: bool) -> None:
             },
         )
         delete = await c.delete(f"{bank}/documents/learn-ai.{key}")
+    # The deployed registry gives mit-learn no kinds, so the put is refused by the
+    # note contract before the ownership rule is reached; the delete exercises
+    # ownership. scripts/hindsight/test_isolation.py covers ownership on writes.
     check(
-        "mit-learn cannot overwrite or delete learn-ai's note",
+        "mit-learn cannot write into learn-ai's note (note contract) or delete it "
+        "(ownership)",
         (put.status_code, delete.status_code) == (FORBIDDEN, FORBIDDEN),
         f"put={put.status_code} delete={delete.status_code}",
     )
