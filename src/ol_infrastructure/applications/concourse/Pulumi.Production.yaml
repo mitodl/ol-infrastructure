@@ -73,8 +73,8 @@ config:
     # role, so CI/QA workers have no reason to hold Access Analyzer access.
     - iam_drift_analysis
     # Production only, like iam_drift_analysis: ol-data-contracts-sync,
-    # ol-data-metrics-sync and ol-data-articles-sync are set on this
-    # deployment's infrastructure team.
+    # ol-data-metrics-sync, ol-data-articles-sync and ol-data-pii-sync are set
+    # on this deployment's infrastructure team.
     - openmetadata_contracts_sync
     instance_type: general_purpose_intel_flex_4xlarge
     name: infra
