@@ -1527,6 +1527,40 @@ The cluster's nodes run a k3s image with containerd 1.7, which does not understa
 
 Already-pushed images pull fine on the new nodes without a rebuild — the registry volume is separate from the cluster and survives teardown.
 
+### k3s exits with `failed to find interface with specified node ip`
+
+After `stop.sh` and `start.sh`, a reboot, or an OrbStack update, the cluster doesn't come back: `start.sh` hangs or fails at `k3d cluster start`, `kubectl --context local-dev` can't connect, and a node's log shows the error:
+
+```bash
+docker logs k3d-local-dev-server-0 2>&1 | grep 'failed to find interface'
+# ... failed to start networking: unable to initialize network policy controller: error getting node subnet: failed to find interface with specified node ip
+```
+
+**Why:** k3s saves each node's IP, and on startup it shuts down if that IP isn't on the node any more, which happens when Docker gave the node container a different address. An agent recovers by itself within about a minute, once the server records its new address. The server can stay down for good; the comment on `subnet:` in `local-dev/cluster/k3d-config.yaml` explains why.
+
+**`start.sh` warns that the server has no fixed IP:** the cluster was created before `k3d-config.yaml` set `subnet: auto`. Recreate it to give the server a fixed IP, following [Backing Up and Restoring Postgres](#backing-up-and-restoring-postgres) to keep your data. `setup.sh` removes the old cluster network so the setting takes effect.
+
+**The server is stuck now:** start it once with network policy off, so it records its new address, then turn network policy back on. Restart the load balancer after the server each time, so it looks up the server's new address; restarted while the server is stopped, it can take the server's address instead. Each server restart can take about 10 seconds.
+
+```bash
+docker exec k3d-local-dev-server-0 sh -c 'mkdir -p /etc/rancher/k3s/config.yaml.d && echo "disable-network-policy: true" > /etc/rancher/k3s/config.yaml.d/zz-recover.yaml'
+docker restart k3d-local-dev-server-0 && docker restart k3d-local-dev-serverlb
+# wait until `kubectl --context local-dev get nodes` shows the server Ready
+docker exec k3d-local-dev-server-0 rm /etc/rancher/k3s/config.yaml.d/zz-recover.yaml
+docker restart k3d-local-dev-server-0 && docker restart k3d-local-dev-serverlb
+```
+
+On a cluster without a fixed IP, back it up and recreate it once it is running.
+
+**`start.sh` or `teardown.sh` fails with `Address already in use`:** after a VM restart, another container took the server's fixed IP. Run `stop.sh`, then the script again. `stop.sh` leaves the registry running, so check whether the registry is the one holding the address:
+
+```bash
+docker inspect -f '{{index .Config.Labels "k3d.node.staticIP"}}' k3d-local-dev-server-0   # the server's fixed IP
+docker network inspect k3d-local-dev -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'
+```
+
+If `k3d-registry.localhost` has that address, run `docker stop k3d-registry.localhost` before re-running the script; `start.sh` starts it again after the cluster.
+
 ### Docker image build fails (Next.js)
 
 The Next.js build needs ~4 GB of memory. If it OOMs:

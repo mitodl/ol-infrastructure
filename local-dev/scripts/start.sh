@@ -41,13 +41,21 @@ if ! k3d cluster list 2>/dev/null | grep -q "^${CLUSTER_NAME}"; then
 fi
 ok "Cluster '${CLUSTER_NAME}' found."
 
+# k3d records the server's fixed IP (`subnet:` in k3d-config.yaml) as a label
+# on its container. A cluster created before that setting has none, and a
+# stop/start or a Docker VM restart can leave its API down.
+if [[ -z "$(docker inspect -f '{{index .Config.Labels "k3d.node.staticIP"}}' "k3d-${CLUSTER_NAME}-server-0" 2>/dev/null)" ]]; then
+	warn "This cluster's server has no fixed IP: it predates 'subnet: auto' in k3d-config.yaml."
+	warn "Recreate it when convenient. See \"k3s exits with 'failed to find interface with specified node ip'\" in local-dev/README.md."
+fi
+
 # Start the cluster if it is stopped (stop.sh pauses it via 'k3d cluster stop').
 # The SERVERS column reports running/total (e.g. "1/1" running, "0/1" stopped).
 SERVERS_STATUS="$(k3d cluster list "${CLUSTER_NAME}" --no-headers 2>/dev/null | awk '{print $2}')"
 if [[ "${SERVERS_STATUS}" == 0/* ]]; then
 	log "Cluster '${CLUSTER_NAME}' is stopped. Starting it..."
 	if ! k3d cluster start "${CLUSTER_NAME}"; then
-		err "Failed to start cluster '${CLUSTER_NAME}'. Try 'k3d cluster start ${CLUSTER_NAME}' manually."
+		err "Failed to start cluster '${CLUSTER_NAME}'. If the output above says 'Address already in use', run ./local-dev/scripts/stop.sh and then this script again; if the registry holds the server's address, also run 'docker stop k3d-registry.localhost' before this script. See \"k3s exits with 'failed to find interface with specified node ip'\" in local-dev/README.md."
 	fi
 	ok "Cluster '${CLUSTER_NAME}' started."
 else

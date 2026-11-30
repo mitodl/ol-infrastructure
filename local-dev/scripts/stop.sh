@@ -92,19 +92,18 @@ if ! k3d cluster list 2>/dev/null | grep -q "^${CLUSTER_NAME}"; then
     exit 0
 fi
 
-# Check if cluster is running
-if k3d cluster list 2>/dev/null | grep -q "^${CLUSTER_NAME}.*1/1"; then
-    log "  Pausing cluster (may take 10-30 seconds)..."
-    if k3d cluster stop "${CLUSTER_NAME}"; then
-        ok "Cluster paused."
-        echo ""
-        ok "To resume, run: ./local-dev/scripts/start.sh"
-    else
-        warn "Failed to pause cluster. Try 'k3d cluster stop ${CLUSTER_NAME}' manually."
-        exit 1
-    fi
+# Stop every node whatever state `k3d cluster list` reports. A cluster whose
+# server is down can still have running agents and a load balancer, holding
+# addresses the server needs back (see `subnet:` in k3d-config.yaml). k3d
+# stops nodes that are already stopped without error.
+log "  Pausing cluster (may take 10-30 seconds)..."
+if k3d cluster stop "${CLUSTER_NAME}"; then
+    ok "Cluster paused."
+    echo ""
+    ok "To resume, run: ./local-dev/scripts/start.sh"
 else
-    ok "Cluster is already stopped or paused."
+    warn "Failed to pause cluster. Try 'k3d cluster stop ${CLUSTER_NAME}' manually."
+    exit 1
 fi
 
 echo ""

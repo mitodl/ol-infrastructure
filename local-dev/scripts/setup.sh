@@ -378,6 +378,22 @@ else
     if (( KEPT_IMAGE_VOLUMES > 0 )); then
         ok "Reusing node images kept by teardown.sh (${KEPT_IMAGE_VOLUMES} volumes)."
     fi
+    # k3d fixes the server's IP (`subnet:` in k3d-config.yaml) only on a
+    # network it creates itself. Given an existing network, it reuses it and
+    # ignores `subnet:` without a warning. The registry stays attached to the
+    # network when the cluster is deleted, so the network outlives the cluster.
+    CLUSTER_NETWORK="k3d-${CLUSTER_NAME}"
+    if docker network inspect "${CLUSTER_NETWORK}" >/dev/null 2>&1; then
+        others="$(docker network inspect "${CLUSTER_NETWORK}" \
+            -f '{{range .Containers}}{{println .Name}}{{end}}' \
+            | grep -vx -e "${REGISTRY_NAME}" -e '' || true)"
+        if [[ -n "${others}" ]]; then
+            err "Network ${CLUSTER_NETWORK} is still in use by: ${others//$'\n'/ }. Disconnect them (docker network disconnect ${CLUSTER_NETWORK} <container>) and re-run setup.sh."
+        fi
+        docker network disconnect "${CLUSTER_NETWORK}" "${REGISTRY_NAME}" 2>/dev/null || true
+        docker network rm "${CLUSTER_NETWORK}" >/dev/null
+        ok "Removed leftover network ${CLUSTER_NETWORK}; k3d recreates it, and registries.use reattaches the registry."
+    fi
     k3d cluster create --config "${K3D_CONFIG}"
     ok "Cluster '${CLUSTER_NAME}' created."
 fi
