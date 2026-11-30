@@ -1093,6 +1093,27 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
+    # JupyterHub keeps each user's tokens from this client and notebooks log in
+    # to StarRocks' keycloak_jwt integration with the ID token, which names the
+    # user by this claim. The integration sets no required_audience, so this
+    # client's tokens need nothing else to log in. They lack the
+    # ol-gravitino-catalog audience the Gravitino catalog requires of the token
+    # StarRocks forwards, so notebooks read the Glue catalogs, which StarRocks
+    # grants alone gate.
+    keycloak.openid.UserAttributeProtocolMapper(
+        "ol-data-platform-marimo-client-username-mapper",
+        name="starrocks-username",
+        realm_id=ol_data_platform_realm.id,
+        client_id=ol_data_platform_marimo_client.id,
+        user_attribute="saml_uid",
+        claim_name="starrocks_username",
+        claim_value_type="String",
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=True,
+        opts=resource_options,
+    )
+
     # ol-marimo-app-client: the APISIX openid-connect client for the published
     # apps host (applications/marimo_data). APISIX forwards the viewer's access
     # token to the app, which logs in to StarRocks with it as the viewer, and
