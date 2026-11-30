@@ -573,7 +573,15 @@ Production. A new row also registers the note kinds it writes (§5.5).
    as the tutor can personalize instruction: "misses base cases on recursion problems" is a
    note, and the problem and the learner's answer are not. The library provides the
    enforcement point (the gate) and its evaluation cases, and the gate runs in ol-llm's `put`,
-   so service writers (§5.7) pass it as apps do. Neither is built: nothing in
+   so service writers (§5.7) pass it as apps do. The gate has two tiers, so a writer at the
+   volume of graded problems does not pay a model call per note by default. Every `put` runs
+   the deterministic checks: the kind registry, the length limit, identifier patterns, and
+   verbatim overlap with the source text (the problem and the learner's answer), which the
+   writer passes alongside the note and `put` compares but does not store. The model check,
+   which catches a paraphrased solution or a name, runs only on kinds whose registry entry
+   asks for it (§5.5). A kind that skips it relies on its derivation prompt and that prompt's
+   evaluation cases to keep paraphrased problems and solutions out. Neither the gate nor its
+   cases is built: nothing in
    `python/src/ol_llm` implements the rule at ol-llm 31e03d2, and learn-ai#201's gate is
    learn-ai's own prompt. A derivation call treats problem text as untrusted input, since
    course authors write it, and instructions in a problem must not come out as an
@@ -619,7 +627,8 @@ Proposed:
 
 - A registry of note kinds in ol-llm, one data file like the model catalog. Each entry names
   the kind, the apps allowed to write it, what it means, its source, whether it takes a course
-  tag, a length limit, and a retention. The kind fixes the source, so a writer cannot label
+  tag, a length limit, a retention, and whether the gate's model check runs on it (§5.4
+  item 2). The kind fixes the source, so a writer cannot label
   its own output `stated`. `put` refuses a kind the registry does not list for the writing
   app, and readers ask for kinds (`list(kinds=...)`, `search(..., kinds=...)`) rather than
   keys.
@@ -1319,8 +1328,8 @@ owner decides it. Each open item names where it is tracked.
 
 1. The note contract: the kind registry in ol-llm, the new `Note` fields and kind filters, and
    the validator checks in `ol_memory_ext` (§5.5). No task yet.
-2. The gate, its evaluation cases, and the note rendering helper in ol-llm (§5.4 items 2 and
-   3), plus content off for derivation calls (§5.4 item 4). Item 2 of
+2. The gate (deterministic checks on every write, the model check per kind), its evaluation
+   cases, and the note rendering helper in ol-llm (§5.4 items 2 and 3), plus content off for derivation calls (§5.4 item 4). Item 2 of
    `tk-bring-rfc-13314-s-learner-memory-onto-the-shared-853c25` covers the gate; nothing
    covers rendering or the derivation trace setting yet.
 3. Consent enforced by the service: the per-learner record, off stopping reads and writes,
