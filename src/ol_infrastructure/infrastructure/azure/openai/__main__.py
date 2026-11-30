@@ -24,6 +24,7 @@ ARM resource, so everything here is a subscription-scope operation covered by th
 Owner grant we already hold. This project performs zero Entra directory writes.
 """
 
+import re
 from pathlib import Path
 
 import pulumi_azure_native as azure_native
@@ -342,6 +343,24 @@ def create_account(
     )
 
 
+RESERVED_DEPLOYMENT_WORD = re.compile(r"-?microsoft-?", re.IGNORECASE)
+
+
+def deployment_name(model_name: str) -> str:
+    """Return the deployment name for a model: its name, less a reserved word.
+
+    Azure refuses a deployment name containing "Microsoft" (400 ContainsReservedWord,
+    seen creating Microsoft-Decision-1.1 in QA on 2026-11-30), so the word and a
+    dash beside it are dropped wherever they appear: Microsoft-Decision-1.1 deploys
+    as Decision-1.1. An app sends the deployment name as the model.
+
+    :param model_name: Azure's name for the model.
+    :returns: The deployment name.
+    :rtype: str
+    """
+    return RESERVED_DEPLOYMENT_WORD.sub("", model_name)
+
+
 def deploy_models(
     account: azure_native.cognitiveservices.Account,
     account_name: str,
@@ -365,7 +384,8 @@ def deploy_models(
     :param account: The account the deployments belong to.
     :param account_name: Prefix of each deployment's Pulumi resource name.
     :param consumer: Key into consumer_model_capacities.
-    :param models: Models to deploy, each under a deployment named after it.
+    :param models: Models to deploy, each under a deployment named after it (see
+        deployment_name).
     :param model_format: Azure's model format, e.g. ``OpenAI`` or ``Microsoft``.
     :returns: The deployment names, in the order they were created.
     :rtype: list[str]
@@ -375,7 +395,7 @@ def deploy_models(
         pinned_version = model_versions.get(model_name)
         previous_deployment = azure_native.cognitiveservices.Deployment(
             f"{account_name}-{model_name}",
-            deployment_name=model_name,
+            deployment_name=deployment_name(model_name),
             account_name=account.name,
             resource_group_name=resource_group.name,
             sku=azure_native.cognitiveservices.SkuArgs(
@@ -402,7 +422,7 @@ def deploy_models(
                 )
             ),
         )
-    return list(models)
+    return [deployment_name(model_name) for model_name in models]
 
 
 def assign_role(
