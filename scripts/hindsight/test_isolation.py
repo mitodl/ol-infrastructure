@@ -498,13 +498,40 @@ async def test_a_note_is_at_most_its_kinds_length(seeded):
     assert r.status_code == FORBIDDEN, r.text
 
 
+async def test_a_retain_carries_each_note_once(seeded):
+    """Two items for one note, which a sync retain would fold together, are refused."""
+    # Folded, their texts would pass the length limit one by one, and the note
+    # would take the first item's event time.
+    a, _, lai, _ = seeded
+    r = await retain(
+        a.token("learn-ai"),
+        a.bank,
+        note_item("learn-ai", NOTE, "x" * 400, subject="twice", event_time=EARLIER),
+        note_item("learn-ai", NOTE, "y" * 400, subject="twice", event_time=LATER),
+    )
+    assert r.status_code == FORBIDDEN, r.text
+    keys = {n.key for n in await lai.get(a.token("learn-ai"))}
+    assert f"{NOTE}.twice" not in keys, keys
+
+
 @pytest.mark.parametrize(
-    "document_tags", [[f"kind:{OBSERVATION}"], ["source:observed"], ["kind:made-up"]]
+    "document_tags",
+    [
+        [f"kind:{OBSERVATION}"],
+        ["source:observed"],
+        ["kind:made-up"],
+        # Inside the write scope's course pattern, but free text.
+        ["course:course-v1:Free text from the learner+a+b"],
+        # A course key, on a kind that takes no course.
+        [f"course:{COURSE}"],
+    ],
+    ids=["kind", "source", "unregistered-kind", "free-text-course", "course-on-note"],
 )
-async def test_request_tags_cannot_add_a_second_kind_or_source(seeded, document_tags):
+async def test_request_tags_cannot_add_to_a_note(seeded, document_tags):
     """The request-level document_tags, which the validator never sees, are held too."""
-    # The write scope refuses a tag the app could not write at all (403); one it
-    # could would give the note two kinds or sources, and the store refuses that.
+    # The write scope refuses a tag the app could not write at all (403). The
+    # store refuses one it could that would give the note two kinds or sources,
+    # or a course tag that is not a course key or not on a course kind.
     a, _, lai, _ = seeded
     r = await retain(
         a.token("learn-ai"),
@@ -760,7 +787,7 @@ async def test_app_cannot_run_bank_wide_or_server_llm_operations(
 
 
 async def test_files_and_attachments_are_refused(seeded):
-    """Notes are text: the file route is off and inline attachments are refused."""
+    """Notes are text: the file route and inline attachments are refused."""
     a, _, _, _ = seeded
     async with http(a.token("learn-ai")) as c:
         upload = await c.post(
@@ -798,7 +825,10 @@ async def test_files_and_attachments_are_refused(seeded):
                 ]
             },
         )
-    assert upload.status_code == NOT_FOUND, upload.text
+    # The validator's precheck refuses the file route before the engine's own
+    # switch does: its async path never calls validate_retain.
+    assert upload.status_code == FORBIDDEN, upload.text
+    assert upload.json()["detail"] == "files_retain is not enabled", upload.text
     # 422 from the engine (no model to read images), or 403 from the validator.
     assert inline.status_code in {FORBIDDEN, UNPROCESSABLE}, inline.text
     connection = await asyncpg.connect(SUPERUSER_DSN)

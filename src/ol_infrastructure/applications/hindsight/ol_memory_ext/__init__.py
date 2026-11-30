@@ -240,12 +240,18 @@ _ADMIN_READS = {
     BankReadOperation.GET_OPERATION_STATUS,
 }
 
-_PRECHECK_WRITES = {PrecheckOperation.RETAIN, PrecheckOperation.FILES_RETAIN}
+_PRECHECK_WRITES = {PrecheckOperation.RETAIN}
 # Server-side LLM features. The deployment runs with no LLM provider, so the
 # engine refuses them too, but only after a mental model row exists and with a
 # 500. Refusing here happens before anything is read or written.
+#
+# And the file retain route, which the deployment turns off
+# (ENABLE_FILE_UPLOAD_API=false): its async path never calls validate_retain
+# (submit_async_file_retain in engine/memory_engine.py), so its notes would skip
+# the note contract.
 _PRECHECK_REFUSED = {
     PrecheckOperation.DRY_RUN_EXTRACT,
+    PrecheckOperation.FILES_RETAIN,
     PrecheckOperation.MENTAL_MODEL_CREATE,
     PrecheckOperation.MENTAL_MODEL_REFRESH,
     PrecheckOperation.REFLECT,
@@ -366,9 +372,14 @@ RESET lock_timeout;
 # checks each item's tags, but the request-level document_tags are merged into
 # every document without reaching the validator (RetainContext carries none);
 # the write tag scope limits them to the caller's own tags, and this stops one
-# from adding a second kind or source to a note.
+# from adding a second kind or source to a note. The scope's course pattern
+# (fnmatch's * matches anything) cannot hold a course tag to the course-key
+# shape, or to course kinds, so the trigger refuses a course tag that is not a
+# course key, or that sits on a note whose kind is not in ol_memory_course_kind:
+# the registry's course kinds, which _db rewrites from the registry on first use.
 _NOTE_SCHEMA_SQL = """
 SET lock_timeout = '5s';
+CREATE TABLE IF NOT EXISTS public.ol_memory_course_kind (kind text PRIMARY KEY);
 DO $do$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('ol_memory_note_event'));
@@ -391,6 +402,20 @@ BEGIN
             GROUP BY split_part(tag, ':', 1) HAVING count(*) > 1
         ) THEN
             RAISE EXCEPTION 'note % has two tags in one namespace', NEW.id
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM unnest(NEW.tags) AS tag
+            WHERE tag LIKE 'course:%'
+              AND (tag !~ ('^course:course-v1:[A-Za-z0-9_.-]+[+]'
+                           '[A-Za-z0-9_.-]+[+][A-Za-z0-9_.-]+$')
+                   OR NOT EXISTS (
+                       SELECT 1 FROM unnest(NEW.tags) AS kind_tag
+                       JOIN public.ol_memory_course_kind c
+                         ON kind_tag = 'kind:' || c.kind
+                   ))
+        ) THEN
+            RAISE EXCEPTION 'note % has a course tag its kind does not take', NEW.id
                 USING ERRCODE = 'check_violation';
         END IF;
         new_event := (NEW.retain_params->>'event_date')::timestamptz;
@@ -659,11 +684,28 @@ class LearnerBankValidator(OperationValidatorExtension):
                     try:
                         await pool.execute(_FENCE_SCHEMA_SQL)
                         await pool.execute(_NOTE_SCHEMA_SQL)
+                        await self._write_course_kinds(pool)
                     except BaseException:
                         await pool.close()
                         raise
                     self._pool = pool
         return self._pool
+
+    # Replaced whole, so a kind that stops taking a course leaves the table. Each
+    # process writes its own registry at its first database use, so while two
+    # registries run side by side (a rollout) the table follows the process that
+    # got there last.
+    async def _write_course_kinds(self, pool: asyncpg.Pool) -> None:
+        async with pool.acquire() as connection, connection.transaction():
+            await connection.execute(
+                "LOCK TABLE public.ol_memory_course_kind IN EXCLUSIVE MODE"
+            )
+            await connection.execute("DELETE FROM public.ol_memory_course_kind")
+            await connection.execute(
+                "INSERT INTO public.ol_memory_course_kind (kind)"
+                " SELECT unnest($1::text[])",
+                sorted(kind.name for kind in self.kinds.values() if kind.course),
+            )
 
     @staticmethod
     def _owns(bank_id: str, rc: RequestContext) -> bool:
@@ -858,10 +900,13 @@ class LearnerBankValidator(OperationValidatorExtension):
             and event is not None
             and event < stored[document_id]
         }
+        # A count and the kinds, not the document ids: an open subject is the
+        # writer's own slug.
         if superseded:
             logger.info(
-                "dropped retains of %s in %s: the stored notes hold later events",
-                sorted(superseded),
+                "dropped %d retains of %s in %s: the stored notes hold later events",
+                len(superseded),
+                sorted({document_id.split(".")[1] for document_id in superseded}),
                 bank_id,
             )
         return [item for item in contents if item.get("document_id") not in superseded]
@@ -900,6 +945,16 @@ class LearnerBankValidator(OperationValidatorExtension):
             for item in contents:
                 if error := self._note_error(item, str(rc.tenant_id), scope):
                     return ValidationResult.reject(error, status_code=403)
+            # A sync retain folds items that share a document id into one
+            # document (retain_batch_async in engine/memory_engine.py; only the
+            # queued path refuses them), so their texts would add up past the
+            # kind's length limit, and the note would take the first item's event
+            # time while the check below reads the last.
+            document_ids = [str(item["document_id"]) for item in contents]
+            if len(document_ids) != len(set(document_ids)):
+                return ValidationResult.reject(
+                    "a retain carries each note once", status_code=403
+                )
             contents = await self._drop_superseded(ctx.bank_id, contents)
             # Nothing left to write. Handing the engine an empty retain is not a
             # no-op: in the harness it stored an empty, untagged document under a

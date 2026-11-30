@@ -674,8 +674,9 @@ Hindsight defaults an omitted retain `timestamp` to now and stores none for the 
 both and requires an explicit event time.
 
 That needs extension changes, and widening the write tag scope is not enough on its own.
-`LearnerBankValidator.resolve_write_tag_scope` lets an app write exactly `app:<name>` and no
-other tag (`applications/hindsight/ol_memory_ext/__init__.py:652-665`). Hindsight's check,
+Before the note contract, `LearnerBankValidator.resolve_write_tag_scope` (in
+`applications/hindsight/ol_memory_ext/__init__.py`) let an app write exactly `app:<name>` and
+no other tag. Hindsight's check,
 `tags_writable` in `engine/search/tags.py`, only requires every tag to match some allowed
 pattern; it cannot require the app tag to be present. With `kind:*` allowed, an app could
 store a note with no app tag, or retag its own note to drop it, and the note would have no
