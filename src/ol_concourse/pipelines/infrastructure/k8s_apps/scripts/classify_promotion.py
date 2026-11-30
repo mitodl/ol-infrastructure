@@ -248,6 +248,9 @@ def render_infra_changes(
     an application checklist.
     """
     repo_url = repo_url.rstrip("/")
+    if not _SHA.fullmatch(base):
+        # Not a commit that can be linked or compared: treat it as unreported.
+        base, changes = "", None
     lines = ["### ol-infrastructure changes", ""]
     history = f"[history up to the previewed commit]({repo_url}/commits/{head})"
     deployed = f"[`{base[:8]}`]({repo_url}/commit/{base})"
@@ -349,14 +352,22 @@ def _infra_checklist(revision: str, repo_url: str) -> str:
     repo_dir = os.environ.get("INFRA_REPO_DIR")
     if not repo_dir:
         return ""
-    deployed_file = Path(os.environ.get("DEPLOYED_REVISION_FILE", ""))
-    base = deployed_file.read_text().strip() if deployed_file.is_file() else ""
-    paths = json.loads(os.environ.get("INFRA_PATHS") or "[]")
+    base = ""
+    changes = None
+    # The list explains the diff; failing to read any of its inputs must not
+    # hold back the issue that approves it.
     try:
-        changes = infra_changes(repo_dir, base, revision, paths) if base else None
+        deployed_file = Path(os.environ.get("DEPLOYED_REVISION_FILE", ""))
+        if deployed_file.is_file():
+            reported = deployed_file.read_text().strip()
+            base = reported if _SHA.fullmatch(reported) else ""
+        paths = json.loads(os.environ.get("INFRA_PATHS") or "[]")
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            msg = f"INFRA_PATHS is not a JSON list of strings: {paths!r}"
+            raise ValueError(msg)  # noqa: TRY301
+        if base:
+            changes = infra_changes(repo_dir, base, revision, paths)
     except (OSError, ValueError) as error:
-        # The list explains the diff; failing to read it must not hold back
-        # the issue that approves it.
         print(f"could not list the ol-infrastructure changes: {error}")  # noqa: T201
         changes = None
     return render_infra_changes(changes, base=base, head=revision, repo_url=repo_url)

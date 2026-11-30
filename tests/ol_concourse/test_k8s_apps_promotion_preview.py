@@ -27,6 +27,7 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.scripts import (
     assert_gate_names_deploy,
     classify_promotion,
 )
+from tests.ol_concourse.git_helpers import run_git as _git
 
 APP = "ol-analytics-api"
 PULUMI = f"pulumi-ol-application-{APP}"
@@ -571,15 +572,6 @@ def test_classify_reads_the_ol_infra_history_since_production_was_deployed():
     )
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo), *args],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
 def _commit(repo: Path, path: str, message: str, author: str = "Ann Author") -> str:
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -882,3 +874,49 @@ def test_infra_changes_survives_a_message_that_breaks_the_log_format(infra_repo)
 
     assert changes is not None
     assert [c["pr_number"] for c in changes] == ["6", "5"]
+
+
+@pytest.mark.parametrize(
+    ("deployed", "paths"),
+    [
+        (b"\xff\xfe not utf-8", "[]"),
+        (b"a" * 40, "not json"),
+        (b"a" * 40, '{"app": 1}'),
+    ],
+)
+def test_classify_posts_when_the_history_inputs_are_unusable(
+    tmp_path, infra_repo, deployed, paths
+):
+    """An unreadable revision file or bad INFRA_PATHS must not block the issue."""
+    repo, _ = infra_repo
+    head = _commit(repo, "app/a.py", "feat: change the app (#12)")
+    (tmp_path / "deployed").write_bytes(deployed)
+
+    result, out = _classify(
+        tmp_path,
+        production=LIVE,
+        state="known",
+        summary="+ 1 to update",
+        no_changes=False,
+        revision=head,
+        extra_env={
+            "INFRA_REPO_DIR": str(repo),
+            "INFRA_PATHS": paths,
+            "DEPLOYED_REVISION_FILE": str(tmp_path / "deployed"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    body = (out / "body.md").read_text()
+    assert "+ 1 to update" in body
+    assert "ol-infrastructure#12" not in body
+
+
+def test_render_infra_changes_links_no_malformed_deployed_revision():
+    """A short or garbage revision is not a commit to link."""
+    rendered = classify_promotion.render_infra_changes(
+        None, base="deadbeef", head="b" * 40, repo_url="https://x"
+    )
+
+    assert "/commit/deadbeef" not in rendered
+    assert "did not report which ol-infrastructure commit" in rendered
