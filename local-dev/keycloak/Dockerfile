@@ -66,5 +66,4 @@ RUN /opt/keycloak/bin/kc.sh build \
     --tracing-enabled=true \
     --tracing-jdbc-enabled=true \
     --features=update-email \
-    --features-disabled=scim-api \
-    --spi-admin--audience-check-enabled=false
+    --features-disabled=scim-api
