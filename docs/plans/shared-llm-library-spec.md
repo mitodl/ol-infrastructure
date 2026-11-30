@@ -703,7 +703,8 @@ Proposed, enforced by the service rather than by each app:
 - Clear runs the forget sequence on the learner's own bank, started with the learner's own
   token from the client that hosts the settings page. Today only the admin client can forget,
   so this is a new, narrow grant. For the hour the fence holds, writes get 409, and apps treat
-  that as "skip", not "retry".
+  that as "skip", not "retry". Clear keeps the learner's memory record and sets its last-clear
+  time; only account deletion removes the record.
 - Every write carries its event time (§5.5: required, and for an inferred note the time of
   its oldest evidence), and the service refuses a note whose event time is before the
   learner's last clear. That closes the race for every writer without app-side locks,
@@ -1357,8 +1358,9 @@ owner decides it. Each open item names where it is tracked.
 13. A restore resurrects forgotten learners. In the PoC, `hindsight-admin` restore brought back
     a learner forgotten after the backup, and an RDS snapshot restore would do the same. Forget
     needs a permanent deletion ledger replayed after any restore, which does not exist. No task
-    yet. The ledger also has to cover the per-learner consent record (§5.6), which the forget
-    deletes with the bank, and the validator checks it on every service write (§5.7), so the
+    yet. The ledger also has to cover the per-learner consent record (§5.6), which account
+    deletion removes with the bank. A clear keeps the record, since its last-clear time is what
+    refuses older notes. The validator checks the ledger on every service write (§5.7), so the
     session-less grant waits on it.
 14. Hindsight fixes the vector column to the model's dimension once a bank holds data, so
     changing the embedding model means re-embedding every bank through export and import,
