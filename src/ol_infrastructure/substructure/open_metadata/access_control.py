@@ -305,6 +305,27 @@ POLICIES: list[OpenMetadataPolicySpec] = [
             ),
         ],
     ),
+    # What ol-data-platform's `ol-dbt pii sync` needs: PATCH a table's
+    # /columns/<n>/tags to set or replace its PII label.  A patch of tags maps
+    # to EditTags (JsonPatchUtils.getMetadataOperation), and the table reads
+    # are covered by DefaultBotRole's ViewAll.
+    OpenMetadataPolicySpec(
+        name="PiiSyncBotPolicy",
+        display_name="PII Sync Bot Policy",
+        description=(
+            "Lets ol-dbt pii sync write the PII tags declared in ol-data-platform "
+            "and carried through dbt lineage onto table columns."
+        ),
+        rules=[
+            OpenMetadataPolicyRule(
+                name="PiiSyncBotRule-Tables",
+                description="Edit the tags of tables and their columns.",
+                effect="allow",
+                resources=["table"],
+                operations=["EditTags"],
+            ),
+        ],
+    ),
 ]
 
 # These names are the values Keycloak sends in the `roles` claim, so renaming
@@ -355,6 +376,12 @@ ROLES: list[OpenMetadataRoleSpec] = [
         display_name="Articles Sync Bot Role",
         description="Role of articles-sync-bot.",
         policies=["ArticlesSyncBotPolicy", "HideAlertDestinationsPolicy"],
+    ),
+    OpenMetadataRoleSpec(
+        name="PiiSyncBotRole",
+        display_name="PII Sync Bot Role",
+        description="Role of pii-sync-bot.",
+        policies=["HideAlertDestinationsPolicy", "PiiSyncBotPolicy"],
     ),
 ]
 

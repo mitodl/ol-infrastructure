@@ -1281,6 +1281,35 @@ vault.generic.Secret(
     ),
 )
 
+# pii-sync-bot runs ol-data-platform's `ol-dbt pii sync`, which writes the PII
+# tags declared on dbt sources, and carried through dbt lineage, onto table
+# columns. Its own bot keeps those tag changes attributable to the sync.
+pii_sync_bot = OpenMetadataBot(
+    f"om-pii-sync-bot-{stack_info.env_suffix}",
+    connection=om_connection,
+    spec=OpenMetadataBotSpec(
+        name="pii-sync-bot",
+        display_name="PII sync",
+        description=(
+            "Writes ol-data-platform's declared and lineage-propagated PII tags"
+            " onto table columns. Managed by Pulumi in ol-infrastructure"
+            " substructure/open_metadata."
+        ),
+        email=f"pii-sync-bot@{_BOT_EMAIL_DOMAIN}",
+        roles=["PiiSyncBotRole"],
+    ),
+    opts=ResourceOptions(depends_on=[om_roles["PiiSyncBotRole"]]),
+)
+
+# Read by the ol-data-pii-sync pipeline, as the articles sync's token is.
+vault.generic.Secret(
+    f"om-pii-sync-bot-vault-secret-{stack_info.env_suffix}",
+    path="secret-concourse/infrastructure/openmetadata_pii_bot",
+    data_json=Output.json_dumps(
+        {"token": pii_sync_bot.token, "server_url": om_api_url}
+    ),
+)
+
 # The bots OpenMetadata seeds that something here uses. The application stack
 # syncs each secret-openmetadata/<bot> into the om-<bot> K8s secret the Jobs
 # above read as OM_BOT_JWT_TOKEN. The other seeded bots (autoClassification-bot,
