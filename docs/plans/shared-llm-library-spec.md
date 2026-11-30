@@ -9,7 +9,7 @@ decision task and stays Proposed until the decision is recorded here.
 | §2 Packaging, home, footprint | `tk-decide-the-shared-library-s-packaging-home-repo--451af4` | Decided: home 2026-09-11 (`mitodl/ol-llm`); SDK-based Opik integration and translation-plugin adoption 2026-10-01 (§2.3) |
 | §3 Error contract | `tk-policy-error-contract-for-llm-calls-d27bd1` | Decided 2026-09-11 |
 | §4 Attribution schema | `tk-define-the-attribution-schema-shared-by-gateway--d6f26b` | Decided 2026-10-01, with a platform-wide key for anonymous ids (§4.3) |
-| §5 Memory | `tk-memory-for-the-shared-llm-pattern-supported-stor-063935` | Categories decided 2026-10-01: a shared service, not coupled to any app. Backend decided 2026-10-15: Hindsight, one memory per learner shared across apps, authorized by token exchange. Scope revised 2026-11-19: memory holds what apps learn from interactions, not data with a system of record, and Hindsight is the substrate for agentic workloads; the note contract, consent, the session-less grant and agent working memory are proposed (§5.5 to §5.8; decisions in §5.12, open items in §5.13) |
+| §5 Memory | `tk-memory-for-the-shared-llm-pattern-supported-stor-063935` | Categories decided 2026-10-01: a shared service, not coupled to any app. Backend decided 2026-10-15: Hindsight, one memory per learner shared across apps, authorized by token exchange. Scope revised 2026-11-19: memory holds what apps learn from interactions, not data with a system of record, and Hindsight is the substrate for agentic workloads; the note contract, consent, the session-less grant and the substrate's commitments for agents are proposed (§5.5 to §5.8), and agent working memory waits for an agent that needs it (decisions in §5.12, open items in §5.13) |
 | §6 Call contract | `tk-specify-the-library-s-call-contract-timeouts-ret-badb39` | Specified 2026-10-01 from the §3 decision |
 | §7 Durable execution | `tk-evaluate-dbos-and-temporal-for-durable-agent-wor-819e78` | Direction set 2026-10-01; nothing decided |
 | §8 LLMOps backend portability | `tk-record-the-llmops-portability-decision-as-shared-478015` | Decided 2026-11-12; amends §2.3 item 1, §4.1, and the lifecycle spec's §2.3 item 5, §3 items 1, 3 and 4, and §5.1 item 8 |
@@ -526,13 +526,12 @@ is and whose it is.
 | Performance observation | "misses base cases on recursion problems in unit 3" | An app saw it in graded work | Learner, tagged with the course |
 | Knowledge state | "comfortable with loops, unsure of recursion" | Inferred from many observations | Learner, tagged with the course |
 | Episode | "worked through the recursion problem set with the tutor on 2026-11-12" | An app saw it happen | Learner |
-| Agent working memory | Intermediate findings of a long-running task | Written by the agent | One agent run |
 | General memory | Facts an agent learned that belong to no learner | Written under the general grant | Platform (`g-<name>` banks) |
 
 The scopes in place are the learner bank (`u-<sub>`) and general banks (`g-<name>`), §5.11. A
 course or cohort is a tag on a learner note, not a bank of its own, so the learner's one-call
-forget still reaches it. An agent run is not a scope yet; §5.8 proposes one. A staff user's
-memory would be a `u-<sub>` bank like any learner's, since the bank keys on the Keycloak user.
+forget still reaches it. An agent run is not a scope; working memory for agent runs waits for
+a use case (§5.8). A staff user's memory would be a `u-<sub>` bank like any learner's, since the bank keys on the Keycloak user.
 
 General memory has no writer and no definition of its contents. The examples the 2026-10-16
 decision gave, product and course facts, already have a system of record in the catalog, so
@@ -556,7 +555,7 @@ Production. A new row also registers the note kinds it writes (§5.5).
 | Behavioral records | ol-data-platform | To be decided per item | Batch jobs | | Named as a writer on 2026-10-20. Aggregates of records the warehouse holds are context under §5.1; only inferences that exist nowhere else belong in memory |
 | Enrollments | mitxonline | None | | | Named as a possible writer on 2026-10-20. Enrollments are context (§5.1), so mitxonline does not write memory |
 | Profile and onboarding fields | mit-learn | None | | | mit-learn#4326 writes them as notes, in QA only; being removed under §5.1 |
-| Agentic workloads | None built | Agent working memory, plus the learner kinds above | | | No agent runs today. §5.8 sets what the substrate supports before the first one does |
+| Agentic workloads | None built | The learner kinds above | | | No agent runs today, and none planned needs working memory (mbertrand, 2026-11-23). §5.8 sets what the substrate commits to; working memory is designed when an agent needs it |
 
 ### 5.4 What the library owns, whatever the backend
 
@@ -651,11 +650,11 @@ Hindsight holds this without a fork. Retain already takes a timestamp, tags and 
 recall returns `mentioned_at` and `occurred_start` and filters by tags (`tags`, `tags_match`)
 and by `temporal_window` (`MemoryItem`, `RecallRequest` and `RecallResult` in hindsight-client
 1.2.1). Kind, source and course become namespaced tags: `kind:<name>`, `source:<source>`,
-`course:<id>`, plus `run:<id>` on working notes only (§5.8). Tags are not redacted (Memory
+`course:<id>`. Tags are not redacted (Memory
 Defense covers content, context, metadata and entities), so every tag value comes from a
-closed set: kinds and sources from the registry, course ids matching the platform's course-key
-pattern, and run ids in the engine's id format. The document id is built from the app prefix,
-the kind and the subject (and the run id, for working notes), only from registry and course
+closed set: kinds and sources from the registry, and course ids matching the platform's
+course-key pattern. The document id is built from the app prefix,
+the kind and the subject, only from registry and course
 values, never learner text, because document ids are not redacted either. A retain to an
 existing document id replaces the note, so the last retain would win even when it carries an
 older event (a delayed grading retry). The validator replaces a note only when the incoming
@@ -672,8 +671,7 @@ pattern; it cannot require the app tag to be present. With `kind:*` allowed, an 
 store a note with no app tag, or retag its own note to drop it, and the note would have no
 writer. So `validate_retain` and the retag path check each item themselves: exactly one app
 tag, equal to the caller's; a kind the registry lists for the caller; the source that kind
-fixes; a well-formed course id; a run id only on the `working` kind; and an explicit event
-time.
+fixes; a well-formed course id; and an explicit event time.
 
 ### 5.6 Consent and learner control
 
@@ -819,28 +817,9 @@ app tag and never writes to a learner's bank. The session-less grant (§5.7) is 
 writers with an identity join, not for an agent that picks a learner from its own reasoning,
 where injected input could steer the write into another learner's memory.
 
-Proposed, for working memory:
-
-- A run acting for a learner keeps its working memory in that learner's bank, as a `working`
-  kind tagged with the run id. Isolation, off, clear and forget are then the learner's, with
-  no new bank type. Working notes hold intermediate results, including tool output such as
-  fetched pages, so they are not memory for anyone else. A run id the caller names is a
-  selector, not an authorization, so the validator returns working notes only to the app whose
-  token wrote them (taken from the token's `azp`, as the app tag is) and only for the run
-  named; every other read (another app, an app's `list` or `search`, a load-all prompt) leaves
-  them out. That leaves the writing app's own code for the same learner able to read a run it
-  names. If agents come to run outside the app that started them, the run id has to come from a
-  credential bound to the learner, app and run instead (§5.13). The run deletes its
-  notes when it ends, and a sweep deletes any older than a fixed TTL, for runs that crash. The
-  sweep crosses every learner bank, so it is one more platform principal, limited the way the
-  forget job is (it lists bank ids and deletes only `working` notes).
-- A run acting for itself keeps working memory in a bank of its own (`a-<app>-<run>`),
-  reachable only by the service client that created it, deleted at the end of the run or by
-  the same sweep. Nothing enforces that it holds no learner content, and staff tooling (support
-  tickets, cohort analysis) is where learner content turns up, while forget and clear never
-  reach `a-` banks. So until that is designed (§5.13), an autonomous run that handles learner
-  content does not keep working memory in Hindsight.
-- The content rule applies to working memory as to any note.
+Working memory for agent runs is not designed. No planned agent needs it (mbertrand,
+2026-11-23), so it waits for a §5.3 row that does. Review of an earlier draft found
+constraints that design has to meet; they are kept in §5.13.
 
 The gateway (`llm-gateway-requirements.md`) is still evaluated, at unchanged priority. If one
 is adopted, Hindsight's model calls can route through it; nothing here waits on it.
@@ -1319,6 +1298,7 @@ Decided by the project owner:
 9. 2026-11-23, from mbertrand's review of the 2026-11-19 revision:
    - The tutor may write derived performance observations if problems and solutions reliably
      stay out of its notes, after a design of its own (§5.3, §5.13).
+   - Agent working memory waits for an agent that needs it (§5.8).
 
 ### 5.13 Open, with owners
 
@@ -1350,11 +1330,14 @@ owner decides it. Each open item names where it is tracked.
    `tk-open-edx-writes-learner-performance-observations-efd73d`.
 8. Autoscaling, the API and worker split, and a service SLO (§5.8), on
    `tk-autoscale-the-hindsight-memory-service-and-size--7222ae`.
-9. Agent principals: fresh learner tokens for runs longer than 300 s, the read rule for working
-   notes (the writing app and named run today, a run-bound credential if agents run outside
-   the app that started them), the cross-bank sweep for delegated runs' working notes, and how an autonomous run's `a-`
-   bank is kept free of learner content or reached by forget (§5.8). Tied to the durable
-   execution evaluation (`tk-evaluate-dbos-and-temporal-for-durable-agent-wor-819e78`).
+9. Agent principals: fresh learner tokens for runs longer than 300 s (§5.8). Tied to the
+   durable execution evaluation (`tk-evaluate-dbos-and-temporal-for-durable-agent-wor-819e78`).
+   Agent working memory, deferred until an agent needs it (§5.8), has to meet what review of
+   an earlier draft found. A run id a caller names is a selector, not an authorization, so
+   working notes need a read rule bound to the writing app and run. Working notes kept in a
+   learner's bank need a cleanup for crashed runs that crosses every bank, one more platform
+   principal. An autonomous run's own bank is reached by neither forget nor clear, so it holds
+   no learner content until that is designed. No task yet.
 10. Conversation retention and per-learner deletion in learn-ai, and a durable
     account-deletion signal that reaches conversations and consent records whether or not a
     bank exists (§5.9). Retention waits on the data-handling policy
