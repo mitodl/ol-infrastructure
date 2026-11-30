@@ -317,9 +317,9 @@ also assumes Trino can read StarRocks-written Iceberg tables, which is unverifie
 The M1 build reads the QA lake, not production's. QA's StarRocks registers only QA
 catalogs (`query_engine_lake_access` in `lib/aws/iam_helper.py` gives QA no foreign
 lake), and `cross_environment_glue_denial` denies its role every Glue action on
-production's databases and tables. Sources with no QA deployment (edX.org, Emeritus, Global Alumni, IRx,
-Salesforce, Zendesk) reach the QA lake as a masked copy that ol-data-platform's
-`qa_mirror` assets push from the production cluster, per
+production's databases and tables. Sources with no QA deployment (edX.org, Emeritus,
+Global Alumni, IRx, Salesforce, Zendesk) reach the QA lake as a masked copy that
+ol-data-platform's `qa_mirror` assets push from the production cluster, per
 [RFC 12711](https://github.com/mitodl/hq/discussions/12711). Parity against production
 data is checked on the production cluster in the M2 parallel run. QA is not pointed at
 production to get it.
