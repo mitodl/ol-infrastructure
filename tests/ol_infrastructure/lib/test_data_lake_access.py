@@ -57,13 +57,15 @@ def test_superset_allowed_datasets_match_table_access() -> None:
 
 def test_superset_only_roles_are_dataset_scoped() -> None:
     # A schema-wide grant would hand them every dataset in the layer, most of
-    # which no RLS policy narrows.
+    # which no RLS policy narrows. require_rls makes ol-superset refuse a
+    # listed dataset that no RLS filter for the role covers.
     roles = {
         role["name"]: role for role in json.loads(GOVERNANCE_ROLES_JSON.read_text())
     }
     for role in SUPERSET_ONLY_DATASET_ROLES:
         assert roles[role].get("allowed_schemas") == []
         assert roles[role].get("allowed_datasets")
+        assert roles[role].get("require_rls") is True
 
 
 @pytest.mark.parametrize(

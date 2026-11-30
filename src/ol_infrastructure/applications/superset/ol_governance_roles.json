@@ -1275,6 +1275,10 @@
         }
       }
     ],
+    "require_rls": true,
+    "rls_exempt_datasets": [
+      "ol_warehouse_production_reporting.data_freshness"
+    ],
     "allowed_schemas": [],
     "allowed_datasets": [
       "ol_warehouse_production_dimensional.afact_course_page_engagement",
