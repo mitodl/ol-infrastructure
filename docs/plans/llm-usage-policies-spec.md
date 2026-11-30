@@ -133,11 +133,10 @@ in each app, which is slower than models change.
    and the run's trace is tagged `model_status:deprecated`; a retired id, or one not in
    `provider:model` form, raises at build time. App-side lists (learn-ai's `LLMModel` rows,
    mit-learn's configuration rows) are checked against the catalog in CI, which fails on a
-   retired or malformed id and warns on a deprecated or unlisted one. The warning and the tag
-   come from `build_model`, so learn-ai's LangGraph bots, which build their own client
-   (library spec §6.6), get neither: `resolve_policy` returns no model to
-   check. For them the CI check on `LLMModel` rows is the only catalog check until LangGraph
-   is replaced.
+   retired or malformed id and warns on a deprecated or unlisted one. Call sites that
+   build their own client, e.g. learn-ai's LangGraph bots, get the same warning from
+   `check_chat_model`, which they call when they build the client, and the same trace tag from
+   `traced_chat` (library spec §6.6).
 3. Adding or changing an entry is a pull request to `ol-llm`, approved by the catalog owner
    (§6). It needs: the provider covered by the data-handling policy (§3) once that exists, a price in
    `genai-prices` and in Opik or added to both, and for a use case switching to it, an
