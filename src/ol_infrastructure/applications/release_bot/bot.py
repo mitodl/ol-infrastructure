@@ -2526,13 +2526,18 @@ _REFUSAL_LOOKBACK = timedelta(days=1)
 _REFUSAL_STARTUP_GRACE = timedelta(minutes=15)
 
 
+def _infrastructure_gate_shape(app_name: str) -> str:
+    """Return the regex for *app_name*'s infrastructure-only gate title.
+
+    Kept in step with ``classify`` in classify_promotion.py, which writes the
+    title, and ``is_gate_title`` in supersede_gate_issues.py, which matches it.
+    """
+    return rf"Release {re.escape(app_name)} infrastructure @ \S+"
+
+
 def _is_infrastructure_gate(app_name: str, title: str) -> bool:
     """Return whether *title* is *app_name*'s infrastructure-only gate title."""
-    return bool(
-        re.fullmatch(
-            rf"Release {re.escape(app_name)} infrastructure @ \S+", title.strip()
-        )
-    )
+    return bool(re.fullmatch(_infrastructure_gate_shape(app_name), title.strip()))
 
 
 def _is_gate_title(app_name: str, title: str) -> bool:
@@ -2544,7 +2549,7 @@ def _is_gate_title(app_name: str, title: str) -> bool:
     """
     # The bare title names no version, and Production refuses it.
     shapes = (
-        rf"Release {re.escape(app_name)} infrastructure @ \S+",
+        _infrastructure_gate_shape(app_name),
         rf"Release {re.escape(app_name)} \S+",
         rf"Release {re.escape(app_name)}",
     )
