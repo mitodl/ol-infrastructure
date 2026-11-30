@@ -367,6 +367,11 @@ def build_copilot_review(repo: dict[str, Any], repository: github.Repository) ->
     Pulumi creates this ruleset next to the hand-made one rather than importing it.
     The hand-made rulesets are deleted by hand once this ruleset exists, the same way
     as the hand-made required-check rulesets on lehrer and ol-analytics-api.
+
+    NO REPO DECLARES IT SINCE 2026-11-30. Automatic Copilot review was turned off
+    org-wide, so all six declarations and their hand-made rulesets were removed. On
+    those repos the default branch now falls back to `baseline-default-branch` for
+    deletion and force-push, owner bypass included.
     """
     parameters = repo.get(archetypes.COPILOT_REVIEW_KEY)
     if not parameters:
