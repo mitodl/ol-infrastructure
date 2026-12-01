@@ -194,12 +194,13 @@ async def active_build_url(
 async def newest_build_id(pipeline: str, job: str, team: str | None = None) -> int:
     """Return the id of the newest build of *job* on the first page, or 0.
 
-    0 means the job never ran, so any build is newer. A build `trigger_job`
-    creates is not a rerun, and the build list sorts it first, so comparing
-    this before and after a trigger tells whether the trigger created one,
-    whatever that build's status is by then. Only the first page is read: a
-    rerun of an old build sorts beside that build, possibly pages back, and
-    is not a build a trigger creates.
+    Reruns are left out. A build `trigger_job` creates is never a rerun, and
+    a rerun someone starts by hand between the two reads would otherwise
+    look like the trigger's build. 0 means no build that is not a rerun, so
+    any new one is newer. The build list sorts a non-rerun build first, so
+    comparing this before and after a trigger tells whether the trigger
+    created one, whatever that build's status is by then. Only the first
+    page is read, since the newest non-rerun build is on it.
     """
     token = await _get_token()
     url = (
@@ -216,7 +217,10 @@ async def newest_build_id(pipeline: str, job: str, team: str | None = None) -> i
     ):
         resp.raise_for_status()
         builds = await resp.json()
-    return max((build["id"] for build in builds or []), default=0)
+    return max(
+        (build["id"] for build in builds or [] if not build.get("rerun_of")),
+        default=0,
+    )
 
 
 _CHECK_POLL_SECONDS = 2

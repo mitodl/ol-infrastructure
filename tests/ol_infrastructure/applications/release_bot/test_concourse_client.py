@@ -462,7 +462,7 @@ async def test_active_build_url_stops_on_a_cursor_that_does_not_move(monkeypatch
 
 
 async def test_newest_build_id_reads_only_the_first_page(monkeypatch):
-    """A trigger's build is not a rerun, so it sorts first; status is ignored."""
+    """A trigger never creates a rerun, so reruns are skipped; status is not."""
     session = _install(
         monkeypatch,
         _PagedSession(
@@ -479,7 +479,7 @@ async def test_newest_build_id_reads_only_the_first_page(monkeypatch):
         ),
     )
 
-    assert await concourse.newest_build_id("my-app-pipeline", "abandon-job") == 31
+    assert await concourse.newest_build_id("my-app-pipeline", "abandon-job") == 30
     assert session.requests == [
         (
             f"{concourse.CONCOURSE_URL}/api/v1/teams/{concourse.CONCOURSE_TEAM}"
@@ -487,6 +487,16 @@ async def test_newest_build_id_reads_only_the_first_page(monkeypatch):
             {"limit": "100"},
         )
     ]
+
+
+async def test_newest_build_id_is_zero_when_every_build_is_a_rerun(monkeypatch):
+    _install(
+        monkeypatch,
+        _PagedSession(
+            [([{"id": 7, "status": "started", "rerun_of": {"id": 3}}], None)]
+        ),
+    )
+    assert await concourse.newest_build_id("p", "j") == 0
 
 
 async def test_newest_build_id_is_zero_for_a_job_that_never_ran(monkeypatch):
