@@ -623,7 +623,7 @@ GRANT USAGE ON CATALOG default_catalog TO ROLE ol_data_engineer;
 GRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;
 GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;
 
--- The four read-only roles below read every database in default_catalog. It is
+-- The three read-only roles below read every database in default_catalog. It is
 -- for StarRocks-native serving tables and MVs (b2b_analytics); the dbt layers
 -- live in the lake, where their access is per layer (Iceberg catalog grants).
 --
@@ -642,15 +642,20 @@ GRANT USAGE ON CATALOG default_catalog TO ROLE ol_researcher;
 GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_researcher;
 GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_researcher;
 
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_instructor;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_instructor;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_instructor;
-
 GRANT USAGE ON CATALOG default_catalog TO ROLE ol_business_analyst;
 GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_business_analyst;
 GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_business_analyst;"""
 
 _roles_sql = _base_roles_sql + _iceberg_roles_sql
+# ol_instructor read every database in default_catalog until 2026-12. Instructors
+# get their course data through Superset under instructor RLS, which a direct
+# StarRocks login bypasses, and b2b_analytics aggregates every organization.
+# These run first, while the session is still in default_catalog.
+_base_revokes_sql = """\
+REVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE ol_instructor;
+REVOKE SELECT ON ALL TABLES IN ALL DATABASES FROM ROLE ol_instructor;
+REVOKE USAGE ON CATALOG default_catalog FROM ROLE ol_instructor;"""
+_revokes_sql = _base_revokes_sql + _iceberg_revokes_sql
 _role_deps: list[pulumi.Resource] = [starrocks_db_connection, *catalog_setups]
 
 # Valid Keycloak ol-starrocks-client role names.  These match StarRocks role
@@ -678,11 +683,11 @@ roles_setup_cmd = command.local.Command(
     environment={
         **_mysql_env,
         "STARROCKS_SQL": _roles_sql,
-        "STARROCKS_REVOKE_SQL": _iceberg_revokes_sql,
+        "STARROCKS_REVOKE_SQL": _revokes_sql,
     },
     triggers=[
         hashlib.sha256(_roles_sql.encode()).hexdigest(),
-        hashlib.sha256(_iceberg_revokes_sql.encode()).hexdigest(),
+        hashlib.sha256(_revokes_sql.encode()).hexdigest(),
     ],
     opts=ResourceOptions(depends_on=_role_deps),
 )
