@@ -274,6 +274,30 @@ def test_read_reports_a_missing_user_schema(backend: FakeBackend) -> None:
     assert ScimRemoteProviderProvider().diff(bare["id"], outs, props).changes
 
 
+def test_refresh_after_a_missing_user_schema_reappears(backend: FakeBackend) -> None:
+    """A second refresh reads from state holding NO_USER_SCHEMA, not a list."""
+    bare = backend.add_provider(
+        {"name": "ol-mitxonline-scim", "assignedRealm": {"realmName": "olapps"}}
+    )
+    props = _props(user_attributes=[FULL_NAME])
+    refreshed = ScimRemoteProviderProvider().read(bare["id"], props).outs
+    assert refreshed["user_attributes"] == remote_provider.NO_USER_SCHEMA
+
+    # Repaired in the admin console before the next refresh.
+    backend.load_defaults(bare["id"])
+    schema_id = backend.schemas[-1]["id"]
+    backend.attributes["a-full-name"] = {
+        "id": "a-full-name",
+        "schemaId": schema_id,
+        "name": "fullName",
+        "type": "string",
+        "customAttributeName": "fullName",
+    }
+    outs = ScimRemoteProviderProvider().read(bare["id"], refreshed).outs
+
+    assert outs["user_attributes"] == props["user_attributes"]
+
+
 def test_read_leaves_an_undeclared_schema_unmanaged(backend: FakeBackend) -> None:
     existing = _existing_provider(backend)
 

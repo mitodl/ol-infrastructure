@@ -395,7 +395,14 @@ def _live_user_attributes(
         and not attribute.get("parentAttribute")
         and attribute.get("customAttributeName")
     }
-    order = [attribute["name"] for attribute in props["user_attributes"]]
+    # A refresh that found no User schema left NO_USER_SCHEMA in state, which
+    # is what a later refresh is handed, so it has no declared order to follow.
+    declared = props["user_attributes"]
+    order = (
+        [attribute["name"] for attribute in declared]
+        if isinstance(declared, list)
+        else []
+    )
     names = [name for name in order if name in live]
     names += sorted(name for name in live if name not in order)
     return [live[name] for name in names]
