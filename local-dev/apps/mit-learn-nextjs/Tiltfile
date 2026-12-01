@@ -72,13 +72,11 @@ k8s_resource(
 
 # The Deployment and Service, with the environment the deployed definition
 # builds, rendered by local-dev/apps/mit-learn-nextjs/pulumi (pulumi up as a
-# custom deploy). They live in mit-learn's namespace, so the apply script is
-# told which namespace and which of its objects are this program's.
+# custom deploy). They live in mit-learn's namespace, which pulumi/apply.env
+# names to the apply script.
 root_domain = current_root_domain()
 prebuilt_tags = prebuilt_image_tags_env(IMAGE)
 _program_env = {
-    'LOCAL_DEV_NAMESPACE': 'mit-learn',
-    'LOCAL_DEV_APP_SELECTOR': 'app=' + DEPLOY_NAME,
     'LOCAL_DEV_ROOT_DOMAIN': root_domain,
     'LOCAL_DEV_PREBUILT_IMAGE_TAGS': prebuilt_tags,
 }
@@ -94,16 +92,12 @@ k8s_custom_deploy(
     ).lower()),
     delete_env=_program_env,
     # Everything the render reads; .tiltignore keeps __pycache__ out of these.
-    # The definition imports mitxonline's and learn-ai's for their path
-    # prefixes on the API host.
     deps=[
         PROGRAM_DIR,
         APPLY,
         os.path.join(config.main_dir, 'local-dev/scripts/pulumi-clear-stale-lock.sh'),
         os.path.join(config.main_dir, 'local-dev/scripts/pulumi-pending-objects.py'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mit_learn_nextjs'),
-        os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mitxonline'),
-        os.path.join(config.main_dir, 'src/ol_infrastructure/applications/learn_ai'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/lib'),
         os.path.join(config.main_dir, 'src/bridge/lib'),
     ],

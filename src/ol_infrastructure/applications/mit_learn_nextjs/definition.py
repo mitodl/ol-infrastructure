@@ -15,8 +15,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ol_infrastructure.applications.learn_ai import definition as learn_ai
-from ol_infrastructure.applications.mitxonline import definition as mitxonline
+from bridge.lib.constants import (
+    LEARN_API_LEARN_AI_PATH_PREFIX,
+    LEARN_API_MITXONLINE_PATH_PREFIX,
+)
 
 # Values that hold wherever the frontend runs, a developer's cluster included. A
 # value belongs here only if local-dev wants it too; anything true of the
@@ -77,7 +79,7 @@ def environment_variables(bindings: MitLearnNextjsBindings) -> dict[str, Any]:
         **LOCAL_AND_DEPLOYED_ENV,
         "NEXT_PUBLIC_ORIGIN": bindings.origin,
         "NEXT_PUBLIC_MITOL_API_BASE_URL": api,
-        "NEXT_PUBLIC_MITX_ONLINE_BASE_URL": f"{api}/{mitxonline.API_PATH_PREFIX}",
+        "NEXT_PUBLIC_MITX_ONLINE_BASE_URL": f"{api}/{LEARN_API_MITXONLINE_PATH_PREFIX}",
         "NEXT_PUBLIC_MITX_ONLINE_LEGACY_BASE_URL": bindings.mitxonline_legacy_base_url,
         # Set empty rather than left out, as deployed stacks without the API
         # have always set it.
@@ -85,7 +87,7 @@ def environment_variables(bindings: MitLearnNextjsBindings) -> dict[str, Any]:
         "NEXT_PUBLIC_CSRF_COOKIE_NAME": bindings.csrf_cookie_name,
         "NEXT_PUBLIC_LEARN_AI_CSRF_COOKIE_NAME": bindings.learn_ai_csrf_cookie_name,
         **{
-            name: f"{api}/{learn_ai.API_PATH_PREFIX}/http/{agent}/"
+            name: f"{api}/{LEARN_API_LEARN_AI_PATH_PREFIX}/http/{agent}/"
             for name, agent in LEARN_AI_AGENTS.items()
         },
         **bindings.environment_variables,

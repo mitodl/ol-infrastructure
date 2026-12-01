@@ -35,12 +35,12 @@ from ol_infrastructure.lib.local_dev_program import (
 # The app's Tilt directory, this program's parent.
 APP_DIR = Path(__file__).resolve().parents[1]
 # mit-learn's namespace, as deployed, where the frontend shares the namespace
-# with the API. The Tiltfile names it to pulumi-app-apply.sh.
+# with the API. apply.env names it to pulumi-app-apply.sh.
 NAMESPACE = "mit-learn"
 NAME = "mitlearn-nextjs"
 # `app` is the label the YAML-applied Deployment and Service carried, which
 # pulumi-app-apply.sh selects this program's objects by (LOCAL_DEV_APP_SELECTOR
-# in the Tiltfile). These keys join the Deployment's immutable selector, so
+# in apply.env). These keys join the Deployment's immutable selector, so
 # changing any of them replaces it on every developer's cluster.
 LABELS = {"app": NAME} | MANAGED_BY_LABEL
 

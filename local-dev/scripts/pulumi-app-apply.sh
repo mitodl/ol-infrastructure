@@ -14,16 +14,20 @@
 # writes next to it on the first run.
 #
 # A program whose objects share another app's namespace (mit-learn-nextjs, in
-# mit-learn's) names it in LOCAL_DEV_NAMESPACE, and in LOCAL_DEV_APP_SELECTOR a
-# label that its own objects and their YAML-applied predecessors both carry, so
-# the leftover check, the objects printed for Tilt and the delete wait leave the
-# other app's objects alone.
+# mit-learn's) sets, in an apply.env beside its Pulumi.yaml, LOCAL_DEV_NAMESPACE
+# and LOCAL_DEV_APP_SELECTOR: a label that its own objects and their
+# YAML-applied predecessors both carry, so the leftover check, the objects
+# printed for Tilt and the delete wait leave the other app's objects alone.
 set -euo pipefail
 app="${1:?usage: $0 <app> up|down}"
-namespace="${LOCAL_DEV_NAMESPACE:-$app}"
-app_selector="${LOCAL_DEV_APP_SELECTOR:+,$LOCAL_DEV_APP_SELECTOR}"
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 program_dir="$repo_root/local-dev/apps/$app/pulumi"
+if [ -f "$program_dir/apply.env" ]; then
+    # shellcheck source=/dev/null
+    . "$program_dir/apply.env"
+fi
+namespace="${LOCAL_DEV_NAMESPACE:-$app}"
+app_selector="${LOCAL_DEV_APP_SELECTOR:+,$LOCAL_DEV_APP_SELECTOR}"
 project="$(sed -n 's/^name: *//p' "$program_dir/Pulumi.yaml")"
 STACK="Dev"
 export PULUMI_CONFIG_PASSPHRASE=""

@@ -14,7 +14,11 @@ import pulumi_kubernetes as kubernetes
 from pulumi import Input, Output
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from bridge.lib.constants import LearnSession, apisix_oidc_session_cookie_name
+from bridge.lib.constants import (
+    LEARN_API_LEARN_AI_PATH_PREFIX,
+    LearnSession,
+    apisix_oidc_session_cookie_name,
+)
 from bridge.lib.magic_numbers import STATIC_ASSET_MAX_AGE_SECONDS
 from ol_infrastructure.components.services.apisix import (
     FORWARDED_ACCESS_TOKEN_EXPIRES_LEEWAY_SECONDS,
@@ -87,7 +91,7 @@ _WEBAPP_BACKEND: dict[str, Any] = {
     "backend_resolve_granularity": "endpoint",
 }
 # The MIT Learn API host serves this application under /ai/*.
-API_PATH_PREFIX = "ai"
+API_PATH_PREFIX = LEARN_API_LEARN_AI_PATH_PREFIX
 CANVAS_AGENT_CONSUMER_NAME = "canvas-agent"
 
 # Values local-dev wants as much as the deployed stacks do. A value only the

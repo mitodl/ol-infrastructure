@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from bridge.lib.constants import (
+    LEARN_API_MITXONLINE_PATH_PREFIX,
     LearnSession,
     apisix_oidc_session_cookie_name,
     edxapp_lms_service_host,
@@ -103,7 +104,7 @@ _WEBAPP_BACKEND: dict[str, Any] = {
     "backend_resolve_granularity": "endpoint",
 }
 # The MIT Learn API host serves this application under /mitxonline/*.
-API_PATH_PREFIX = "mitxonline"
+API_PATH_PREFIX = LEARN_API_MITXONLINE_PATH_PREFIX
 WEB_MEMORY_CEILING = "3Gi"
 
 # Directories Tilt syncs into the container that hold no Python.
