@@ -54,8 +54,14 @@ NOTES_MEILISEARCH_KEY_UID = "16a0365a-9083-41d5-9d36-93c49db6afe4"
 
 # The notes client gets or creates its index, adds its filterable attributes
 # and waits on that task, writes or deletes one document per note save or
-# delete, and searches. Scoped to its own index so the notes key cannot read
-# or change Studio's content indexes.
+# delete, and searches. The edx_notes pre-deploy step reads the index stats to
+# decide whether to backfill. Scoped to its own index so the notes key cannot
+# read or change Studio's content indexes.
+#
+# The key Job treats 409 (uid already exists) as success, and Meilisearch
+# cannot change a key's actions or indexes in place, so editing this request
+# does nothing where the key already exists: delete the key there first and
+# let the CronJob recreate it.
 NOTES_MEILISEARCH_KEY_REQUEST = {
     "uid": NOTES_MEILISEARCH_KEY_UID,
     "name": "edx-notes",
@@ -69,6 +75,7 @@ NOTES_MEILISEARCH_KEY_REQUEST = {
         "documents.add",
         "documents.delete",
         "search",
+        "stats.get",
     ],
     "indexes": [NOTES_MEILISEARCH_INDEX],
     "expiresAt": None,

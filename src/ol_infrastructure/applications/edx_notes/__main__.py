@@ -289,11 +289,18 @@ db_creds_secret = OLVaultK8SSecret(
 # step shares the migrate container to run after the schema exists. Asking for
 # the index creates it and its filterable attributes, so an unreachable
 # Meilisearch or a rejected key fails the deploy rather than the first note
-# save. reindex() copies in the notes already in MySQL (saves index only from
-# then on); it upserts by note id, so repeating it on every deploy is harmless.
+# save. Saves index only from then on, so reindex() copies in the notes already
+# in MySQL. It pages with LIMIT/OFFSET over the whole table, so it only runs
+# when the index and the table disagree on the count: the first deploy, a
+# recreated Meilisearch database, or notes created by pods that predate the
+# switch.
 _ensure_meilisearch_index = (
+    "from notesapi.v1.models import Note; "
     "from notesapi.v1.views.meilisearch import Client, reindex; "
-    "print(Client().meilisearch_index.uid); reindex()"
+    "indexed = Client().meilisearch_index.get_stats().number_of_documents; "
+    "stored = Note.objects.count(); "
+    "print('student_notes:', indexed, 'indexed,', stored, 'in MySQL'); "
+    "reindex() if indexed != stored else None"
 )
 pre_deploy_commands = [
     (
@@ -313,6 +320,12 @@ if elasticsearch_enabled:
     pre_deploy_commands.append(
         ("es-index", ["python", "manage.py", "search_index", "--rebuild", "-f"])
     )
+
+# /heartbeat also checks the search backend, and Meilisearch is a single pod
+# shared with Studio, so probing it would pull every notes pod out of service
+# (and restart it) whenever meilisearch-0 restarts, though listing and reading
+# notes only need MySQL. The root view answers without touching either.
+PROBE_PATH = "/"
 
 # Build OLApplicationK8s config
 ol_app_k8s_config = OLApplicationK8sConfig(
@@ -358,7 +371,7 @@ ol_app_k8s_config = OLApplicationK8sConfig(
     probe_configs={
         "liveness_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=30,
@@ -366,7 +379,7 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         ),
         "readiness_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=10,
@@ -374,7 +387,7 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         ),
         "startup_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=10,
