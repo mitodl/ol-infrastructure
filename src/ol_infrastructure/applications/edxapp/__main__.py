@@ -45,7 +45,9 @@ from bridge.secrets.sops import read_yaml_secrets
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
 from ol_infrastructure.applications.edxapp.k8s_resources import create_k8s_resources
 from ol_infrastructure.applications.edxapp.meilisearch import (
+    NOTES_MEILISEARCH_INDEX,
     edxapp_meilisearch_api_key,
+    notes_meilisearch_api_key,
 )
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLMariaDBConfig
@@ -1301,6 +1303,22 @@ export_dict = {
 }
 
 export("edxapp", export_dict)
+
+# edx-notes runs in this namespace and searches through this deployment's
+# Meilisearch with its own index-scoped key, which meilisearch.py creates.
+if Config("meilisearch").get_bool("deploy"):
+    export(
+        "meilisearch_notes",
+        {
+            "url": "http://meilisearch:7700",
+            "index": NOTES_MEILISEARCH_INDEX,
+            "api_key": Output.secret(
+                notes_meilisearch_api_key(
+                    edxapp_static_secrets["meilisearch_master_key"]
+                )
+            ),
+        },
+    )
 
 if edxapp_db_config.read_replica:
     export("edxapp_read_replica", edxapp_db.db_replica.address)
