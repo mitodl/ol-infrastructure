@@ -227,9 +227,11 @@ azure_openai_stack = (
     if dagster_config.get_bool("enable_azure_openai")
     else None
 )
-# The ml code location calls Gemini through Vertex AI in mitol01, authenticating
-# by Workload Identity Federation from the data cluster (see the GCP stack's
-# README). The GCP stack only federates the CI/QA/Production data clusters.
+# The ml code location calls Gemini through Vertex AI in mitol01, and
+# data_loading reads the GA4 and Search Console exports there, both
+# authenticating by Workload Identity Federation from the data cluster (see the
+# GCP stack's README and GCP_CODE_LOCATION_ACCOUNTS below). The GCP stack only
+# federates the CI/QA/Production data clusters.
 gcp_stack = (
     make_stack_reference(projects.GCP, "Production")
     if stack_info.env_suffix in ("ci", "qa", "production")
