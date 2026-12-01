@@ -4,11 +4,16 @@ This project deploys a JupyterHub instance to the data EKS cluster. It uses
 GenericOAuthenticator against the ol-data-platform Keycloak realm to
 authenticate access to the notebook environment itself.
 
-Warehouse access is a separate handshake: notebooks authenticate to Starburst
-Galaxy through Galaxy's own OAuth2 flow, which federates the login to the same
-Keycloak SSO. Only the endpoint (TRINO_HOST / TRINO_PORT / TRINO_CATALOG) is
-injected into the single-user environment — Galaxy does not accept a
-Keycloak-issued JWT, so there is no token for the hub to pass along.
+Notebooks query this environment's StarRocks as the logged-in user. The hub
+keeps each user's Keycloak tokens from their hub login (enable_auth_state) and
+refreshes them before they expire; each single-user server reads its own user's
+ID token from the hub API per connection (ol_notebook.warehouse in
+ol-data-platform) and logs in to StarRocks' keycloak_jwt integration with it.
+The pod environment carries only the endpoint, never a token.
+
+Production still injects the Starburst Galaxy endpoint (TRINO_*) for notebooks
+written against Galaxy, until Galaxy is retired. QA and CI no longer do: their
+stacks pointed at the production Galaxy cluster.
 """
 
 import json
@@ -68,6 +73,9 @@ vault_stack = make_stack_reference(
     projects.VAULT_SERVER, f"operations.{stack_info.name}"
 )
 cluster_stack = make_stack_reference(projects.EKS, f"data.{stack_info.name}")
+starrocks_stack = make_stack_reference(
+    projects.STARROCKS_APP, f"lakehouse.{stack_info.name}"
+)
 
 data_vpc = network_stack.require_output("data_vpc")
 k8s_pod_subnet_cidrs = data_vpc["k8s_pod_subnet_cidrs"]
@@ -216,12 +224,11 @@ vault.generic.Secret(
 )
 
 domain_name = jupyterhub_data_config.require("domain")
-trino_host = jupyterhub_data_config.get("trino_host") or ""
 
 provision_jupyterhub_data_deployment(
     stack_info=stack_info,
     domain_name=domain_name,
-    trino_host=trino_host,
+    starrocks_stack=starrocks_stack,
     namespace=jupyterhub_data_namespace,
     vault_config=vault_config,
     jupyterhub_data_db=jupyterhub_data_db,
