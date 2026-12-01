@@ -820,10 +820,15 @@ _admission_policy(
             "variables.http.plugin_config_name == "
             f"'{marimo_shared_plugins.resource_name}'"
             " && !has(variables.http.plugin_config_namespace)"
+            # The ingress controller skips a plugin with enable false, and
+            # keys plugins by name, so two proxy-rewrite entries would pass a
+            # check on names alone with no OIDC at all.
             " && size(variables.http.plugins) == 2"
-            " && variables.http.plugins.all(p, p.name in"
-            " ['openid-connect', 'proxy-rewrite'])",
-            "A published route uses the shared plugins, OIDC and the token rewrite.",
+            " && variables.http.plugins.all(p, p.?enable.orValue(false) == true)"
+            " && variables.http.plugins.exists(p, p.name == 'openid-connect')"
+            " && variables.http.plugins.exists(p, p.name == 'proxy-rewrite')",
+            "A published route uses the shared plugins and exactly one enabled OIDC "
+            "and token rewrite plugin each.",
         ),
         (
             "variables.http.plugins.all(p, p.name != 'openid-connect'"
