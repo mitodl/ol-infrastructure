@@ -9,7 +9,7 @@ config:
   # the Grafana Cloud stack URL and the token placeholder with a real service
   # account token (scope it least-privilege) by running:
   #   pulumi config set toolhive_swe:grafana_url -- https://<stack>.grafana.net
-  #   pulumi config set --secret toolhive_swe:grafana_service_account_token -- <token>
+  #   pulumi config set toolhive_swe:grafana_service_account_token --secret -- <token>
   toolhive_swe:grafana_url: https://mitolci.grafana.net
   toolhive_swe:grafana_service_account_token:
     secure: v1:6nOO1ObT6BhUYNC1:OETprMCV7BkNd72WQoV/wRuGLf/CtJUQXEfJvtsMzJL6HXoQPJPhM7K1/pRuYurI6f5h33cqWqp8ZikkxNs=

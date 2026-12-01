@@ -271,7 +271,7 @@ def create_mcp_servers(  # noqa: PLR0913
     #
     # Both values come from stack config:
     #   pulumi config set toolhive_swe:grafana_url https://<stack>.grafana.net
-    #   pulumi config set --secret toolhive_swe:grafana_service_account_token -- <token>
+    #   pulumi config set toolhive_swe:grafana_service_account_token --secret -- <token>
     grafana_url = toolhive_swe_config.require("grafana_url")
     grafana_token_secret = kubernetes.core.v1.Secret(
         f"toolhive-swe-grafana-token-secret-{stack_info.env_suffix}",
@@ -321,7 +321,7 @@ def create_mcp_servers(  # noqa: PLR0913
     #     -n toolhive-swe
     # Order does not matter, but grafana tools 401 until the second one lands.
     #
-    #   pulumi config set --secret toolhive_swe:grafana_caller_token -- <token>
+    #   pulumi config set toolhive_swe:grafana_caller_token --secret -- <token>
     grafana_caller_token = toolhive_swe_config.require_secret("grafana_caller_token")
     grafana_caller_token_secret = kubernetes.core.v1.Secret(
         f"toolhive-swe-grafana-caller-token-secret-{stack_info.env_suffix}",
@@ -485,7 +485,7 @@ def create_mcp_servers(  # noqa: PLR0913
     # (currently Production only). When disabled neither the token Secret nor the
     # MCPServer is created, so lower stacks don't need a ``context7_api_key``:
     #   pulumi config set toolhive_swe:context7_enabled true
-    #   pulumi config set --secret toolhive_swe:context7_api_key -- <key>
+    #   pulumi config set toolhive_swe:context7_api_key --secret -- <key>
     if toolhive_swe_config.get_bool("context7_enabled"):
         context7_token_secret = kubernetes.core.v1.Secret(
             f"toolhive-swe-context7-token-secret-{stack_info.env_suffix}",
@@ -561,7 +561,7 @@ def create_mcp_servers(  # noqa: PLR0913
     # (currently Production only). When disabled neither the token Secret nor the
     # MCPServer is created, so lower stacks don't need a ``sentry_access_token``:
     #   pulumi config set toolhive_swe:sentry_enabled true
-    #   pulumi config set --secret toolhive_swe:sentry_access_token -- <token>
+    #   pulumi config set toolhive_swe:sentry_access_token --secret -- <token>
     # ``SENTRY_HOST`` is only needed for self-hosted Sentry; left unset we default
     # to the SaaS host (sentry.io). Set it via config to point at a self-hosted
     # install:
@@ -825,7 +825,7 @@ def create_mcp_servers(  # noqa: PLR0913
     # context7 tokens; it is called out here because this is the newest one.
     #
     # Gated per-stack like sentry/context7 (currently Production only):
-    #   pulumi config set --secret toolhive_swe:vantage_api_key -- <token>
+    #   pulumi config set toolhive_swe:vantage_api_key --secret -- <token>
     #   pulumi config set toolhive_swe:vantage_enabled true
     if toolhive_swe_config.get_bool("vantage_enabled"):
         vantage_token_secret = kubernetes.core.v1.Secret(
