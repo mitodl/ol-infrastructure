@@ -32,9 +32,9 @@ STARROCKS_TOKEN_LIFESPAN_SECONDS = 3600
 TOUCHSTONE_EPPN_ATTRIBUTE = "urn:oid:1.3.6.1.4.1.5923.1.1.1.6"
 TOUCHSTONE_SCOPE = "mit.edu"
 # Shared realm roles whose holders also get the same client role on
-# ol-starrocks-client. ol_instructor and ol_researcher are left out: instructors
-# read course data through Superset under instructor RLS, and their StarRocks
-# role holds no default_catalog or lake grants; ol_researcher's access will come
+# ol-starrocks-client. ol_instructor and ol_researcher are left out.
+# ol_instructor: instructors read course data through Superset under instructor
+# RLS, and the StarRocks role holds no grants. ol_researcher: access will come
 # from dbt-level grants.
 STARROCKS_SHARED_REALM_ROLES = frozenset(
     {
@@ -779,7 +779,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             realm_id=ol_data_platform_realm.id,
             name="ol-starrocks-instructor",
             description=(
-                "StarRocks instructor with read-only access to gold-tier course data"
+                "StarRocks instructor role; grants no StarRocks access (instructors"
+                " read course data through Superset under instructor RLS)"
             ),
             composite_roles=[
                 ol_data_platform_starrocks_client_role_refs["ol_instructor"].id
