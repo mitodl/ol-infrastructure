@@ -263,6 +263,22 @@ env_vars.append(
     )
 )
 
+# The Next.js server evaluates PostHog flags itself with this key, so a page's
+# HTML carries the flag values. Unset, or rejected by PostHog, the server
+# renders each flag's NEXT_PUBLIC_FEATURE_* default.
+env_vars.append(
+    kubernetes.core.v1.EnvVarArgs(
+        name="POSTHOG_SECRET_KEY",
+        value_from=kubernetes.core.v1.EnvVarSourceArgs(
+            secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
+                name="mitopen-static-secret",
+                key="POSTHOG_PERSONAL_API_KEY",
+                optional=True,
+            ),
+        ),
+    )
+)
+
 
 pod_count = nextjs_config.get_int("pod_count") or 2
 
