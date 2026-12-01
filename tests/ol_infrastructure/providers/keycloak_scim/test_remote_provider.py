@@ -1,9 +1,23 @@
 """The scim-for-keycloak remote provider dynamic provider."""
 
+from typing import Any
+
 from ol_infrastructure.providers.keycloak_scim.remote_provider import (
     ScimRemoteProviderSpec,
     _declared,
 )
+
+
+def _declared_after_engine_round_trip(
+    spec: ScimRemoteProviderSpec, floated: dict[str, float]
+) -> dict[str, Any]:
+    """Run _declared on the spec as the engine hands it back.
+
+    The engine hands dynamic providers every number as a double, so ``floated``
+    overlays the attributes the test expects to come back as floats.
+    """
+    props = {"spec": {**spec.to_scim(), **floated}, "authentication": None}
+    return _declared(props)
 
 
 def test_declared_restores_ints_floated_by_the_engine() -> None:
@@ -15,17 +29,10 @@ def test_declared_restores_ints_floated_by_the_engine() -> None:
         retry_interval_in_seconds=300,
         retry_max_attempts=5,
     )
-    # The engine hands dynamic providers every number as a double.
-    props = {
-        "spec": {
-            **spec.to_scim(),
-            "retryIntervalInSeconds": 300.0,
-            "retryMaxAttempts": 5.0,
-        },
-        "authentication": None,
-    }
 
-    declared = _declared(props)
+    declared = _declared_after_engine_round_trip(
+        spec, {"retryIntervalInSeconds": 300.0, "retryMaxAttempts": 5.0}
+    )
 
     assert type(declared["retryIntervalInSeconds"]) is int
     assert declared["retryIntervalInSeconds"] == 300
@@ -104,17 +111,15 @@ def test_declared_restores_ints_in_the_capability_counts() -> None:
         bulk_max_operations=100,
         bulk_max_payload_size=1048576,
     )
-    props = {
-        "spec": {
-            **spec.to_scim(),
+
+    declared = _declared_after_engine_round_trip(
+        spec,
+        {
             "filterMaxResults": 50.0,
             "bulkMaxOperations": 100.0,
             "bulkMaxPayloadSize": 1048576.0,
         },
-        "authentication": None,
-    }
-
-    declared = _declared(props)
+    )
 
     assert type(declared["filterMaxResults"]) is int
     assert type(declared["bulkMaxOperations"]) is int
