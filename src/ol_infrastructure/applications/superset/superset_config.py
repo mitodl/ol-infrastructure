@@ -516,9 +516,9 @@ FEATURE_FLAGS: dict[str, bool] = {
     "USE_ANALAGOUS_COLORS": False,
     # Apply RLS rules to SQL Lab queries, so a role whose datasets carry row-level
     # filters can be given SQL Lab without seeing past them. SQL Lab replaces each
-    # table that has a dataset with a filtered subquery; a table with no dataset gets
-    # no filter, which is why only catalog-wide roles hold database_access (ADR 0012,
-    # "Superset keeps one service identity per database").
+    # table whose dataset has a filter for the user's roles with a filtered subquery.
+    # A table with no dataset gets no filter, so a role with database_access reads
+    # those tables unfiltered.
     "RLS_IN_SQLLAB": True,
     # Enable caching per impersonation key (e.g username) in a datasource where user
     # impersonation is enabled
