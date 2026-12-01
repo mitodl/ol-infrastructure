@@ -514,9 +514,12 @@ FEATURE_FLAGS: dict[str, bool] = {
     "ALLOW_FULL_CSV_EXPORT": False,
     "ALLOW_ADHOC_SUBQUERY": False,
     "USE_ANALAGOUS_COLORS": False,
-    # Apply RLS rules to SQL Lab queries. This requires parsing and manipulating the
-    # query, and might break queries and/or allow users to bypass RLS. Use with care!
-    "RLS_IN_SQLLAB": False,
+    # Apply RLS rules to SQL Lab queries, so a role whose datasets carry row-level
+    # filters can be given SQL Lab without seeing past them. SQL Lab replaces each
+    # table that has a dataset with a filtered subquery; a table with no dataset gets
+    # no filter, which is why only catalog-wide roles hold database_access (ADR 0012,
+    # "Superset keeps one service identity per database").
+    "RLS_IN_SQLLAB": True,
     # Enable caching per impersonation key (e.g username) in a datasource where user
     # impersonation is enabled
     "CACHE_IMPERSONATION": False,
