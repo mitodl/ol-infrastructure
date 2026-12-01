@@ -1,5 +1,6 @@
 """Create the resources needed to run a tika server.  # noqa: D200"""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -128,13 +129,22 @@ tika_access_token_secret = kubernetes.core.v1.Secret(
 )
 
 # How long one parse may run. A scanned PDF's OCR takes about 6.7s a page, so
-# 300s cut off scans over ~45 pages. The platform's clients wait the same 900s
-# (ol-data-platform's TikaResource and ol_dlt.tika) and send TCP keepalives so
-# the NLB in front of APISIX, which drops a flow after 350s with no packets,
-# keeps the connection open. Tika's watchdog stops a parse at this budget, so
-# the APISIX read timeout and the preStop drain below sit just above it.
-tika_task_timeout_seconds = 900
+# 300s cut off scans over ~45 pages. The platform's clients (ol-data-platform's
+# TikaResource and ol_dlt.tika) wait 900s, under this budget, so they give up
+# first and read the PDF again without OCR; if Tika's watchdog stopped the parse
+# first, its restart would answer every request on the pod with a 502. The
+# clients send TCP keepalives so the NLB in front of APISIX, which drops a flow
+# after 350s with no packets, keeps the connection open. The APISIX read
+# timeout and the preStop drain below sit above this budget.
+tika_task_timeout_seconds = 960
 tika_gateway_timeout_seconds = tika_task_timeout_seconds + 30
+# The chart mounts this as /tika-config/tika-config.xml and passes it with -c.
+# Only the server's task timeout is set; parsers keep Tika's defaults.
+tika_server_config = (
+    "<properties><server><params>"
+    f"<taskTimeoutMillis>{tika_task_timeout_seconds * 1000}</taskTimeoutMillis>"
+    "</params></server></properties>"
+)
 
 # Deploy Tika using Helm chart
 tika_helm_release = kubernetes.helm.v3.Release(
@@ -205,15 +215,14 @@ tika_helm_release = kubernetes.helm.v3.Release(
                     "memory": "6Gi",
                 },
             },
-            # The chart mounts this as /tika-config/tika-config.xml and passes it
-            # with -c. Only the server's task timeout is set; parsers keep
-            # Tika's defaults.
-            "tikaConfig": (
-                "<properties><server><params>"
-                f"<taskTimeoutMillis>{tika_task_timeout_seconds * 1000}"
-                "</taskTimeoutMillis>"
-                "</params></server></properties>"
-            ),
+            "tikaConfig": tika_server_config,
+            # The chart's pod template doesn't hash its ConfigMap, so a config
+            # change alone would not restart the pods.
+            "podAnnotations": {
+                "ol.mit.edu/tika-config-sha256": hashlib.sha256(
+                    tika_server_config.encode()
+                ).hexdigest(),
+            },
             # By default the JVM's container-aware ergonomics only give the
             # heap 25% of the container memory limit, leaving the rest
             # unclaimed while Metaspace/direct memory have no cap and can grow
@@ -286,7 +295,7 @@ kubernetes.apps.v1.DeploymentPatch(
 
 # Endpoint granularity on the route gives APISIX one node per pod, so its
 # default retries now apply. Nginx treats PUT as idempotent, so a parse that hit
-# the 300s read timeout would be re-sent and start a second heavy parse on
+# the read timeout would be re-sent and start a second heavy parse on
 # another pod while Tika is already overloaded. Callers own retrying.
 OLApisixUpstream(
     name=f"tika-apisix-upstream-{stack_info.env_suffix}",
