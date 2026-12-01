@@ -157,6 +157,13 @@ def mit_learn_session_cookie_name(env_suffix: str) -> str:
     return apisix_oidc_session_cookie_name("mitlearn", env_suffix)
 
 
+# The path prefixes learn-ai and MITx Online are served under on MIT Learn's API
+# host. Their definitions route them; the Next.js frontend's definition builds
+# its endpoint URLs from them without importing either app's definition.
+LEARN_API_LEARN_AI_PATH_PREFIX = "ai"
+LEARN_API_MITXONLINE_PATH_PREFIX = "mitxonline"
+
+
 @dataclass(frozen=True)
 class LearnSession:
     """The one APISIX OIDC session shared by every route group on MIT Learn's hosts.

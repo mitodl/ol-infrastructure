@@ -98,3 +98,32 @@ def test_the_leftover_check_ignores_objects_applied_beside_the_program(tmp_path)
         if c.startswith("kubectl") and " get " in c and "managed-by=tilt" in c
     ]
     assert "!ol.mit.edu/yaml-by-design" in get_call
+
+
+def test_a_program_in_another_apps_namespace_touches_only_its_own_objects(tmp_path):
+    """mit-learn-nextjs shares mit-learn's namespace: its apply.env sends every
+    kubectl call there and adds its label to both selectors, so mit-learn's own
+    YAML-applied objects are neither leftovers nor printed for Tilt.
+    """
+    script, _, bin_dir = _tree(tmp_path)
+    (tmp_path / "local-dev/apps/x/pulumi/apply.env").write_text(
+        "LOCAL_DEV_NAMESPACE=shared\n"
+        "LOCAL_DEV_APP_SELECTOR=app=x-web\n"  # pragma: allowlist secret
+    )
+    result, calls = _run(script, bin_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    kubectl_calls = [c for c in calls.splitlines() if c.startswith("kubectl")]
+    gets = [c for c in kubectl_calls if " get " in c]
+    assert len(gets) == 2
+    assert all("-n shared " in c for c in kubectl_calls)
+    assert all(",app=x-web " in c for c in gets)
+
+
+def test_without_apply_env_the_app_owns_its_namespace(tmp_path):
+    script, _, bin_dir = _tree(tmp_path)
+    result, calls = _run(script, bin_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    kubectl_calls = [c for c in calls.splitlines() if c.startswith("kubectl")]
+    assert kubectl_calls
+    assert all("-n x " in c for c in kubectl_calls)
+    assert not [c for c in kubectl_calls if "app=" in c]

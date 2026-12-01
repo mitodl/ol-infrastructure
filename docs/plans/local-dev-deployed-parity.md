@@ -95,8 +95,11 @@ Workload shape differs in every YAML-applied app (mitxonline, learn-ai and ol-an
   `ssl_verify`, cookie name and cookie domain.
 
 mit-learn-nextjs does not use `OLApplicationK8s` when deployed (raw Deployment
-plus `OLEKSGateway` on Traefik, public host served by Fastly). Open edX local
-manifests live in the lehrer repo, not here.
+plus `OLEKSGateway` on Traefik, public host served by Fastly). Its environment
+is built by `applications/mit_learn_nextjs/definition.py` for both the deployed
+program and local-dev's program (`local-dev/apps/mit-learn-nextjs/pulumi`), which
+keeps its own Deployment. Open edX local manifests live in the lehrer repo, not
+here.
 
 ### Composability
 

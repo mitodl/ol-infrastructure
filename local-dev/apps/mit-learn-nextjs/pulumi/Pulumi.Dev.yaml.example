@@ -1,0 +1,29 @@
+# Per-developer configuration for the local mit-learn Next.js stack.
+#
+# The real file, Pulumi.Dev.yaml, is gitignored and appears next to this one on
+# the first apply (it starts with just an encryptionsalt).
+# Add a config: block to it; Tilt re-applies the program when it changes and the
+# pod rolls. Both keys are local; the deployed stacks set the frontend's env
+# from individual nextjs:* keys (compare
+# src/ol_infrastructure/applications/mit_learn_nextjs/Pulumi.QA.yaml):
+#
+#   nextjs:env_vars      env merged over what the deployed definition builds
+#                        for local-dev, into the container's env:. Values must
+#                        be strings: quote "true".
+#   nextjs:memory_limit  the pod's memory limit (default 6Gi)
+#   ol-local-dev-mit-learn-nextjs:kubeconfig
+#                        the kubeconfig holding the local-dev context (default
+#                        ~/.kube/config; the KUBECONFIG variable is not read)
+#
+# Edit the file rather than `pulumi config set`, which quotes values a second
+# time. Secret values are fine here: the file never leaves your machine.
+config:
+  nextjs:memory_limit: 6Gi  # the default, written out as the key to raise
+  # Uncomment nextjs:env_vars and the keys you need under it:
+  # nextjs:env_vars:
+    # Your PostHog project, so feature flags evaluate. To turn a flag on, enable
+    # it for yourself in PostHog rather than setting NEXT_PUBLIC_FEATURE_*.
+    # NEXT_PUBLIC_POSTHOG_API_KEY: "phc_your_key"  # pragma: allowlist secret
+    # NEXT_PUBLIC_POSTHOG_API_HOST: "https://us.i.posthog.com"
+    # The project's secret key. With it the Next.js server evaluates flags itself.
+    # POSTHOG_SECRET_KEY: "phs_your_key"  # pragma: allowlist secret

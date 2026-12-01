@@ -5,6 +5,7 @@ from kubernetes.utils.quantity import parse_quantity
 from pulumi import Config, ResourceOptions, export
 
 from bridge.lib.magic_numbers import DEFAULT_NEXTJS_PORT
+from ol_infrastructure.applications.mit_learn_nextjs import definition
 from ol_infrastructure.components.aws.eks import (
     OLEKSGateway,
     OLEKSGatewayConfig,
@@ -121,123 +122,109 @@ hubspot_portal_ids = {
 
 hubspot_portal_id = hubspot_portal_ids.get(stack_info.env_suffix, "")
 
-raw_env_vars = {
-    # Env vars available only on server
-    "NODE_OPTIONS": f"--max-old-space-size={nextjs_max_old_space_size_mib}",
-    "MITOL_NOINDEX": nextjs_config.get("mitol_noindex"),
-    "NEXT_PUBLIC_OPTIMIZE_IMAGES": nextjs_config.get("optimize_images"),
-    "GTM_TRACKING_ID": nextjs_config.get("gtm_tracking_id") or "",
-    "GTM_AUTH": nextjs_config.get("gtm_auth") or "",
-    "GTM_PREVIEW": nextjs_config.get("gtm_preview") or "",
-    "GTM_COOKIES_WIN": nextjs_config.get("gtm_cookies_win") or "",
-    # Env vars available on client and server
+bindings = definition.MitLearnNextjsBindings(
+    origin=nextjs_config.require("origin"),
+    api_base_url=nextjs_config.require("mitlearn_api_base_url"),
+    mitxonline_legacy_base_url=nextjs_config.require("mitxonline_legacy_base_url"),
     # Optional: ol-analytics-api has no CI deployment (see
     # applications/ol_analytics_api/__main__.py), so this is left unset there.
     # The app's own yup schema treats it as optional and reports the B2B
     # analytics dashboard as unavailable rather than erroring when unset.
-    "NEXT_PUBLIC_ANALYTICS_API_BASE_URL": nextjs_config.get("analytics_api_base_url")
-    or "",
-    "NEXT_PUBLIC_APPZI_URL": nextjs_config.get("appzi_url") or "",
-    # CDN TTL for HTML pages. Read on both the server (Cache-Control s-maxage)
-    # and the client (React Query staleTime) -- see getCacheSMaxageSeconds in
-    # mit-learn's frontends/main/src/common/config.ts -- so it must carry the
-    # NEXT_PUBLIC_ prefix to reach the browser.
-    "NEXT_PUBLIC_CACHE_S_MAXAGE_SECONDS": nextjs_config.get("cache_s_maxage_seconds")
-    or "",
-    "NEXT_PUBLIC_CSRF_COOKIE_NAME": nextjs_config.require("csrf_cookie_name"),
-    # Optional: the educator page hides its "Share your story" panel when unset.
-    "NEXT_PUBLIC_EDUCATOR_SHARE_STORY_URL": nextjs_config.get(
-        "educator_share_story_url"
-    )
-    or "",
-    "NEXT_PUBLIC_EMBEDLY_KEY": nextjs_config.require("embedly_key"),
-    "NEXT_PUBLIC_HUBSPOT_PORTAL_ID": hubspot_portal_id,
-    "NEXT_PUBLIC_LEARN_AI_CSRF_COOKIE_NAME": f"learn_ai_{stack_info.env_suffix}_csrftoken".replace(  # noqa: E501
+    analytics_api_base_url=nextjs_config.get("analytics_api_base_url"),
+    csrf_cookie_name=nextjs_config.require("csrf_cookie_name"),
+    learn_ai_csrf_cookie_name=f"learn_ai_{stack_info.env_suffix}_csrftoken".replace(
         "production_", ""
     ),
-    "NEXT_PUBLIC_LEARN_AI_RECOMMENDATION_ENDPOINT": nextjs_config.require(
-        "recommendation_endpoint"
-    ),
-    "NEXT_PUBLIC_LEARN_AI_SYLLABUS_ENDPOINT": nextjs_config.require(
-        "syllabus_endpoint"
-    ),
-    "NEXT_PUBLIC_LEARN_AI_SEARCH_SUMMARY_ENDPOINT": nextjs_config.require(
-        "search_summary_endpoint"
-    ),
-    "NEXT_PUBLIC_LEARN_AI_SUPPORT_ENDPOINT": nextjs_config.require("support_endpoint"),
-    "NEXT_PUBLIC_MITOL_API_BASE_URL": nextjs_config.require("mitlearn_api_base_url"),
-    "NEXT_PUBLIC_MITX_ONLINE_CSRF_COOKIE_NAME": "csrf_mitxonline",
-    "NEXT_PUBLIC_MITX_ONLINE_BASE_URL": nextjs_config.require("mitxonline_base_url"),
-    "NEXT_PUBLIC_MITX_ONLINE_LEGACY_BASE_URL": nextjs_config.require(
-        "mitxonline_legacy_base_url"
-    ),
-    "NEXT_PUBLIC_MITOL_AXIOS_WITH_CREDENTIALS": "true",
-    "NEXT_PUBLIC_MITOL_SUPPORT_EMAIL": "mitlearn-support@mit.edu",
-    # Optional: the app's yup schema treats it as optional and the lead form
-    # reports itself unavailable rather than erroring when unset.
-    "NEXT_PUBLIC_ORG_LEARNING_HUBSPOT_FORM_ID": nextjs_config.get(
-        "org_learning_hubspot_form_id"
-    )
-    or "",
-    "NEXT_PUBLIC_ORIGIN": nextjs_config.require("origin"),
-    "NEXT_PUBLIC_POSTHOG_API_HOST": nextjs_config.require("posthog_api_host"),
-    "NEXT_PUBLIC_PODCASTS_FEATURED_LIST_LEARNINGPATH_ID": (
-        nextjs_config.get("podcasts_featured_list_learningpath_id") or ""
-    ),
-    "NEXT_PUBLIC_POSTHOG_API_KEY": nextjs_config.require("posthog_api_key"),
-    "NEXT_PUBLIC_POSTHOG_PROJECT_ID": nextjs_config.require("posthog_project_id"),
-    "NEXT_PUBLIC_POSTHOG_UI_HOST": "https://us.posthog.com",
-    "NEXT_PUBLIC_SENTRY_DSN": sentry_stack.require_output("mit_learn_sentry_dsn"),
-    "NEXT_PUBLIC_SENTRY_ENV": nextjs_config.require("sentry_env"),
-    "NEXT_PUBLIC_SENTRY_PROFILES_SAMPLE_RATE": "0.25",
-    "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE": "0.001",
-    "NEXT_PUBLIC_SITE_NAME": "MIT Learn",
-    "NEXT_PUBLIC_VERSION": MIT_LEARN_NEXTJS_DOCKER_TAG,
-    "NEXT_PUBLIC_FEATURE_product_page_courses": "false",
-    "NEXT_PUBLIC_FEATURE_article_viewer": "true",
-    "NEXT_PUBLIC_FEATURE_video_shorts": "true",
-    "NEXT_PUBLIC_FEATURE_enrollment_dashboard": "false",  # pragma: allowlist secret
-    "NEXT_PUBLIC_FEATURE_lr_drawer_chatbot": "true",
-    "NEXT_PUBLIC_FEATURE_home_page_recommendation_bot": "true",  # pragma: allowlist secret  # noqa: E501
-    "NEXT_PUBLIC_FEATURE_support_page": "false",
-    # OpenTelemetry — server-side only (no NEXT_PUBLIC_ prefix).
-    # OTEL_EXPORTER_OTLP_ENDPOINT is the base URL; the Node.js SDK appends /v1/traces.
-    # OTEL_RESOURCE_ATTRIBUTES is read by Sentry's OTEL provider for span metadata.
-    #
-    # OTEL_TRACES_SAMPLER_ARG is read by instrumentation-node.ts as Sentry's
-    # tracesSampleRate. Sentry owns the OTEL provider, so this governs whether a
-    # span is CREATED — a span it drops reaches neither Sentry nor the OTLP
-    # exporter. It is therefore a ceiling over both destinations, not a Tempo
-    # dial, which is why it is 1.0 rather than the 0.25 used by the Python
-    # services. Sampling for each destination happens downstream and
-    # independently: the Grafana Alloy tail sampler decides what Tempo keeps,
-    # and NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE (0.001, above) decides what
-    # Sentry keeps. Head-sampling here would also degrade the tail sampler,
-    # which needs whole traces to decide.
-    #
-    # OTEL_TRACES_SAMPLER is deliberately NOT set: Sentry's SentrySampler ignores
-    # it and implements parent-based sampling itself. Setting it looked like
-    # config but did nothing, so it is a trap for the next person tuning this.
-    # instrumentation-node.ts now warns at startup if it reappears.
-    #
-    # These two are set for consistency with other applications but are likewise
-    # NOT read by the Sentry-managed OTEL provider:
-    #   OTEL_PROPAGATORS     — Sentry sets its own composite propagator (W3C
-    #                          tracecontext + baggage + Sentry) internally.
-    #   OTEL_EXPORTER_OTLP_PROTOCOL — the OTLPTraceExporter is instantiated directly
-    #                          in instrumentation-node.ts; protocol negotiation is
-    #                          handled by the exporter's own defaults.
-    "OTEL_SERVICE_NAME": "learn-nextjs",
-    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://grafana-k8s-monitoring-alloy-receiver.grafana.svc.cluster.local:4318",
-    "OTEL_TRACES_SAMPLER_ARG": "1.0",
-    "OTEL_PROPAGATORS": "tracecontext,baggage",
-    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
-    "OTEL_RESOURCE_ATTRIBUTES": (
-        f"deployment.environment={stack_info.env_suffix}"
-        f",service.namespace=learn"
-        f",service.version={MIT_LEARN_NEXTJS_DOCKER_TAG}"
-    ),
-}
+    environment_variables={
+        # Env vars available only on server
+        "NODE_OPTIONS": f"--max-old-space-size={nextjs_max_old_space_size_mib}",
+        "MITOL_NOINDEX": nextjs_config.get("mitol_noindex"),
+        "NEXT_PUBLIC_OPTIMIZE_IMAGES": nextjs_config.get("optimize_images"),
+        "GTM_TRACKING_ID": nextjs_config.get("gtm_tracking_id") or "",
+        "GTM_AUTH": nextjs_config.get("gtm_auth") or "",
+        "GTM_PREVIEW": nextjs_config.get("gtm_preview") or "",
+        "GTM_COOKIES_WIN": nextjs_config.get("gtm_cookies_win") or "",
+        # Env vars available on client and server
+        "NEXT_PUBLIC_APPZI_URL": nextjs_config.get("appzi_url") or "",
+        # CDN TTL for HTML pages. Read on both the server (Cache-Control s-maxage)
+        # and the client (React Query staleTime) -- see getCacheSMaxageSeconds in
+        # mit-learn's frontends/main/src/common/config.ts -- so it must carry the
+        # NEXT_PUBLIC_ prefix to reach the browser.
+        "NEXT_PUBLIC_CACHE_S_MAXAGE_SECONDS": (
+            nextjs_config.get("cache_s_maxage_seconds") or ""
+        ),
+        # Optional: the educator page hides its "Share your story" panel when unset.
+        "NEXT_PUBLIC_EDUCATOR_SHARE_STORY_URL": (
+            nextjs_config.get("educator_share_story_url") or ""
+        ),
+        "NEXT_PUBLIC_EMBEDLY_KEY": nextjs_config.require("embedly_key"),
+        "NEXT_PUBLIC_HUBSPOT_PORTAL_ID": hubspot_portal_id,
+        # Optional: the app's yup schema treats it as optional and the lead form
+        # reports itself unavailable rather than erroring when unset.
+        "NEXT_PUBLIC_ORG_LEARNING_HUBSPOT_FORM_ID": (
+            nextjs_config.get("org_learning_hubspot_form_id") or ""
+        ),
+        "NEXT_PUBLIC_POSTHOG_API_HOST": nextjs_config.require("posthog_api_host"),
+        "NEXT_PUBLIC_PODCASTS_FEATURED_LIST_LEARNINGPATH_ID": (
+            nextjs_config.get("podcasts_featured_list_learningpath_id") or ""
+        ),
+        "NEXT_PUBLIC_POSTHOG_API_KEY": nextjs_config.require("posthog_api_key"),
+        "NEXT_PUBLIC_POSTHOG_PROJECT_ID": nextjs_config.require("posthog_project_id"),
+        "NEXT_PUBLIC_POSTHOG_UI_HOST": "https://us.posthog.com",
+        "NEXT_PUBLIC_SENTRY_DSN": sentry_stack.require_output("mit_learn_sentry_dsn"),
+        "NEXT_PUBLIC_SENTRY_ENV": nextjs_config.require("sentry_env"),
+        "NEXT_PUBLIC_SENTRY_PROFILES_SAMPLE_RATE": "0.25",
+        "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE": "0.001",
+        "NEXT_PUBLIC_VERSION": MIT_LEARN_NEXTJS_DOCKER_TAG,
+        "NEXT_PUBLIC_FEATURE_product_page_courses": "false",
+        "NEXT_PUBLIC_FEATURE_article_viewer": "true",
+        "NEXT_PUBLIC_FEATURE_video_shorts": "true",
+        "NEXT_PUBLIC_FEATURE_enrollment_dashboard": "false",  # pragma: allowlist secret
+        "NEXT_PUBLIC_FEATURE_lr_drawer_chatbot": "true",
+        "NEXT_PUBLIC_FEATURE_home_page_recommendation_bot": "true",  # pragma: allowlist secret  # noqa: E501
+        "NEXT_PUBLIC_FEATURE_support_page": "false",
+        # OpenTelemetry — server-side only (no NEXT_PUBLIC_ prefix).
+        # OTEL_EXPORTER_OTLP_ENDPOINT is the base URL; the Node.js SDK appends
+        # /v1/traces. OTEL_RESOURCE_ATTRIBUTES is read by Sentry's OTEL provider
+        # for span metadata.
+        #
+        # OTEL_TRACES_SAMPLER_ARG is read by instrumentation-node.ts as Sentry's
+        # tracesSampleRate. Sentry owns the OTEL provider, so this governs whether a
+        # span is CREATED — a span it drops reaches neither Sentry nor the OTLP
+        # exporter. It is therefore a ceiling over both destinations, not a Tempo
+        # dial, which is why it is 1.0 rather than the 0.25 used by the Python
+        # services. Sampling for each destination happens downstream and
+        # independently: the Grafana Alloy tail sampler decides what Tempo keeps,
+        # and NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE (0.001, above) decides what
+        # Sentry keeps. Head-sampling here would also degrade the tail sampler,
+        # which needs whole traces to decide.
+        #
+        # OTEL_TRACES_SAMPLER is deliberately NOT set: Sentry's SentrySampler ignores
+        # it and implements parent-based sampling itself. Setting it looked like
+        # config but did nothing, so it is a trap for the next person tuning this.
+        # instrumentation-node.ts now warns at startup if it reappears.
+        #
+        # These two are set for consistency with other applications but are likewise
+        # NOT read by the Sentry-managed OTEL provider:
+        #   OTEL_PROPAGATORS     — Sentry sets its own composite propagator (W3C
+        #                          tracecontext + baggage + Sentry) internally.
+        #   OTEL_EXPORTER_OTLP_PROTOCOL — the OTLPTraceExporter is instantiated directly
+        #                          in instrumentation-node.ts; protocol negotiation is
+        #                          handled by the exporter's own defaults.
+        "OTEL_SERVICE_NAME": "learn-nextjs",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://grafana-k8s-monitoring-alloy-receiver.grafana.svc.cluster.local:4318",
+        "OTEL_TRACES_SAMPLER_ARG": "1.0",
+        "OTEL_PROPAGATORS": "tracecontext,baggage",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+        "OTEL_RESOURCE_ATTRIBUTES": (
+            f"deployment.environment={stack_info.env_suffix}"
+            f",service.namespace=learn"
+            f",service.version={MIT_LEARN_NEXTJS_DOCKER_TAG}"
+        ),
+    },
+)
+
+raw_env_vars = definition.environment_variables(bindings)
 
 merge_otel_resource_attributes(raw_env_vars, k8s_app_labels)
 

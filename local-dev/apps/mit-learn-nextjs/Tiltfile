@@ -4,24 +4,28 @@
 # Source changes are live-synced into the container; Next.js hot-reloads
 # them without an image rebuild or pod restart.
 #
-# NEXT_PUBLIC_* values are injected at runtime from the app-env ConfigMap
-# (surfaced to the browser via PublicEnvScript) — they are NOT build args.
-# next.config.js derives allowedDevOrigins from NEXT_PUBLIC_ORIGIN, so the
-# dev server accepts HMR requests proxied through learn.<root-domain>.
+# NEXT_PUBLIC_* values are injected at runtime (surfaced to the browser via
+# PublicEnvScript); they are NOT build args. next.config.js derives
+# allowedDevOrigins from NEXT_PUBLIC_ORIGIN, so the dev server accepts HMR
+# requests proxied through learn.<root-domain>.
 #
 # The build context is the mit-learn repo root (needed for yarn workspaces).
 # When the sibling mit-learn repo is not checked out, Tilt uses the prebuilt
-# DockerHub image (mitodl/mit-learn-nextjs-app:latest) without a local build;
-# that image is the production `runner` stage (no hot reload).
+# DockerHub image (mitodl/mit-learn-nextjs-app, latest or the prebuilt_tags
+# pin) without a local build; that image is the production `runner` stage (no
+# hot reload).
 
-load("../../tiltlib.star", "k8s_yaml_local")
+load("../../tiltlib.star", "k8s_yaml_local", "current_root_domain", "prebuilt_image_tags_env")
 
 workspace_root = os.environ.get("MITOL_WORKSPACE_ROOT", config.main_dir + "/..")
 APP_DIR = os.path.join(workspace_root, "mit-learn")
 IMAGE = 'mitodl/mit-learn-nextjs-app'
-_DIR = config.main_dir + "/local-dev/apps/mit-learn-nextjs"
+DEPLOY_NAME = 'mitlearn-nextjs'
+PROGRAM_DIR = os.path.join(config.main_dir, 'local-dev/apps/mit-learn-nextjs/pulumi')
+APPLY = os.path.join(config.main_dir, 'local-dev/scripts/pulumi-app-apply.sh')
+HAS_CHECKOUT = os.path.exists(os.path.join(APP_DIR, '.git'))
 
-if os.path.exists(os.path.join(APP_DIR, '.git')):
+if HAS_CHECKOUT:
     docker_build(
         IMAGE,
         context=APP_DIR,
@@ -56,20 +60,53 @@ if os.path.exists(os.path.join(APP_DIR, '.git')):
         ],
     )
 
-# Applied with the rest so that enabling or disabling the analytics API changes
-# the config fingerprint and rolls the pod (see apps/mit-learn's warehouse-env).
-_analytics_env = 'configmaps/analytics-env-off.yaml'
-if 'ol-analytics-api' in os.environ.get('LOCAL_DEV_ENABLED_APPS', '').split(','):
-    _analytics_env = 'configmaps/analytics-env.yaml'
-
-k8s_yaml_local([
-    'configmaps/app-env.yaml',
-    _analytics_env,
-    'deployment.yaml',
-    'apisix-routes.yaml',
-], local_overrides='configmaps/app-env.local.yaml')
-
+# The gateway route and its TLS stay hand-written: the deployed frontend is
+# served by Traefik, which local-dev does not run.
+k8s_yaml_local(['apisix-routes.yaml'])
 k8s_resource(
-    'mitlearn-nextjs',
+    new_name='mitlearn-nextjs-route',
+    objects=['mitlearn-nextjs-tls:apisixtls', 'mitlearn-nextjs-route:apisixroute'],
     labels=['mit-learn'],
+    resource_deps=['local-infra-core'],
+)
+
+# The Deployment and Service, with the environment the deployed definition
+# builds, rendered by local-dev/apps/mit-learn-nextjs/pulumi (pulumi up as a
+# custom deploy). They live in mit-learn's namespace, which pulumi/apply.env
+# names to the apply script.
+root_domain = current_root_domain()
+prebuilt_tags = prebuilt_image_tags_env(IMAGE)
+_program_env = {
+    'LOCAL_DEV_ROOT_DOMAIN': root_domain,
+    'LOCAL_DEV_PREBUILT_IMAGE_TAGS': prebuilt_tags,
+}
+k8s_custom_deploy(
+    DEPLOY_NAME,
+    apply_cmd=[APPLY, 'mit-learn-nextjs', 'up'],
+    delete_cmd=[APPLY, 'mit-learn-nextjs', 'down'],
+    # The pin, the root domain and whether ol-analytics-api runs reach the
+    # program through the environment; naming them here makes a change
+    # re-apply, which os.putenv alone would not.
+    apply_env=dict(_program_env, LOCAL_DEV_ANALYTICS_API_ENABLED=str(
+        'ol-analytics-api' in os.environ.get('LOCAL_DEV_ENABLED_APPS', '').split(',')
+    ).lower()),
+    delete_env=_program_env,
+    # Everything the render reads; .tiltignore keeps __pycache__ out of these.
+    deps=[
+        PROGRAM_DIR,
+        APPLY,
+        os.path.join(config.main_dir, 'local-dev/scripts/pulumi-clear-stale-lock.sh'),
+        os.path.join(config.main_dir, 'local-dev/scripts/pulumi-pending-objects.py'),
+        os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mit_learn_nextjs'),
+        os.path.join(config.main_dir, 'src/ol_infrastructure/lib'),
+        os.path.join(config.main_dir, 'src/bridge/lib'),
+    ],
+    # Without a checkout nothing registers the image, and naming it here would
+    # fail the Tiltfile load; the program then runs the published image.
+    image_deps=[IMAGE] if HAS_CHECKOUT else [],
+)
+k8s_resource(
+    DEPLOY_NAME,
+    labels=['mit-learn'],
+    resource_deps=['local-infra-core'],
 )
