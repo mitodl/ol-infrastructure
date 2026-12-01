@@ -145,7 +145,12 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         # that mirrored comment first.
         access_code_lifespan="5m",
         access_code_lifespan_user_action="15m",
-        attributes={"business_unit": "operations-local"},
+        attributes={
+            "business_unit": "operations-local",
+            # Mirrors substructure/keycloak/olapps.py: without it, verify-email
+            # links fall back to access_code_lifespan_user_action (15m).
+            "actionTokenGeneratedByUserLifespan.verify-email": str(24 * 60 * 60),
+        },
         display_name="MIT Learn",
         display_name_html="<b>MIT Learn</b>",
         enabled=True,
