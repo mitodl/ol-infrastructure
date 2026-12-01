@@ -3220,9 +3220,10 @@ for location in code_locations:
         )
 
     # The chart copies volumes, volumeMounts, and env into the container context
-    # K8sRunLauncher applies to run workers, so ml's runs get the token as well as its
-    # code server. No other code location mounts it, which is what keeps this identity
-    # to ml while every location shares the dagster-user-code ServiceAccount.
+    # K8sRunLauncher applies to run workers, so ml's runs get the Azure token as well as
+    # its code server. No other code location mounts the Azure token, which is what
+    # keeps this identity to ml while every location shares the dagster-user-code
+    # ServiceAccount.
     #
     # LLM_AZURE_ENDPOINT is the name ml's definitions.py reads. Its azure_openai client
     # authenticates with an Entra token from DefaultAzureCredential, and only when
