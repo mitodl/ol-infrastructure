@@ -375,6 +375,9 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         "memory": "512Mi",
     },
     pre_deploy_commands=pre_deploy_commands,
+    # envFrom only reads the Secret at pod start, so a rotated master key (which
+    # changes the derived notes key) has to change the pod template to roll it.
+    config_hash_inputs={"meilisearch_api_key": meilisearch_notes["api_key"]},
     probe_configs={
         "liveness_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(

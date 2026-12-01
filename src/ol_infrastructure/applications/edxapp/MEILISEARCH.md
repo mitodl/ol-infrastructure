@@ -179,6 +179,12 @@ kubectl exec -n <namespace> meilisearch-0 -c meilisearch -- \
 
 The two digests match once the Secret has the rotated key.
 
+The notes key rotates with the master key too, but it needs no wait or manual
+restart. Pulumi writes it straight into the `edx-notes-meilisearch` Secret, and
+the notes pod template carries a hash of it, so deploying edxapp and then
+edx_notes rolls the notes pods onto the new key. Until edx_notes is deployed,
+notes saves and searches fail against the rotated master key.
+
 ## Reindex data
 
 Studio search uses two indexes (openedx/openedx-platform#39103, backported to
