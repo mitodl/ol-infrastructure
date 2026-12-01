@@ -124,10 +124,11 @@ could be called tied every new model to an `ol-llm` pull request, a release, and
 in each app, which is slower than models change.
 
 1. One catalog, a data file in the `ol-llm` repository, released with the library. Each entry
-   has the id in PydanticAI form (`provider:model`), the route (a gateway route or direct,
-   and whether that route falls back on its own), a status (`allowed`, `deprecated` with a
-   retirement date, `retired`), whether the id is pinned or a floating alias, the name Opik
-   prices it under, and input and output prices.
+   has the id in PydanticAI form (`provider:model`), its kind (`chat`, or `embedding` with
+   the vector's dimensions), the route (a gateway route or direct, and whether that route
+   falls back on its own), a status (`allowed`, `deprecated` with a retirement date,
+   `retired`), whether the id is pinned or a floating alias, the name Opik prices it under,
+   and input and output prices.
 2. `build_model` builds an id the catalog does not list and logs a warning, and a run through
    the library's entry points tags its trace `model_status:uncataloged`. A deprecated id works
    and the run's trace is tagged `model_status:deprecated`; a retired id, or one not in

@@ -1596,7 +1596,7 @@ Both paths share the model factory, policy, attribution, tracing, and errors.
   typed errors apply only to models the library builds.
   - They also run the catalog checks `build_model` runs, with `check_chat_model(use_case)`,
     when they build the client. It raises `ValueError` for a model id not in `provider:model`
-    form, a retired id, an id the catalog lists as an embedding model, or fallbacks behind a
+    form, a retired id, an id the catalog lists with kind `embedding`, or fallbacks behind a
     route that falls back on its own. An unlisted or deprecated id, a fallback's included, logs
     the warning once per use case per process (again if the use case falls out of the
     library's bounded use case cache), and a rejected use case raises every time. It returns the `model_status` tags
