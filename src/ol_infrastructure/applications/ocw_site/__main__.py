@@ -210,11 +210,31 @@ draft_bucket = OLBucket(
     ),
 )
 
+# ocw-hugo-themes uploads a preview of each pull request to previews/pr-<number>/
+# in the QA test bucket, and every push uploads it again. So a preview expires
+# once its pull request has gone 30 days without a push.
+OCW_PREVIEWS_EXPIRATION_DAYS = 30
+test_bucket_lifecycle_rules = (
+    [
+        s3.BucketLifecycleConfigurationRuleArgs(
+            id="expire-ocw-hugo-themes-pr-previews",
+            status="Enabled",
+            filter=s3.BucketLifecycleConfigurationRuleFilterArgs(prefix="previews/"),
+            expiration=s3.BucketLifecycleConfigurationRuleExpirationArgs(
+                days=OCW_PREVIEWS_EXPIRATION_DAYS,
+            ),
+        )
+    ]
+    if stack_info.env_suffix == "qa"
+    else None
+)
+
 # test bucket
 test_bucket_config = S3BucketConfig(
     bucket_name=test_bucket_name,
     versioning_enabled=True,
     noncurrent_version_expiration_days=OCW_NONCURRENT_VERSION_EXPIRATION_DAYS,
+    lifecycle_rules=test_bucket_lifecycle_rules,
     ownership_controls="BucketOwnerPreferred",
     cors_rules=[
         s3.BucketCorsConfigurationCorsRuleArgs(
