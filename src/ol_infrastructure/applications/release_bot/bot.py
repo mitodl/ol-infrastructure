@@ -658,7 +658,7 @@ async def _cmd_release_status(repos, ack, respond, command, _context):
     await respond("\n".join(lines))
 
 
-async def _cmd_promote(repos, ack, respond, command, context):  # noqa: PLR0911
+async def _cmd_promote(repos, ack, respond, command, context):
     await ack()
     app_name, *rest = command["text"].split(None, 2) or [""]
     override = bool(rest)
@@ -670,6 +670,18 @@ async def _cmd_promote(repos, ack, respond, command, context):  # noqa: PLR0911
     if cfg is None:
         await _refuse(respond, error)
         return
+    # Closing the issue changes release state like /doof release and abandon
+    # do, so it is serialized with them: an abandon in between could retire
+    # the issue this one is about to close.
+    async with _app_lock(app_name):
+        await _promote(respond, app_name, cfg, command, context, reason=reason)
+
+
+async def _promote(  # noqa: PLR0913
+    respond, app_name, cfg, command, context, *, reason: str
+):
+    """Close *app_name*'s release issue, waiving its checklist if *reason*."""
+    override = bool(reason)
     try:
         issues = await github.open_release_issues(cfg.repo)
     except Exception:
@@ -1179,7 +1191,9 @@ async def _handle_promote_button(repos, ack, body, say, client):
         return
     _promoting.add(value)
     try:
-        await _promote_from_button(repos, body, say, client)
+        # Serialized with the other release-state commands, as /doof promote is.
+        async with _app_lock(app_name):
+            await _promote_from_button(repos, body, say, client)
     finally:
         _promoting.discard(value)
 

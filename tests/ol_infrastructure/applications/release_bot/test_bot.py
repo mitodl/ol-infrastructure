@@ -3672,6 +3672,44 @@ async def test_a_second_click_cannot_promote_the_same_release_twice(repos, promo
     )
 
 
+async def _wait_on_held_app_lock(promotion, lookup) -> None:
+    """Run *promotion* while `my-app`'s lock is held; it must wait for it."""
+    lock = bot._app_lock("my-app")
+    await lock.acquire()
+    task = asyncio.create_task(promotion)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    lookup.assert_not_awaited()
+    lock.release()
+    await task
+    lookup.assert_awaited()
+
+
+async def test_promote_button_waits_for_another_release_command(repos, promote_api):
+    """An abandon in between could retire the issue the click is closing."""
+    await _wait_on_held_app_lock(
+        bot._handle_promote_button(
+            repos, AsyncMock(), _promote_body(), AsyncMock(), AsyncMock()
+        ),
+        promote_api.open_release_issues,
+    )
+    promote_api.close_release_issue.assert_awaited_once()
+
+
+async def test_promote_command_waits_for_another_release_command(
+    repos, slack, promote_api
+):
+    issue = {**promote_api.open_release_issues.return_value[0], "title": "Release"}
+    promote_api.open_release_issues.return_value = [issue]
+    await _wait_on_held_app_lock(
+        bot._cmd_promote(
+            repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+        ),
+        promote_api.open_release_issues,
+    )
+    promote_api.close_release_issue.assert_awaited_once()
+
+
 async def test_a_broken_message_edit_does_not_stop_the_promotion(repos, promote_api):
     """Slack refusing the edit is cosmetic; the deploy must still go out."""
     client = AsyncMock()
