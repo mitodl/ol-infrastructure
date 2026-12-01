@@ -162,8 +162,9 @@ ecr_private_repository_policy = aws.ecr.RepositoryPolicy(
     policy=ecr_policy.json,
 )
 
-# The Jupyter static bundles of every image in the repository above, copied out
-# at build time by the jupyter_notebook_docker_image_build pipeline. The edge
+# The static bundles of the Jupyter packages every image in the repository above
+# ships, published at build time by the jupyter_notebook_docker_image_build
+# pipeline from the matching PyPI releases. The edge
 # caches these in place of the copies in a learner's pod, which the learner can
 # rewrite. A key is the request path below /user/<name>/ and is shared by every
 # image that ships the file, so a published key must never change: the policy

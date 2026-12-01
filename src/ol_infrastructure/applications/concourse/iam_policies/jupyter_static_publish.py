@@ -3,9 +3,10 @@ from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 
 # AWS Permissions Document
 # Lets the course notebook image builds (jupyter_notebook_docker_image_build,
-# infrastructure team) copy each image's Jupyter static bundles to the bucket
-# the edge serves them from. Attach it to every pool such a build can land on:
-# the team-scoped 'infra' pool and the global 'generic' pool.
+# infrastructure team) publish the static bundles of the Jupyter packages each
+# image ships to the bucket the edge serves them from. Attach it to every pool
+# such a build can land on: the team-scoped 'infra' pool and the global
+# 'generic' pool.
 #
 # GetObject and ListBucket are for the existence check before each upload;
 # without ListBucket a missing key reads as 403 instead of 404. There is no

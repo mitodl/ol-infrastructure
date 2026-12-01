@@ -221,7 +221,9 @@ course_image = Resource(
 
 
 def publish_static_task() -> TaskStep:
-    """Copy the built image's Jupyter static bundles to the shared static bucket.
+    """Publish the Jupyter static bundles the built image ships to the static bucket.
+
+    The image is read only for package versions; the files come from PyPI.
 
     It runs after the image is pushed, so a failure here never holds back a
     course image: files that are not in the bucket are served by the pod.
@@ -338,9 +340,10 @@ if __name__ == "__main__":
             "Template for `jupyter_notebook_docker_image_build`, an "
             "instance-group pipeline (one instance per `image_name`) that "
             "builds a per-course Jupyter authoring image and publishes it to "
-            "ECR as `ol-course-notebooks:{image_name}`, then copies the "
-            "image's content-hashed Jupyter static bundles to the "
-            f"`{JUPYTER_STATIC_BUCKET}` bucket for the edge to serve. This "
+            "ECR as `ol-course-notebooks:{image_name}`, then publishes the "
+            "content-hashed static bundles of the Jupyter packages the image "
+            f"ships, fetched from PyPI, to the `{JUPYTER_STATIC_BUCKET}` "
+            "bucket for the edge to serve. This "
             "script emits two "
             "interchangeable pipeline bodies -- `github_definition.json` "
             "(source pulled from an `ol-notebooks` GitHub repo via "

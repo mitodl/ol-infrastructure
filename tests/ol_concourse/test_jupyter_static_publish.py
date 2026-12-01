@@ -1,9 +1,10 @@
 """Guard the step that publishes course-image Jupyter static files to S3.
 
 The bucket is shared by every course image and is the only origin the edge may
-cache static files from. The properties that keep that safe: only files named
-by their content are published, the key is the request path below
-``/user/<name>/``, and a published key is never replaced.
+cache static files from. The properties that keep that safe: the image supplies
+package versions and never bytes, only files named by their content are
+published, the key is the request path below ``/user/<name>/``, and a published
+key is never replaced.
 """
 
 import base64
@@ -12,6 +13,7 @@ import hashlib
 import io
 import json
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -23,126 +25,142 @@ from ol_concourse.pipelines.container_images.jupyter_courses import (
     pipeline_for_github,
     pipeline_for_s3,
 )
+from ol_concourse.pipelines.container_images.scripts import publish_jupyter_static
 from ol_concourse.pipelines.container_images.scripts.publish_jupyter_static import (
+    installed_packages,
     object_key,
     publish_file,
+    release_wheel,
     static_files,
 )
 
-LAB = "opt/conda/share/jupyter/lab/static"
-NOTEBOOK = "opt/conda/lib/python3.12/site-packages/notebook/static"
+LAB = "jupyterlab-4.4.5.data/data/share/jupyter/lab/static"
 HASH = "ab" * 10
+SITE = "opt/conda/lib/python3.12/site-packages"
 
 
 @pytest.mark.parametrize(
-    ("image_path", "key"),
+    ("wheel_path", "key"),
     [
         (f"{LAB}/main.{HASH}.js", f"static/lab/main.{HASH}.js"),
         (f"{LAB}/{HASH}.woff", f"static/lab/{HASH}.woff"),
         (f"{LAB}/4105.{HASH}.js.map", f"static/lab/4105.{HASH}.js.map"),
         (
-            "opt/conda/share/jupyter/labextensions/@jupyterlab/git/static/"
-            f"remoteEntry.{HASH}.js",
+            "jupyterlab_git-0.51.2.data/data/share/jupyter/labextensions/"
+            f"@jupyterlab/git/static/remoteEntry.{HASH}.js",
             f"lab/extensions/@jupyterlab/git/static/remoteEntry.{HASH}.js",
         ),
-        (f"{NOTEBOOK}/4105.{HASH}.js", f"static/notebook/4105.{HASH}.js"),
-        # The Python version in the path differs between images.
-        (
-            f"usr/lib/python3.14/site-packages/notebook/static/4105.{HASH}.js",
-            f"static/notebook/4105.{HASH}.js",
-        ),
-        # Not named by content, so two images could disagree about the bytes.
+        (f"notebook/static/4105.{HASH}.js", f"static/notebook/4105.{HASH}.js"),
+        # Not named by content, so two releases could disagree about the bytes.
         (f"{LAB}/index.html", None),
         (f"{LAB}/third-party-licenses.json", None),
-        ("opt/conda/lib/python3.12/site-packages/jupyter_server/static/logo.png", None),
         # A hash in a directory name says nothing about the file.
         (f"{LAB}/{HASH}.d/style.js", None),
-        (f"home/jovyan/work/main.{HASH}.js", None),
+        # Only the install locations Jupyter serves from.
+        (f"notebook/templates/main.{HASH}.js", None),
+        (f"other/notebook/static/main.{HASH}.js", None),
     ],
 )
-def test_object_key(image_path: str, key: str | None) -> None:
-    assert object_key(image_path) == key
+def test_object_key(wheel_path: str, key: str | None) -> None:
+    assert object_key(wheel_path) == key
 
 
-def _layer(entries: dict[str, bytes | str | None], *, compress: bool = False) -> bytes:
-    """Build a layer: bytes is a file, str a hardlink to that path, None a whiteout."""
+def _tar(entries: dict[str, bytes]) -> bytes:
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as layer:
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
         for name, content in entries.items():
             info = tarfile.TarInfo(name)
-            data = content if isinstance(content, bytes) else b""
-            if isinstance(content, str):
-                info.type = tarfile.LNKTYPE
-                info.linkname = content
-            info.size = len(data)
-            layer.addfile(info, io.BytesIO(data))
-    return gzip.compress(buffer.getvalue()) if compress else buffer.getvalue()
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
 
 
-def _image(tmp_path: Path, layers: list[bytes]) -> str:
-    names = [f"blobs/sha256/{index}" for index in range(len(layers))]
-    blobs = dict(zip(names, layers, strict=True))
-    blobs["manifest.json"] = json.dumps([{"Layers": names}]).encode()
-    path = tmp_path / "image.tar"
-    with tarfile.open(path, mode="w") as image:
-        for name, blob in blobs.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(blob)
-            image.addfile(info, io.BytesIO(blob))
-    return str(path)
+def test_installed_packages_reads_versions_and_nothing_else(tmp_path: Path) -> None:
+    layers = {
+        "blobs/sha256/0": _tar(
+            {
+                f"{SITE}/notebook-7.4.5.dist-info/METADATA": b"",
+                f"{SITE}/jupyterlab_widgets-3.0.15.dist-info/METADATA": b"",
+                # Not a trusted package, whatever it installs.
+                f"{SITE}/evil-1.0.dist-info/METADATA": b"",
+                # A bundle in the image is never read, only a version.
+                f"opt/conda/share/jupyter/lab/static/main.{HASH}.js": b"planted",
+            }
+        ),
+        "blobs/sha256/1": gzip.compress(
+            _tar({f"./{SITE}/JupyterLab-4.4.5.dist-info/METADATA": b""})
+        ),
+    }
+    manifest = json.dumps([{"Layers": list(layers)}]).encode()
+    image = tmp_path / "image.tar"
+    image.write_bytes(_tar(layers | {"manifest.json": manifest}))
 
-
-def test_static_files_reads_what_the_final_filesystem_holds(tmp_path: Path) -> None:
-    image = _image(
-        tmp_path,
-        [
-            _layer(
-                {
-                    f"{LAB}/kept.{HASH}.js": b"kept",
-                    f"{LAB}/deleted.{HASH}.js": b"deleted",
-                    f"{LAB}/replaced.{HASH}.js": b"old",
-                    f"{LAB}/index.html": b"not published",
-                    f"{NOTEBOOK}/wiped.{HASH}.js": b"wiped",
-                }
-            ),
-            _layer(
-                {
-                    f"{LAB}/.wh.deleted.{HASH}.js": None,
-                    f"{LAB}/replaced.{HASH}.js": b"new",
-                    f"{NOTEBOOK}/.wh..wh..opq": None,
-                    f"{NOTEBOOK}/added.{HASH}.js": b"added",
-                    # conda: the cache holds the data, the install is a link.
-                    f"opt/conda/pkgs/x/linked.{HASH}.js": b"linked",
-                    f"./{LAB}/linked.{HASH}.js": f"opt/conda/pkgs/x/linked.{HASH}.js",
-                },
-                compress=True,
-            ),
-        ],
-    )
-
-    assert static_files(image) == {
-        f"static/lab/kept.{HASH}.js": b"kept",
-        f"static/lab/replaced.{HASH}.js": b"new",
-        f"static/lab/linked.{HASH}.js": b"linked",
-        f"static/notebook/added.{HASH}.js": b"added",
+    assert installed_packages(str(image)) == {
+        ("notebook", "7.4.5"),
+        ("jupyterlab-widgets", "3.0.15"),
+        ("jupyterlab", "4.4.5"),
     }
 
 
-def test_static_files_rejects_two_contents_for_one_key(tmp_path: Path) -> None:
-    image = _image(
-        tmp_path,
-        [
-            _layer(
-                {
-                    f"{LAB}/main.{HASH}.js": b"one",
-                    f"usr/local/share/jupyter/lab/static/main.{HASH}.js": b"two",
-                }
-            )
-        ],
+def _wheel(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def test_static_files_keeps_only_content_named_static_files() -> None:
+    wheel = _wheel(
+        {
+            f"notebook/static/main.{HASH}.js": b"bundle",
+            "notebook/static/third-party-licenses.json": b"{}",
+            "notebook/app.py": b"",
+        }
     )
 
-    with pytest.raises(ValueError, match=f"static/lab/main.{HASH}.js"):
-        static_files(image)
+    assert static_files(wheel) == {f"static/notebook/main.{HASH}.js": b"bundle"}
+
+
+def _pypi(monkeypatch: pytest.MonkeyPatch, wheel: bytes, sha256: str) -> list[str]:
+    """Serve one release with one pure wheel; return the URLs that get fetched."""
+    release = {
+        "urls": [
+            {"filename": "notebook-7.4.5.tar.gz", "url": "sdist", "digests": {}},
+            {
+                "filename": "notebook-7.4.5-py3-none-any.whl",
+                "url": "https://files.pythonhosted.org/notebook.whl",
+                "digests": {"sha256": sha256},
+            },
+        ]
+    }
+    fetched = []
+
+    def fetch(url: str) -> bytes:
+        fetched.append(url)
+        return wheel if url.endswith(".whl") else json.dumps(release).encode()
+
+    monkeypatch.setattr(publish_jupyter_static, "fetch", fetch)
+    return fetched
+
+
+def test_release_wheel_comes_from_pypi(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched = _pypi(monkeypatch, b"wheel", hashlib.sha256(b"wheel").hexdigest())
+
+    assert release_wheel("notebook", "7.4.5") == b"wheel"
+    assert fetched == [
+        "https://pypi.org/pypi/notebook/7.4.5/json",
+        "https://files.pythonhosted.org/notebook.whl",
+    ]
+
+
+def test_release_wheel_rejects_a_digest_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pypi(monkeypatch, b"wheel", hashlib.sha256(b"another wheel").hexdigest())
+
+    with pytest.raises(ValueError, match="does not match"):
+        release_wheel("notebook", "7.4.5")
 
 
 class FakeBucket:
