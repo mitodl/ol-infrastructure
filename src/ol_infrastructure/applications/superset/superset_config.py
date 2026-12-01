@@ -685,29 +685,6 @@ SMTP_MAIL_FROM = "ol-data@mit.edu"
 SMTP_SSL_SERVER_AUTH = False
 ENABLE_CHUNK_ENCODING = False
 
-
-#######################
-# Custom Jinja Macros #
-#######################
-# Temporarily add a current_user_email() macro until Superset releases that feature
-# Macro function that returns the current user's email
-def current_user_email() -> str | None:
-    """
-    Get the email (if defined) associated with the current user.
-
-    :returns: The email
-    """
-
-    try:
-        return g.user.email
-    except Exception:  # noqa: BLE001
-        logging.debug("Could not get email for : %s", g.user)
-        return None
-
-
-# Adding macros to enable usage in the jinja_context for Superset
-JINJA_CONTEXT_ADDONS = {"current_user_email": current_user_email}
-
 # ---------------------------------------------------
 # NL Explorer Plugin Configuration
 # ---------------------------------------------------
