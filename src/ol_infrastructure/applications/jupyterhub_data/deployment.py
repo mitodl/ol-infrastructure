@@ -7,7 +7,7 @@ Key differences from the existing jupyterhub/deployment.py:
   enable_auth_state, which encrypts stored access/refresh tokens
 - Notebooks log in to StarRocks as their user with the Keycloak ID token the
   hub holds for them, read from the hub API per connection, never from the pod
-  environment (see _AUTH_STATE_ROLES and _REFRESH_EXPIRING_TOKENS_HOOK)
+  environment (see _AUTH_STATE_SCOPE and _REFRESH_EXPIRING_TOKENS_HOOK)
 - The singleuser postStart hook seeds every notebook template baked into the
   image into each user's persistent home directory, without clobbering edits
 - Uses EFS dynamic storage (efs-sc) for per-user home directories
@@ -83,6 +83,12 @@ _HOME_PVC_FROM_TEMPLATE_CONFIG = "\nc.KubeSpawner.remember_pvc_name = False\n"
 # (UV_CACHE_SEED_DIR, set by the image), and an init container copies that into
 # the node-local volume mounted here. The path must match the one the image
 # built with: uv environments hold their own absolute path.
+# The marimo_data stack deploys this service under the same name.
+NOTEBOOK_PUBLISHER_SERVICE = "notebook-publisher"
+NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
+    f"access:services!service={NOTEBOOK_PUBLISHER_SERVICE}"
+)
+
 _UV_CACHE_DIR = "/var/cache/uv"
 _UV_CACHE_VOLUME = "uv-cache"
 # The seed is about 1Gi. Each further notebook environment hardlinks into the
@@ -193,25 +199,13 @@ c.KubeSpawner.auth_state_hook = set_git_identity_env
 # A single-user server reads its own user's Keycloak tokens from the hub API
 # (GET /hub/api/users/<name>, auth_state) to log in to StarRocks. A server's
 # JUPYTERHUB_API_TOKEN gets only the scopes of the `server` role that its user
-# also holds, so the scope is added to both roles, filtered to the user's own
-# auth state. JupyterHub merges an override with the default role but replaces
-# its scopes, so each list restates the defaults (JupyterHub 5.5
-# roles.get_default_roles).
+# also holds, so the scope is added to both roles in loadRoles, filtered to the
+# user's own auth state.
 #
 # The cost: any code in the pod, and any token the user creates with these
 # scopes, can read the user's refresh token, which outlives an access token
 # until the user's Keycloak session ends.
 _AUTH_STATE_SCOPE = "admin:auth_state!user"
-_AUTH_STATE_ROLES = {
-    "user": {"scopes": ["self", _AUTH_STATE_SCOPE]},
-    "server": {
-        "scopes": [
-            "users:activity!user",
-            "access:servers!server",
-            _AUTH_STATE_SCOPE,
-        ]
-    },
-}
 
 # Keeps the ID token a server reads good for at least one login handshake.
 # Each API request runs refresh_user at most once per auth_refresh_age, and
@@ -790,12 +784,49 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                             + _REFRESH_EXPIRING_TOKENS_HOOK
                         ),
                     },
-                    "loadRoles": _AUTH_STATE_ROLES,
                     "config": {
                         **auth_config,
                         # Sets JUPYTERHUB_API_URL in each single-user pod; the
                         # proxy keeps the chart's in-cluster hub_connect_url.
                         "KubeSpawner": {"hub_connect_url": f"https://{domain_name}"},
+                    },
+                    # The notebook publisher (deployed by the marimo_data
+                    # stack into this namespace); the hub proxies
+                    # /services/notebook-publisher/ to it. It identifies callers
+                    # by their hub token and needs no API token of its own.
+                    "services": {
+                        NOTEBOOK_PUBLISHER_SERVICE: {
+                            "url": (
+                                f"http://{NOTEBOOK_PUBLISHER_SERVICE}.{namespace}"
+                                ".svc.cluster.local:8000"
+                            ),
+                            "display": False,
+                        },
+                    },
+                    # The publisher only accepts tokens that carry its access
+                    # scope. Neither default role grants it, and a server's
+                    # token (JUPYTERHUB_API_TOKEN, what the publish CLI sends)
+                    # is limited to its owner's scopes as well as its own, so
+                    # both roles get it, as does _AUTH_STATE_SCOPE for the same
+                    # reason. These replace JupyterHub's default role scopes
+                    # (JupyterHub 5.5 roles.get_default_roles); the other
+                    # scopes are those defaults.
+                    "loadRoles": {
+                        "user": {
+                            "scopes": [
+                                "self",
+                                NOTEBOOK_PUBLISHER_ACCESS_SCOPE,
+                                _AUTH_STATE_SCOPE,
+                            ],
+                        },
+                        "server": {
+                            "scopes": [
+                                "users:activity!user",
+                                "access:servers!server",
+                                NOTEBOOK_PUBLISHER_ACCESS_SCOPE,
+                                _AUTH_STATE_SCOPE,
+                            ],
+                        },
                     },
                     "resources": {
                         "requests": {"cpu": "200m", "memory": "512Mi"},

@@ -56,6 +56,31 @@ config:
     cpu_limit: 4000m
     memory_request: 12Gi
     memory_limit: 12Gi
+    # QA's p99.9 query latency peaked at 75 s over the 14 days to 2026-11-30.
+    # 15 minutes leaves room for the longer INSERTs of a dbt build, which that
+    # metric may not count.
+    graceful_exit_seconds: 900
+    # A KEDA ScaledObject replaces the operator's CPU HPA (see __main__.py).
+    keda:
+      # QA's scheduled builds kept the CNs busy from 05:35 to about 08:45 UTC
+      # on each of the 7 days to 2026-11-30 (learn_integrations_qa_daily at
+      # 05:30, non_airbyte_staging_daily at 06:00,
+      # b2b_analytics_starrocks_nightly at 07:00, in ol-data-platform's
+      # lakehouse definitions). Starting at 05:00 gives the scale-up window,
+      # Karpenter and CN registration half an hour. The CPU HPA reached 3-4
+      # CNs in those builds.
+      build_window:
+        start: "0 5 * * *"
+        end: "0 9 * * *"
+        replicas: 4
+      # About half of the batch group's ~8.75Gi per 12Gi CN (see
+      # substructure/starrocks). Batch peaked at 5.6 GB on one CN in those
+      # builds.
+      batch_memory_per_cn_bytes: 4294967296
+      # An hour, longer than learn_integrations_qa_job's 43-minute build (run
+      # a59c0acd), so the CNs stay through a build's quiet stretches, and
+      # until about 10:00 after the window.
+      scale_down_stabilization_seconds: 3600
   starrocks:enable_data_lake_integration: "true"
   starrocks:gravitino_catalog_enabled: "true"
   starrocks:ssl_enabled: "true"

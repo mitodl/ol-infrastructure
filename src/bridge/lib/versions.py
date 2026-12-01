@@ -15,7 +15,7 @@ MEILISEARCH_VERSION = "v1.58.0"
 # renovate: datasource=helm depName=open-metadata packageName=openmetadata registryUrl=https://helm.open-metadata.org
 OPEN_METADATA_VERSION = "2.1.0"
 # renovate: datasource=docker depName=openapi-generator-cli packageName=openapitools/openapi-generator-cli
-OPENAPI_GENERATOR_VERSION = "v7.27.0"
+OPENAPI_GENERATOR_VERSION = "v7.28.0"
 # renovate: datasource=github-releases depName=traefik packageName=traefik/traefik
 TRAEFIK_VERSION = "3.8.0"
 # renovate: datasource=docker depName=typesense packageName=typesense/typesense
@@ -149,6 +149,10 @@ MARIMO_JUPYTERLAB_VERSION = "2026.12.01.390.1"
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
 MARIMO_RUNTIME_VERSION = "2026.11.24.5.1"
+# The JupyterHub service that publishes notebooks as MarimoNotebooks, from
+# ol-data-platform's build_notebook_publisher workflow, tagged the same way.
+# renovate: datasource=docker depName=notebook-publisher packageName=ghcr.io/mitodl/notebook-publisher
+NOTEBOOK_PUBLISHER_VERSION = "2026.11.28.4.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
 GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.2"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts
@@ -208,7 +212,7 @@ CNPG_CHART_VERSION = "0.29.2"
 # renovate: datasource=docker depName=cnpg-postgresql packageName=ghcr.io/cloudnative-pg/postgresql
 CNPG_POSTGRES_VERSION = "18.7-system-trixie"
 # renovate: datasource=helm depName=opensearch packageName=opensearch registryUrl=https://opensearch-project.github.io/helm-charts
-OPENSEARCH_CHART_VERSION = "3.10.0"
+OPENSEARCH_CHART_VERSION = "3.11.0"
 # Held to 7.2, the ElastiCache engine_version of every app local-dev runs, by
 # the valkey/valkey packageRule in renovate.json5.
 # renovate: datasource=docker depName=valkey packageName=valkey/valkey
@@ -216,14 +220,14 @@ VALKEY_VERSION = "7.2.16-alpine"
 # renovate: datasource=docker depName=mailpit packageName=axllent/mailpit
 MAILPIT_VERSION = "v1.34.0"
 # renovate: datasource=docker depName=litellm packageName=ghcr.io/berriai/litellm
-LITELLM_VERSION = "1.110.2"
+LITELLM_VERSION = "1.111.1"
 # Keep this on a plain release tag. Renovate never proposes an update from a
 # prerelease pin (a -rc.N suffix only matches the same suffix), and the same
 # rule keeps it from proposing the -preview.N tags RustFS also publishes.
 # renovate: datasource=docker depName=rustfs packageName=rustfs/rustfs
-RUSTFS_VERSION = "1.0.6"
+RUSTFS_VERSION = "1.0.7"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
-LOKI_VERSION = "3.7.10"
+LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
 MIMIR_VERSION = "3.2.6"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy

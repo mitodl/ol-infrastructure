@@ -626,8 +626,8 @@ Proposed:
 
 - A registry of note kinds in ol-llm, one data file like the model catalog. Each entry names
   the kind, the apps allowed to write it, what it means, its source, whether it takes a course
-  tag, a length limit, a retention, and whether the gate's model check runs on it (§5.4
-  item 2). The kind fixes the source, so a writer cannot label
+  tag, the subjects it takes, a length limit, a retention, and whether the gate's model
+  check runs on it (§5.4 item 2). The kind fixes the source, so a writer cannot label
   its own output `stated`. `put` refuses a kind the registry does not list for the writing
   app, and readers ask for kinds (`list(kinds=...)`, `search(..., kinds=...)`) rather than
   keys.
@@ -638,8 +638,15 @@ Proposed:
   tag. The event time is required, not defaulted: an observed note takes the time of the
   event, and an inferred note the time of the oldest evidence it used. The consent check
   (§5.6) depends on it.
-- Readers reconcile with the kind, source and time in hand, not with a ranking. A newer note
-  replaces an older one only when both have the same kind and subject, so observations of
+- Where a writer's subjects are known in advance, they are a closed set in the kind's registry
+  entry (`subjects`), e.g. the bots a bot instruction can name. For the course kinds
+  (`performance-observation`, `knowledge-state`) and episodes the subject is an open slug
+  (`open_subjects`) taken from the writer's own course structure, such as a unit or topic.
+  The library checks its shape, but cannot prove it carries no learner text, so the writer
+  owns that. A kind with neither takes no subject. A note may always omit its subject, as a
+  bot instruction meant for every bot does.
+- Readers reconcile with the kind, source and time in hand, not with a ranking. A note
+  replaces another only when both have the same kind and subject, so observations of
   different topics accumulate into a profile. Across kinds there is no precedence: a learner's
   stated self-assessment and the observed results that disagree with it are both evidence,
   and the rendering helper (§5.4 item 3) presents them together. A system of record decides
@@ -653,25 +660,31 @@ and by `temporal_window` (`MemoryItem`, `RecallRequest` and `RecallResult` in hi
 `course:<id>`. Tags are not redacted (Memory
 Defense covers content, context, metadata and entities), so every tag value comes from a
 closed set: kinds and sources from the registry, and course ids matching the platform's
-course-key pattern. The document id is built from the app prefix,
-the kind and the subject, only from registry and course
-values, never learner text, because document ids are not redacted either. A retain to an
+course-key pattern. The document id is built from the app prefix, the kind and the subject,
+from registry values and, for an open subject, a slug from the writer's course structure,
+never learner text, because document ids are not redacted either. A retain to an
 existing document id replaces the note, so the last retain would win even when it carries an
 older event (a delayed grading retry). The validator replaces a note only when the incoming
-event time is later, checked in the same transaction as the write, and drops an older one.
+event time is later or equal, checked in the same transaction as the write, and drops an
+older one. An equal time replaces because an inferred note's event time is its oldest
+evidence, so a recomputed knowledge state usually has the same time as the one it replaces,
+and a retry with the same time carries the same content, so replacing it costs little.
 Hindsight defaults an omitted retain `timestamp` to now and stores none for the string
 `unset` (`RetainRequest.timestamp` in Hindsight's `api/http.py`), so the validator refuses
 both and requires an explicit event time.
 
 That needs extension changes, and widening the write tag scope is not enough on its own.
-`LearnerBankValidator.resolve_write_tag_scope` lets an app write exactly `app:<name>` and no
-other tag (`applications/hindsight/ol_memory_ext/__init__.py:652-665`). Hindsight's check,
+Before the note contract, `LearnerBankValidator.resolve_write_tag_scope` (in
+`applications/hindsight/ol_memory_ext/__init__.py`) let an app write exactly `app:<name>` and
+no other tag. Hindsight's check,
 `tags_writable` in `engine/search/tags.py`, only requires every tag to match some allowed
 pattern; it cannot require the app tag to be present. With `kind:*` allowed, an app could
 store a note with no app tag, or retag its own note to drop it, and the note would have no
-writer. So `validate_retain` and the retag path check each item themselves: exactly one app
-tag, equal to the caller's; a kind the registry lists for the caller; the source that kind
-fixes; a well-formed course id; and an explicit event time.
+writer. So `validate_retain` checks each item itself: exactly one app tag, equal to the
+caller's; a kind the registry lists for the caller; the source that kind fixes; a
+well-formed course id; a subject the kind allows; and an explicit event time. The retag
+path cannot be checked the same way, because Hindsight hands the validator no payload for
+it (`BankWriteContext`), so apps may not retag a note and replace it by retaining it again.
 
 ### 5.6 Consent and learner control
 
@@ -1581,6 +1594,23 @@ Both paths share the model factory, policy, attribution, tracing, and errors.
 - Call sites that are not built on PydanticAI (learn-ai's LangGraph bots) take the numbers
   from `resolve_policy(use_case)` and apply them to their own client. The retry wrapper and
   typed errors apply only to models the library builds.
+  - They also run the catalog checks `build_model` runs, with `check_chat_model(use_case)`,
+    when they build the client. It raises `ValueError` for a model id not in `provider:model`
+    form, a retired id, an id the catalog lists with kind `embedding`, or fallbacks behind a
+    route that falls back on its own. An unlisted or deprecated id, a fallback's included, logs
+    the warning once per use case per process (again if the use case falls out of the
+    library's bounded use case cache), and a rejected use case raises every time. It returns the `model_status` tags
+    (`model_status:uncataloged`, `model_status:deprecated`), which are empty for a listed,
+    allowed model.
+  - `traced_chat(use_case, user_prompt, attribution=..., metadata=..., graph=...)` is a
+    context manager around one chat turn. It runs `check_chat_model`, so a rejected use case
+    raises on entry, and opens the root trace with the §4 fields and the `model_status` tags,
+    or a span under the caller's trace when one is active. It yields a handle whose
+    `callbacks` the caller passes to the LangChain run, empty when tracing is off, and whose
+    `record(reply)` sets the call's output. The catalog check runs either way. The client must call the use case's model; a fallback it tries is still
+    named, and priced, as that model. The caller's exceptions pass through unchanged, and
+    inputs, outputs, and error messages are recorded only when `include_content` is on. Runs
+    still open when the block exits end `cut_off`, not failed.
 - Embeddings: `embed` and `embed_sync` take a use case and texts and return the vectors with
   the model id, dimension, and usage. They need the `pydantic-ai` extra plus the provider's
   extra. A call site built on LangChain or LangGraph keeps its own embedding client instead and

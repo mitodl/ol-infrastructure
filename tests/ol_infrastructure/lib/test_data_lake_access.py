@@ -13,6 +13,7 @@ import pytest
 
 from ol_infrastructure.lib import data_lake_access
 from ol_infrastructure.lib.data_lake_access import (
+    CATALOG_WIDE_WRITE_ROLES,
     DATA_LAKE_LAYERS,
     GOVERNANCE_TABLE_ACCESS,
     layer_database,
@@ -123,3 +124,23 @@ def test_no_role_reaches_the_superset_metadata_db() -> None:
         for role in roles
         if "Superset Metadata DB" in role.get("allowed_databases", [])
     ] == []
+
+
+def test_only_catalog_wide_roles_reach_starrocks_in_sql_lab() -> None:
+    """Superset queries StarRocks as the Vault ``readonly`` user, not as the person.
+
+    ``readonly`` reads every database in the lake catalog: raw, the IRx tables and
+    every developer's dbt schemas. SQL Lab access to the database hands a role all
+    of that, so only roles that already read the whole catalog on StarRocks may
+    hold it. See "Superset keeps one service identity per database" in ADR 0012.
+    """
+    roles = json.loads(GOVERNANCE_ROLES_JSON.read_text())
+    holders = {
+        role["name"]
+        for role in roles
+        if "StarRocks - Lakehouse" in role.get("allowed_databases", [])
+    }
+    # An empty set means the database name no longer matches, which would pass
+    # the subset check for every role.
+    assert holders
+    assert holders <= set(CATALOG_WIDE_WRITE_ROLES)
