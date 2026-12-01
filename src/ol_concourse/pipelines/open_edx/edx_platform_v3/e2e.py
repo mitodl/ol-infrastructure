@@ -32,14 +32,14 @@ E2E_SUITE_URI = "https://github.com/openedx/end-to-end-tests"
 # commit (or a dependency in its lockfile) should be read before it runs here.
 # Bump it together with E2E_PLAYWRIGHT_IMAGE_TAG, to the image matching that
 # commit's @playwright/test in package-lock.json.
-E2E_SUITE_REF = "715d8f4f4418d18969f9da9766382fb467e9c95f"  # pragma: allowlist secret
+E2E_SUITE_REF = "1db53056cf5eb2bdd41c9bf21e915664bee2471f"  # pragma: allowlist secret
 
 # The suite pins @playwright/test in its own repository, so this tag cannot be
 # derived from a package.json here the way the canaries derive theirs. The run
 # calls `npx playwright install chromium` after `npm ci`: a no-op while the
 # suite's Playwright matches this image, and a browser download -- rather than
 # "browserType.launch: Executable doesn't exist" -- if the two ever differ.
-E2E_PLAYWRIGHT_IMAGE_TAG = "v1.64.1-noble"
+E2E_PLAYWRIGHT_IMAGE_TAG = "v1.65.1-noble"
 
 
 class E2ETarget(BaseModel):
