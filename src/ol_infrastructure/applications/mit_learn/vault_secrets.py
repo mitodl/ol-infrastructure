@@ -101,6 +101,12 @@ def vault_secrets(
                 "QDRANT_API_KEY_V2": ("qdrant", "api_key_v2"),
                 "POSTHOG_PROJECT_API_KEY": ("posthog", "project_api_key"),
                 "POSTHOG_PERSONAL_API_KEY": ("posthog", "personal_api_key"),
+                # The project secret key (phs_) the Next.js server evaluates
+                # flags with. CI's sops file has none; empty reads as unset
+                # there instead of rendering "<no value>".
+                "POSTHOG_SECRET_KEY": Template(
+                    '{{ index .Secrets "posthog" "secret_key" | default "" }}'
+                ),
                 "RECAPTCHA_SECRET_KEY": ("recaptcha", "secret_key"),
                 "RECAPTCHA_SITE_KEY": ("recaptcha", "site_key"),
                 "SEE_API_CLIENT_ID": ("see_api_client", "id"),
