@@ -1426,6 +1426,7 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                                 CN_CPU_TARGET_UTILIZATION_PERCENT,
                             )
                         ),
+                        "containerName": "cn",
                     },
                 },
             ],
