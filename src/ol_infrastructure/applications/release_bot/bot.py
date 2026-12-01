@@ -534,7 +534,8 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     else:
         issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
         checked, total = github.checklist_status(issue["body"])
-        # An infrastructure-only gate has no checklist; "0/0 checked" is noise.
+        # A gate with no checklist items (an infrastructure-only gate whose
+        # changes list no pull requests) would read "0/0 checked": noise.
         if total:
             issue_text += f" ({checked}/{total} checked)"
         issue_text += _release_state_suffix(issue)
@@ -548,7 +549,7 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     version = in_flight["version"]
     # Match on the checklist header, not the title. Versioned and legacy bare
     # `Release <app>` issues both carry `## Release <version>`. An
-    # infrastructure-only gate has no checklist, but its title can name the
+    # infrastructure-only gate has no version header, but its title can name the
     # in-flight version: a release stuck after Production, re-gated by an
     # infra merge. That gate is not the release's own issue.
     if issue is not None and github.extract_version(issue["body"]) == version:
@@ -2175,7 +2176,12 @@ async def _notify_ready_to_promote(app, repos) -> bool:
         for issue in issues:
             if set(issue["labels"]).intersection(github.PROMOTE_READY_LABELS):
                 continue
-            if not github.is_fully_checked(issue["body"]):
+            # An infrastructure-only issue's checklist is its ol-infrastructure
+            # pull requests. It names no version for the promote button, and
+            # it is promoted by closing it.
+            if not github.is_fully_checked(issue["body"]) or _is_infrastructure_gate(
+                app_name, issue["title"]
+            ):
                 continue
             version = github.extract_version(issue["body"])
             if not version:
@@ -2593,6 +2599,20 @@ _REFUSAL_LOOKBACK = timedelta(days=1)
 _REFUSAL_STARTUP_GRACE = timedelta(minutes=15)
 
 
+def _infrastructure_gate_shape(app_name: str) -> str:
+    """Return the regex for *app_name*'s infrastructure-only gate title.
+
+    Kept in step with ``classify`` in classify_promotion.py, which writes the
+    title, and ``is_gate_title`` in supersede_gate_issues.py, which matches it.
+    """
+    return rf"Release {re.escape(app_name)} infrastructure @ \S+"
+
+
+def _is_infrastructure_gate(app_name: str, title: str) -> bool:
+    """Return whether *title* is *app_name*'s infrastructure-only gate title."""
+    return bool(re.fullmatch(_infrastructure_gate_shape(app_name), title.strip()))
+
+
 def _is_gate_title(app_name: str, title: str) -> bool:
     """Return whether *title* is one of *app_name*'s release gate titles.
 
@@ -2602,7 +2622,7 @@ def _is_gate_title(app_name: str, title: str) -> bool:
     """
     # The bare title names no version, and Production refuses it.
     shapes = (
-        rf"Release {re.escape(app_name)} infrastructure @ \S+",
+        _infrastructure_gate_shape(app_name),
         rf"Release {re.escape(app_name)} \S+",
         rf"Release {re.escape(app_name)}",
     )

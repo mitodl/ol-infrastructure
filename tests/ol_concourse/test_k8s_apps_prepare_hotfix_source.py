@@ -18,19 +18,10 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     PREPARE_HOTFIX_SOURCE_TASK_NAME,
     build_app_pipeline,
 )
+from tests.ol_concourse.git_helpers import run_git as _git
 
 PROD = "2026.9.1.1"
 RELEASE_APPS = [app for app in APPS if release_resource_workflow(app)]
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
 
 
 def _commit(repo: Path, message: str, **files: str) -> str:

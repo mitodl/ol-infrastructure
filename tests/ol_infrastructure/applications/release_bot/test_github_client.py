@@ -1242,6 +1242,40 @@ def test_unchecked_authors_handles_a_description_containing_by():
     assert github.unchecked_authors(body) == {"dev@example.com"}
 
 
+INFRA_GATE_BODY = (
+    """<!-- ol-infrastructure-revision: """
+    + "c" * 40
+    + """ -->
+
+## Release 2026.8.3.1
+
+### Alice
+
+- [x] **App change** (#1) by alice@example.com
+
+## Infrastructure changes (Production preview)
+
+### ol-infrastructure changes
+
+#### Carol
+
+- [ ] **Infra change** ([ol-infrastructure#7](https://x/pull/7)) by carol@example.com
+
+## Promoting this will apply to `Production`
+
+- `mitxonline-service` — `fastly:index/serviceVcl:ServiceVcl`
+  - `snippets[4]` (add)
+"""
+)
+
+
+def test_ol_infrastructure_items_are_counted_and_their_authors_named():
+    """classify_promotion.py writes infra items in the app checklist's shape."""
+    assert github.checklist_status(INFRA_GATE_BODY) == (1, 2)
+    assert github.unchecked_authors(INFRA_GATE_BODY) == {"carol@example.com"}
+    assert github.extract_version(INFRA_GATE_BODY) == "2026.8.3.1"
+
+
 def test_release_tags_scans_the_whole_listing(fake_repo):
     """Selection sorts by version, so a truncated scan can hide the max.
 
