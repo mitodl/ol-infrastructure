@@ -292,15 +292,22 @@ db_creds_secret = OLVaultK8SSecret(
 # save. Saves index only from then on, so reindex() copies in the notes already
 # in MySQL. It pages with LIMIT/OFFSET over the whole table, so it only runs
 # when the index and the table disagree on the count: the first deploy, a
-# recreated Meilisearch database, or notes created by pods that predate the
-# switch.
+# recreated Meilisearch database, or saves and deletes that never reached the
+# index (made by pods that predate the switch, or while Meilisearch was down).
+# reindex() only adds documents, so the index is cleared first or a missed
+# delete would keep the counts apart and rerun this on every deploy. Search
+# comes back short until the reindex finishes; Meilisearch applies an index's
+# tasks in order, so the clear lands before the re-adds.
 _ensure_meilisearch_index = (
-    "from notesapi.v1.models import Note; "
-    "from notesapi.v1.views.meilisearch import Client, reindex; "
-    "indexed = Client().meilisearch_index.get_stats().number_of_documents; "
-    "stored = Note.objects.count(); "
-    "print('student_notes:', indexed, 'indexed,', stored, 'in MySQL'); "
-    "reindex() if indexed != stored else None"
+    "from notesapi.v1.models import Note\n"
+    "from notesapi.v1.views.meilisearch import Client, reindex\n"
+    "index = Client().meilisearch_index\n"
+    "indexed = index.get_stats().number_of_documents\n"
+    "stored = Note.objects.count()\n"
+    "print('student_notes:', indexed, 'indexed,', stored, 'in MySQL')\n"
+    "if indexed != stored:\n"
+    "    index.delete_all_documents()\n"
+    "    reindex()\n"
 )
 pre_deploy_commands = [
     (
