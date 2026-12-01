@@ -631,10 +631,12 @@ def _admission_policy(  # noqa: PLR0913
     *,
     variables: dict[str, str] | None = None,
     requested_by: str | None = None,
+    operations: tuple[str, ...] = ("CREATE", "UPDATE"),
 ) -> None:
-    """Deny CREATE and UPDATE of a resource in marimo unless every rule holds.
+    """Deny operations on a resource in marimo unless every rule holds.
 
     :param requested_by: Only check requests from this user.
+    :param operations: The operations to check.
     """
     policy = kubernetes.admissionregistration.v1.ValidatingAdmissionPolicy(
         f"{name}-admission-policy-{stack_info.env_suffix}",
@@ -648,7 +650,7 @@ def _admission_policy(  # noqa: PLR0913
                     kubernetes.admissionregistration.v1.NamedRuleWithOperationsArgs(
                         api_groups=[resource_group],
                         api_versions=["*"],
-                        operations=["CREATE", "UPDATE"],
+                        operations=list(operations),
                         resources=[resource],
                     )
                 ]
@@ -761,6 +763,9 @@ _admission_policy(
     ],
 )
 
+published_secret_name_pattern = (
+    "^[a-z]([-a-z0-9]*[a-z0-9])?-(token|route-auth)-[0-9a-f]{8}$"  # noqa: S105
+)
 _admission_policy(
     "marimo-published-notebook-secrets",
     "",
@@ -775,8 +780,8 @@ _admission_policy(
     },
     validations=[
         (
-            "object.type == 'Opaque' && object.metadata.name.matches("
-            "'^[a-z]([-a-z0-9]*[a-z0-9])?-(token|route-auth)-[0-9a-f]{8}$')",
+            "object.type == 'Opaque'"
+            f" && object.metadata.name.matches('{published_secret_name_pattern}')",
             "The publisher only writes Opaque token and route-auth Secrets.",
         ),
         (
@@ -784,6 +789,23 @@ _admission_policy(
             " : k == 'headers.set.Authorization')",
             "A token Secret holds only the password; a route-auth Secret only the "
             "Authorization header.",
+        ),
+    ],
+)
+
+# The Role's delete on Secrets can't be scoped by name, and the shared OIDC and
+# TLS Secrets live in marimo too.  On DELETE only oldObject is set.
+_admission_policy(
+    "marimo-published-notebook-secret-deletes",
+    "",
+    "secrets",
+    requested_by=notebook_publisher_username,
+    operations=("DELETE",),
+    validations=[
+        (
+            "oldObject.type == 'Opaque'"
+            f" && oldObject.metadata.name.matches('{published_secret_name_pattern}')",
+            "The publisher only deletes its own token and route-auth Secrets.",
         ),
     ],
 )
