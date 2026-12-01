@@ -38,8 +38,9 @@ config:
       # Every Service resource above lists the project's enabled services
       # through this API, billed to mitol01.
     - serviceusage.googleapis.com
-      # Project-level IAM grants (service_accounts[].project_roles) read and
-      # write the project IAM policy through this API, billed to mitol01.
+      # Project-level IAM grants (service_accounts[].project_roles and
+      # project_iam_members) read and write the project IAM policy through
+      # this API, billed to mitol01.
     - cloudresourcemanager.googleapis.com
       # Workload Identity Federation: sts exchanges the external token,
       # iamcredentials impersonates the service account (generateAccessToken).

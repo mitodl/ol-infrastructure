@@ -298,19 +298,22 @@ class TestOLGCPProject:
                 ],
             ),
         )
-        assert set(component.project_iam_members) == {
-            (member, "roles/bigquery.jobUser"),
-            (member, "roles/bigquery.dataEditor"),
-        }
-        grant = component.project_iam_members[member, "roles/bigquery.jobUser"]
+        roles = ["roles/bigquery.jobUser", "roles/bigquery.dataEditor"]
+        assert set(component.project_iam_members) == {(member, role) for role in roles}
 
-        def check(args):
-            project, role, granted = args
-            assert project == "test-project"
-            assert role == "roles/bigquery.jobUser"
-            assert granted == member
+        def check(values):
+            assert values == [
+                value for role in roles for value in ("test-project", role, member)
+            ]
 
-        return pulumi.Output.all(grant.project, grant.role, grant.member).apply(check)
+        return pulumi.Output.all(
+            *[
+                output
+                for role in roles
+                for grant in [component.project_iam_members[member, role]]
+                for output in (grant.project, grant.role, grant.member)
+            ]
+        ).apply(check)
 
 
 class TestAdoption:
