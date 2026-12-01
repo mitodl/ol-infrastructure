@@ -51,6 +51,12 @@ SITE = "opt/conda/lib/python3.12/site-packages"
             f"lab/extensions/@jupyterlab/git/static/remoteEntry.{HASH}.js",
         ),
         (f"notebook/static/4105.{HASH}.js", f"static/notebook/4105.{HASH}.js"),
+        # Current releases use a 16-character hash.
+        (
+            "notebook/static/1053.ae46e18526c3caef.js",  # pragma: allowlist secret
+            "static/notebook/1053.ae46e18526c3caef.js",  # pragma: allowlist secret
+        ),
+        (f"{LAB}/main.abcdef0123.js", None),
         # Not named by content, so two releases could disagree about the bytes.
         (f"{LAB}/index.html", None),
         (f"{LAB}/third-party-licenses.json", None),

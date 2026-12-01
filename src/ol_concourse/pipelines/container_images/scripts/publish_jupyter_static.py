@@ -56,8 +56,9 @@ STATIC_ROOTS = (
     ),
     (re.compile(r"^notebook/static/(.+)"), "static/notebook/"),
 )
-# webpack's [contenthash]: 4105.5144c29f0bbce103fec4.js, 1cb1c39ea642f26a4dfe.woff
-HASHED_NAME = re.compile(r"(?:^|[.\-_])[0-9a-f]{20}\.")
+# webpack's [contenthash]: 4105.5144c29f0bbce103fec4.js, 1cb1c39ea642f26a4dfe.woff.
+# 20 characters up to JupyterLab 4.4 and Notebook 7.4, 16 in current releases.
+HASHED_NAME = re.compile(r"(?:^|[.\-_])[0-9a-f]{16,}\.")
 INSTALLED_PACKAGE = re.compile(
     r"(?:^|/)site-packages/([A-Za-z0-9_.]+)-([A-Za-z0-9_.!+]+)\.dist-info/METADATA$"
 )
@@ -97,7 +98,7 @@ def installed_packages(image_tar: str) -> set[tuple[str, str]]:
 
 def fetch(url: str) -> bytes:
     """Return the body of a PyPI URL."""
-    with urllib.request.urlopen(url) as response:  # noqa: S310
+    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310
         return response.read()
 
 
@@ -169,7 +170,10 @@ def main() -> int:
         wheel = release_wheel(name, version)
         found = static_files(wheel) if wheel else {}
         sys.stdout.write(f"{name} {version}: {len(found)} files\n")
-        files |= found
+        for key, content in found.items():
+            if files.setdefault(key, content) != content:
+                msg = f"two packages in this image ship {key} with different content"
+                raise ValueError(msg)
     s3 = boto3.client("s3")
     with ThreadPoolExecutor(max_workers=16) as pool:
         outcomes = dict(
