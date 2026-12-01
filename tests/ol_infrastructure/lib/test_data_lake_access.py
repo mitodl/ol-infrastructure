@@ -135,9 +135,12 @@ def test_only_catalog_wide_roles_reach_starrocks_in_sql_lab() -> None:
     hold it. See "Superset keeps one service identity per database" in ADR 0012.
     """
     roles = json.loads(GOVERNANCE_ROLES_JSON.read_text())
-    assert [
+    holders = {
         role["name"]
         for role in roles
         if "StarRocks - Lakehouse" in role.get("allowed_databases", [])
-        and role["name"] not in CATALOG_WIDE_WRITE_ROLES
-    ] == []
+    }
+    # An empty set means the database name no longer matches, which would pass
+    # the subset check for every role.
+    assert holders
+    assert holders <= set(CATALOG_WIDE_WRITE_ROLES)
