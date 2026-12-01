@@ -3,7 +3,10 @@ import json
 import pulumi_aws as aws
 from pulumi import Config
 
+from bridge.lib.constants import JUPYTER_STATIC_BUCKET
+from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
+from ol_infrastructure.lib.ol_types import BusinessUnit, Environment
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 
 ecr_config = Config("ecr")
@@ -157,4 +160,41 @@ ecr_private_repository_policy = aws.ecr.RepositoryPolicy(
     "aws-ecr-private-repository-policy",
     repository=ecr_private_repository.name,
     policy=ecr_policy.json,
+)
+
+# The Jupyter static bundles of every image in the repository above, copied out
+# at build time by the jupyter_notebook_docker_image_build pipeline. The edge
+# caches these in place of the copies in a learner's pod, which the learner can
+# rewrite. A key is the request path below /user/<name>/ and is shared by every
+# image that ships the file, so a published key must never change: the policy
+# refuses any put that is not conditional on the key being absent.
+#
+# Private for now. How the edge reads it is decided with the Fastly service.
+course_notebooks_static_bucket = OLBucket(
+    "course-notebooks-static-bucket",
+    config=S3BucketConfig(
+        bucket_name=JUPYTER_STATIC_BUCKET,
+        server_side_encryption_enabled=True,
+        sse_algorithm="AES256",
+        bucket_policy_document=json.dumps(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": [
+                    {
+                        "Sid": "PublishedKeysAreWriteOnce",
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:PutObject",
+                        "Resource": f"arn:aws:s3:::{JUPYTER_STATIC_BUCKET}/*",
+                        "Condition": {"Null": {"s3:if-none-match": "true"}},
+                    }
+                ],
+            }
+        ),
+        tags={
+            "OU": BusinessUnit.mit_learn,
+            "Environment": Environment.operations,
+            "Application": "jupyterhub",
+        },
+    ),
 )
