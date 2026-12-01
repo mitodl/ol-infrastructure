@@ -555,6 +555,7 @@ __all__ = [
     "OLGCPOIDCProviderConfig",
     "OLGCPProject",
     "OLGCPProjectConfig",
+    "OLGCPProjectIAMMemberConfig",
     "OLGCPRecaptchaKeyConfig",
     "OLGCPServiceAccountConfig",
     "OLGCPServiceAccountIAMMemberConfig",
