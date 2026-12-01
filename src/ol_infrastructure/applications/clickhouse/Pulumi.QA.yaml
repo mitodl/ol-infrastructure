@@ -16,10 +16,10 @@ config:
   # place. Getting it to 100Gi means deleting replica 0's PVC and copying the
   # schema back from replica 1 (the schema-copy steps in the runbook's "Replica
   # pod Pending on its data volume", with replica 1 as the source). That loop
-  # also copies Opik's Liquibase ledger: in QA default.DATABASECHANGELOG* are
-  # ReplicatedMergeTree on both replicas (180 rows each on 2026-11-04), unlike
-  # production, where only replica 0 holds the rows. Left as is until a
-  # recreated replica no longer serves Opik queries before its schema exists.
+  # also copies Opik's Liquibase ledger: default.DATABASECHANGELOG* are
+  # ReplicatedMergeTree on both replicas (180 rows each on 2026-11-04). Left as
+  # is until a recreated replica no longer serves Opik queries before its
+  # schema exists.
   # Replica 1 was recreated on 2026-10-20 and has 100Gi.
   clickhouse:hot_storage_size: 100Gi
   # QA is the upgrade canary (docs/clickhouse-llmops-runbook.md), so it runs
@@ -49,5 +49,11 @@ config:
   clickhouse:tls_listeners_enabled: "true"
   clickhouse:interserver_password:
     secure: v1:LD+fef8012oLTL3k:3h67AkUS7Nfi3uVH3q43ZmlLDck1a2Z6Ew7wuTMW7VXNTerZ9enwdc12ilM+1aD27MJ6tD2cs2B+YsUN
+  # Spike for Vault-issued ClickHouse users (database-clickhouse mount). The
+  # password is 40 random alphanumerics: it sits in a Go MySQL DSN, where
+  # @, / and : would break parsing.
+  clickhouse:vault_admin_password:
+    secure: v1:qoXD6YkoVf+v8Wg8:cyTAhYI2bXGjUEiMhhEUxCymV/WfpaV6q6O4eu9sBjsFwsUiF491y/jX1agI6K+tMtpVye8q0Mk=
+  clickhouse:vault_database_enabled: "true"
 secretsprovider: awskms://alias/infrastructure-secrets-qa
 encryptedkey: AQICAHjZAY5LtmRWGljev0oiDGn0jR5cRwD4IVXCn50TW5i0qQFJ5ilpKwEX1fFnZEcvabyvAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkiHCg5JwutG4bAb/AgEQgDvRQvEmWMj3/wmxQkcAhY9N/KfDJD2xcy+97xpIF8CzCM5r6eC/Hspei7YI4EPw4CosTwavWa0jl4bvEw==

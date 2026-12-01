@@ -17,18 +17,21 @@ from ol_concourse.lib.models.pipeline import (
 )
 from ol_concourse.lib.resources import git_repo, schedule
 
-# Downloads the manifest Dagster uploads nightly for OpenMetadata to
-# /tmp/manifest.json, which resolves dbt_model bindings to production relations.
-DOWNLOAD_MANIFEST = """\
+# Downloads a dbt artifact Dagster uploads nightly for OpenMetadata to /tmp.
+# The manifest resolves dbt_model bindings to production relations; the catalog
+# lists the columns `select *` expands to.
+DOWNLOAD_ARTIFACT = """\
 uv run --frozen --package ol-dbt-cli python -c '
 import boto3
 boto3.client("s3").download_file(
     "dagster-data-production",
-    "openmetadata/dbt-artifacts/manifest.json",
-    "/tmp/manifest.json",
+    "openmetadata/dbt-artifacts/{name}",
+    "/tmp/{name}",
 )
 '
 """
+DOWNLOAD_MANIFEST = DOWNLOAD_ARTIFACT.format(name="manifest.json")
+DOWNLOAD_CATALOG = DOWNLOAD_ARTIFACT.format(name="catalog.json")
 
 
 def watched_resource_name(watched_dir: str) -> str:
@@ -54,19 +57,21 @@ def watched_checkout(watched_dir: str) -> str:
 
 def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
     *,
-    watched_dir: str,
+    watched_dir: str | None,
     job_name: str,
     task_name: str,
     sync_command: str,
     bot_credentials: str,
     download_manifest: bool = True,
+    download_catalog: bool = False,
 ) -> Pipeline:
     """Build a pipeline that runs `sync_command` when `watched_dir` changes and
     daily after the manifest upload.
 
     :param watched_dir: The ol-data-platform directory whose commits trigger a
         sync, e.g. ``contracts``. ``watched_checkout`` gives its path for the
-        sync command.
+        sync command. ``None`` for a sync that reads only the manifest, which
+        then runs only daily.
     :param job_name: The Concourse job name.
     :param task_name: The Concourse task name.
     :param sync_command: The shell command run from the repository checkout,
@@ -76,6 +81,8 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
         holding the bot's ``server_url`` and ``token``.
     :param download_manifest: Whether to download the manifest first, for a
         sync that resolves dbt bindings.
+    :param download_catalog: Whether to also download the manifest's
+        catalog.json to /tmp/catalog.json.
     :returns: The pipeline.
     :rtype: Pipeline
     """
@@ -86,13 +93,18 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
     # its CLI code and uv.lock would be as old as the last commit there.
     # (Reading the files from the unfiltered checkout instead could miss the
     # triggering commit, since the two resources are checked independently.)
-    watched_changes = git_repo(
-        name=Identifier(watched_resource_name(watched_dir)),
-        uri="https://github.com/mitodl/ol-data-platform",
-        branch="main",
-        check_every="60s",
-        paths=[f"{watched_dir}/"],
+    watched_changes = (
+        git_repo(
+            name=Identifier(watched_resource_name(watched_dir)),
+            uri="https://github.com/mitodl/ol-data-platform",
+            branch="main",
+            check_every="60s",
+            paths=[f"{watched_dir}/"],
+        )
+        if watched_dir is not None
+        else None
     )
+    watched = [watched_changes] if watched_changes is not None else []
 
     ol_data_platform_repo = git_repo(
         name=Identifier("ol-data-platform-repository"),
@@ -109,7 +121,7 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
     )
 
     return Pipeline(
-        resources=[watched_changes, ol_data_platform_repo, daily_sync],
+        resources=[*watched, ol_data_platform_repo, daily_sync],
         jobs=[
             Job(
                 name=Identifier(job_name),
@@ -118,7 +130,7 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
                 # finish last and put stale files back.
                 serial=True,
                 plan=[
-                    GetStep(get=watched_changes.name, trigger=True),
+                    *(GetStep(get=w.name, trigger=True) for w in watched),
                     GetStep(get=daily_sync.name, trigger=True),
                     GetStep(get=ol_data_platform_repo.name),
                     TaskStep(
@@ -135,7 +147,7 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
                                 ),
                             ),
                             inputs=[
-                                Input(name=watched_changes.name),
+                                *(Input(name=w.name) for w in watched),
                                 Input(name=ol_data_platform_repo.name),
                             ],
                             params={
@@ -150,6 +162,7 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
                                     "set -euo pipefail\n"
                                     "cd ol-data-platform-repository\n"
                                     f"{DOWNLOAD_MANIFEST if download_manifest else ''}"
+                                    f"{DOWNLOAD_CATALOG if download_catalog else ''}"
                                     f"{sync_command}",
                                 ],
                             ),

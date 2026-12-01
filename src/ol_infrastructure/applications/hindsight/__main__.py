@@ -15,13 +15,16 @@ OL extensions in ol_memory_ext/ enforce who may touch which bank:
 - an app acts for a learner only with a token exchanged (RFC 8693) from that
   learner's session, and reaches that learner's bank alone;
 - general memory takes a client-credentials token carrying the general scope;
-- the platform admin client may only run the forget sequence.
+- the platform admin client may only run the forget sequence;
+- every app write is a note of a kind the registry (ol_memory_ext/note_kinds.json)
+  lists for the app, and replaces a note only with a later or equal event.
 
 The service is cluster-internal: there is no route, and callers reach it at
 ``hindsight.hindsight.svc.cluster.local``.
 """
 
 import hashlib
+import json
 from pathlib import Path
 from string import Template
 
@@ -97,7 +100,13 @@ DB_NAME = "hindsight"
 DB_CREDS_SECRET_NAME = "hindsight-db-creds"  # pragma: allowlist secret  # noqa: S105
 EXTENSION_PACKAGE = "ol_memory_ext"
 EXTENSION_ROOT = "/opt/ol_ext"
-EXTENSION_SOURCES = sorted((Path(__file__).parent / EXTENSION_PACKAGE).glob("*.py"))
+# The package's modules and the note kind registry they read (note_kinds.json, a
+# copy of ol-llm's kinds.toml; see ol_memory_ext/__init__.py).
+EXTENSION_SOURCES = sorted(
+    source
+    for pattern in ("*.py", "*.json")
+    for source in (Path(__file__).parent / EXTENSION_PACKAGE).glob(pattern)
+)
 # Multilingual, with a 128K-token input. Hindsight fixes the vector column to
 # the model's dimension (1536) once a bank holds data, so changing the model
 # means re-embedding every bank.
@@ -391,7 +400,7 @@ api_deployment = kubernetes.apps.v1.Deployment(
                 labels=api_labels,
                 annotations={
                     "ol.mit.edu/extension-hash": hashlib.sha256(
-                        "".join(extension_files.values()).encode()
+                        json.dumps(extension_files, sort_keys=True).encode()
                     ).hexdigest()
                 },
             ),

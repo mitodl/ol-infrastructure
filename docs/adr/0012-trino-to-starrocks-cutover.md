@@ -3,7 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-09-25
 **Amended:** 2026-11-20 (batch-cluster trigger in decision 3; status of the stale-read
-cost in decision 1; soft-isolation consequence)
+cost in decision 1; soft-isolation consequence), 2026-11-30 (which lake a QA build
+reads, in decision 6; Superset's StarRocks identity and governance, in decision 5)
 **Deciders:** tmacey, Data Platform team
 **Technical Story:** `wp-trino-starburst-galaxy-starrocks-migration-decom-62b677` /
 `tk-e1-architecture-decisions-and-adr-for-the-trino--6f3075`
@@ -305,6 +306,56 @@ DuckDB, as decided for the data-trust project on 2026-07-13.
 - Services use Vault dynamic credentials from the `database-starrocks` mount.
 - Static Trino credentials in SOPS are deleted at decommission, not migrated.
 
+#### Superset keeps one service identity per database (added 2026-11-30)
+
+Superset queries StarRocks as the Vault `creds/readonly` user, not as the person
+logged in, and the Superset roles and row-level filters stay the gate. That matches
+the Trino database, which logs in as one Galaxy service user in the
+`business_intelligence` role. `impersonate_user` is off on both. Passing each person's
+identity through to StarRocks is out of scope for the cutover, like per-user
+delegation to the lake (see Out of Scope).
+
+The two databases were compared in production Superset on 2026-11-30 through its API:
+
+- Dataset permissions match. `ol-superset roles sync` grants by schema and table
+  name, which matches each engine's copy of a dataset. The differences are datasets
+  with no StarRocks copy, and StarRocks copies created since the last sync (three
+  on 2026-11-30), which roles sync grants on its next run.
+- SQL Lab matches. `ol_data_engineer` holds `database_access` on both databases
+  through `allowed_databases`, and no other governance role holds `database_access`
+  on either. Admin and the built-in Alpha hold the global grants, which cover both.
+  No Alpha account has logged in since 2026-09-01, and a login replaces a person's
+  roles with the ones Keycloak maps. `ol_researcher` can run SQL Lab queries
+  against the tables it holds datasets for, on either engine.
+  [ol-infrastructure#7276](https://github.com/mitodl/ol-infrastructure/pull/7276)
+  turns on `RLS_IN_SQLLAB`, so a SQL Lab query gets the same row-level filters as a
+  chart on any table that has a dataset. A table with no dataset gets none, which
+  only `database_access` holders can reach.
+- The filters in ol-data-platform's `ol_rls_policies.json` cover the same datasets on
+  both engines. "Filter by courserun_readable_id", a Base filter made by hand in the
+  Superset UI on six Trino datasets, exempted only Admin and Alpha, so it limited
+  engineers and analysts to their own courses and left the StarRocks copies
+  unfiltered.
+  [ol-data-platform#3548](https://github.com/mitodl/ol-data-platform/pull/3548)
+  brings it into the policy file under the same name, exempting the bypass roles
+  (Admin, `ol_data_engineer`, `ol_data_analyst`) on both engines' copies. Every
+  other role is limited to the courses it is staff or instructor on, which covers
+  instructors, `ol_researcher` and `ol_business_analyst`. Widening what the
+  researcher and business analyst roles see is a data owner's decision, as it is for
+  their lake access. The other hand-made filter, "Filter by courserun_id", applies
+  to no dataset.
+
+The `readonly` role reads more than `business_intelligence` did. In production it
+reads every database in `ol_data_lake_production` (raw, the IRx tables that dbt grants
+only to `mit_irx`, developers' dbt schemas), every database in `ol_data_lake_qa`
+(production writes QA's lake for the QA mirror), and every table and materialized
+view in `default_catalog`. SQL Lab can name any of them in full. A role without
+`database_access` is held to the tables it has datasets for, so only roles that
+already read the whole catalog on StarRocks (`CATALOG_WIDE_WRITE_ROLES`) may hold
+it. `tests/ol_infrastructure/lib/test_data_lake_access.py` enforces that. A
+virtual dataset's SQL also runs as `readonly`, so whoever writes one can expose a
+table its readers could not otherwise query.
+
 ### 6. Scale is not retired by this ADR
 
 QA holds hundreds of rows per staging table, so M1 (full warehouse green on QA) proves
@@ -312,6 +363,16 @@ correctness only. Tracking-log-scale models have never run on StarRocks. That ri
 stays open until the scale spike and the M2 production parallel run. The parallel run
 also assumes Trino can read StarRocks-written Iceberg tables, which is unverified
 (`tk-verify-trino-can-read-starrocks-written-iceberg--1eb5e2`).
+
+The M1 build reads the QA lake, not production's. QA's StarRocks registers only QA
+catalogs (`query_engine_lake_access` in `lib/aws/iam_helper.py` gives QA no foreign
+lake), and `cross_environment_glue_denial` denies its role every Glue action on
+production's databases and tables. Sources with no QA deployment (edX.org, Emeritus,
+Global Alumni, IRx, Salesforce, Zendesk) reach the QA lake as a masked copy that
+ol-data-platform's `qa_mirror` assets push from the production cluster, per
+[RFC 12711](https://github.com/mitodl/hq/discussions/12711). Parity against production
+data is checked on the production cluster in the M2 parallel run. QA is not pointed at
+production to get it.
 
 ## Milestones
 

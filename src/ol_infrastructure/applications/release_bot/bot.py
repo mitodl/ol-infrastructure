@@ -97,7 +97,10 @@ _SYNTAX: dict[str, tuple[str, str]] = {
         "<app>",
         "watch a release checklist and report progress",
     ),
-    "promote": ("<app>", "promote to production"),
+    "promote": (
+        "<app> [override <reason>]",
+        "promote to production (override skips unchecked boxes, for urgent releases)",
+    ),
     "publish": (
         "<library> [package]",
         "publish a library to PyPI or npm (no argument lists them)",
@@ -531,7 +534,8 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     else:
         issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
         checked, total = github.checklist_status(issue["body"])
-        # An infrastructure-only gate has no checklist; "0/0 checked" is noise.
+        # A gate with no checklist items (an infrastructure-only gate whose
+        # changes list no pull requests) would read "0/0 checked": noise.
         if total:
             issue_text += f" ({checked}/{total} checked)"
         issue_text += _release_state_suffix(issue)
@@ -545,7 +549,7 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     version = in_flight["version"]
     # Match on the checklist header, not the title. Versioned and legacy bare
     # `Release <app>` issues both carry `## Release <version>`. An
-    # infrastructure-only gate has no checklist, but its title can name the
+    # infrastructure-only gate has no version header, but its title can name the
     # in-flight version: a release stuck after Production, re-gated by an
     # infra merge. That gate is not the release's own issue.
     if issue is not None and github.extract_version(issue["body"]) == version:
@@ -654,9 +658,14 @@ async def _cmd_release_status(repos, ack, respond, command, _context):
     await respond("\n".join(lines))
 
 
-async def _cmd_promote(repos, ack, respond, command, context):
+async def _cmd_promote(repos, ack, respond, command, context):  # noqa: PLR0911
     await ack()
-    app_name = command["text"].strip()
+    app_name, *rest = command["text"].split(None, 2) or [""]
+    override = bool(rest)
+    if override and (rest[0] != "override" or len(rest) < 2):  # noqa: PLR2004
+        await _refuse(respond, f"Usage: `{_syntax('promote')}`")
+        return
+    reason = rest[1].strip() if override else ""
     cfg, error = _resolve_app(repos, app_name, "promote")
     if cfg is None:
         await _refuse(respond, error)
@@ -670,20 +679,79 @@ async def _cmd_promote(repos, ack, respond, command, context):
     if not issues:
         await respond(f"No open release issue found for `{app_name}`.")
         return
-    user = context["user_id"]
-    try:
-        await github.close_release_issue(
-            cfg.repo,
-            issues[0]["number"],
-            comment=f"Promoted to Production by <@{user}> via `/doof promote`.",
+    issue = issues[0]
+    unchecked = github.unchecked_items(issue["body"])
+    if unchecked and not override:
+        client = _slack_app.client if _slack_app else None
+        await _refuse(
+            respond, await _unchecked_refusal(client, app_name, issue, unchecked)
         )
+        return
+    user = context["user_id"]
+    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    if override:
+        comment = _override_comment(user, reason, unchecked)
+    try:
+        if override:
+            await github.override_and_close(cfg.repo, issue["number"], comment)
+        else:
+            await github.close_release_issue(cfg.repo, issue["number"], comment=comment)
     except Exception:
         log.exception("Failed to promote %s", app_name)
         await respond(f"❌ Failed to promote `{app_name}`.")
         return
     deploy = await _nudge_release_gate(app_name, cfg)
     _release_requesters.pop(app_name, None)
-    await respond(f"✅ `{app_name}` {issues[0]['title']} approved. {deploy}")
+    if override:
+        text = (
+            f"⚠️ <@{user}> promoted `{app_name}` {issue['title']} with "
+            f"{len(unchecked)} unchecked box(es), skipping the checklist: "
+            f"{_slack_escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
+        )
+        await respond(text)
+        await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
+        return
+    await respond(f"✅ `{app_name}` {issue['title']} approved. {deploy}")
+
+
+async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str]) -> str:
+    """Say why a promotion was refused, naming who still has boxes to check."""
+    waiting = await _outstanding_mentions(client, issue) if client else ""
+    return (
+        f"❌ Not promoting `{app_name}`: {len(unchecked)} box(es) on the "
+        f"<{issue['url']}|release issue> are unchecked"
+        + (f", waiting on {waiting}" if waiting else "")
+        + ". Production refuses a release issue closed with unchecked boxes. "
+        f"For an urgent release, `/doof promote {app_name} override <reason>`."
+    )
+
+
+def _override_comment(user: str, reason: str, unchecked: list[str]) -> str:
+    """Record on the issue who skipped its checklist, why, and what was skipped."""
+    # An indented code block: an @mention typed in Slack must not notify
+    # anyone on GitHub, and no line of it can end the block early.
+    quoted = "\n".join(f"    {line}" for line in reason.splitlines())
+    skipped = "\n".join(unchecked) or "(none)"
+    return (
+        f"Promoted to Production by <@{user}> via `/doof promote ... override`, "
+        f"skipping the checklist (`{github.CHECKLIST_OVERRIDE_LABEL}`).\n\n"
+        f"Reason:\n\n{quoted}\n\nUnchecked when promoted:\n{skipped}"
+    )
+
+
+async def _post_to_app_channel(cfg, text: str, skip: str | None = None) -> None:
+    """Post *text* to the app's own channel, best-effort.
+
+    *skip* is the channel the command ran in, which the reply already reached.
+    """
+    if not cfg.channel or _slack_app is None:
+        return
+    try:
+        channel = await slack_channels.resolve(_slack_app.client, cfg.channel)
+        if channel != skip:
+            await _slack_app.client.chat_postMessage(channel=channel, text=text)
+    except Exception:
+        log.exception("Failed to post to %s's channel", cfg.repo)
 
 
 # How long the promote reply waits for the release-gate check it asks for. The
@@ -1125,6 +1193,12 @@ async def _promote_from_button(repos, body, say, client):
             f"ℹ️ `{app_name}` `{version}` has no open release issue: "  # noqa: RUF001
             "already promoted or closed."
         )
+        return
+    # The button was posted once every box was checked, but a box can be
+    # unchecked since, and Production refuses an issue closed that way.
+    unchecked = github.unchecked_items(matching[0]["body"])
+    if unchecked:
+        await say(await _unchecked_refusal(client, app_name, matching[0], unchecked))
         return
     try:
         await github.close_release_issue(
@@ -2205,7 +2279,12 @@ async def _notify_ready_to_promote(app, repos) -> bool:
         for issue in issues:
             if set(issue["labels"]).intersection(github.PROMOTE_READY_LABELS):
                 continue
-            if not github.is_fully_checked(issue["body"]):
+            # An infrastructure-only issue's checklist is its ol-infrastructure
+            # pull requests. It names no version for the promote button, and
+            # it is promoted by closing it.
+            if not github.is_fully_checked(issue["body"]) or _is_infrastructure_gate(
+                app_name, issue["title"]
+            ):
                 continue
             version = github.extract_version(issue["body"])
             if not version:
@@ -2623,6 +2702,20 @@ _REFUSAL_LOOKBACK = timedelta(days=1)
 _REFUSAL_STARTUP_GRACE = timedelta(minutes=15)
 
 
+def _infrastructure_gate_shape(app_name: str) -> str:
+    """Return the regex for *app_name*'s infrastructure-only gate title.
+
+    Kept in step with ``classify`` in classify_promotion.py, which writes the
+    title, and ``is_gate_title`` in supersede_gate_issues.py, which matches it.
+    """
+    return rf"Release {re.escape(app_name)} infrastructure @ \S+"
+
+
+def _is_infrastructure_gate(app_name: str, title: str) -> bool:
+    """Return whether *title* is *app_name*'s infrastructure-only gate title."""
+    return bool(re.fullmatch(_infrastructure_gate_shape(app_name), title.strip()))
+
+
 def _is_gate_title(app_name: str, title: str) -> bool:
     """Return whether *title* is one of *app_name*'s release gate titles.
 
@@ -2632,7 +2725,7 @@ def _is_gate_title(app_name: str, title: str) -> bool:
     """
     # The bare title names no version, and Production refuses it.
     shapes = (
-        rf"Release {re.escape(app_name)} infrastructure @ \S+",
+        _infrastructure_gate_shape(app_name),
         rf"Release {re.escape(app_name)} \S+",
         rf"Release {re.escape(app_name)}",
     )

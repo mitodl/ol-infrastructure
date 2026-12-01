@@ -11,7 +11,14 @@ What `test_isolation.py` covers:
 - only a token exchanged for the service by a listed app is accepted, and the
   learner always comes from the token's `sub`;
 - an app reaches the token's learner's bank alone, reads every app's notes
-  there, and can change only its own;
+  there, and can delete only its own;
+- every write is a note under the note contract: the app's own tag, a kind the
+  registry lists for the app in that bank with the source the kind fixes, a
+  course key exactly when the kind takes one, the document id
+  `<app>.<kind>[.<subject>]` with a subject the kind allows, an explicit event time and the kind's length
+  limit; retags and unit edits are refused;
+- a note is replaced only by a later or equal event: an older one is dropped
+  with a 204, and the store refuses one that races past that check;
 - an app can exchange a token issued to the client it shares a login with,
   which is how learn-ai's routes work (they log in through mit-learn's client);
 - general memory is written only with a client-credentials token carrying the
@@ -38,10 +45,32 @@ uv run --script scripts/hindsight/test_isolation.py
 
 The forget-race cases take about two minutes; add `-k 'not in_flight'` to skip
 them. `hindsight.env` mirrors `hindsight_settings` in the stack's
-`__main__.py` except for the embeddings provider, and `init.sql` mirrors the Vault role statements there, so a
+`__main__.py` except for the embeddings provider and the note kind registry, and `init.sql` mirrors the Vault role statements there, so a
 change to either belongs in both places.
 
-Tear down with `docker compose -f scripts/hindsight/compose.yaml down -v`.
+## The note kind registry
+
+The deployed validator reads `ol_memory_ext/note_kinds.json`, a copy of ol-llm's
+`kinds.toml`. The harness mounts `note_kinds.json` from this directory instead
+(`HINDSIGHT_API_OPERATION_VALIDATOR_KINDS_FILE` in `hindsight.env`), which
+`harness_kinds.py` builds from the same kinds plus two sets of test kinds:
+
+- ol-llm's conformance kinds (`conformance_kinds` in
+  `ol_llm/memory/conformance.py`) for `learn-ai` and `mit-learn`, with `learn-ai`
+  writing the general one, so ol-llm's live conformance run can point at this
+  harness with those as its apps and general writer;
+- the `harness-*` kinds `test_isolation.py` writes, with open subjects, so its
+  checks of the contract do not depend on the subjects the released kinds list.
+
+When `kinds.toml` changes, regenerate both from an ol-llm checkout at the version
+that ships it, then restart the `hindsight` service:
+
+```shell
+OL_INFRA=/path/to/ol-infrastructure
+uv run python -c "from ol_llm.memory import load_note_kinds; print(load_note_kinds().to_json())" \
+  > $OL_INFRA/src/ol_infrastructure/applications/hindsight/ol_memory_ext/note_kinds.json
+uv run python $OL_INFRA/scripts/hindsight/harness_kinds.py > $OL_INFRA/scripts/hindsight/note_kinds.json
+```
 
 ## Unit tests for the embedding meter
 

@@ -704,7 +704,7 @@ dbt_artifacts_prefix = "openmetadata/dbt-artifacts"
 # from resolving dev-namespace model names that don't exist in OM; the domains
 # job assigns tables in the same schemas.
 LAKE_DBT_SCHEMA_INCLUDES = [
-    r"ol_warehouse_[a-z]+_(dimensional|external|intermediate|irx|mart|migration|raw|reporting|staging)$",
+    r"ol_warehouse_[a-z]+_(dimensional|external|integrations|intermediate|irx|mart|migration|raw|reporting|staging)$",
     r"ol_data_lake_[a-z]+",
 ]
 
@@ -972,7 +972,10 @@ _make_cronjob(
 # Trino PII auto-classifier — uses OM's built-in AutoClassificationWorkflow,
 # which combines column-name regex (ColumnNameScanner) and Presidio NLP on
 # sampled rows (NERScanner) to suggest PII.Sensitive / PII.NonSensitive tags.
-# Suggested tags propagate via OM lineage once a data steward confirms them.
+# OpenMetadata does not carry tags along lineage; ol-data-platform's
+# `ol-dbt pii sync` does that for declared tags, in Production only (the
+# ol-data-pii-sync pipeline). So only Production stops scanning the schemas
+# whose PII is declared instead (classifier_excluded_schemas, regexes).
 # Runs weekly (Sunday 08:00 UTC, after the profiler).
 _make_cronjob(
     name="trino-classifier",
@@ -983,6 +986,10 @@ _make_cronjob(
     extra_env=[
         _plain_env("OM_SERVER_URL", OM_SERVER_URL),
         _plain_env("OM_SERVICE_NAME", service_name_trino),
+        _plain_env(
+            "OM_CLASSIFIER_EXCLUDED_SCHEMAS",
+            json.dumps(om_config.require_object("classifier_excluded_schemas")),
+        ),
         _secret_env("om-connector-trino", "OM_TRINO_HOST_PORT"),
         _secret_env("om-connector-trino", "OM_TRINO_USERNAME"),
         _secret_env("om-connector-trino", "OM_TRINO_PASSWORD"),
@@ -1248,6 +1255,65 @@ vault.generic.Secret(
     path="secret-concourse/infrastructure/openmetadata_glossary_bot",
     data_json=Output.json_dumps(
         {"token": glossary_sync_bot.token, "server_url": om_api_url}
+    ),
+)
+
+# articles-sync-bot runs ol-data-platform's `ol-dbt articles sync`, which
+# publishes documents from that repository as Context Center articles. A bot of
+# its own keeps the articles' version history attributable to the sync. The
+# articles name the data-platform team as owner, so it waits for the teams as
+# the glossary bot does.
+articles_sync_bot = OpenMetadataBot(
+    f"om-articles-sync-bot-{stack_info.env_suffix}",
+    connection=om_connection,
+    spec=OpenMetadataBotSpec(
+        name="articles-sync-bot",
+        display_name="Articles sync",
+        description=(
+            "Publishes ol-data-platform's articles/ as Context Center articles."
+            " Managed by Pulumi in ol-infrastructure substructure/open_metadata."
+        ),
+        email=f"articles-sync-bot@{_BOT_EMAIL_DOMAIN}",
+        roles=["ArticlesSyncBotRole"],
+    ),
+    opts=ResourceOptions(depends_on=[om_roles["ArticlesSyncBotRole"], *om_teams]),
+)
+
+# Read by the ol-data-articles-sync pipeline, as the glossary sync's token is.
+vault.generic.Secret(
+    f"om-articles-sync-bot-vault-secret-{stack_info.env_suffix}",
+    path="secret-concourse/infrastructure/openmetadata_articles_bot",
+    data_json=Output.json_dumps(
+        {"token": articles_sync_bot.token, "server_url": om_api_url}
+    ),
+)
+
+# pii-sync-bot runs ol-data-platform's `ol-dbt pii sync`, which writes the PII
+# tags declared on dbt sources, and carried through dbt lineage, onto table
+# columns. Its own bot keeps those tag changes attributable to the sync.
+pii_sync_bot = OpenMetadataBot(
+    f"om-pii-sync-bot-{stack_info.env_suffix}",
+    connection=om_connection,
+    spec=OpenMetadataBotSpec(
+        name="pii-sync-bot",
+        display_name="PII sync",
+        description=(
+            "Writes ol-data-platform's declared and lineage-propagated PII tags"
+            " onto table columns. Managed by Pulumi in ol-infrastructure"
+            " substructure/open_metadata."
+        ),
+        email=f"pii-sync-bot@{_BOT_EMAIL_DOMAIN}",
+        roles=["PiiSyncBotRole"],
+    ),
+    opts=ResourceOptions(depends_on=[om_roles["PiiSyncBotRole"]]),
+)
+
+# Read by the ol-data-pii-sync pipeline, as the articles sync's token is.
+vault.generic.Secret(
+    f"om-pii-sync-bot-vault-secret-{stack_info.env_suffix}",
+    path="secret-concourse/infrastructure/openmetadata_pii_bot",
+    data_json=Output.json_dumps(
+        {"token": pii_sync_bot.token, "server_url": om_api_url}
     ),
 )
 

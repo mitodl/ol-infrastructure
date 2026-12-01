@@ -66,8 +66,10 @@ def setup_aws_integrations(
     ############################################################
     # Install and configure AWS Load Balancer Controller
     ############################################################
-    # Ref: https://kubernetes-sigs.github.io/aws-load-balancer-controller/v2.13.4/deploy/
-    # Ref: https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v2.13.4/docs/install/iam_policy.json
+    # Ref: https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/installation/
+    # Ref: https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v3.7.0/docs/install/iam_policy.json
+    # Renovate bumps the chart, not this policy: diff it against the new
+    # release's iam_policy.json on every controller upgrade.
 
     aws_load_balancer_controller_policy_document = {
         "Version": IAM_POLICY_VERSION,
@@ -99,6 +101,7 @@ def setup_aws_integrations(
                     "ec2:GetCoipPoolUsage",
                     "ec2:DescribeCoipPools",
                     "ec2:GetSecurityGroupsForVpc",
+                    "ec2:ValidateSecurityGroupQuotasForInterface",
                     "ec2:DescribeIpamPools",
                     "ec2:DescribeRouteTables",
                     "elasticloadbalancing:DescribeLoadBalancers",
