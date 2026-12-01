@@ -116,6 +116,18 @@ class OLGCPServiceAccountConfig(BaseModel):
     import_id: str | None = None
 
 
+class OLGCPProjectIAMMemberConfig(BaseModel):
+    """A project-level role held by a principal this stack does not create.
+
+    For Google-managed accounts that a Google product writes into the project
+    with, e.g. Search Console's bulk export account. A service account declared
+    under ``service_accounts`` takes its roles from ``project_roles`` instead.
+    """
+
+    role: str
+    member: str
+
+
 class OLGCPAPIKeyConfig(BaseModel):
     """An API key. Restrictions are required, not optional."""
 
@@ -272,6 +284,7 @@ class OLGCPProjectConfig(GCPBase):
     # Service names as GCP knows them, e.g. "youtube.googleapis.com".
     enabled_services: list[str] = Field(default_factory=list)
     service_accounts: list[OLGCPServiceAccountConfig] = Field(default_factory=list)
+    project_iam_members: list[OLGCPProjectIAMMemberConfig] = Field(default_factory=list)
     api_keys: list[OLGCPAPIKeyConfig] = Field(default_factory=list)
     recaptcha_keys: list[OLGCPRecaptchaKeyConfig] = Field(default_factory=list)
     workload_identity_pools: list[OLGCPWorkloadIdentityPoolConfig] = Field(
@@ -319,6 +332,8 @@ class OLGCPProject(ComponentResource):
         self.recaptcha_keys: dict[str, gcp.recaptcha.EnterpriseKey] = {}
         # Keyed (account_id, role).
         self.project_role_grants: dict[tuple[str, str], gcp.projects.IAMMember] = {}
+        # Keyed (member, role).
+        self.project_iam_members: dict[tuple[str, str], gcp.projects.IAMMember] = {}
         # Keyed "<pool_id>/<provider_id>"; provider ids are only unique per pool.
         self.workload_identity_providers: dict[
             str, gcp.iam.WorkloadIdentityPoolProvider
@@ -416,6 +431,19 @@ class OLGCPProject(ComponentResource):
                         grant.import_id,
                     ),
                 )
+
+        for member_grant in config.project_iam_members:
+            principal = member_grant.member.split(":", 1)[-1].split("@", 1)[0]
+            role_slug = member_grant.role.rsplit("/", 1)[-1].replace(".", "-")
+            self.project_iam_members[member_grant.member, member_grant.role] = (
+                gcp.projects.IAMMember(
+                    f"{name}-{principal}-{role_slug}",
+                    project=config.project_id,
+                    role=member_grant.role,
+                    member=member_grant.member,
+                    opts=child_opts,
+                )
+            )
 
         for api_key in config.api_keys:
             target_services = [
