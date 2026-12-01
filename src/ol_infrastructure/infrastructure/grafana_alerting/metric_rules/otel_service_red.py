@@ -120,7 +120,7 @@ _DURATION = "http_server_duration_milliseconds"
 # former, `!~"^health.*"` never matches, so the health traffic it's meant to
 # exclude just as never gets excluded. `\\^?` (a backslash-escaped, optional
 # literal caret) matches both route-registration styles.
-_SELECTOR = 'service_name=~".+", http_target!~"^\\^?health.*"'
+_SELECTOR = r'service_name=~".+", http_target!~"^\\^?health.*"'
 _5XX_SELECTOR = f'{_SELECTOR}, http_status_code=~"5.."'
 
 # Requests/sec a service must sustain over the same window as the ratio/quantile
