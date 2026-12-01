@@ -517,6 +517,38 @@ def test_override_creates_the_label_then_comments_and_closes(fake_repo):
     assert issue.state == "closed"
 
 
+def test_override_comments_before_it_labels(fake_repo):
+    """The waiver never exists on the issue without its record."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    comments_when_labelled = []
+    add = issue.add_to_labels
+
+    def add_to_labels(label):
+        comments_when_labelled.append(list(issue.comments))
+        add(label)
+
+    issue.add_to_labels = add_to_labels
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert comments_when_labelled == [["Overridden."]]
+
+
+def test_override_waives_nothing_when_its_comment_fails(fake_repo):
+    """No label goes on without its record, even when nothing can be undone."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    issue.create_comment = MagicMock(side_effect=RuntimeError("comment failed"))
+    issue.remove_from_labels = MagicMock(side_effect=RuntimeError("still down"))
+    with pytest.raises(RuntimeError, match="comment failed"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL not in [lbl.name for lbl in issue.labels]
+    assert issue.state == "open"
+    # Nothing was labelled, so there was nothing to take off.
+    issue.remove_from_labels.assert_not_called()
+
+
 def test_override_does_not_close_when_the_label_does_not_stick(fake_repo):
     """Closing without the label would be refused after the bot announced it."""
     repo = fake_repo(

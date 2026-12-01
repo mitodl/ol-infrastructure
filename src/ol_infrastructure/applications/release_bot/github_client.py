@@ -590,8 +590,13 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
     # Someone may have waived it by hand already; a failure here leaves that be.
     had_label = any(label.name == CHECKLIST_OVERRIDE_LABEL for label in issue.labels)
     posted = None
+    labelling = False
     closing = False
     try:
+        # The record goes first, so a waiver is never on the issue without
+        # it: rolled back or not, a label always has its comment.
+        posted = issue.create_comment(comment)
+        labelling = True
         issue.add_to_labels(CHECKLIST_OVERRIDE_LABEL)
         labels = {label.name for label in repo.get_issue(issue_number).labels}
         if CHECKLIST_OVERRIDE_LABEL not in labels:
@@ -600,7 +605,6 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
                 f"{repo_slug}#{issue_number}"
             )
             raise RuntimeError(msg)  # noqa: TRY301
-        posted = issue.create_comment(comment)
         closing = True
         issue.edit(state="closed")
     except Exception:
@@ -624,7 +628,9 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
         # A waiver left on an open issue would let a later hand close skip
         # the checklist, and a comment left behind would claim a promotion
         # that never happened.
-        _undo_override(issue, repo_slug, remove_label=not had_label, comment=posted)
+        _undo_override(
+            issue, repo_slug, remove_label=labelling and not had_label, comment=posted
+        )
         raise
 
 
@@ -671,9 +677,14 @@ def _undo_override(
 async def override_and_close(repo_slug: str, issue_number: int, comment: str) -> None:
     """Close a release issue with its checklist waived (approves Production).
 
-    The label goes on, and is read back, before the comment and the close:
-    the gate reads labels when the close fires it, so a close without the
-    label would be refused after the bot had announced the release.
+    The audit comment goes on first, then the label, which is read back
+    before the close: the gate reads labels when the close fires it, so a
+    close without the label would be refused after the bot had announced
+    the release. Commenting first means a failure part way, even one whose
+    rollback also fails, never leaves the waiver without its record. The
+    label is added rather than set with the close in one update, because
+    setting labels replaces them all, and would drop one added meanwhile,
+    such as the abandon job's.
 
     A close that raises but landed anyway counts as done. When the issue's
     state cannot be re-read, the label and comment are left in place and
