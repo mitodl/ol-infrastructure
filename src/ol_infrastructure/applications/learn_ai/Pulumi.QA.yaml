@@ -22,6 +22,7 @@ config:
     AI_CITED_PROMPTS: '["syllabus", "syllabus_canvas"]'
     AI_DEBUG: "true"
     AI_DEFAULT_RECOMMENDATION_MODEL: "azure/gpt-6-luna"
+    AI_DEFAULT_SUPPORT_MODEL: "azure/gpt-6-luna"
     AI_DEFAULT_SYLLABUS_MODEL: "azure/gpt-6-luna"
     AI_DEFAULT_TUTOR_MODEL: "azure/gpt-6-sol"
     AI_DEFAULT_VIDEO_GPT_MODEL: "azure/gpt-6-luna"
