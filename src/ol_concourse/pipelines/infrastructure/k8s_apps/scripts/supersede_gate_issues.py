@@ -95,7 +95,9 @@ _NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
 def is_gate_title(app: str, title: str) -> bool:
     """Return whether *title* is one of this app's release gate titles.
 
-    Kept in step with ``approved_version`` in ``assert_gate_names_deploy.py``.
+    Kept in step with ``approved_version`` in ``assert_gate_names_deploy.py``,
+    and with ``_infrastructure_gate_shape`` and ``_is_gate_title`` in the
+    release bot (``applications/release_bot/bot.py``).
     """
     shapes = (
         rf"Release {re.escape(app)} infrastructure @ \S+",

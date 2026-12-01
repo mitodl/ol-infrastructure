@@ -1,6 +1,7 @@
 # ruff: noqa: PLR0913, E501
 """Generate Concourse pipeline definitions for building and deploying dockerized applications to Kubernetes via Pulumi."""
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -1055,7 +1056,7 @@ ABANDONED_LABELS = [ABANDONED_LABEL, "abandoned"]
 # old input versions, which may no longer exist). The release bot reports an
 # approved issue that Production has not taken.
 RELEASE_RESOURCE_TYPE_TAGS = {
-    "release": "ea1c55e1bae138b7311e36c2868af8e06045c0ed",  # pragma: allowlist secret
+    "release": "d61940c80a7435af22d9128947b31915619f0d72",  # pragma: allowlist secret
     "github-issues": "9ab0f9739aa61b39071be0022dcaec1bc8f0688c",  # pragma: allowlist secret
     "github-deployments": "efb28bc297f104f4bc8d63e33d07b114f710e2b3",  # pragma: allowlist secret
 }
@@ -1504,6 +1505,10 @@ _CLASSIFY_SCRIPT = (
 ).read_text()
 CLASSIFY_TASK_NAME = "classify-promotion"
 PROMOTION_DIR = "promotion"
+# Written next to the preview summary by ol-concourse's Pulumi resource
+# (DEPLOYED_REVISION_SUFFIX in resources/pulumi/concourse.py): the commit
+# Production was last deployed from. Absent when the resource cannot tell.
+PREVIEW_DEPLOYED_REVISION_FILE = f"{PREVIEW_SUMMARY_FILENAME}.deployed-revision"
 CACHE_BUST_TASK_NAME = "cache-bust"
 CACHE_BUST_DIR = "cache-bust"
 
@@ -1658,8 +1663,10 @@ def _classify_promotion_task(
     """Compose the release issue's title and body from the Production preview.
 
     *pulumi_code* is the ol-infrastructure checkout the preview ran from; its
-    commit goes into the body for the Production job to check. Both are None
-    for a tag-only release, which has no preview: the body is the checklist.
+    commit goes into the body for the Production job to check, and its history
+    since Production's last deploy, under the paths it watches, becomes the
+    body's ol-infrastructure checklist. Both are None for a tag-only release,
+    which has no preview: the body is the checklist.
     """
     preview_inputs: list[Input] = []
     preview_params: dict[str, str] = {}
@@ -1677,6 +1684,14 @@ def _classify_promotion_task(
             ),
             "INFRA_REF_FILE": f"{pulumi_code.name}/.git/ref",
             "INFRA_REPO_URL": pulumi_code.source["uri"],
+            "INFRA_REPO_DIR": str(pulumi_code.name),
+            # git_repo may hold the paths as Path objects.
+            "INFRA_PATHS": json.dumps(
+                [str(path) for path in pulumi_code.source.get("paths") or []]
+            ),
+            "DEPLOYED_REVISION_FILE": (
+                f"{pulumi_resource.name}/{PREVIEW_DEPLOYED_REVISION_FILE}"
+            ),
         }
     return TaskStep(
         task=Identifier(CLASSIFY_TASK_NAME),

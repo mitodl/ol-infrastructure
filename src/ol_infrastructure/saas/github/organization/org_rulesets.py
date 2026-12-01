@@ -297,9 +297,10 @@ tier_one_hardening = github.OrganizationRuleset(
 #
 #   copilot_code_review
 #                     Supported on OrganizationRuleset, but kept per repo (decision
-#                     2026-10-26, §4.6). The six repos that had a hand-made ruleset
-#                     for it declare `copilot_code_review` in their YAML, and
-#                     repositories/rulesets.py builds it. Targeting `tier` here would
+#                     2026-10-26, §4.6). A repo opts in by declaring
+#                     `copilot_code_review` in its YAML, and repositories/rulesets.py
+#                     builds it; none does since automatic Copilot review was turned
+#                     off on 2026-11-30. Targeting `tier` here would
 #                     extend Copilot review to every tier-1 repo, which is a team
 #                     decision about the premium-request budget, not a cleanup.
 #

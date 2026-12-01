@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any
 
-from github import Auth, Github
+from github import Auth, Github, GithubException, UnknownObjectException
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +82,10 @@ CONSUMED_LABEL = "ops:consumed"
 REFUSED_LABEL = "ops:refused"
 # The abandon job and the QA job's supersede step label an issue they retire.
 ABANDONED_LABELS = ("ops:abandoned", "abandoned")
+# Waives the checklist: Production's assert-gate-names-deploy refuses an issue
+# closed with unchecked boxes unless it carries this label. Kept in step with
+# OVERRIDE_LABEL in that script. `/doof promote <app> override <reason>` adds it.
+CHECKLIST_OVERRIDE_LABEL = "ops:skip-checklist"
 
 # Highest precedence first.
 _STATE_LABELS = (
@@ -504,6 +508,15 @@ def is_fully_checked(body: str) -> bool:
     return total > 0 and checked == total
 
 
+def unchecked_items(body: str) -> list[str]:
+    """Return the unchecked checklist lines in an issue body, as written."""
+    return [
+        line.rstrip()
+        for line in body.splitlines()
+        if (match := _CHECKLIST_LINE_RE.match(line)) and match.group(1) == " "
+    ]
+
+
 def unchecked_authors(body: str) -> set[str]:
     """Return the authors who still have unchecked items in a checklist body.
 
@@ -548,6 +561,136 @@ async def close_release_issue(repo_slug: str, issue_number: int, comment: str) -
     Concourse's github-issues resource polls for closed issues.
     """
     await asyncio.to_thread(_close_release_issue_sync, repo_slug, issue_number, comment)
+
+
+def _ensure_label(repo: Any, name: str) -> None:
+    """Create label *name* in *repo* unless it exists.
+
+    What GitHub does when an issue is given a label the repository lacks is
+    undocumented, so the label is created first, as label_gate_issue.py does.
+    """
+    try:
+        repo.get_label(name)
+    except UnknownObjectException:
+        try:
+            repo.create_label(
+                name,
+                "d93f0b",
+                "Production deploys this release issue with unchecked boxes.",
+            )
+        except GithubException as error:
+            if error.status != 422:  # noqa: PLR2004
+                raise  # 422: created meanwhile by another writer
+
+
+def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) -> None:
+    repo = _get_client().get_repo(repo_slug)
+    issue = repo.get_issue(issue_number)
+    _ensure_label(repo, CHECKLIST_OVERRIDE_LABEL)
+    # Someone may have waived it by hand already; a failure here leaves that be.
+    had_label = any(label.name == CHECKLIST_OVERRIDE_LABEL for label in issue.labels)
+    posted = None
+    labelling = False
+    closing = False
+    try:
+        # The record goes first, so a waiver is never on the issue without
+        # it: rolled back or not, a label always has its comment.
+        posted = issue.create_comment(comment)
+        labelling = True
+        issue.add_to_labels(CHECKLIST_OVERRIDE_LABEL)
+        labels = {label.name for label in repo.get_issue(issue_number).labels}
+        if CHECKLIST_OVERRIDE_LABEL not in labels:
+            msg = (
+                f"{CHECKLIST_OVERRIDE_LABEL} did not stick on "
+                f"{repo_slug}#{issue_number}"
+            )
+            raise RuntimeError(msg)  # noqa: TRY301
+        closing = True
+        issue.edit(state="closed")
+    except Exception:
+        # A failed close may still have landed, and undoing one that did
+        # would leave a Production deploy with no waiver and no record.
+        state = _issue_state(repo, repo_slug, issue_number) if closing else "open"
+        if state == "closed":
+            log.warning(
+                "Closing %s#%s raised, but it closed; keeping the override",
+                repo_slug,
+                issue_number,
+            )
+            return
+        if state != "open":
+            log.exception(
+                "Cannot tell whether %s#%s closed; leaving its override in place",
+                repo_slug,
+                issue_number,
+            )
+            raise
+        # A waiver left on an open issue would let a later hand close skip
+        # the checklist, and a comment left behind would claim a promotion
+        # that never happened.
+        _undo_override(
+            issue, repo_slug, remove_label=labelling and not had_label, comment=posted
+        )
+        raise
+
+
+def _issue_state(repo: Any, repo_slug: str, issue_number: int) -> str | None:
+    """Re-read the issue's state, or None if GitHub cannot say."""
+    try:
+        return repo.get_issue(issue_number).state
+    except Exception:
+        log.exception("Failed to re-read %s#%s", repo_slug, issue_number)
+        return None
+
+
+def _undo_override(
+    issue: Any, repo_slug: str, *, remove_label: bool, comment: Any
+) -> None:
+    """Best-effort rollback of a failed override; each step is logged, not raised.
+
+    The comment goes only once the bot's label is off: a waiver with no
+    comment would let a later hand close skip the checklist with no record
+    of who waived it or why.
+    """
+
+    def attempt(what: str, step: Any) -> bool:
+        try:
+            step()
+        except Exception:
+            log.exception(
+                "Failed to %s on %s#%s after a failed override",
+                what,
+                repo_slug,
+                issue.number,
+            )
+            return False
+        return True
+
+    if remove_label and not attempt(
+        "remove the label", lambda: issue.remove_from_labels(CHECKLIST_OVERRIDE_LABEL)
+    ):
+        return
+    if comment is not None:
+        attempt("delete the comment", comment.delete)
+
+
+async def override_and_close(repo_slug: str, issue_number: int, comment: str) -> None:
+    """Close a release issue with its checklist waived (approves Production).
+
+    The audit comment goes on first, then the label, which is read back
+    before the close: the gate reads labels when the close fires it, so a
+    close without the label would be refused after the bot had announced
+    the release. Commenting first means a failure part way, even one whose
+    rollback also fails, never leaves the waiver without its record. The
+    label is added rather than set with the close in one update, because
+    setting labels replaces them all, and would drop one added meanwhile,
+    such as the abandon job's.
+
+    A close that raises but landed anyway counts as done. When the issue's
+    state cannot be re-read, the label and comment are left in place and
+    the error is raised.
+    """
+    await asyncio.to_thread(_override_and_close_sync, repo_slug, issue_number, comment)
 
 
 def _refused_release_issues_sync(
@@ -816,3 +959,64 @@ async def cancel_hotfix_requests(
     how a request that failed part way is taken back without touching others.
     """
     return await asyncio.to_thread(_cancel_hotfix_requests_sync, repo_slug, only)
+
+
+# An abandon is requested with an `abandon-request/<version>` tag. The abandon
+# job reads the release in flight when it runs, and the release resource's
+# `require_request` refuses that version unless a request names it, so a
+# release cut after `/doof abandon` looked is never the one cancelled. The
+# resource deletes the request once the version is abandoned.
+ABANDON_REQUEST_TAG_PREFIX = "abandon-request/"
+
+
+def _request_abandon_sync(repo_slug: str, version: str) -> None:
+    repo = _get_client().get_repo(repo_slug)
+    wanted = f"refs/tags/{ABANDON_REQUEST_TAG_PREFIX}{version}"
+    present = False
+    for ref in repo.get_git_matching_refs(f"tags/{ABANDON_REQUEST_TAG_PREFIX}"):
+        if ref.ref == wanted:
+            # Left by an abandon of this release that failed or was never
+            # triggered; it already says what this one would.
+            present = True
+        else:
+            # For a release no longer in flight, or an older one, which the
+            # job never abandons. Nothing else would ever delete it, but one
+            # left behind is harmless, so failing to delete it (e.g. a 422 on
+            # a ref already gone) must not block the request made here.
+            try:
+                ref.delete()
+            except Exception:
+                log.exception("Failed to delete stale abandon request %s", ref.ref)
+    if present:
+        return
+    # At the head of the release branch, so a release that stopped being in
+    # flight since the caller looked fails here rather than being requested.
+    sha = repo.get_branch(f"{_RELEASE_BRANCH_PREFIX}{version}").commit.sha
+    repo.create_git_ref(wanted, sha)
+
+
+async def request_abandon(repo_slug: str, version: str) -> None:
+    """Ask the abandon job to cancel *version*, and only *version*.
+
+    Pushes ``abandon-request/<version>`` at the head of ``releases/<version>``
+    and deletes requests for any other version. Raises if *version* has no
+    release branch.
+    """
+    await asyncio.to_thread(_request_abandon_sync, repo_slug, version)
+
+
+def _withdraw_abandon_request_sync(repo_slug: str, version: str) -> None:
+    repo = _get_client().get_repo(repo_slug)
+    wanted = f"refs/tags/{ABANDON_REQUEST_TAG_PREFIX}{version}"
+    for ref in repo.get_git_matching_refs(f"tags/{ABANDON_REQUEST_TAG_PREFIX}"):
+        if ref.ref == wanted:
+            ref.delete()
+
+
+async def withdraw_abandon_request(repo_slug: str, version: str) -> None:
+    """Delete the ``abandon-request/<version>`` tag, if there is one.
+
+    For a request whose abandon was never triggered: left in place, it would
+    let a later manual trigger of the abandon job cancel *version*.
+    """
+    await asyncio.to_thread(_withdraw_abandon_request_sync, repo_slug, version)

@@ -6,6 +6,10 @@ config:
   vault_server:env_namespace: operations.production
   open_metadata:aws_region: us-east-1
   open_metadata:service_name_trino: Starburst Galaxy
+  # ol-dbt pii sync declares raw's PII here; see trino_classifier.py.
+  open_metadata:classifier_excluded_schemas:
+  - ^ol_warehouse_production_raw$
+  - ^ol_warehouse_production_history$
   open_metadata:service_name_airbyte: Airbyte
   open_metadata:service_name_superset: Superset
   open_metadata:enable_airbyte_connector: "true"

@@ -1275,11 +1275,35 @@
         }
       }
     ],
-    "allowed_schemas": [
-      "ol_warehouse_production_reporting",
-      "ol_warehouse_production_dimensional",
-      "ol_warehouse_production_mart",
-      "public"
+    "require_rls": true,
+    "rls_exempt_datasets": [
+      "ol_warehouse_production_reporting.data_freshness"
+    ],
+    "allowed_schemas": [],
+    "allowed_datasets": [
+      "ol_warehouse_production_dimensional.afact_course_page_engagement",
+      "ol_warehouse_production_dimensional.afact_discussion_engagement",
+      "ol_warehouse_production_dimensional.afact_problem_engagement",
+      "ol_warehouse_production_dimensional.afact_video_engagement",
+      "ol_warehouse_production_mart.marts__combined_course_engagements",
+      "ol_warehouse_production_mart.marts__combined_course_enrollment_detail",
+      "ol_warehouse_production_mart.marts__combined_problem_submissions",
+      "ol_warehouse_production_mart.marts__micromasters_course_certificates",
+      "ol_warehouse_production_mart.marts__mitxonline_course_certificates",
+      "ol_warehouse_production_reporting.cheating_detection_report",
+      "ol_warehouse_production_reporting.course_staff_report",
+      "ol_warehouse_production_reporting.data_detail_nav",
+      "ol_warehouse_production_reporting.data_detail_problems",
+      "ol_warehouse_production_reporting.data_detail_video",
+      "ol_warehouse_production_reporting.data_freshness",
+      "ol_warehouse_production_reporting.discussion_detail_report",
+      "ol_warehouse_production_reporting.engagement_problem_completion_raw",
+      "ol_warehouse_production_reporting.enrollment_detail_report",
+      "ol_warehouse_production_reporting.instructor_module_report",
+      "ol_warehouse_production_reporting.learner_engagement_report",
+      "ol_warehouse_production_reporting.organization_administration_report",
+      "ol_warehouse_production_reporting.page_engagement_views_report",
+      "ol_warehouse_production_reporting.student_risk_probability_report"
     ]
   },
   {
@@ -1618,8 +1642,7 @@
       "ol_warehouse_production_intermediate",
       "ol_warehouse_production_dimensional",
       "ol_warehouse_production_mart",
-      "ol_warehouse_production_reporting",
-      "public"
+      "ol_warehouse_production_reporting"
     ]
   },
   {
@@ -2726,8 +2749,7 @@
       "ol_warehouse_production_intermediate",
       "ol_warehouse_production_dimensional",
       "ol_warehouse_production_mart",
-      "ol_warehouse_production_reporting",
-      "public"
+      "ol_warehouse_production_reporting"
     ]
   },
   {
@@ -3146,8 +3168,7 @@
       "ol_warehouse_production_intermediate",
       "ol_warehouse_production_dimensional",
       "ol_warehouse_production_mart",
-      "ol_warehouse_production_reporting",
-      "public"
+      "ol_warehouse_production_reporting"
     ]
   },
   {
@@ -3327,22 +3348,6 @@
         },
         "view_menu": {
           "name": "Database"
-        }
-      },
-      {
-        "permission": {
-          "name": "all_database_access"
-        },
-        "view_menu": {
-          "name": "all_database_access"
-        }
-      },
-      {
-        "permission": {
-          "name": "all_datasource_access"
-        },
-        "view_menu": {
-          "name": "all_datasource_access"
         }
       },
       {
@@ -4426,14 +4431,17 @@
         }
       }
     ],
+    "allowed_databases": [
+      "Trino",
+      "StarRocks - Lakehouse"
+    ],
     "allowed_schemas": [
       "ol_warehouse_production_raw",
       "ol_warehouse_production_history",
       "ol_warehouse_production_intermediate",
       "ol_warehouse_production_dimensional",
       "ol_warehouse_production_mart",
-      "ol_warehouse_production_reporting",
-      "public"
+      "ol_warehouse_production_reporting"
     ]
   },
   {

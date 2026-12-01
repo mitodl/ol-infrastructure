@@ -18,7 +18,7 @@
 ARG BASE_IMAGE
 
 # The jar is platform-independent, so build it on the host's own architecture.
-FROM --platform=$BUILDPLATFORM node:26-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49 AS theme
+FROM --platform=$BUILDPLATFORM node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255 AS theme
 # keycloakify packages the theme with Maven; Debian's package brings a JDK.
 # Any Maven 3 works for that, so the exact Debian package version is not
 # worth pinning (and pins rot as bookworm point releases roll).
@@ -66,5 +66,4 @@ RUN /opt/keycloak/bin/kc.sh build \
     --tracing-enabled=true \
     --tracing-jdbc-enabled=true \
     --features=update-email \
-    --features-disabled=scim-api \
-    --spi-admin--audience-check-enabled=false
+    --features-disabled=scim-api

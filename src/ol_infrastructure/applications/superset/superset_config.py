@@ -514,9 +514,12 @@ FEATURE_FLAGS: dict[str, bool] = {
     "ALLOW_FULL_CSV_EXPORT": False,
     "ALLOW_ADHOC_SUBQUERY": False,
     "USE_ANALAGOUS_COLORS": False,
-    # Apply RLS rules to SQL Lab queries. This requires parsing and manipulating the
-    # query, and might break queries and/or allow users to bypass RLS. Use with care!
-    "RLS_IN_SQLLAB": False,
+    # Apply RLS rules to SQL Lab queries, so a role whose datasets carry row-level
+    # filters can be given SQL Lab without seeing past them. SQL Lab replaces each
+    # table whose dataset has a filter for the user's roles with a filtered subquery.
+    # A table with no dataset gets no filter, so a role with database_access reads
+    # those tables unfiltered.
+    "RLS_IN_SQLLAB": True,
     # Enable caching per impersonation key (e.g username) in a datasource where user
     # impersonation is enabled
     "CACHE_IMPERSONATION": False,
@@ -681,29 +684,6 @@ SMTP_MAIL_FROM = "ol-data@mit.edu"
 # default system root CA certificates.
 SMTP_SSL_SERVER_AUTH = False
 ENABLE_CHUNK_ENCODING = False
-
-
-#######################
-# Custom Jinja Macros #
-#######################
-# Temporarily add a current_user_email() macro until Superset releases that feature
-# Macro function that returns the current user's email
-def current_user_email() -> str | None:
-    """
-    Get the email (if defined) associated with the current user.
-
-    :returns: The email
-    """
-
-    try:
-        return g.user.email
-    except Exception:  # noqa: BLE001
-        logging.debug("Could not get email for : %s", g.user)
-        return None
-
-
-# Adding macros to enable usage in the jinja_context for Superset
-JINJA_CONTEXT_ADDONS = {"current_user_email": current_user_email}
 
 # ---------------------------------------------------
 # NL Explorer Plugin Configuration

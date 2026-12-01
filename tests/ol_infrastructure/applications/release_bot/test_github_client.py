@@ -3,10 +3,12 @@ selection, and PyGithub-backed API wrappers.
 """
 
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import github_client as github
 import pytest
-from github import Auth
+from github import Auth, UnknownObjectException
 
 CHECKLIST_BODY = """## Release 2026.7.22.1
 
@@ -216,8 +218,18 @@ class _FakeIssue:
     def add_to_labels(self, label):
         self.labels.append(_FakeLabel(label))
 
+    def remove_from_labels(self, label):
+        self.labels = [lbl for lbl in self.labels if lbl.name != label]
+
     def create_comment(self, body):
         self.comments.append(body)
+        issue = self
+
+        class _Comment:
+            def delete(self):
+                issue.comments.remove(body)
+
+        return _Comment()
 
     def edit(self, **kwargs):
         if "state" in kwargs:
@@ -449,6 +461,200 @@ def test_close_release_issue_comments_and_closes(fake_repo):
     issue = repo.get_issue(42)
     assert issue.comments == ["Promoted by @tmacey."]
     assert issue.state == "closed"
+
+
+class _LabelRepo(_FakeRepo):
+    """A repo that tracks its labels and can be told to misbehave."""
+
+    def __init__(
+        self,
+        issue,
+        labels=(),
+        *,
+        drop_label=False,
+        fail_close=False,
+        fail_readback=False,
+    ):
+        super().__init__(issues=[issue])
+        self.repo_labels = set(labels)
+        self.drop_label = drop_label
+        self.fail_readback = fail_readback
+        self._issue = issue
+        if fail_close:
+            issue.edit = MagicMock(side_effect=RuntimeError("GitHub is down"))
+        if drop_label:
+            issue.add_to_labels = lambda _label: None
+
+    def get_label(self, name):
+        if name not in self.repo_labels:
+            raise UnknownObjectException(404, {}, {})
+        return _FakeLabel(name)
+
+    def create_label(self, name, _color, _description):
+        self.repo_labels.add(name)
+
+    def get_issue(self, number):
+        # The first lookup is the override's own; any later one is the read-back.
+        if self.fail_readback and getattr(self, "_looked_up", False):
+            msg = "read-back failed"
+            raise RuntimeError(msg)
+        self._looked_up = True
+        return super().get_issue(number)
+
+
+def _release_issue():
+    return _FakeIssue(42, "Release app", "- [ ] x by a@example.com", ["release"])
+
+
+def test_override_creates_the_label_then_comments_and_closes(fake_repo):
+    repo = fake_repo(_LabelRepo(_release_issue()))
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    issue = repo.get_issue(42)
+    assert github.CHECKLIST_OVERRIDE_LABEL in repo.repo_labels
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+    assert issue.state == "closed"
+
+
+def test_override_comments_before_it_labels(fake_repo):
+    """The waiver never exists on the issue without its record."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    comments_when_labelled = []
+    add = issue.add_to_labels
+
+    def add_to_labels(label):
+        comments_when_labelled.append(list(issue.comments))
+        add(label)
+
+    issue.add_to_labels = add_to_labels
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert comments_when_labelled == [["Overridden."]]
+
+
+def test_override_waives_nothing_when_its_comment_fails(fake_repo):
+    """No label goes on without its record, even when nothing can be undone."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    issue.create_comment = MagicMock(side_effect=RuntimeError("comment failed"))
+    issue.remove_from_labels = MagicMock(side_effect=RuntimeError("still down"))
+    with pytest.raises(RuntimeError, match="comment failed"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL not in [lbl.name for lbl in issue.labels]
+    assert issue.state == "open"
+    # Nothing was labelled, so there was nothing to take off.
+    issue.remove_from_labels.assert_not_called()
+
+
+def test_override_does_not_close_when_the_label_does_not_stick(fake_repo):
+    """Closing without the label would be refused after the bot announced it."""
+    repo = fake_repo(
+        _LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL], drop_label=True)
+    )
+    with pytest.raises(RuntimeError, match="did not stick"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert repo.get_issue(42).state == "open"
+    assert repo.get_issue(42).comments == []
+
+
+def test_override_takes_the_label_back_when_the_close_fails(fake_repo):
+    """A waiver left on an open issue would let a later hand close skip the check."""
+    repo = fake_repo(
+        _LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL], fail_close=True)
+    )
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    issue = repo._issue
+    assert github.CHECKLIST_OVERRIDE_LABEL not in [lbl.name for lbl in issue.labels]
+    # The comment claimed a promotion that did not happen.
+    assert issue.comments == []
+
+
+def test_override_takes_the_label_back_when_the_read_back_fails(fake_repo):
+    """GitHub applied the label, but the request confirming it did not return."""
+    repo = fake_repo(
+        _LabelRepo(
+            _release_issue(), [github.CHECKLIST_OVERRIDE_LABEL], fail_readback=True
+        )
+    )
+    with pytest.raises(RuntimeError, match="read-back failed"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    issue = repo._issue
+    assert github.CHECKLIST_OVERRIDE_LABEL not in [lbl.name for lbl in issue.labels]
+    assert issue.state == "open"
+    assert issue.comments == []
+
+
+def test_override_leaves_a_label_someone_added_by_hand(fake_repo):
+    """Only the bot's own label is rolled back."""
+    issue = _FakeIssue(
+        42, "Release app", "- [ ] x", ["release", github.CHECKLIST_OVERRIDE_LABEL]
+    )
+    repo = fake_repo(
+        _LabelRepo(issue, [github.CHECKLIST_OVERRIDE_LABEL], fail_close=True)
+    )
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in repo._issue.labels]
+
+
+def test_override_keeps_its_comment_when_the_label_will_not_come_off(fake_repo):
+    """A waiver left with no comment would deploy with no record of who or why."""
+    repo = fake_repo(
+        _LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL], fail_close=True)
+    )
+    repo._issue.remove_from_labels = MagicMock(side_effect=RuntimeError("still down"))
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    issue = repo._issue
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+
+
+def test_override_rolls_nothing_back_when_the_close_went_through(fake_repo):
+    """GitHub closed the issue but the response was lost: Production is deploying."""
+    issue = _release_issue()
+    repo = fake_repo(_LabelRepo(issue, [github.CHECKLIST_OVERRIDE_LABEL]))
+
+    def close_then_fail(**kwargs):
+        _FakeIssue.edit(issue, **kwargs)
+        msg = "timed out"
+        raise RuntimeError(msg)
+
+    issue.edit = close_then_fail
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert repo._issue.state == "closed"
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+
+
+def test_override_rolls_nothing_back_when_it_cannot_tell_if_the_close_landed(
+    fake_repo,
+):
+    """Undoing a close that went through would leave a deploy with no record."""
+    issue = _release_issue()
+    repo = fake_repo(_LabelRepo(issue, [github.CHECKLIST_OVERRIDE_LABEL]))
+
+    def close_fails(**_kwargs):
+        repo.fail_readback = True  # the lookup that would confirm the state fails
+        msg = "GitHub is down"
+        raise RuntimeError(msg)
+
+    issue.edit = close_fails
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
 
 
 # ---------------------------------------------------------------------------
@@ -971,6 +1177,119 @@ def test_hotfix_tags_not_named_for_a_full_sha_are_not_requests(fake_repo):
 
 
 # ---------------------------------------------------------------------------
+# Abandon requests
+# ---------------------------------------------------------------------------
+
+_BRANCH_SHA = "c" * 40
+
+
+class _AbandonRefsRepo(_RefsRepo):
+    """Refs plus the release branches an abandon request is pushed at."""
+
+    def __init__(self, *names, branches=()):
+        super().__init__(*names)
+        self.branches = set(branches)
+        self.created: list[tuple[str, str]] = []
+
+    def get_branch(self, name):
+        if name not in self.branches:
+            raise LookupError(name)
+        return SimpleNamespace(commit=SimpleNamespace(sha=_BRANCH_SHA))
+
+    def create_git_ref(self, ref, sha):
+        self.created.append((ref, sha))
+        self.refs.append(_FakeRef(self, ref))
+
+
+def test_request_abandon_tags_the_head_of_the_release_branch(fake_repo):
+    """The release resource looks for exactly this name."""
+    repo = fake_repo(_AbandonRefsRepo(branches={"releases/2026.9.9.1"}))
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == [("refs/tags/abandon-request/2026.9.9.1", _BRANCH_SHA)]
+
+
+def test_request_abandon_drops_requests_for_other_releases_only(fake_repo):
+    """Nothing else deletes a request the job never consumed."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.8.1",
+            f"refs/tags/hotfix/{_HOTFIX_SHA}",
+            "refs/tags/abandoned/2026.9.8.1",
+            "refs/tags/2026.9.7.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert [r.ref for r in repo.refs] == [
+        f"refs/tags/hotfix/{_HOTFIX_SHA}",
+        "refs/tags/abandoned/2026.9.8.1",
+        "refs/tags/2026.9.7.1",
+        "refs/tags/abandon-request/2026.9.9.1",
+    ]
+
+
+def test_request_abandon_makes_its_request_when_a_stale_one_cannot_go(fake_repo):
+    """One undeletable stale request must not block every later abandon."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.8.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    repo.refs[0].delete = Mock(side_effect=RuntimeError)
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == [("refs/tags/abandon-request/2026.9.9.1", _BRANCH_SHA)]
+
+
+def test_request_abandon_reuses_a_request_left_for_the_same_release(fake_repo):
+    """Re-running `/doof abandon` after a failed trigger must not fail on it."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.9.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == []
+    assert [r.ref for r in repo.refs] == ["refs/tags/abandon-request/2026.9.9.1"]
+
+
+def test_withdraw_abandon_request_deletes_only_that_release_s_request(fake_repo):
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.9.1",
+            "refs/tags/abandon-request/2026.9.9.10",
+            "refs/tags/2026.9.9.1",
+        )
+    )
+
+    github._withdraw_abandon_request_sync("mitodl/thing", "2026.9.9.1")
+
+    assert [r.ref for r in repo.refs] == [
+        "refs/tags/abandon-request/2026.9.9.10",
+        "refs/tags/2026.9.9.1",
+    ]
+
+
+def test_request_abandon_refuses_a_release_no_longer_in_flight(fake_repo):
+    repo = fake_repo(_AbandonRefsRepo())
+
+    with pytest.raises(LookupError):
+        github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == []
+
+
+# ---------------------------------------------------------------------------
 # In-flight release detection
 # ---------------------------------------------------------------------------
 
@@ -1067,6 +1386,40 @@ def test_unchecked_authors_handles_a_description_containing_by():
     """The greedy match must bind to the trailing author, not an inner ' by '."""
     body = "- [ ] **Sort results by name** (#3) by dev@example.com\n"
     assert github.unchecked_authors(body) == {"dev@example.com"}
+
+
+INFRA_GATE_BODY = (
+    """<!-- ol-infrastructure-revision: """
+    + "c" * 40
+    + """ -->
+
+## Release 2026.8.3.1
+
+### Alice
+
+- [x] **App change** (#1) by alice@example.com
+
+## Infrastructure changes (Production preview)
+
+### ol-infrastructure changes
+
+#### Carol
+
+- [ ] **Infra change** ([ol-infrastructure#7](https://x/pull/7)) by carol@example.com
+
+## Promoting this will apply to `Production`
+
+- `mitxonline-service` — `fastly:index/serviceVcl:ServiceVcl`
+  - `snippets[4]` (add)
+"""
+)
+
+
+def test_ol_infrastructure_items_are_counted_and_their_authors_named():
+    """classify_promotion.py writes infra items in the app checklist's shape."""
+    assert github.checklist_status(INFRA_GATE_BODY) == (1, 2)
+    assert github.unchecked_authors(INFRA_GATE_BODY) == {"carol@example.com"}
+    assert github.extract_version(INFRA_GATE_BODY) == "2026.8.3.1"
 
 
 def test_release_tags_scans_the_whole_listing(fake_repo):

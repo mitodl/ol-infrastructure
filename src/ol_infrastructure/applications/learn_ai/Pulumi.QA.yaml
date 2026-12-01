@@ -15,6 +15,7 @@ config:
   - "https://courses-rc.xpro.mit.edu"   # xPRO LMS: ol-openedx-chat
   learn_ai:db_password:
     secure: v1:moKYAbHsHOnTUrEk:4OgRBNFXT0WKrz1KaKZDhQxT09dA36jN4+q/SO0IIAemTSiwGqrXbXn+r5dFlGrr24S+VGtiyNXSVKts+j/TgKS33FTo86OX2saBDrL4dFo=
+  learn_ai:enable_azure_decision: true
   learn_ai:enable_azure_openai: true
   learn_ai:enable_memory: true
   learn_ai:env_vars:

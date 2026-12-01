@@ -124,20 +124,20 @@ could be called tied every new model to an `ol-llm` pull request, a release, and
 in each app, which is slower than models change.
 
 1. One catalog, a data file in the `ol-llm` repository, released with the library. Each entry
-   has the id in PydanticAI form (`provider:model`), the route (a gateway route or direct,
-   and whether that route falls back on its own), a status (`allowed`, `deprecated` with a
-   retirement date, `retired`), whether the id is pinned or a floating alias, the name Opik
-   prices it under, and input and output prices.
+   has the id in PydanticAI form (`provider:model`), its kind (`chat`, or `embedding` with
+   the vector's dimensions), the route (a gateway route or direct, and whether that route
+   falls back on its own), a status (`allowed`, `deprecated` with a retirement date,
+   `retired`), whether the id is pinned or a floating alias, the name Opik prices it under,
+   and input and output prices.
 2. `build_model` builds an id the catalog does not list and logs a warning, and a run through
    the library's entry points tags its trace `model_status:uncataloged`. A deprecated id works
    and the run's trace is tagged `model_status:deprecated`; a retired id, or one not in
    `provider:model` form, raises at build time. App-side lists (learn-ai's `LLMModel` rows,
    mit-learn's configuration rows) are checked against the catalog in CI, which fails on a
-   retired or malformed id and warns on a deprecated or unlisted one. The warning and the tag
-   come from `build_model`, so learn-ai's LangGraph bots, which build their own client
-   (library spec §6.6), get neither: `resolve_policy` returns no model to
-   check. For them the CI check on `LLMModel` rows is the only catalog check until LangGraph
-   is replaced.
+   retired or malformed id and warns on a deprecated or unlisted one. Call sites that
+   build their own client, e.g. learn-ai's LangGraph bots, get the same warning from
+   `check_chat_model`, which they call when they build the client, and the same trace tag from
+   `traced_chat` (library spec §6.6).
 3. Adding or changing an entry is a pull request to `ol-llm`, approved by the catalog owner
    (§6). It needs: the provider covered by the data-handling policy (§3) once that exists, a price in
    `genai-prices` and in Opik or added to both, and for a use case switching to it, an
@@ -274,10 +274,11 @@ Criteria for done:
 
 1. No model call outside `ol-llm` in the five integrations, checked by an import rule in each
    repository's CI. Two scoped exceptions follow from decisions already made: learn-ai's
-   LangGraph bots, which keep their client and take their policy values, prompts, and Opik
-   wiring from the library until LangGraph is replaced, and embedding calls from LangChain or
-   LangGraph call sites, which keep their client and wrap each call in `traced_embedding`
-   (§4.1).
+   LangGraph bots, which keep their client, take their policy values, prompts, and Opik
+   wiring from the library, run the catalog check with `check_chat_model`, and trace each
+   chat turn with `traced_chat` (library spec §6.6) until LangGraph is replaced, and embedding
+   calls from LangChain or LangGraph call sites, which keep their client and wrap each call in
+   `traced_embedding` (§4.1).
 2. Every model call in the last 7 days has a trace in the shared Opik with `app`, `use_case`,
    `environment`, and `model` set.
 3. Spend is reported per application and use case, and the monthly total is within 10 percent

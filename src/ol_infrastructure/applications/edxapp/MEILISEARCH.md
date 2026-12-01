@@ -141,10 +141,18 @@ value (`edxapp_meilisearch_api_key`) for the `meilisearch_api_key` field of the
 "Default Admin API Key", whose uid is random per database, so recreating the
 database silently invalidated it (mitx CI, 2026-04-01 to 2026-10-01).
 
-Two workloads create the key, both idempotent (201 on create, 409 when it
+edx-notes-api searches the same Meilisearch with a second derived key, uid
+`NOTES_MEILISEARCH_KEY_UID`, scoped to its `student_notes` index and to the
+actions its client uses. It is created wherever Meilisearch is deployed, even
+where `meilisearch:enabled` is false (xpro Production). The edxapp stack exports
+the value as `meilisearch_notes`, and the edx_notes stack copies it into the
+`edx-notes-meilisearch` Secret, so deploy edxapp before edx_notes in an
+environment that doesn't have the export yet.
+
+Two workloads create the keys, both idempotent (201 on create, 409 when it
 already exists): a `Job` that runs once the Helm release is up, and the
-`meilisearch-edxapp-key` CronJob, which runs every 15 minutes so a database
-recreated later gets the key back. Check it with:
+`meilisearch-api-keys` CronJob, which runs every 15 minutes so a database
+recreated later gets the keys back. Check the edxapp key with:
 
 ```bash
 kubectl exec -n <namespace> meilisearch-0 -c meilisearch -- \
@@ -170,6 +178,12 @@ kubectl exec -n <namespace> meilisearch-0 -c meilisearch -- \
 ```
 
 The two digests match once the Secret has the rotated key.
+
+The notes key rotates with the master key too, but it needs no wait or manual
+restart. Pulumi writes it straight into the `edx-notes-meilisearch` Secret, and
+the notes pod template carries a hash of it, so deploying edxapp and then
+edx_notes rolls the notes pods onto the new key. Until edx_notes is deployed,
+notes saves and searches fail against the rotated master key.
 
 ## Reindex data
 

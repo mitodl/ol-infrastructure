@@ -56,6 +56,7 @@ services:
       HINDSIGHT_API_OPERATION_VALIDATOR_DATABASE_URL: postgresql://v-harness-app:harness-only-password@127.0.0.1:55432/hindsight  # pragma: allowlist secret
     volumes:
     - ../../src/ol_infrastructure/applications/hindsight/ol_memory_ext:/opt/ol_ext/ol_memory_ext:ro
+    - ./note_kinds.json:/opt/ol_ext/note_kinds.json:ro
 
 volumes:
   model_cache:

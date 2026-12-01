@@ -71,8 +71,8 @@ cluster_name = notes_config.get("cluster") or "applications"
 cluster_stack = make_stack_reference(projects.EKS, f"{cluster_name}.{stack_info.name}")
 # Environments that have retired their OpenSearch domain set
 # edxnotes:elasticsearch_enabled to false. edx-notes-api then runs with
-# ES_DISABLED, which falls back to querying the Note model in MySQL directly
-# (notesapi/v1/views.py NotesViewSet.is_es_disabled) rather than losing search.
+# ES_DISABLED and searches through edxapp's Meilisearch (MEILISEARCH_ENABLED
+# below), since edx-notes-api only consults MEILISEARCH_ENABLED when ES is off.
 elasticsearch_enabled = notes_config.get_bool("elasticsearch_enabled", default=True)
 if elasticsearch_enabled:
     opensearch_stack = make_stack_reference(
@@ -160,6 +160,25 @@ else:
 edxapp_output = edxapp_stack.require_output("edxapp")
 edxapp_db_address = edxapp_output["mariadb"]
 
+# The edxapp stack runs Meilisearch in this namespace and creates the
+# index-scoped key notes searches with. Deploy edxapp first: until it exports
+# this, the notes deploy fails here.
+meilisearch_notes = edxapp_stack.require_output("meilisearch_notes")
+meilisearch_secret_name = "edx-notes-meilisearch"  # pragma: allowlist secret  # noqa: S105
+meilisearch_secret = kubernetes.core.v1.Secret(
+    f"edx-notes-{env_name}-meilisearch-secret",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=meilisearch_secret_name,
+        namespace=namespace,
+        labels=k8s_app_labels.model_dump(),
+    ),
+    string_data={
+        "MEILISEARCH_URL": meilisearch_notes["url"],
+        "MEILISEARCH_INDEX": meilisearch_notes["index"],
+        "MEILISEARCH_API_KEY": meilisearch_notes["api_key"],
+    },
+)
+
 # We use OLApplicationK8sConfig below, which assumes an NGINX sidecar in front
 # of the actual application, which we do not have in this case. So we're going
 # to define an APP_PORT and use that for all probes as well as the listener port
@@ -173,6 +192,7 @@ application_config = {
     "ELASTICSEARCH_DSL_PORT": "443",
     "ELASTICSEARCH_DSL_USE_SSL": "true",
     "ELASTICSEARCH_DSL_VERIFY_CERTS": "false",
+    "MEILISEARCH_ENABLED": "true",
     "DB_NAME": "edx_notes_api",
     "DB_PORT": "3306",
     "DJANGO_SETTINGS_MODULE": "notesserver.settings.env_config",
@@ -265,9 +285,40 @@ db_creds_secret = OLVaultK8SSecret(
     ),
 )
 
-# Pre-deploy commands for migrations and Elasticsearch index
+# Pre-deploy commands run as parallel containers in one pod, so the Meilisearch
+# step shares the migrate container to run after the schema exists. Asking for
+# the index creates it and its filterable attributes, so an unreachable
+# Meilisearch or a rejected key fails the deploy rather than the first note
+# save. Saves index only from then on, so reindex() copies in the notes already
+# in MySQL. It pages with LIMIT/OFFSET over the whole table, so it only runs
+# when the index and the table disagree on the count: the first deploy, a
+# recreated Meilisearch database, or saves and deletes that never reached the
+# index (made by pods that predate the switch, or while Meilisearch was down).
+# reindex() only adds documents, so the index is cleared first or a missed
+# delete would keep the counts apart and rerun this on every deploy. Search
+# comes back short until the reindex finishes; Meilisearch applies an index's
+# tasks in order, so the clear lands before the re-adds.
+_ensure_meilisearch_index = (
+    "from notesapi.v1.models import Note\n"
+    "from notesapi.v1.views.meilisearch import Client, reindex\n"
+    "index = Client().meilisearch_index\n"
+    "indexed = index.get_stats().number_of_documents\n"
+    "stored = Note.objects.count()\n"
+    "print('student_notes:', indexed, 'indexed,', stored, 'in MySQL')\n"
+    "if indexed != stored:\n"
+    "    index.delete_all_documents()\n"
+    "    reindex()\n"
+)
 pre_deploy_commands = [
-    ("migrate", ["python", "manage.py", "migrate", "--noinput"]),
+    (
+        "migrate",
+        [
+            "sh",
+            "-c",
+            "python manage.py migrate --noinput && "
+            f'python manage.py shell -c "{_ensure_meilisearch_index}"',
+        ],
+    ),
 ]
 if elasticsearch_enabled:
     # search_index ships with django_elasticsearch_dsl, which notesserver's
@@ -276,6 +327,12 @@ if elasticsearch_enabled:
     pre_deploy_commands.append(
         ("es-index", ["python", "manage.py", "search_index", "--rebuild", "-f"])
     )
+
+# /heartbeat also checks the search backend, and Meilisearch is a single pod
+# shared with Studio, so probing it would pull every notes pod out of service
+# (and restart it) whenever meilisearch-0 restarts, though listing and reading
+# notes only need MySQL. The root view answers without touching either.
+PROBE_PATH = "/"
 
 # Build OLApplicationK8s config
 ol_app_k8s_config = OLApplicationK8sConfig(
@@ -291,7 +348,11 @@ ol_app_k8s_config = OLApplicationK8sConfig(
     k8s_global_labels=k8s_app_labels.model_dump(),
     # Losing notes degrades courseware without taking it down.
     webapp_alert_tier=AlertTier.notify,
-    env_from_secret_names=["edx-notes-secrets", db_creds_secret_name],
+    env_from_secret_names=[
+        "edx-notes-secrets",
+        db_creds_secret_name,
+        meilisearch_secret_name,
+    ],
     application_security_group_id=notes_app_security_group.id,
     application_security_group_name=notes_app_security_group.name,
     application_service_account_name=None,
@@ -314,10 +375,13 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         "memory": "512Mi",
     },
     pre_deploy_commands=pre_deploy_commands,
+    # envFrom only reads the Secret at pod start, so a rotated master key (which
+    # changes the derived notes key) has to change the pod template to roll it.
+    config_hash_inputs={"meilisearch_api_key": meilisearch_notes["api_key"]},
     probe_configs={
         "liveness_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=30,
@@ -325,7 +389,7 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         ),
         "readiness_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=10,
@@ -333,7 +397,7 @@ ol_app_k8s_config = OLApplicationK8sConfig(
         ),
         "startup_probe": kubernetes.core.v1.ProbeArgs(
             http_get=kubernetes.core.v1.HTTPGetActionArgs(
-                path="/heartbeat",
+                path=PROBE_PATH,
                 port=APP_PORT,
             ),
             initial_delay_seconds=10,
@@ -346,7 +410,9 @@ ol_app_k8s_config = OLApplicationK8sConfig(
 # Create the OLApplicationK8s component
 edx_notes_k8s_app = OLApplicationK8s(
     ol_app_k8s_config=ol_app_k8s_config,
-    opts=ResourceOptions(depends_on=[notes_static_secret, db_creds_secret]),
+    opts=ResourceOptions(
+        depends_on=[notes_static_secret, db_creds_secret, meilisearch_secret]
+    ),
 )
 
 # Gateway API routing + TLS certificate with cert-manager

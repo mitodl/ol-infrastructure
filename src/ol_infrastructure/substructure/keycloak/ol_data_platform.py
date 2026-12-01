@@ -32,9 +32,10 @@ STARROCKS_TOKEN_LIFESPAN_SECONDS = 3600
 TOUCHSTONE_EPPN_ATTRIBUTE = "urn:oid:1.3.6.1.4.1.5923.1.1.1.6"
 TOUCHSTONE_SCOPE = "mit.edu"
 # Shared realm roles whose holders also get the same client role on
-# ol-starrocks-client. ol_instructor and ol_researcher are left out: their
-# StarRocks grants are catalog-wide SELECT today, and their access will come
-# from dbt-level grants instead.
+# ol-starrocks-client. ol_instructor and ol_researcher are left out.
+# ol_instructor: instructors read course data through Superset under instructor
+# RLS, and the StarRocks role holds no grants. ol_researcher: access will come
+# from dbt-level grants.
 STARROCKS_SHARED_REALM_ROLES = frozenset(
     {
         "ol_platform_admin",
@@ -778,7 +779,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             realm_id=ol_data_platform_realm.id,
             name="ol-starrocks-instructor",
             description=(
-                "StarRocks instructor with read-only access to gold-tier course data"
+                "StarRocks instructor role; grants no StarRocks access (instructors"
+                " read course data through Superset under instructor RLS)"
             ),
             composite_roles=[
                 ol_data_platform_starrocks_client_role_refs["ol_instructor"].id
@@ -1090,6 +1092,27 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "roles",
             "web-origins",
         ],
+        opts=resource_options,
+    )
+
+    # JupyterHub keeps each user's tokens from this client and notebooks log in
+    # to StarRocks' keycloak_jwt integration with the ID token, which names the
+    # user by this claim. The integration sets no required_audience, so this
+    # client's tokens need nothing else to log in. They lack the
+    # ol-gravitino-catalog audience the Gravitino catalog requires of the token
+    # StarRocks forwards, so notebooks read the Glue catalogs, which StarRocks
+    # grants alone gate.
+    keycloak.openid.UserAttributeProtocolMapper(
+        "ol-data-platform-marimo-client-username-mapper",
+        name="starrocks-username",
+        realm_id=ol_data_platform_realm.id,
+        client_id=ol_data_platform_marimo_client.id,
+        user_attribute="saml_uid",
+        claim_name="starrocks_username",
+        claim_value_type="String",
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=True,
         opts=resource_options,
     )
 
