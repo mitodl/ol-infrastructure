@@ -272,7 +272,7 @@ env_vars.append(
         value_from=kubernetes.core.v1.EnvVarSourceArgs(
             secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
                 name="mitopen-static-secret",
-                key="POSTHOG_PERSONAL_API_KEY",
+                key="POSTHOG_SECRET_KEY",
                 optional=True,
             ),
         ),
