@@ -560,9 +560,11 @@ if enable_data_lake:
 # layers or the catalogs): it also revokes what lake_grants.py says they may
 # not hold, so narrowing data_lake_access takes effect. An unchanged apply
 # skips it, so a grant restored by hand stays until the next change or a
-# `pulumi up --replace` of the Command. Every other GRANT here is additive. If
-# enable_data_lake_integration is later set to false, or a catalog is dropped
-# from query_engine_lake_access, the grants already on the roles are NOT
+# `pulumi up --replace` of the Command. The same goes for the revoke of
+# ol_instructor's default_catalog read (_base_revokes_sql below). Every other
+# GRANT here is additive. If enable_data_lake_integration is later set to
+# false, or a catalog is dropped from query_engine_lake_access, the grants
+# already on the roles are NOT
 # revoked, and removing them takes a manual REVOKE.
 _base_roles_sql = """\
 -- Machine-access roles assigned to Vault-issued ephemeral service accounts.
