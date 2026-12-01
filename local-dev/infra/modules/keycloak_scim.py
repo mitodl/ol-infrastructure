@@ -51,6 +51,11 @@ MITXONLINE_SCIM_BASE_URL = (
 # maps neither fullName nor emailOptIn, so a Keycloak name change does not
 # reach mitxonline's name here either; add fullName to its list to test that.
 COMMON_CAPABILITIES: dict[str, Any] = {
+    # Keep failed pushes queued, so a target that was down while Tilt rebuilt
+    # it still receives them. Without an interval the plugin's retry task
+    # throws a NullPointerException and never replays the queue.
+    "replay_on_failure": True,
+    "retry_interval_in_seconds": 3600,
     "filter_supported": True,
     "filter_max_results": 50,
     "patch_supported": True,
@@ -170,9 +175,6 @@ def create_scim_remote_providers(  # noqa: PLR0913
                 name=name,
                 base_url=base_url,
                 enabled=True,
-                # Keep failed pushes queued, so a target that was down while
-                # Tilt rebuilt it still receives them.
-                replay_on_failure=True,
                 authentication_list=[
                     ScimAuthentication(
                         authentication_type="BEARER",

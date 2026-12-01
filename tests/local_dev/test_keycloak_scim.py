@@ -72,9 +72,7 @@ def test_local_providers_send_what_production_sends(keycloak_scim, name, attribu
     shared = {
         key
         for key, value in production.model_dump().items()
-        if value is not None
-        and key not in {"realm", "name", "base_url", "enabled"}
-        and key not in {"replay_on_failure", "retry_interval_in_seconds"}
+        if value is not None and key not in {"realm", "name", "base_url", "enabled"}
     }
 
     assert shared

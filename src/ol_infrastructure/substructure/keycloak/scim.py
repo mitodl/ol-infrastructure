@@ -26,7 +26,7 @@ from typing import Any
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
-from pulumi import Config, InvokeOptions, Output, Resource, ResourceOptions
+from pulumi import Config, InvokeOutputOptions, Output, Resource, ResourceOptions
 from pydantic import ValidationError
 
 from ol_infrastructure.providers.keycloak_scim import (
@@ -71,7 +71,11 @@ def create_scim_config_manager(
     resource_options = ResourceOptions(
         provider=keycloak_provider, depends_on=depends_on
     )
-    invoke_options = InvokeOptions(provider=keycloak_provider)
+    # A realm created in the same program has no <realm>-realm admin client
+    # until that create finishes, so the lookup has to wait on depends_on too.
+    invoke_options = InvokeOutputOptions(
+        provider=keycloak_provider, depends_on=depends_on
+    )
 
     scim_client = keycloak.openid.Client(
         "master-scim-config-manager-client",
@@ -97,7 +101,7 @@ def create_scim_config_manager(
         ["master-realm", *(f"{realm}-realm" for realm in realms)]
     )
     for admin_client_id in admin_client_ids:
-        admin_client = keycloak.openid.get_client(
+        admin_client = keycloak.openid.get_client_output(
             realm_id="master", client_id=admin_client_id, opts=invoke_options
         )
         role_grants.append(
