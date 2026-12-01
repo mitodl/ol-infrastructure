@@ -43,7 +43,9 @@ ONLY_APP=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --app) ONLY_APP="$2"; shift 2 ;;
+        --app)
+            [[ $# -ge 2 ]] || { echo "--app requires a value" >&2; exit 1; }
+            ONLY_APP="$2"; shift 2 ;;
         -h|--help) sed -n '2,33p' -- "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
