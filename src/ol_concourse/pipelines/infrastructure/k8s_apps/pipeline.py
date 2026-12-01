@@ -1056,7 +1056,7 @@ ABANDONED_LABELS = [ABANDONED_LABEL, "abandoned"]
 # old input versions, which may no longer exist). The release bot reports an
 # approved issue that Production has not taken.
 RELEASE_RESOURCE_TYPE_TAGS = {
-    "release": "d61940c80a7435af22d9128947b31915619f0d72",  # pragma: allowlist secret
+    "release": "37aaf9b68740762962f504e4e71b1624ee3c1ad4",  # pragma: allowlist secret
     "github-issues": "9ab0f9739aa61b39071be0022dcaec1bc8f0688c",  # pragma: allowlist secret
     "github-deployments": "efb28bc297f104f4bc8d63e33d07b114f710e2b3",  # pragma: allowlist secret
 }
@@ -1973,6 +1973,15 @@ def _build_abandon_release_job(
     2026-11-23). An empty ``in_flight`` means nothing is in flight, and the
     ``assert-release-in-flight`` task fails the build before either put runs.
 
+    ``in_flight`` is read when the build runs, not when it was triggered, and
+    the job takes no parameters. A release cut in between, e.g. by `/doof
+    release <app> supersede`, would be the one cancelled. So the put sets
+    ``require_request``: the release resource refuses a version that no
+    ``abandon-request/<version>`` tag names, before it deletes anything, and
+    `/doof abandon` pushes that tag for the release it saw before it
+    triggers the job. A manual trigger from the Concourse UI with no request
+    is refused the same way.
+
     *serial_groups* puts the job in the release's serial group, as the
     tag-only pipeline does; see _build_tag_release_pipeline.
     """
@@ -2016,6 +2025,7 @@ def _build_abandon_release_job(
                     "action": "abandon",
                     "repo_dir": str(main_repo.name),
                     "version_file": in_flight_file,
+                    "require_request": True,
                 },
                 no_get=True,
             ),
