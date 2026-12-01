@@ -86,8 +86,8 @@ config:
       # cluster; the "<provider>::" prefix comes from the pool's subject
       # mapping (components/gcp/project.py). Every Dagster code location runs
       # as dagster-user-code, so any of them can project that token and become
-      # this account; only ml is wired to. Same scope as Dagster's Bedrock
-      # grant. Narrowing it needs a separate Kubernetes SA for ml.
+      # this account. Same scope as Dagster's Bedrock grant. Narrowing it needs
+      # a separate Kubernetes SA per code location.
     - account_id: dagster-ml-production
       display_name: Dagster ml Production
       project_roles:
@@ -112,7 +112,8 @@ config:
       # The Dagster data_loading code location's dlt sources that read the GA4
       # and Search Console exports in this project's BigQuery, and the Search
       # Analytics API. Same federation and the same dagster-user-code scope as
-      # dagster-ml above. QA reads the same production exports, because there
+      # dagster-ml above, so ml can become this account and data_loading can
+      # become dagster-ml once both mount a token. QA reads the same production exports, because there
       # is no other copy. dataViewer is project-wide because the datasets are
       # created by the GA4 link and the Search Console export, not by this
       # stack. The Search Analytics API needs no GCP role: a property owner

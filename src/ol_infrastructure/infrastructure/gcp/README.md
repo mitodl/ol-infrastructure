@@ -528,19 +528,23 @@ after this stack is deployed, by people who hold the Google-side roles:
    Owner on `mitol01`: GA4 Admin > Product links > BigQuery links > Link,
    project `mitol01`, data location `US`, the `learn.mit.edu` web stream, and
    _Daily_ export. GA4 creates the dataset `analytics_540859532` and grants its
-   own identity on the project. The standard daily export stops at 1M events a
-   day, so decide before linking whether to add _Streaming_ (no cap, billed per
-   GB) or filter the bot traffic first. While in Admin, raise Data retention >
+   own identity on the project. A standard property's daily export is limited
+   to 1M events a day and is paused when it goes over, so decide before
+   linking whether to add _Streaming_ (billed per GB) or filter the bot
+   traffic first. While in Admin, raise Data retention >
    Event data retention to 14 months.
 2. Search Console bulk export. A property owner: Settings > Bulk data export,
-   project `mitol01`, dataset `searchconsole`, location `US`. The location
-   cannot be changed once exports start. The first export lands within 48
-   hours.
-3. Search Analytics API backfill. A property owner adds
-   `dagster-loading-production@mitol01.iam.gserviceaccount.com` (and the QA
-   account, if QA should run it) as a _Restricted_ user in Search Console >
-   Settings > Users and permissions. A service account cannot be granted
-   through GCP IAM for this.
+   project `mitol01`, dataset `searchconsole`, location `US`. Google says the
+   location can't easily be changed once exports begin. The first export lands
+   up to 48 hours after setup.
+3. Search Analytics API backfill. The API authorizes a Google account that is
+   a user on the property, not a GCP IAM role. A property owner adds
+   `dagster-loading-production@mitol01.iam.gserviceaccount.com` as a
+   _Restricted_ user in Search Console > Settings > Users and permissions.
+   Google does not document adding a service account there; if Search Console
+   refuses the address, run the backfill locally as a person who is a user on
+   the property (`src/ol_dlt/ol_dlt/sources/search_console_api` in
+   ol-data-platform says how).
 
 ## reCAPTCHA keys
 

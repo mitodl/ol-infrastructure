@@ -433,11 +433,12 @@ class OLGCPProject(ComponentResource):
                 )
 
         for member_grant in config.project_iam_members:
-            principal = member_grant.member.split(":", 1)[-1].split("@", 1)[0]
-            role_slug = member_grant.role.rsplit("/", 1)[-1].replace(".", "-")
+            # The whole member and role, so two grants never share a name.
+            member_slug = re.sub(r"[^A-Za-z0-9-]", "-", member_grant.member)
+            role_slug = re.sub(r"[^A-Za-z0-9-]", "-", member_grant.role)
             self.project_iam_members[member_grant.member, member_grant.role] = (
                 gcp.projects.IAMMember(
-                    f"{name}-{principal}-{role_slug}",
+                    f"{name}-{member_slug}-{role_slug}",
                     project=config.project_id,
                     role=member_grant.role,
                     member=member_grant.member,
