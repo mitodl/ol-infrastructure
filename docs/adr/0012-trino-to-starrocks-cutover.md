@@ -329,16 +329,17 @@ The two databases were compared in production Superset on 2026-11-30 through its
   against the tables it holds datasets for, on either engine. `RLS_IN_SQLLAB` is
   off, so no row-level filter applies to a SQL Lab query on either engine.
 - The filters in ol-data-platform's `ol_rls_policies.json` cover the same datasets on
-  both engines. Two filters made by hand in the Superset UI are not in that file and
-  are not ported. "Filter by courserun_readable_id" is a Base filter on six Trino
-  datasets that limits every role except Admin and Alpha to its own courses, engineers
-  and analysts included, though the policy file exempts them. "Filter by courserun_id"
-  applies to no dataset. On StarRocks, instructors stay limited to their courses on
-  the five of those datasets that have a StarRocks copy, because the policy file's
-  filters cover them. Engineers and analysts see every course. `ol_researcher` and
-  `ol_business_analyst` also see every course on those five, until a data owner
-  decides what researchers may read
-  (`tk-decide-data-owner-what-ol-researcher-and-ol-inst-f01790`).
+  both engines. Two filters made by hand in the Superset UI are not in that file.
+  "Filter by courserun_readable_id" is a Base filter on six Trino datasets that limits
+  every role except Admin and Alpha to its own courses, engineers and analysts
+  included, though the policy file exempts them. "Filter by courserun_id" applies to
+  no dataset. On the five of those datasets that have a StarRocks copy, the policy
+  file keeps instructors, `ol_researcher` and `ol_business_analyst` to their own
+  courses on both engines (the researcher and analyst filter is
+  [ol-data-platform#3548](https://github.com/mitodl/ol-data-platform/pull/3548)),
+  and `ol_data_engineer` and `ol_data_analyst` see every course. Widening what the
+  researcher and business analyst roles see is a data owner's decision, as it is for
+  their lake access.
 
 The `readonly` role reads more than `business_intelligence` did. In production it
 reads every database in `ol_data_lake_production` (raw, the IRx tables that dbt grants
