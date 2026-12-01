@@ -111,6 +111,7 @@ PROJECT_VERSIONS: dict[str, list[str]] = {
     "applications/release_bot/": [],
     "applications/starburst/": [],
     "applications/starrocks/": [
+        "NGINX_VERSION",
         "STARROCKS_CHART_VERSION",
         "STARROCKS_VERSION",
     ],

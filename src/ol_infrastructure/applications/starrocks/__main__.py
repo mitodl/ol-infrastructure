@@ -1,6 +1,7 @@
 """Deploy the StarRocks application to the data EKS cluster."""
 
 import json
+import math
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,6 +41,10 @@ from ol_infrastructure.lib.aws.eks_helper import (
 from ol_infrastructure.lib.aws.iam_helper import (
     cross_environment_glue_denial,
     query_engine_lake_access,
+)
+from ol_infrastructure.lib.k8s_keda import (
+    PROMETHEUS_SERVER,
+    create_webapp_prometheus_trigger_auth,
 )
 from ol_infrastructure.lib.ol_types import (
     Application,
@@ -757,9 +762,28 @@ if starrocks_config.get_bool("use_be"):
             **io_optimized_node_affinity,
         }
 
+# starrocksCnSpec.config from the chart's values.yaml (5 lines in 1.11.8).
+STARROCKS_CHART_CN_CONF = (
+    "sys_log_level = INFO",
+    "thrift_port = 9060",
+    "webserver_port = 8040",
+    "heartbeat_service_port = 9050",
+    "brpc_port = 8060",
+)
+# The CPU limit sits above the request, so one heavy query can push average
+# utilization past target on its own. New CNs do not help a query already
+# running and start with a cold cache, so only scale out on load sustained
+# across the window.
+CN_SCALE_UP_STABILIZATION_SECONDS = 300
+CN_CPU_TARGET_UTILIZATION_PERCENT = 80
+
 if starrocks_config.get_bool("use_cn"):
     # shared storage configuration
     cn_config = starrocks_config.get_object("cn_config") or {}
+    # Lines appended to the chart's cn.conf. Setting starrocksCnSpec.config
+    # replaces the chart's file, so it is only set when there is something to
+    # add.
+    cn_conf_extra: list[str] = []
     if cn_config.get("dedicated_nodepool", False):
         # The starrocks-cn Karpenter NodePool (substructure/aws/eks, config
         # starrocks:cn_nodepool) is on-demand, tainted, and puts the node's
@@ -783,26 +807,20 @@ if starrocks_config.get_bool("use_cn"):
                 {"name": "cn-storage", "mountPath": "/opt/starrocks/cn/storage"},
                 {"name": "cn-spill", "mountPath": "/opt/starrocks/cn/spill"},
             ],
-            # The chart's cn.conf plus the local disk quotas. Both are
-            # fractions of the NVMe filesystem, which the cache and spill
-            # directories share, and they sum to 0.8 so kubelet's 10%
-            # nodefs.available eviction threshold is never reached. Auto-adjust
-            # is off so the cache keeps a fixed share instead of filling the
-            # disk and shrinking only once usage reaches disk_high_level (90%).
-            "config": "\n".join(
-                (
-                    "sys_log_level = INFO",
-                    "thrift_port = 9060",
-                    "webserver_port = 8040",
-                    "heartbeat_service_port = 9050",
-                    "brpc_port = 8060",
-                    "enable_datacache_disk_auto_adjust = false",
-                    f"datacache_disk_size = {cn_config['datacache_disk_size']}",
-                    "spill_max_dir_bytes_ratio = "
-                    f"{cn_config['spill_max_dir_bytes_ratio']}",
-                )
-            ),
         }
+        # The local disk quotas. Both are fractions of the NVMe filesystem,
+        # which the cache and spill directories share, and they sum to 0.8 so
+        # kubelet's 10% nodefs.available eviction threshold is never reached.
+        # Auto-adjust is off so the cache keeps a fixed share instead of
+        # filling the disk and shrinking only once usage reaches
+        # disk_high_level (90%).
+        cn_conf_extra.extend(
+            (
+                "enable_datacache_disk_auto_adjust = false",
+                f"datacache_disk_size = {cn_config['datacache_disk_size']}",
+                f"spill_max_dir_bytes_ratio = {cn_config['spill_max_dir_bytes_ratio']}",
+            )
+        )
     else:
         cn_scheduling = {
             # Incident 2026-10-09 (prod): with no node constraint, both CN pods
@@ -828,12 +846,46 @@ if starrocks_config.get_bool("use_cn"):
                 },
             },
         }
+    # The operator's preStop runs `stop_cn.sh -g`, and on SIGTERM the CN waits
+    # for its running fragments for loop_count_wait_fragments_finish x 10 s
+    # (default 2, so 20 s) before it exits, whatever the pod's grace period.
+    # Raising terminationGracePeriodSeconds alone does not let a batch query
+    # finish (ExecEnv::_wait_for_fragments_finish, StarRocks 4.1.7).
+    # graceful_exit_wait_for_frontend_heartbeat keeps the CN up until the FE
+    # has seen it shutting down, so the FE stops planning new fragments onto
+    # it. The grace period adds a minute for the rest of the shutdown.
+    cn_graceful_exit_seconds = cn_config.get("graceful_exit_seconds")
+    if cn_graceful_exit_seconds:
+        cn_conf_extra.extend(
+            (
+                "loop_count_wait_fragments_finish = "
+                f"{math.ceil(cn_graceful_exit_seconds / 10)}",
+                "graceful_exit_wait_for_frontend_heartbeat = true",
+            )
+        )
+    # A KEDA ScaledObject (below) scales the CN when cn_config sets keda. Its
+    # HPA and the operator's would fight over the same scale subresource, so
+    # the operator's autoScalingPolicy is left out. The values leave out
+    # replicas either way: the HPA writes spec.starRocksCnSpec.replicas, and a
+    # field absent from both the old and the new release manifest is not
+    # touched by Helm's upgrade patch.
+    cn_keda_config = cn_config.get("keda")
     starrocks_values["starrocksCnSpec"] = {
         "imagePullPolicy": "IfNotPresent",
         "image": {"tag": STARROCKS_VERSION},
         "serviceAccount": "starrocks",
         "runAsNonRoot": True,
         **cn_scheduling,
+        **(
+            {"config": "\n".join((*STARROCKS_CHART_CN_CONF, *cn_conf_extra))}
+            if cn_conf_extra
+            else {}
+        ),
+        **(
+            {"terminationGracePeriodSeconds": cn_graceful_exit_seconds + 60}
+            if cn_graceful_exit_seconds
+            else {}
+        ),
         "resources": {
             "requests": {
                 # StarRocks recommends 16 CPU cores and 64 GB RAM per CN node.
@@ -849,37 +901,41 @@ if starrocks_config.get_bool("use_cn"):
                 "memory": cn_config.get("memory_limit", "32Gi"),
             },
         },
-        "autoScalingPolicy": {
-            "minReplicas": cn_config.get("min_replicas", 1),
-            "maxReplicas": cn_config.get("max_replicas", 10),
-            "hpaPolicy": {
-                # The CPU limit sits above the request, so one heavy query can
-                # push average utilization past target on its own. New CNs do
-                # not help a query already running and start with a cold cache,
-                # so only scale out on load sustained across the window.
-                "behavior": {
-                    "scaleUp": {
-                        "stabilizationWindowSeconds": cn_config.get(
-                            "scale_up_stabilization_seconds", 300
-                        ),
-                    },
-                },
-                "metrics": [
-                    {
-                        "type": "Resource",
-                        "resource": {
-                            "name": "cpu",
-                            "target": {
-                                "type": "Utilization",
-                                "averageUtilization": cn_config.get(
-                                    "cpu_target_utilization_percentage", 80
+        **(
+            {}
+            if cn_keda_config
+            else {
+                "autoScalingPolicy": {
+                    "minReplicas": cn_config.get("min_replicas", 1),
+                    "maxReplicas": cn_config.get("max_replicas", 10),
+                    "hpaPolicy": {
+                        "behavior": {
+                            "scaleUp": {
+                                "stabilizationWindowSeconds": cn_config.get(
+                                    "scale_up_stabilization_seconds",
+                                    CN_SCALE_UP_STABILIZATION_SECONDS,
                                 ),
                             },
                         },
+                        "metrics": [
+                            {
+                                "type": "Resource",
+                                "resource": {
+                                    "name": "cpu",
+                                    "target": {
+                                        "type": "Utilization",
+                                        "averageUtilization": cn_config.get(
+                                            "cpu_target_utilization_percentage",
+                                            CN_CPU_TARGET_UTILIZATION_PERCENT,
+                                        ),
+                                    },
+                                },
+                            },
+                        ],
                     },
-                ],
-            },
-        },
+                }
+            }
+        ),
         # CN registration requires the starmgr to have a stable leader after FE
         # recovery. With extended FE downtime, starmgr journal replay takes time,
         # during which ADD COMPUTE NODE commands fail. 7200s gives CN enough
@@ -907,9 +963,9 @@ if starrocks_config.get_bool("use_cn"):
 # byte-identical.
 # Reviewed for 1.11.8: the starrocks subchart changed only its Chart.yaml
 # version; values.yaml and the fe.conf config block are unchanged.
-# The dedicated-nodepool cn.conf above copies starrocksCnSpec.config from the
-# same values.yaml (5 lines in 1.11.8), so review it on a chart bump too. It
-# sets neither storage_root_path nor spill_local_storage_dir: the CN defaults
+# STARROCKS_CHART_CN_CONF above copies starrocksCnSpec.config from the same
+# values.yaml, so review it on a chart bump too. The cn.conf built from it sets
+# neither storage_root_path nor spill_local_storage_dir: the CN defaults
 # them to ${STARROCKS_HOME}/storage and /spill, which a running CN reports as
 # /opt/starrocks/cn/storage and /opt/starrocks/cn/spill, the emptyDir mounts.
 #
@@ -1250,6 +1306,133 @@ starrocks_release = kubernetes.helm.v3.Release(
         ],
     ),
 )
+
+############################################################
+# CN autoscaling with KEDA (cn_config:keda)
+#
+# CPU does not see the batch failure mode: QA's dbt builds failed on memory
+# while CN CPU peaked near 1.3 cores, and the CPU-only HPA scaled QA's CNs
+# 4 -> 1 mid-build on 2026-11-23, failing the run with "No alive backend or
+# compute node". The ScaledObject takes the replica count from the larger of:
+#   cron        a floor of build_window.replicas through the scheduled build
+#               window, started early enough for Karpenter to add nodes
+#   prometheus  the batch resource group's memory across the CNs, per CN, for
+#               builds outside the window (dev builds, OpenMetadata, the
+#               mit-learn pull)
+#   cpu         the backstop the operator's HPA used to be
+# Scale-down waits out scale_down_stabilization_seconds of lower demand and
+# then sheds one CN per 5 minutes, so a lull between models does not drop
+# CNs a build is still using.
+#
+# The KEDA webhook refuses a ScaledObject while another HPA targets the
+# StarRocksCluster. The operator deletes its own HPA once the upgraded release
+# drops autoScalingPolicy, so if the first `pulumi up` loses that race, run it
+# again.
+############################################################
+if starrocks_config.get_bool("use_cn") and cn_keda_config:
+    # Grafana Cloud serves every stack from the same Prometheus host and picks
+    # the stack from the basic-auth user. secret-global/grafana holds each
+    # environment's own stack credentials (alloy/grafana.<env>.yaml), so the
+    # query reads this environment's metrics.
+    cn_trigger_auth, cn_trigger_auth_name = create_webapp_prometheus_trigger_auth(
+        application_name="starrocks",
+        env_name=stack_info.env_prefix,
+        namespace=namespace,
+        k8s_global_labels=k8s_app_labels.model_dump(),
+        stack_info=stack_info,
+        vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
+    )
+    cn_build_window = cn_keda_config["build_window"]
+    # starrocks_be_resource_group_mem_inuse_bytes is per CN, so the sum is the
+    # batch group's total. A Prometheus trigger's default AverageValue target
+    # divides it by the replica count, which makes the threshold per CN. Batch
+    # memory moves query by query: on QA it stayed above 4 GiB for 2-5
+    # scattered minutes a day, and the scale-up stabilization takes the lowest
+    # recommendation over its window, so the raw sum would never hold long
+    # enough to add a CN. The 10-minute max holds a peak past that window.
+    cn_batch_memory_query = (
+        "max_over_time(sum(starrocks_be_resource_group_mem_inuse_bytes"
+        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+        'container="cn",name="batch"})[10m:1m])'
+    )
+    kubernetes.apiextensions.CustomResource(
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-cn-scaledobject",
+        api_version="keda.sh/v1alpha1",
+        kind="ScaledObject",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{starrocks_cluster_name}-cn",
+            namespace=namespace,
+            labels=k8s_app_labels.model_dump(),
+        ),
+        spec={
+            # The CRD's scale subresource maps to spec.starRocksCnSpec.replicas,
+            # which the operator copies to the CN StatefulSet.
+            "scaleTargetRef": {
+                "apiVersion": "starrocks.com/v1",
+                "kind": "StarRocksCluster",
+                "name": starrocks_cluster_name,
+            },
+            "minReplicaCount": cn_config["min_replicas"],
+            "maxReplicaCount": cn_config["max_replicas"],
+            # The metrics are scraped every 60 s.
+            "pollingInterval": 60,
+            "advanced": {
+                "horizontalPodAutoscalerConfig": {
+                    "behavior": {
+                        "scaleUp": {
+                            "stabilizationWindowSeconds": cn_config.get(
+                                "scale_up_stabilization_seconds",
+                                CN_SCALE_UP_STABILIZATION_SECONDS,
+                            ),
+                        },
+                        "scaleDown": {
+                            "stabilizationWindowSeconds": cn_keda_config[
+                                "scale_down_stabilization_seconds"
+                            ],
+                            "policies": [
+                                {"type": "Pods", "value": 1, "periodSeconds": 300}
+                            ],
+                        },
+                    }
+                }
+            },
+            "triggers": [
+                {
+                    "type": "cron",
+                    "metadata": {
+                        "timezone": "Etc/UTC",
+                        "start": cn_build_window["start"],
+                        "end": cn_build_window["end"],
+                        "desiredReplicas": str(cn_build_window["replicas"]),
+                    },
+                },
+                {
+                    "type": "prometheus",
+                    "metadata": {
+                        "serverAddress": PROMETHEUS_SERVER,
+                        "query": cn_batch_memory_query,
+                        "threshold": str(cn_keda_config["batch_memory_per_cn_bytes"]),
+                        "authModes": "basic",
+                    },
+                    "authenticationRef": {"name": cn_trigger_auth_name},
+                },
+                {
+                    "type": "cpu",
+                    "metricType": "Utilization",
+                    "metadata": {
+                        "value": str(
+                            cn_config.get(
+                                "cpu_target_utilization_percentage",
+                                CN_CPU_TARGET_UTILIZATION_PERCENT,
+                            )
+                        ),
+                        "containerName": "cn",
+                    },
+                },
+            ],
+        },
+        opts=ResourceOptions(depends_on=[starrocks_release, cn_trigger_auth]),
+    )
 
 ############################################################
 # Monitoring — ServiceMonitors for FE and CN
