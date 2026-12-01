@@ -572,6 +572,58 @@ def test_override_leaves_a_label_someone_added_by_hand(fake_repo):
     assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in repo._issue.labels]
 
 
+def test_override_keeps_its_comment_when_the_label_will_not_come_off(fake_repo):
+    """A waiver left with no comment would deploy with no record of who or why."""
+    repo = fake_repo(
+        _LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL], fail_close=True)
+    )
+    repo._issue.remove_from_labels = MagicMock(side_effect=RuntimeError("still down"))
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    issue = repo._issue
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+
+
+def test_override_rolls_nothing_back_when_the_close_went_through(fake_repo):
+    """GitHub closed the issue but the response was lost: Production is deploying."""
+    issue = _release_issue()
+    repo = fake_repo(_LabelRepo(issue, [github.CHECKLIST_OVERRIDE_LABEL]))
+
+    def close_then_fail(**kwargs):
+        _FakeIssue.edit(issue, **kwargs)
+        msg = "timed out"
+        raise RuntimeError(msg)
+
+    issue.edit = close_then_fail
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert repo._issue.state == "closed"
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+
+
+def test_override_rolls_nothing_back_when_it_cannot_tell_if_the_close_landed(
+    fake_repo,
+):
+    """Undoing a close that went through would leave a deploy with no record."""
+    issue = _release_issue()
+    repo = fake_repo(_LabelRepo(issue, [github.CHECKLIST_OVERRIDE_LABEL]))
+
+    def close_fails(**_kwargs):
+        repo.fail_readback = True  # the lookup that would confirm the state fails
+        msg = "GitHub is down"
+        raise RuntimeError(msg)
+
+    issue.edit = close_fails
+    with pytest.raises(RuntimeError, match="GitHub is down"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
+    assert issue.comments == ["Overridden."]
+
+
 # ---------------------------------------------------------------------------
 # Release tag matching
 # ---------------------------------------------------------------------------

@@ -572,6 +572,7 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
     # Someone may have waived it by hand already; a failure here leaves that be.
     had_label = any(label.name == CHECKLIST_OVERRIDE_LABEL for label in issue.labels)
     posted = None
+    closing = False
     try:
         issue.add_to_labels(CHECKLIST_OVERRIDE_LABEL)
         labels = {label.name for label in repo.get_issue(issue_number).labels}
@@ -582,8 +583,26 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
             )
             raise RuntimeError(msg)  # noqa: TRY301
         posted = issue.create_comment(comment)
+        closing = True
         issue.edit(state="closed")
     except Exception:
+        # A failed close may still have landed, and undoing one that did
+        # would leave a Production deploy with no waiver and no record.
+        state = _issue_state(repo, repo_slug, issue_number) if closing else "open"
+        if state == "closed":
+            log.warning(
+                "Closing %s#%s raised, but it closed; keeping the override",
+                repo_slug,
+                issue_number,
+            )
+            return
+        if state != "open":
+            log.exception(
+                "Cannot tell whether %s#%s closed; leaving its override in place",
+                repo_slug,
+                issue_number,
+            )
+            raise
         # A waiver left on an open issue would let a later hand close skip
         # the checklist, and a comment left behind would claim a promotion
         # that never happened.
@@ -591,21 +610,26 @@ def _override_and_close_sync(repo_slug: str, issue_number: int, comment: str) ->
         raise
 
 
+def _issue_state(repo: Any, repo_slug: str, issue_number: int) -> str | None:
+    """Re-read the issue's state, or None if GitHub cannot say."""
+    try:
+        return repo.get_issue(issue_number).state
+    except Exception:
+        log.exception("Failed to re-read %s#%s", repo_slug, issue_number)
+        return None
+
+
 def _undo_override(
     issue: Any, repo_slug: str, *, remove_label: bool, comment: Any
 ) -> None:
-    """Best-effort rollback of a failed override; each step is logged, not raised."""
-    steps = []
-    if remove_label:
-        steps.append(
-            (
-                "remove the label",
-                lambda: issue.remove_from_labels(CHECKLIST_OVERRIDE_LABEL),
-            )
-        )
-    if comment is not None:
-        steps.append(("delete the comment", comment.delete))
-    for what, step in steps:
+    """Best-effort rollback of a failed override; each step is logged, not raised.
+
+    The comment goes only once the bot's label is off: a waiver with no
+    comment would let a later hand close skip the checklist with no record
+    of who waived it or why.
+    """
+
+    def attempt(what: str, step: Any) -> bool:
         try:
             step()
         except Exception:
@@ -615,6 +639,15 @@ def _undo_override(
                 repo_slug,
                 issue.number,
             )
+            return False
+        return True
+
+    if remove_label and not attempt(
+        "remove the label", lambda: issue.remove_from_labels(CHECKLIST_OVERRIDE_LABEL)
+    ):
+        return
+    if comment is not None:
+        attempt("delete the comment", comment.delete)
 
 
 async def override_and_close(repo_slug: str, issue_number: int, comment: str) -> None:
@@ -623,6 +656,10 @@ async def override_and_close(repo_slug: str, issue_number: int, comment: str) ->
     The label goes on, and is read back, before the comment and the close:
     the gate reads labels when the close fires it, so a close without the
     label would be refused after the bot had announced the release.
+
+    A close that raises but landed anyway counts as done. When the issue's
+    state cannot be re-read, the label and comment are left in place and
+    the error is raised.
     """
     await asyncio.to_thread(_override_and_close_sync, repo_slug, issue_number, comment)
 
