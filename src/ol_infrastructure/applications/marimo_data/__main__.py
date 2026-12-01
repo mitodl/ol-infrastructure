@@ -330,6 +330,11 @@ notebook_publisher_labels = application_labels | {
     "hub.jupyter.org/network-access-hub": "true",
 }
 notebook_publisher_selector = {"app.kubernetes.io/name": notebook_publisher_name}
+# ol-data-platform pushes dated tags only from its default branch.
+marimo_runtime_repository = "ghcr.io/mitodl/marimo-runtime"
+notebook_publisher_runtime_image = (
+    f"{marimo_runtime_repository}:{MARIMO_RUNTIME_VERSION}"
+)
 # The jupyterhub_data stack deploys the hub chart here; its API Service is `hub`.
 # The publisher runs here too, next to the hub and outside the namespace whose
 # quota and admission policies constrain the apps it publishes; a Role in
@@ -482,8 +487,7 @@ kubernetes.apps.v1.Deployment(
                                 "NOTEBOOK_PUBLISHER_NAMESPACE": marimo_namespace,
                                 "NOTEBOOK_PUBLISHER_APPS_HOST": apps_domain,
                                 "NOTEBOOK_PUBLISHER_RUNTIME_IMAGE": (
-                                    "ghcr.io/mitodl/marimo-runtime:"
-                                    f"{MARIMO_RUNTIME_VERSION}"
+                                    notebook_publisher_runtime_image
                                 ),
                                 "NOTEBOOK_PUBLISHER_SERVICE_ACCOUNT": (
                                     "marimo-published"
@@ -568,9 +572,6 @@ kubernetes.core.v1.Service(
 # access to anything else.  Each one admits only the shape the publisher
 # renders (ol-data-platform services/notebook-publisher, render.py).
 notebook_publisher_marimo_port = 2718
-notebook_publisher_runtime_image = (
-    f"ghcr.io/mitodl/marimo-runtime:{MARIMO_RUNTIME_VERSION}"
-)
 # The exact openid-connect config a published route carries: the shared config
 # with the per-route settings the publisher adds.  Another key (e.g. an
 # introspection endpoint) could send the client secret the secretRef merges in
@@ -718,15 +719,19 @@ _admission_policy(
             "Published notebooks have no sidecars, mounts, storage, git source or env.",
         ),
         (
-            # An app already on an older runtime image keeps it on UPDATE, so a
-            # pin bump doesn't block the publisher's restore of the previous
-            # version.
+            # An UPDATE may use any dated runtime release, so that after an
+            # update across a pin bump fails, the publisher can put the app
+            # back on the image it had before.  oldObject then already holds
+            # the new image, so it can't say which older one is allowed.
             f"object.spec.mode == 'run' && (object.spec.image == "
             f"'{notebook_publisher_runtime_image}'"
             " || (request.operation == 'UPDATE'"
-            " && object.spec.image == oldObject.spec.image))"
+            " && object.spec.image.matches("
+            f"'^{marimo_runtime_repository.replace('.', '[.]')}"
+            ":[0-9]{4}[.][0-9]{2}[.][0-9]{2}[.][0-9]+[.][0-9]+$')))"
             f" && object.spec.port == {notebook_publisher_marimo_port}",
-            "Published notebooks run in the runtime image, in run mode.",
+            "Published notebooks run in a dated runtime release, in run mode; a "
+            "new app runs in the current one.",
         ),
         (
             "object.spec.auth.password.secretKeyRef.key == 'password'"
