@@ -968,6 +968,29 @@ async def _abandon_build_running(respond, app_name, cfg, job: str) -> bool:
     return False
 
 
+async def _idle_abandon_job_newest_build(
+    respond, app_name, cfg, job: str
+) -> int | None:
+    """Return the idle abandon job's newest build id, or refuse and return None.
+
+    Read before anything changes, so a trigger that fails can still tell
+    whether it created a build: any build newer than this one is that build,
+    including one that already finished by the time the error came back.
+    """
+    if await _abandon_build_running(respond, app_name, cfg, job):
+        return None
+    try:
+        return await concourse.newest_build_id(cfg.pipeline, job)
+    except Exception:
+        log.exception("Failed to read the newest abandon build: %s", app_name)
+        await _refuse(
+            respond,
+            f"❌ Could not read `{app_name}`'s abandon builds. Nothing "
+            "abandoned or cancelled.",
+        )
+        return None
+
+
 async def _withdraw_abandon_request(app_name, cfg, version: str) -> list[str]:
     """Withdraw the abandon request for *version*, for an abandon not triggered.
 
@@ -987,17 +1010,20 @@ async def _withdraw_abandon_request(app_name, cfg, version: str) -> list[str]:
 
 
 async def _reconcile_failed_abandon_trigger(
-    app_name, cfg, job: str, version: str
+    app_name, cfg, job: str, version: str, before: int
 ) -> tuple[str | None, list[str]]:
     """Return the build a failed trigger created anyway, or why there is none.
 
     The trigger can fail after Concourse created the build, for example when
     the response times out. Withdrawing the request would make that build
-    refuse, so the request is withdrawn only once the job is seen idle.
+    refuse, so the request is withdrawn only once no build newer than
+    *before* exists. That build can have finished already, e.g. deleted the
+    release and then failed to retire its issue, so its status does not
+    matter: the watch reports a build that did not succeed.
     """
     failed = f"❌ Failed to trigger release abandon for `{app_name}`."
     try:
-        running = await concourse.active_build_url(cfg.pipeline, job)
+        newest = await concourse.newest_build_id(cfg.pipeline, job)
     except Exception:
         log.exception("Failed to check for an abandon build: %s", app_name)
         return None, [
@@ -1008,9 +1034,10 @@ async def _reconcile_failed_abandon_trigger(
             f"{concourse.job_url(cfg.pipeline, job)}. With no build there, a "
             f"manual run of the job would cancel {version}.",
         ]
-    if running:
-        log.warning("Abandon trigger for %s failed but %s started", app_name, running)
-        return running, []
+    if newest > before:
+        created = concourse.build_url(newest)
+        log.warning("Abandon trigger for %s failed but created %s", app_name, created)
+        return created, []
     return None, [failed, *await _withdraw_abandon_request(app_name, cfg, version)]
 
 
@@ -1027,8 +1054,12 @@ async def _abandon(respond, app_name, cfg, requester: str | None = None):
         )
         return
     job = config.job_name(app_name, cfg, "abandon_job")
-    if in_flight and await _abandon_build_running(respond, app_name, cfg, job):
-        return
+    before = 0
+    if in_flight:
+        newest = await _idle_abandon_job_newest_build(respond, app_name, cfg, job)
+        if newest is None:
+            return
+        before = newest
     try:
         cancelled = await github.cancel_hotfix_requests(cfg.repo)
     except Exception:
@@ -1067,10 +1098,10 @@ async def _abandon(respond, app_name, cfg, requester: str | None = None):
         build_url = await concourse.trigger_job(cfg.pipeline, job)
     except Exception:
         log.exception("Failed to trigger abandon for %s", app_name)
-        running, failure = await _reconcile_failed_abandon_trigger(
-            app_name, cfg, job, version
+        created, failure = await _reconcile_failed_abandon_trigger(
+            app_name, cfg, job, version, before
         )
-        if running is None:
+        if created is None:
             # Any cancelled-hotfix lines already collected are a real state
             # change that happened before this failure; dropping them would
             # tell the user nothing was abandoned when their hotfix requests
@@ -1078,7 +1109,7 @@ async def _abandon(respond, app_name, cfg, requester: str | None = None):
             lines.extend(failure)
             await respond("\n".join(lines))
             return
-        build_url = running
+        build_url = created
     _release_requesters.pop(app_name, None)
     # Report the trigger rather than a deletion: the build can still refuse,
     # e.g. when a release cut since is what its own check finds in flight. A

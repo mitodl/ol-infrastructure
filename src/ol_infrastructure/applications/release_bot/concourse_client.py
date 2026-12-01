@@ -85,6 +85,11 @@ def build_id(build_url: str) -> int:
     return int(build_url.rstrip("/").rsplit("/", 1)[-1])
 
 
+def build_url(build_id: int) -> str:
+    """Return the web UI URL of build *build_id*, as `trigger_job` returns it."""
+    return f"{CONCOURSE_URL}/builds/{build_id}"
+
+
 def job_url(pipeline: str, job: str, team: str | None = None) -> str:
     """Return the web UI URL of *job*, whose newest build is listed first."""
     return (
@@ -184,6 +189,34 @@ async def active_build_url(
                 msg = f"Build list of {pipeline}/{job} repeated page to={cursor}."
                 raise RuntimeError(msg)
             params = {"limit": str(_BUILDS_PAGE_LIMIT), "to": cursor}
+
+
+async def newest_build_id(pipeline: str, job: str, team: str | None = None) -> int:
+    """Return the id of the newest build of *job* on the first page, or 0.
+
+    0 means the job never ran, so any build is newer. A build `trigger_job`
+    creates is not a rerun, and the build list sorts it first, so comparing
+    this before and after a trigger tells whether the trigger created one,
+    whatever that build's status is by then. Only the first page is read: a
+    rerun of an old build sorts beside that build, possibly pages back, and
+    is not a build a trigger creates.
+    """
+    token = await _get_token()
+    url = (
+        f"{CONCOURSE_URL}/api/v1/teams/{team or CONCOURSE_TEAM}"
+        f"/pipelines/{pipeline}/jobs/{job}/builds"
+    )
+    async with (
+        aiohttp.ClientSession() as session,
+        session.get(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            params={"limit": str(_BUILDS_PAGE_LIMIT)},
+        ) as resp,
+    ):
+        resp.raise_for_status()
+        builds = await resp.json()
+    return max((build["id"] for build in builds or []), default=0)
 
 
 _CHECK_POLL_SECONDS = 2

@@ -459,3 +459,40 @@ async def test_active_build_url_stops_on_a_cursor_that_does_not_move(monkeypatch
     )
     with pytest.raises(RuntimeError, match="repeated page"):
         await concourse.active_build_url("p", "j")
+
+
+async def test_newest_build_id_reads_only_the_first_page(monkeypatch):
+    """A trigger's build is not a rerun, so it sorts first; status is ignored."""
+    session = _install(
+        monkeypatch,
+        _PagedSession(
+            [
+                (
+                    [
+                        {"id": 30, "status": "failed"},
+                        {"id": 31, "status": "succeeded", "rerun_of": {"id": 29}},
+                        {"id": 29, "status": "failed"},
+                    ],
+                    5,
+                ),
+            ]
+        ),
+    )
+
+    assert await concourse.newest_build_id("my-app-pipeline", "abandon-job") == 31
+    assert session.requests == [
+        (
+            f"{concourse.CONCOURSE_URL}/api/v1/teams/{concourse.CONCOURSE_TEAM}"
+            "/pipelines/my-app-pipeline/jobs/abandon-job/builds",
+            {"limit": "100"},
+        )
+    ]
+
+
+async def test_newest_build_id_is_zero_for_a_job_that_never_ran(monkeypatch):
+    _install(monkeypatch, _PagedSession([([], None)]))
+    assert await concourse.newest_build_id("p", "j") == 0
+
+
+def test_build_url_is_the_inverse_of_build_id():
+    assert concourse.build_id(concourse.build_url(42)) == 42
