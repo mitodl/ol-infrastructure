@@ -326,20 +326,24 @@ The two databases were compared in production Superset on 2026-11-30 through its
   on either. Admin and the built-in Alpha hold the global grants, which cover both.
   No Alpha account has logged in since 2026-09-01, and a login replaces a person's
   roles with the ones Keycloak maps. `ol_researcher` can run SQL Lab queries
-  against the tables it holds datasets for, on either engine. `RLS_IN_SQLLAB` is
-  off, so no row-level filter applies to a SQL Lab query on either engine.
+  against the tables it holds datasets for, on either engine.
+  [ol-infrastructure#7276](https://github.com/mitodl/ol-infrastructure/pull/7276)
+  turns on `RLS_IN_SQLLAB`, so a SQL Lab query gets the same row-level filters as a
+  chart on any table that has a dataset. A table with no dataset gets none, which
+  only `database_access` holders can reach.
 - The filters in ol-data-platform's `ol_rls_policies.json` cover the same datasets on
-  both engines. Two filters made by hand in the Superset UI are not in that file.
-  "Filter by courserun_readable_id" is a Base filter on six Trino datasets that limits
-  every role except Admin and Alpha to its own courses, engineers and analysts
-  included, though the policy file exempts them. "Filter by courserun_id" applies to
-  no dataset. On the five of those datasets that have a StarRocks copy, the policy
-  file keeps instructors, `ol_researcher` and `ol_business_analyst` to their own
-  courses on both engines (the researcher and analyst filter is
-  [ol-data-platform#3548](https://github.com/mitodl/ol-data-platform/pull/3548)),
-  and `ol_data_engineer` and `ol_data_analyst` see every course. Widening what the
+  both engines. "Filter by courserun_readable_id", a Base filter made by hand in the
+  Superset UI on six Trino datasets, exempted only Admin and Alpha, so it limited
+  engineers and analysts to their own courses and left the StarRocks copies
+  unfiltered.
+  [ol-data-platform#3548](https://github.com/mitodl/ol-data-platform/pull/3548)
+  brings it into the policy file under the same name, exempting the bypass roles
+  (Admin, `ol_data_engineer`, `ol_data_analyst`) on both engines' copies. Every
+  other role is limited to the courses it is staff or instructor on, which covers
+  instructors, `ol_researcher` and `ol_business_analyst`. Widening what the
   researcher and business analyst roles see is a data owner's decision, as it is for
-  their lake access.
+  their lake access. The other hand-made filter, "Filter by courserun_id", applies
+  to no dataset.
 
 The `readonly` role reads more than `business_intelligence` did. In production it
 reads every database in `ol_data_lake_production` (raw, the IRx tables that dbt grants
