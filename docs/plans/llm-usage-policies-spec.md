@@ -274,10 +274,11 @@ Criteria for done:
 
 1. No model call outside `ol-llm` in the five integrations, checked by an import rule in each
    repository's CI. Two scoped exceptions follow from decisions already made: learn-ai's
-   LangGraph bots, which keep their client and take their policy values, prompts, and Opik
-   wiring from the library until LangGraph is replaced, and embedding calls from LangChain or
-   LangGraph call sites, which keep their client and wrap each call in `traced_embedding`
-   (§4.1).
+   LangGraph bots, which keep their client, take their policy values, prompts, and Opik
+   wiring from the library, run the catalog check with `check_chat_model`, and trace each
+   chat turn with `traced_chat` (library spec §6.6) until LangGraph is replaced, and embedding
+   calls from LangChain or LangGraph call sites, which keep their client and wrap each call in
+   `traced_embedding` (§4.1).
 2. Every model call in the last 7 days has a trace in the shared Opik with `app`, `use_case`,
    `environment`, and `model` set.
 3. Spend is reported per application and use case, and the monthly total is within 10 percent
