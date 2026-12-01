@@ -591,8 +591,10 @@ How it works — plain Kubernetes, visible in each YAML-applied app's `deploymen
 - learn-ai has one Tilt resource, `learn-ai-app`, for its webapp, Celery worker, beat, model stub and routes, so all their logs are under it.
 - mitxonline's pre-deploy Job also runs `configure_wagtail`, so a fresh database gets its Wagtail site and index pages without a seed step (`seed.sh` has no mitxonline default for the same reason; `tilt trigger mitxonline-app` recreates the stack, Job included, so it repeats them). Logins come from Keycloak, and mitxonline finds the Django user by its Keycloak user id, so `seed-mitxonline-instance` looks up `admin@ol.test`'s id in Keycloak on the host and creates the superuser with it; the first login then signs in as that user.
 - The Job carries the component's `ttlSecondsAfterFinished` of 30 minutes, so `kubectl --context local-dev -n <app> logs job/<app>-app-pre-deploy` answers NotFound after that, and the next apply, whatever triggered it, re-creates the Job and re-runs migrate (about 25 s for mitxonline) before the pods roll. learn-ai's Job runs `migrate` then `createcachetable`, which is why `seed.sh` has no learn-ai default.
-- Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline`, `learn-ai` or `ol-analytics-api`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
+- Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline`, `learn-ai` or `ol-analytics-api`; for mit-learn-nextjs, `LOCAL_DEV_NAMESPACE=mit-learn LOCAL_DEV_APP_SELECTOR=app=mitlearn-nextjs local-dev/scripts/pulumi-app-apply.sh mit-learn-nextjs down`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
 - One-time step for a cluster that still runs learn-ai from YAML manifests (`learnai-webapp`): run `tilt down` before pulling, or the apply stops and prints the `kubectl delete` that removes the leftovers. If Tilt was running when you pulled, run `tilt trigger learnai-sandbox`, then `tilt trigger learn-ai-app`: `learnai-sandbox` is a manual resource, so its Deployment, Service and route count as leftovers until it is re-applied with its new label. Move `configmaps/app-env.local.yaml` under `learn_ai:env_vars` as above; `ai.learn` then asks for one login, because its gateway cookie is `learn_ai_apisix_session_dev`.
+- **mit-learn-nextjs** is rendered by `local-dev/apps/mit-learn-nextjs/pulumi/` too, but only its environment comes from the deployed definition (`src/ol_infrastructure/applications/mit_learn_nextjs/definition.py`): the Deployment and Service are the program's own, since the deployed frontend is a raw Deployment behind Traefik, and its APISIX route stays in `apisix-routes.yaml`. Its stack file takes `nextjs:env_vars` (e.g. per-developer PostHog credentials; see `Pulumi.Dev.yaml.example`) and `nextjs:memory_limit` (6Gi); both keys are local, since the deployed stacks set each variable from its own `nextjs:*` key. It has no Secret and no `secrets.yaml`. It runs in mit-learn's namespace, so the Tiltfile passes `LOCAL_DEV_NAMESPACE` and `LOCAL_DEV_APP_SELECTOR=app=mitlearn-nextjs` to `pulumi-app-apply.sh`.
+- One-time step for a cluster that still runs mit-learn-nextjs from YAML manifests: the same `tilt down` before pulling, or the apply stops on the leftover Deployment and Service `mitlearn-nextjs` and prints the `kubectl delete`. The old ConfigMaps (`mitlearn-nextjs-env`, `-env-analytics`, `-env-local`) are no longer read; delete them with `kubectl --context local-dev -n mit-learn delete cm mitlearn-nextjs-env mitlearn-nextjs-env-analytics mitlearn-nextjs-env-local --ignore-not-found`. Move `configmaps/app-env.local.yaml` under `nextjs:env_vars`.
 - One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, or `https://analytics.learn.mit.test` loses its certificate, run `tilt trigger ol-analytics-api-tls` and `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
 
 Day-to-day behavior:
@@ -601,7 +603,7 @@ Day-to-day behavior:
 - Overridden key **names** (never values) are printed in the **Tiltfile resource's log** in the Tilt UI, and your full delta is inspectable in-cluster at any time: `kubectl --context local-dev get cm -n mit-learn mitlearn-env-local -o yaml` (the Pulumi-rendered apps apply no such ConfigMap; see above)
 - Gotchas: for the YAML-applied apps the ConfigMap's `metadata.name` must match what `deployment.yaml` references (`<app>-env-local` — copy the example, don't type it), and all `data:` values must be YAML **strings** (quote things like `"True"` and `"8080"`). A typo'd key is applied but ignored by the app. If you *delete* the file mid-session, prefer emptying `data:` instead — the already-applied ConfigMap can linger in-cluster until `tilt down`.
 
-Every YAML-applied app supports this, including **mit-learn-nextjs** (e.g. per-developer PostHog credentials — see its `app-env.local.yaml.example`); the Pulumi-rendered apps' equivalent is their stack file, above.
+Every YAML-applied app supports this; the Pulumi-rendered apps' equivalent is their stack file, above.
 
 Scope notes:
 
@@ -1145,7 +1147,7 @@ It is wired the way the deployed Learn-scoped host is:
   canonical host and its bearer-only `/api/v1/learner-records` rule are not rendered:
   the dashboard uses neither.
 - The Next.js frontend gets `NEXT_PUBLIC_ANALYTICS_API_BASE_URL` only while the app is
-  enabled (`apps/mit-learn-nextjs/configmaps/analytics-env.yaml`). Without it the
+  enabled (`local-dev/apps/mit-learn-nextjs/pulumi/__main__.py`). Without it the
   dashboard says analytics is unavailable.
 - The app reads the lake's StarRocks as `root`, from the `b2b_analytics` and
   `b2b_learner_records` databases the lake creates empty.
@@ -1203,8 +1205,8 @@ pages also need `b2b-learner-analytics`. Enabling the app sets both as
 `NEXT_PUBLIC_FEATURE_*` on the frontend, but that only bootstraps them, and today the
 pages wait for PostHog's server to answer before they render, so the bootstrapped values
 alone do not open them (https://github.com/mitodl/mit-learn/pull/4189 changes that). Set
-`NEXT_PUBLIC_POSTHOG_API_KEY` (and `_API_HOST`) in
-`apps/mit-learn-nextjs/configmaps/app-env.local.yaml` and turn the flags on for yourself,
+`NEXT_PUBLIC_POSTHOG_API_KEY` (and `_API_HOST`) under `nextjs:env_vars` in
+`apps/mit-learn-nextjs/pulumi/Pulumi.Dev.yaml` and turn the flags on for yourself,
 e.g. with an override from the PostHog toolbar.
 
 ### GitLab

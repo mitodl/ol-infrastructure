@@ -29,7 +29,15 @@ APPS = [
         "ol_analytics_api:env_vars",
         "STARROCKS_PASSWORD",
     ),
+    App(
+        "mit-learn-nextjs",
+        "mitlearn-nextjs",
+        "nextjs:env_vars",
+        "POSTHOG_SECRET_KEY",
+    ),
 ]
+# mit-learn-nextjs reads no Vault secret deployed, so it has no secrets.yaml.
+SECRET_APPS = [app for app in APPS if app.name != "mit-learn-nextjs"]
 SECRET_VALUE = "s3cret-override"  # noqa: S105  # pragma: allowlist secret
 
 
@@ -54,6 +62,7 @@ def test_an_override_wins_and_only_its_name_is_logged(
     assert SECRET_VALUE not in err
 
 
+@pytest.mark.parametrize("app", SECRET_APPS, ids=[app.name for app in SECRET_APPS])
 def test_a_local_only_secret_stops_the_local_program(app, tmp_path, monkeypatch):
     """A key deployed stacks do not read belongs in LOCAL_ENV_DEFAULTS, not here."""
     secrets = (REPO / "local-dev/apps" / app.name / "secrets.yaml").read_text()

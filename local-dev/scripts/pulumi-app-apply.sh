@@ -12,8 +12,16 @@
 # the prebuilt-tag pin) from the environment Tilt passes, and the developer's
 # env and memory limits from the gitignored stack file `stack select --create`
 # writes next to it on the first run.
+#
+# A program whose objects share another app's namespace (mit-learn-nextjs, in
+# mit-learn's) names it in LOCAL_DEV_NAMESPACE, and in LOCAL_DEV_APP_SELECTOR a
+# label that its own objects and their YAML-applied predecessors both carry, so
+# the leftover check, the objects printed for Tilt and the delete wait leave the
+# other app's objects alone.
 set -euo pipefail
 app="${1:?usage: $0 <app> up|down}"
+namespace="${LOCAL_DEV_NAMESPACE:-$app}"
+app_selector="${LOCAL_DEV_APP_SELECTOR:+,$LOCAL_DEV_APP_SELECTOR}"
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 program_dir="$repo_root/local-dev/apps/$app/pulumi"
 project="$(sed -n 's/^name: *//p' "$program_dir/Pulumi.yaml")"
@@ -26,11 +34,11 @@ export PULUMI_CONFIG_PASSPHRASE=""
 # the core and apps-infra stacks the same way.
 unset FORCE_COLOR CLICOLOR_FORCE
 lock_dir="$repo_root/local-dev/infra/.pulumi/.pulumi/locks/organization/$project/$STACK"
-selector="ol.mit.edu/managed-by=local-dev-pulumi"
+selector="ol.mit.edu/managed-by=local-dev-pulumi$app_selector"
 cd "$program_dir"
 
 pulumi_() { uv run --project "$repo_root" pulumi "$@" --stack "$STACK" 1>&2; }
-kubectl_() { kubectl --context local-dev -n "$app" "$@"; }
+kubectl_() { kubectl --context local-dev -n "$namespace" "$@"; }
 
 # A Tilt timeout or a killed run leaves the lock behind.
 "$repo_root/local-dev/scripts/pulumi-clear-stale-lock.sh" "$lock_dir"
@@ -61,12 +69,12 @@ up)
     # and Pulumi adopts nothing. ApisixTls is not in the list, so hand-written
     # ones pass; objects Tilt applies beside the program on purpose (learn-ai's
     # sandbox) carry ol.mit.edu/yaml-by-design, which the selector excludes.
-    legacy="deploy,svc,secret,cm,apisixroute,apisixpluginconfig -l app.kubernetes.io/managed-by=tilt,!ol.mit.edu/yaml-by-design"
+    legacy="deploy,svc,secret,cm,apisixroute,apisixpluginconfig -l app.kubernetes.io/managed-by=tilt,!ol.mit.edu/yaml-by-design$app_selector"
     # shellcheck disable=SC2086
     if leftovers="$(kubectl_ get $legacy -o name)" && [ -n "$leftovers" ]; then
         echo "$app objects Tilt applied as YAML are still in the cluster:" >&2
         echo "$leftovers" >&2
-        echo "remove them first: kubectl --context local-dev -n $app delete ${legacy%% -l *} -l '${legacy#* -l }'" >&2
+        echo "remove them first: kubectl --context local-dev -n $namespace delete ${legacy%% -l *} -l '${legacy#* -l }'" >&2
         exit 1
     fi
     # --refresh: state lives in the checkout and outlives the cluster, as for
