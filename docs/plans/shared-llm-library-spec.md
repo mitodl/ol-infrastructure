@@ -1594,6 +1594,23 @@ Both paths share the model factory, policy, attribution, tracing, and errors.
 - Call sites that are not built on PydanticAI (learn-ai's LangGraph bots) take the numbers
   from `resolve_policy(use_case)` and apply them to their own client. The retry wrapper and
   typed errors apply only to models the library builds.
+  - They also run the catalog checks `build_model` runs, with `check_chat_model(use_case)`,
+    when they build the client. It raises `ValueError` for a model id not in `provider:model`
+    form, a retired id, an id the catalog lists with kind `embedding`, or fallbacks behind a
+    route that falls back on its own. An unlisted or deprecated id, a fallback's included, logs
+    the warning once per use case per process (again if the use case falls out of the
+    library's bounded use case cache), and a rejected use case raises every time. It returns the `model_status` tags
+    (`model_status:uncataloged`, `model_status:deprecated`), which are empty for a listed,
+    allowed model.
+  - `traced_chat(use_case, user_prompt, attribution=..., metadata=..., graph=...)` is a
+    context manager around one chat turn. It runs `check_chat_model`, so a rejected use case
+    raises on entry, and opens the root trace with the §4 fields and the `model_status` tags,
+    or a span under the caller's trace when one is active. It yields a handle whose
+    `callbacks` the caller passes to the LangChain run, empty when tracing is off, and whose
+    `record(reply)` sets the call's output. The catalog check runs either way. The client must call the use case's model; a fallback it tries is still
+    named, and priced, as that model. The caller's exceptions pass through unchanged, and
+    inputs, outputs, and error messages are recorded only when `include_content` is on. Runs
+    still open when the block exits end `cut_off`, not failed.
 - Embeddings: `embed` and `embed_sync` take a use case and texts and return the vectors with
   the model id, dimension, and usage. They need the `pydantic-ai` extra plus the provider's
   extra. A call site built on LangChain or LangGraph keeps its own embedding client instead and
