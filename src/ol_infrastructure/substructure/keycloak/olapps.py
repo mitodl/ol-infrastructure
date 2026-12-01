@@ -107,6 +107,10 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         access_code_lifespan_user_action="15m",
         attributes={
             "business_unit": f"operations-{env_name}",
+            # Verify-email links otherwise fall back to
+            # access_code_lifespan_user_action (15m). Scoped to this token type
+            # so password-reset and email-change links stay short.
+            "actionTokenGeneratedByUserLifespan.verify-email": str(24 * 60 * 60),
             # Where the login theme sends someone who has finished a flow it
             # cannot return them from -- confirming an email change from their
             # inbox arrives with no client session, so Keycloak has no
