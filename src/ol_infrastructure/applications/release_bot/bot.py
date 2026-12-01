@@ -670,48 +670,56 @@ async def _cmd_promote(repos, ack, respond, command, context):
     if cfg is None:
         await _refuse(respond, error)
         return
-    # Closing the issue changes release state like /doof release and abandon
-    # do, so it is serialized with them: an abandon in between could retire
-    # the issue this one is about to close.
-    async with _app_lock(app_name):
-        await _promote(respond, app_name, cfg, command, context, reason=reason)
+    await _promote(respond, app_name, cfg, command, context, reason=reason)
+
+
+async def _abandon_blocks_promotion(app_name, cfg) -> str | None:
+    """Return why a promotion must wait for the abandon job, or None if idle.
+
+    `/doof abandon` releases the app lock once its build is queued, not once
+    that build has retired the release issue. Closing the issue meanwhile
+    would open the Production gate for the release being cancelled, so a
+    promotion refuses while an abandon build is pending or running, and when
+    that cannot be checked.
+    """
+    job = config.job_name(app_name, cfg, "abandon_job")
+    try:
+        running = await concourse.active_build_url(cfg.pipeline, job)
+    except Exception:
+        log.exception(
+            "Failed to check for an abandon build before promoting %s", app_name
+        )
+        return (
+            f"❌ Not promoting `{app_name}`: could not check whether an abandon "
+            "build is running. Nothing promoted; try again shortly."
+        )
+    if running:
+        return (
+            f"🚧 Not promoting `{app_name}`: an abandon build is running: "
+            f"{running}. Nothing promoted. Check `/doof release-status "
+            f"{app_name}` once it finishes."
+        )
+    return None
 
 
 async def _promote(  # noqa: PLR0913
     respond, app_name, cfg, command, context, *, reason: str
 ):
-    """Close *app_name*'s release issue, waiving its checklist if *reason*."""
+    """Close *app_name*'s release issue, waiving its checklist if *reason*.
+
+    Only the close is serialized with the other release-state commands; the
+    gate nudge and the replies come after the lock is released, so they don't
+    hold up the next command for the nudge's timeout.
+    """
     override = bool(reason)
-    try:
-        issues = await github.open_release_issues(cfg.repo)
-    except Exception:
-        log.exception("Failed to fetch release issues for %s", app_name)
-        await respond(f"❌ Failed to fetch release issues for `{app_name}`.")
-        return
-    if not issues:
-        await respond(f"No open release issue found for `{app_name}`.")
-        return
-    issue = issues[0]
-    unchecked = github.unchecked_items(issue["body"])
-    if unchecked and not override:
-        client = _slack_app.client if _slack_app else None
-        await _refuse(
-            respond, await _unchecked_refusal(client, app_name, issue, unchecked)
+    async with _app_lock(app_name):
+        closed = await _close_for_promote(
+            respond, app_name, cfg, context, reason=reason
         )
+    if closed is None:
         return
+    issue, unchecked = closed
     user = context["user_id"]
-    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
-    if override:
-        comment = _override_comment(user, reason, unchecked)
-    try:
-        if override:
-            await github.override_and_close(cfg.repo, issue["number"], comment)
-        else:
-            await github.close_release_issue(cfg.repo, issue["number"], comment=comment)
-    except Exception:
-        log.exception("Failed to promote %s", app_name)
-        await respond(f"❌ Failed to promote `{app_name}`.")
-        return
     deploy = await _nudge_release_gate(app_name, cfg)
     _release_requesters.pop(app_name, None)
     if override:
@@ -724,6 +732,52 @@ async def _promote(  # noqa: PLR0913
         await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
         return
     await respond(f"✅ `{app_name}` {issue['title']} approved. {deploy}")
+
+
+async def _close_for_promote(
+    respond, app_name, cfg, context, *, reason: str
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Close the release issue for `/doof promote`, under the app lock.
+
+    Returns the closed issue and its unchecked boxes, or None once it has
+    replied with why nothing was closed.
+    """
+    override = bool(reason)
+    blocked = await _abandon_blocks_promotion(app_name, cfg)
+    if blocked:
+        await _refuse(respond, blocked)
+        return None
+    try:
+        issues = await github.open_release_issues(cfg.repo)
+    except Exception:
+        log.exception("Failed to fetch release issues for %s", app_name)
+        await respond(f"❌ Failed to fetch release issues for `{app_name}`.")
+        return None
+    if not issues:
+        await respond(f"No open release issue found for `{app_name}`.")
+        return None
+    issue = issues[0]
+    unchecked = github.unchecked_items(issue["body"])
+    if unchecked and not override:
+        client = _slack_app.client if _slack_app else None
+        await _refuse(
+            respond, await _unchecked_refusal(client, app_name, issue, unchecked)
+        )
+        return None
+    user = context["user_id"]
+    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    if override:
+        comment = _override_comment(user, reason, unchecked)
+    try:
+        if override:
+            await github.override_and_close(cfg.repo, issue["number"], comment)
+        else:
+            await github.close_release_issue(cfg.repo, issue["number"], comment=comment)
+    except Exception:
+        log.exception("Failed to promote %s", app_name)
+        await respond(f"❌ Failed to promote `{app_name}`.")
+        return None
+    return issue, unchecked
 
 
 async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str]) -> str:
@@ -1191,9 +1245,7 @@ async def _handle_promote_button(repos, ack, body, say, client):
         return
     _promoting.add(value)
     try:
-        # Serialized with the other release-state commands, as /doof promote is.
-        async with _app_lock(app_name):
-            await _promote_from_button(repos, body, say, client)
+        await _promote_from_button(repos, body, say, client)
     finally:
         _promoting.discard(value)
 
@@ -1212,12 +1264,42 @@ async def _promote_from_button(repos, body, say, client):
         await say(f"⚠️ {error}")
         return
     user_id = body["user"]["id"]
+    # Only the close is serialized with the other release-state commands, as
+    # for /doof promote; the nudge and the messages come after.
+    async with _app_lock(app_name):
+        closed = await _close_from_button(
+            app_name, version, cfg, body, say, client, user_id
+        )
+    if not closed:
+        return
+    deploy = await _nudge_release_gate(app_name, cfg)
+    _release_requesters.pop(app_name, None)
+    await _update_promote_message(
+        client,
+        body,
+        f"🚀 <@{user_id}> approved this for Production. {deploy}",
+    )
+    # The edit above fires no notification; this channel post is what does.
+    await say(
+        f"🚀 <@{user_id}> approved `{app_name}` `{version}` for Production. {deploy}"
+    )
+
+
+async def _close_from_button(  # noqa: PLR0913
+    app_name, version: str, cfg, body, say, client, user_id: str
+) -> bool:
+    """Close the button's release issue, under the app lock; True if closed."""
+    blocked = await _abandon_blocks_promotion(app_name, cfg)
+    if blocked:
+        # Not terminal: the button stays for once the abandon build is done.
+        await say(blocked)
+        return False
     try:
         issues = await github.open_release_issues(cfg.repo)
     except Exception:
         log.exception("Failed to fetch issues for promote button: %s", app_name)
         await say(f"⚠️ Failed to fetch release issues for `{app_name}`.")
-        return
+        return False
     # The issue title is always just "Release {app_name}" -- the version only
     # ever appears in the body's "## Release <version>" header.
     matching = [i for i in issues if github.extract_version(i["body"]) == version]
@@ -1238,13 +1320,13 @@ async def _promote_from_button(repos, body, say, client):
             f"ℹ️ `{app_name}` `{version}` has no open release issue: "  # noqa: RUF001
             "already promoted or closed."
         )
-        return
+        return False
     # The button was posted once every box was checked, but a box can be
     # unchecked since, and Production refuses an issue closed that way.
     unchecked = github.unchecked_items(matching[0]["body"])
     if unchecked:
         await say(await _unchecked_refusal(client, app_name, matching[0], unchecked))
-        return
+        return False
     try:
         await github.close_release_issue(
             cfg.repo,
@@ -1254,18 +1336,8 @@ async def _promote_from_button(repos, body, say, client):
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
         await say(f"⚠️ Failed to promote `{app_name}` `{version}`.")
-        return
-    deploy = await _nudge_release_gate(app_name, cfg)
-    _release_requesters.pop(app_name, None)
-    await _update_promote_message(
-        client,
-        body,
-        f"🚀 <@{user_id}> approved this for Production. {deploy}",
-    )
-    # The edit above fires no notification; this channel post is what does.
-    await say(
-        f"🚀 <@{user_id}> approved `{app_name}` `{version}` for Production. {deploy}"
-    )
+        return False
+    return True
 
 
 _CHECKBOX_POLL_SECONDS = 60

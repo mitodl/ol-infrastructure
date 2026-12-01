@@ -3699,8 +3699,7 @@ async def test_promote_button_waits_for_another_release_command(repos, promote_a
 async def test_promote_command_waits_for_another_release_command(
     repos, slack, promote_api
 ):
-    issue = {**promote_api.open_release_issues.return_value[0], "title": "Release"}
-    promote_api.open_release_issues.return_value = [issue]
+    _titled(promote_api)
     await _wait_on_held_app_lock(
         bot._cmd_promote(
             repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
@@ -3708,6 +3707,117 @@ async def test_promote_command_waits_for_another_release_command(
         promote_api.open_release_issues,
     )
     promote_api.close_release_issue.assert_awaited_once()
+
+
+def _titled(promote_api):
+    """Give the stub issue the title the command path reports."""
+    issue = {**promote_api.open_release_issues.return_value[0], "title": "Release"}
+    promote_api.open_release_issues.return_value = [issue]
+
+
+async def test_promote_command_refuses_while_an_abandon_build_runs(
+    repos, slack, promote_api, monkeypatch
+):
+    """The abandon releases the lock once queued; its build retires the issue."""
+    running = AsyncMock(return_value="http://ci/builds/7")
+    monkeypatch.setattr(bot.concourse, "active_build_url", running)
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    running.assert_awaited_once_with("my-app-pipeline", "abandon-my-app-release")
+    assert "an abandon build is running: http://ci/builds/7" in slack.said
+    promote_api.open_release_issues.assert_not_awaited()
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+async def test_promote_command_refuses_when_the_abandon_check_fails(
+    repos, slack, promote_api, monkeypatch
+):
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(side_effect=RuntimeError("down"))
+    )
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    assert "could not check whether an abandon build is running" in slack.said
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+async def test_promote_button_refuses_while_an_abandon_build_runs(
+    repos, promote_api, monkeypatch
+):
+    """Not terminal, so the button stays for once the abandon build is done."""
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(return_value="http://ci/builds/7")
+    )
+    client = AsyncMock()
+    say = AsyncMock()
+
+    await bot._handle_promote_button(repos, AsyncMock(), _promote_body(), say, client)
+
+    assert "an abandon build is running" in str(say.call_args.args[0])
+    promote_api.close_release_issue.assert_not_awaited()
+    client.chat_update.assert_not_awaited()
+
+
+async def test_promote_button_refuses_when_the_abandon_check_fails(
+    repos, promote_api, monkeypatch
+):
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(side_effect=RuntimeError("down"))
+    )
+    say = AsyncMock()
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(), say, AsyncMock()
+    )
+
+    assert "could not check whether an abandon build" in str(say.call_args.args[0])
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+def _record_lock_at_nudge(monkeypatch) -> list[bool]:
+    """Record whether `my-app`'s lock is held when the gate is nudged."""
+    held: list[bool] = []
+
+    async def nudge(_app_name, _cfg):
+        held.append(bot._app_lock("my-app").locked())
+        return "Deploying."
+
+    monkeypatch.setattr(bot, "_nudge_release_gate", nudge)
+    return held
+
+
+async def test_promote_command_releases_the_lock_before_the_nudge(
+    repos, slack, promote_api, monkeypatch
+):
+    """The nudge can take its full timeout; the next command need not wait."""
+    _titled(promote_api)
+    held = _record_lock_at_nudge(monkeypatch)
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    assert held == [False]
+
+
+async def test_promote_button_releases_the_lock_before_the_nudge(
+    repos, promote_api, monkeypatch
+):
+    held = _record_lock_at_nudge(monkeypatch)
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(), AsyncMock(), AsyncMock()
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    assert held == [False]
 
 
 async def test_a_broken_message_edit_does_not_stop_the_promotion(repos, promote_api):
