@@ -351,6 +351,20 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             lambda host: "/".join(reversed(host.split(".")[:2]))
         ),
     )
+    # Single-user servers reach the hub API over TLS. Every call they make
+    # (activity reports, the OAuth token exchange, ol_notebook reading the
+    # user's auth_state with its refresh token) carries the server's
+    # JUPYTERHUB_API_TOKEN, and the chart only offers the hub Service over plain
+    # HTTP (z2jh has no internal_ssl support). So servers dial the hub's public
+    # name, and a hostAliases entry points it at the APISIX gateway Service,
+    # which terminates TLS with the domain's certificate and forwards to
+    # proxy-public like any browser request; the traffic stays in the cluster.
+    # The ClusterIP is read when this stack is applied, with the same caveat as
+    # the FE Service above.
+    apisix_gateway_service = kubernetes.core.v1.Service.get(
+        f"{base_name}-apisix-gateway-service-{stack_info.env_suffix}",
+        "operations/apache-apisix-gateway",
+    )
     aws_region = Config("aws").require("region")
     # Homes on efs-sc show every file as the access point's uid (50000), not
     # jovyan's 1000, so git refuses every repository in them as "dubious
@@ -777,7 +791,12 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                         ),
                     },
                     "loadRoles": _AUTH_STATE_ROLES,
-                    "config": auth_config,
+                    "config": {
+                        **auth_config,
+                        # Sets JUPYTERHUB_API_URL in each single-user pod; the
+                        # proxy keeps the chart's in-cluster hub_connect_url.
+                        "KubeSpawner": {"hub_connect_url": f"https://{domain_name}"},
+                    },
                     "resources": {
                         "requests": {"cpu": "200m", "memory": "512Mi"},
                         "limits": {"memory": "512Mi"},
@@ -899,7 +918,11 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                             {
                                 "ip": starrocks_fe_service.spec.cluster_ip,
                                 "hostnames": [starrocks_tls_server_name],
-                            }
+                            },
+                            {
+                                "ip": apisix_gateway_service.spec.cluster_ip,
+                                "hostnames": [domain_name],
+                            },
                         ],
                     },
                     # Endpoints only, no credential. A token here would go stale
