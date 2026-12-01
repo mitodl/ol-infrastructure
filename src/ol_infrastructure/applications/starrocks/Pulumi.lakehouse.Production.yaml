@@ -1,13 +1,13 @@
 ---
 # secretsprovider and encryptedkey will be populated on first `pulumi stack init`
-# Root password must be set encrypted: pulumi config set --secret starrocks:root_password
+# Root password must be set encrypted: pulumi config set starrocks:root_password --secret
 secretsprovider: awskms://alias/infrastructure-secrets-production
 config:
   starrocks:domain: lakehouse.starrocks.ol.mit.edu
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   starrocks:root_password:
-    secure: v1:MXN6eaFDcXOtWfo8:JMrltk28ycvV6h6tG/8eiTOSkIBUBoxlshNtocbb0AJ7GCFgVdjkuf+XWUrKZOe+on8Vmip2e7Q= # set with: pulumi config set --secret starrocks:root_password
+    secure: v1:MXN6eaFDcXOtWfo8:JMrltk28ycvV6h6tG/8eiTOSkIBUBoxlshNtocbb0AJ7GCFgVdjkuf+XWUrKZOe+on8Vmip2e7Q= # set with: pulumi config set starrocks:root_password --secret
   starrocks:oidc_enabled: "true"
   starrocks:fe_config:
     replicas: 3

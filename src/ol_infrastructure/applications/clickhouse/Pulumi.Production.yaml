@@ -1,6 +1,6 @@
 ---
 # secretsprovider and encryptedkey will be set on first `pulumi stack init`
-# Passwords must be added encrypted: `pulumi config set --secret clickhouse:admin_password`
+# Passwords must be added encrypted: `pulumi config set clickhouse:admin_password --secret`
 config:
   consul:address: https://consul-data-production.odl.mit.edu
   clickhouse:hot_storage_size: 1500Gi

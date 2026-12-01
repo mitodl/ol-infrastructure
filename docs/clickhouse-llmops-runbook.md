@@ -99,7 +99,7 @@ d. Add `"langfuse"` to the `LLMOPS_NAMESPACES` list for NetworkPolicy.
 ```bash
 cd src/ol_infrastructure/applications/clickhouse/
 pulumi stack select applications.clickhouse.Production
-pulumi config set --secret clickhouse:langfuse_password <generated-password>
+pulumi config set clickhouse:langfuse_password --secret <generated-password>
 ```
 
 ### 3. Deploy
@@ -131,7 +131,7 @@ NEW_PASS=$(openssl rand -base64 32)
 for env in CI QA Production; do
   cd src/ol_infrastructure/applications/clickhouse/
   pulumi stack select applications.clickhouse.$env
-  pulumi config set --secret clickhouse:tensorzero_password "$NEW_PASS"
+  pulumi config set clickhouse:tensorzero_password --secret "$NEW_PASS"
 done
 
 # Deploy — VSO will sync the new users.xml within the refresh_after window (1h)
@@ -160,7 +160,7 @@ below is staged by hand.
 
 Turning it on:
 
-1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`
+1. `pulumi config set clickhouse:vault_admin_password --secret "$(openssl rand -hex 32)"`
    (alphanumeric: it sits in a Go MySQL DSN) and
    `pulumi config set clickhouse:vault_database_enabled true`.
 2. Apply only the KV write and the `clickhouse-users-config` VaultStaticSecret
@@ -177,7 +177,7 @@ Turning it on:
 Rotating `vault_admin`'s password, outside a cutover window, since Vault can
 neither issue nor revoke between steps 2 and 4:
 
-1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`.
+1. `pulumi config set clickhouse:vault_admin_password --secret "$(openssl rand -hex 32)"`.
 2. `pulumi up`. This writes the new hash to KV and the new password to Vault's
    connection config, but the pod template does not change, so no replica
    restarts.

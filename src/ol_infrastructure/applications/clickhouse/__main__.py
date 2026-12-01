@@ -423,7 +423,7 @@ def _require_password(password_output: Output, username: str) -> Output:
         if password == "changeme":  # pragma: allowlist secret  # noqa: S105
             msg = (
                 f"ClickHouse password for user '{username}' must be set via "
-                f"'pulumi config set --secret clickhouse:{username}_password' "
+                f"'pulumi config set clickhouse:{username}_password --secret' "
                 f"and cannot use the default 'changeme' value."  # pragma: allowlist secret
             )
             raise ValueError(msg)

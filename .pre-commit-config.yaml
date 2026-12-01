@@ -57,6 +57,19 @@ repos:
         ^bin/falco-vcl$
       )
     pass_filenames: false
+    # GitGuardian's Generic CLI Secret detector reads the word after --secret,
+    # --password, --token and similar as a secret, even after a boolean flag
+    # like `pulumi config set --secret`. A PR that merges main carries main's new
+    # lines in its merge commit, which GitGuardian scans too, so a hit that lands
+    # on main is raised again on each branch after. detect-secrets let the line
+    # behind incident 27605169 through.
+  - id: check-cli-option-secrets
+    name: GitGuardian Generic CLI Secret look-alikes
+    entry: python bin/check-cli-option-secrets
+    language: python
+    additional_dependencies:
+    - cyclopts==5.5.3
+    types: [text]
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v6.0.0
   hooks:
