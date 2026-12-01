@@ -92,7 +92,17 @@ def test_fails_and_names_the_line(hook, tmp_path, capsys):
     clean.write_text(f"pulumi config set starrocks:key {SECRET_FLAG}\n")
 
     assert hook.check(clean, flagged) == 1
-    assert capsys.readouterr().out.startswith(f"{flagged}:2: ")
+    out = capsys.readouterr().out
+    assert out.startswith(f"{flagged}:2: ")
+    assert out.count("\n") == 1
+
+
+def test_does_not_print_the_value(hook, tmp_path, capsys):
+    flagged = tmp_path / "leak.sh"
+    flagged.write_text(f"mysql {PASSWORD_FLAG}=hunter2go\n")
+
+    assert hook.check(flagged) == 1
+    assert "hunter2go" not in capsys.readouterr().out
 
 
 def test_passes_clean_and_binary_files(hook, tmp_path):
