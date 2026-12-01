@@ -3,7 +3,8 @@ selection, and PyGithub-backed API wrappers.
 """
 
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import github_client as github
 import pytest
@@ -514,6 +515,38 @@ def test_override_creates_the_label_then_comments_and_closes(fake_repo):
     assert github.CHECKLIST_OVERRIDE_LABEL in [lbl.name for lbl in issue.labels]
     assert issue.comments == ["Overridden."]
     assert issue.state == "closed"
+
+
+def test_override_comments_before_it_labels(fake_repo):
+    """The waiver never exists on the issue without its record."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    comments_when_labelled = []
+    add = issue.add_to_labels
+
+    def add_to_labels(label):
+        comments_when_labelled.append(list(issue.comments))
+        add(label)
+
+    issue.add_to_labels = add_to_labels
+    github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert comments_when_labelled == [["Overridden."]]
+
+
+def test_override_waives_nothing_when_its_comment_fails(fake_repo):
+    """No label goes on without its record, even when nothing can be undone."""
+    repo = fake_repo(_LabelRepo(_release_issue(), [github.CHECKLIST_OVERRIDE_LABEL]))
+    issue = repo._issue
+    issue.create_comment = MagicMock(side_effect=RuntimeError("comment failed"))
+    issue.remove_from_labels = MagicMock(side_effect=RuntimeError("still down"))
+    with pytest.raises(RuntimeError, match="comment failed"):
+        github._override_and_close_sync("mitodl/thing", 42, "Overridden.")
+
+    assert github.CHECKLIST_OVERRIDE_LABEL not in [lbl.name for lbl in issue.labels]
+    assert issue.state == "open"
+    # Nothing was labelled, so there was nothing to take off.
+    issue.remove_from_labels.assert_not_called()
 
 
 def test_override_does_not_close_when_the_label_does_not_stick(fake_repo):
@@ -1141,6 +1174,119 @@ def test_hotfix_tags_not_named_for_a_full_sha_are_not_requests(fake_repo):
     assert github._pending_hotfix_requests_sync("mitodl/thing") == []
     assert github._cancel_hotfix_requests_sync("mitodl/thing") == []
     assert len(repo.refs) == 2
+
+
+# ---------------------------------------------------------------------------
+# Abandon requests
+# ---------------------------------------------------------------------------
+
+_BRANCH_SHA = "c" * 40
+
+
+class _AbandonRefsRepo(_RefsRepo):
+    """Refs plus the release branches an abandon request is pushed at."""
+
+    def __init__(self, *names, branches=()):
+        super().__init__(*names)
+        self.branches = set(branches)
+        self.created: list[tuple[str, str]] = []
+
+    def get_branch(self, name):
+        if name not in self.branches:
+            raise LookupError(name)
+        return SimpleNamespace(commit=SimpleNamespace(sha=_BRANCH_SHA))
+
+    def create_git_ref(self, ref, sha):
+        self.created.append((ref, sha))
+        self.refs.append(_FakeRef(self, ref))
+
+
+def test_request_abandon_tags_the_head_of_the_release_branch(fake_repo):
+    """The release resource looks for exactly this name."""
+    repo = fake_repo(_AbandonRefsRepo(branches={"releases/2026.9.9.1"}))
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == [("refs/tags/abandon-request/2026.9.9.1", _BRANCH_SHA)]
+
+
+def test_request_abandon_drops_requests_for_other_releases_only(fake_repo):
+    """Nothing else deletes a request the job never consumed."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.8.1",
+            f"refs/tags/hotfix/{_HOTFIX_SHA}",
+            "refs/tags/abandoned/2026.9.8.1",
+            "refs/tags/2026.9.7.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert [r.ref for r in repo.refs] == [
+        f"refs/tags/hotfix/{_HOTFIX_SHA}",
+        "refs/tags/abandoned/2026.9.8.1",
+        "refs/tags/2026.9.7.1",
+        "refs/tags/abandon-request/2026.9.9.1",
+    ]
+
+
+def test_request_abandon_makes_its_request_when_a_stale_one_cannot_go(fake_repo):
+    """One undeletable stale request must not block every later abandon."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.8.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    repo.refs[0].delete = Mock(side_effect=RuntimeError)
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == [("refs/tags/abandon-request/2026.9.9.1", _BRANCH_SHA)]
+
+
+def test_request_abandon_reuses_a_request_left_for_the_same_release(fake_repo):
+    """Re-running `/doof abandon` after a failed trigger must not fail on it."""
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.9.1",
+            branches={"releases/2026.9.9.1"},
+        )
+    )
+
+    github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == []
+    assert [r.ref for r in repo.refs] == ["refs/tags/abandon-request/2026.9.9.1"]
+
+
+def test_withdraw_abandon_request_deletes_only_that_release_s_request(fake_repo):
+    repo = fake_repo(
+        _AbandonRefsRepo(
+            "refs/tags/abandon-request/2026.9.9.1",
+            "refs/tags/abandon-request/2026.9.9.10",
+            "refs/tags/2026.9.9.1",
+        )
+    )
+
+    github._withdraw_abandon_request_sync("mitodl/thing", "2026.9.9.1")
+
+    assert [r.ref for r in repo.refs] == [
+        "refs/tags/abandon-request/2026.9.9.10",
+        "refs/tags/2026.9.9.1",
+    ]
+
+
+def test_request_abandon_refuses_a_release_no_longer_in_flight(fake_repo):
+    repo = fake_repo(_AbandonRefsRepo())
+
+    with pytest.raises(LookupError):
+        github._request_abandon_sync("mitodl/thing", "2026.9.9.1")
+
+    assert repo.created == []
 
 
 # ---------------------------------------------------------------------------
