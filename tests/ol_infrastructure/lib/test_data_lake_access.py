@@ -16,6 +16,8 @@ from ol_infrastructure.lib.data_lake_access import (
     CATALOG_WIDE_WRITE_ROLES,
     DATA_LAKE_LAYERS,
     GOVERNANCE_TABLE_ACCESS,
+    SUPERSET_ONLY_DATASET_ROLES,
+    LakeAccess,
     layer_database,
     validate_governance_access,
 )
@@ -46,7 +48,50 @@ def test_superset_allowed_datasets_match_table_access() -> None:
         }
         for role, table_layers in GOVERNANCE_TABLE_ACCESS.items()
     }
-    assert _superset_allowed_datasets() == expected
+    engine_backed = {
+        role: datasets
+        for role, datasets in _superset_allowed_datasets().items()
+        if role not in SUPERSET_ONLY_DATASET_ROLES
+    }
+    assert engine_backed == expected
+
+
+def test_superset_only_roles_are_dataset_scoped() -> None:
+    # A schema-wide grant would hand them every dataset in the layer, most of
+    # which no RLS policy narrows. require_rls makes ol-superset refuse a
+    # listed dataset that no RLS filter for the role covers.
+    roles = {
+        role["name"]: role for role in json.loads(GOVERNANCE_ROLES_JSON.read_text())
+    }
+    for role in SUPERSET_ONLY_DATASET_ROLES:
+        assert roles[role].get("allowed_schemas") == []
+        assert roles[role].get("allowed_datasets")
+        assert roles[role].get("require_rls") is True
+
+
+@pytest.mark.parametrize(
+    ("superset_only", "layer_access"),
+    [
+        (("ol_instructor",), {"ol_instructor": {"mart": LakeAccess.read}}),
+        # Catalog-wide roles have no GOVERNANCE_LAYER_ACCESS entry; a typo'd
+        # name has none either.
+        (("ol_data_engineer",), {}),
+        (("ol_instructr",), {}),
+    ],
+)
+def test_superset_only_roles_with_lake_access_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    superset_only: tuple[str, ...],
+    layer_access: dict[str, dict[str, LakeAccess]],
+) -> None:
+    monkeypatch.setattr(data_lake_access, "SUPERSET_ONLY_DATASET_ROLES", superset_only)
+    monkeypatch.setitem(
+        data_lake_access.GOVERNANCE_LAYER_ACCESS,
+        "ol_instructor",
+        layer_access.get("ol_instructor", {}),
+    )
+    with pytest.raises(ValueError, match="only through Superset RLS"):
+        validate_governance_access()
 
 
 def test_superset_allowed_schemas_are_lake_layers() -> None:
@@ -69,6 +114,7 @@ def test_superset_allowed_schemas_are_lake_layers() -> None:
         ({"ol_business_analyst": {"mart": ("t",)}}, "reads \\['mart'\\] whole"),
         ({"ol_commerce_operations": {"mart": ()}}, "empty or invalid"),
         ({"ol_commerce_operations": {"mart": ("t; DROP",)}}, "empty or invalid"),
+        ({"ol_instructor": {"mart": ("t",)}}, "only through Superset RLS"),
     ],
 )
 def test_invalid_table_access_is_refused(
