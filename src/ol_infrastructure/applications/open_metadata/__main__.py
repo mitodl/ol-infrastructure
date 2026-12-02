@@ -160,7 +160,7 @@ open_metadata_initial_admins = [
     "shaidar",
     "mas48",
     "cpatti",
-    "qhoque",
+    "quazi",
     OPENMETADATA_PROVISIONER_USERNAME,
 ]
 # Used both for the chart's own ingestion pods and for the om-auth-config Job,
