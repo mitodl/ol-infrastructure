@@ -7,8 +7,19 @@
 sub test_security_txt_is_intercepted {
   set req.http.host = "ocw.mit.edu";
   set req.url = "/.well-known/security.txt";
+  testing.inject_variable("req.is_ssl", true);
   testing.call_subroutine("vcl_recv");
   assert.error(670, "security.txt");
+}
+
+// @scope: recv
+// @suite: plain HTTP is not answered (the service's force-TLS redirect handles it)
+sub test_security_txt_needs_tls {
+  set req.http.host = "ocw.mit.edu";
+  set req.url = "/.well-known/security.txt";
+  testing.inject_variable("req.is_ssl", false);
+  testing.call_subroutine("vcl_recv");
+  assert.not_error();
 }
 
 // @scope: recv
@@ -16,6 +27,7 @@ sub test_security_txt_is_intercepted {
 sub test_other_well_known_paths_pass_through {
   set req.http.host = "ocw.mit.edu";
   set req.url = "/.well-known/assetlinks.json";
+  testing.inject_variable("req.is_ssl", true);
   testing.call_subroutine("vcl_recv");
   assert.not_error();
 }

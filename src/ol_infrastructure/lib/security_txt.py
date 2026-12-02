@@ -28,8 +28,10 @@ SECURITY_TXT_SNIPPETS = [
         name="Serve security.txt",
         type="recv",
         priority=1,
+        # TLS only, as RFC 9116 requires: plain HTTP falls through to the service's
+        # usual redirect to HTTPS.
         content=(
-            'if (req.url.path == "/.well-known/security.txt") {\n'
+            'if (req.url.path == "/.well-known/security.txt" && req.is_ssl) {\n'
             f'  error {_ERROR_CODE} "security.txt";\n'
             "}"
         ),
