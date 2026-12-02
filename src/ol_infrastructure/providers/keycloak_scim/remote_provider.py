@@ -219,14 +219,30 @@ def _endpoint(props: dict[str, Any]) -> str:
 
 
 def _list(
-    session: requests.Session, props: dict[str, Any], resource: str
+    session: requests.Session,
+    props: dict[str, Any],
+    resource: str,
+    query: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Read every page of a backend listing.
+
+    The backend pages in no stable order unless asked to sort, so plain
+    startIndex paging can return a resource twice and another never (QA's
+    schema attributes came back as 263 rows, 198 distinct). Schema attributes
+    are read with a sortBy; the provider and schema listings fit in one page
+    and send none. Any listing that repeats an id fails loudly.
+    """
     resources: list[dict[str, Any]] = []
     total_results = 1
     while len(resources) < total_results:
+        params: dict[str, str | int] = {
+            **(query or {}),
+            "count": LIST_PAGE_SIZE,
+            "startIndex": len(resources) + 1,
+        }
         response = session.get(
             _backend(props, resource),
-            params={"count": LIST_PAGE_SIZE, "startIndex": len(resources) + 1},
+            params=params,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
         raise_for_status_with_body(response)
@@ -236,7 +252,27 @@ def _list(
             break
         resources.extend(page_resources)
         total_results = page["totalResults"]
+    # An unsaved service provider config is listed without an id.
+    ids = [item["id"] for item in resources if "id" in item]
+    if len(set(ids)) != len(ids):
+        msg = (
+            f"{resource} paging returned {len(ids)} rows but only "
+            f"{len(set(ids))} distinct ids; the listing needs a stable sortBy"
+        )
+        raise RuntimeError(msg)
     return resources
+
+
+def _schema_attributes(
+    session: requests.Session, props: dict[str, Any], schema_id: str
+) -> list[dict[str, Any]]:
+    """List one schema's attributes, filtered and sorted by the backend."""
+    return _list(
+        session,
+        props,
+        "KeycloakResourceSchemaAttributes",
+        {"filter": f'schemaId eq "{schema_id}"', "sortBy": "name"},
+    )
 
 
 def _restore_ints(value: Any) -> Any:
@@ -390,7 +426,7 @@ def _live_user_attributes(
             "type": attribute["type"],
             "customAttributeName": attribute["customAttributeName"],
         }
-        for attribute in _list(session, props, "KeycloakResourceSchemaAttributes")
+        for attribute in _schema_attributes(session, props, schema["id"])
         if attribute["schemaId"] == schema["id"]
         and not attribute.get("parentAttribute")
         and attribute.get("customAttributeName")
@@ -483,7 +519,7 @@ def _ensure_user_attributes(
     """
     live = {
         attribute["name"]: attribute
-        for attribute in _list(session, props, "KeycloakResourceSchemaAttributes")
+        for attribute in _schema_attributes(session, props, schema["id"])
         if attribute["schemaId"] == schema["id"]
         and not attribute.get("parentAttribute")
     }
