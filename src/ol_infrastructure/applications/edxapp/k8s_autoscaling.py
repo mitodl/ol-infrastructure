@@ -103,7 +103,13 @@ def build_lms_webapp_keda_config(
     """
     return build_webapp_keda_config(
         trigger_auth_name=trigger_auth_name,
-        route_matcher=f"{stack_info.env_prefix}-openedx_ol-{stack_info.env_prefix}-edxapp-lms-apisix-route-{stack_info.env_suffix}_lms-default",
+        # lms-problem-check exists only on stacks with problem_check_rate_limit
+        # (k8s_resources.py). Matching it everywhere is harmless and keeps those
+        # submissions in the request-rate signal where it does exist.
+        route_matcher=(
+            f"{stack_info.env_prefix}-openedx_ol-{stack_info.env_prefix}-edxapp-lms-apisix-route-{stack_info.env_suffix}_lms-default"
+            f"|{stack_info.env_prefix}-openedx_ol-{stack_info.env_prefix}-edxapp-lms-problem-check-apisix-route-{stack_info.env_suffix}_lms-problem-check"
+        ),
         container_name="lms-edxapp-app",
         requests_threshold=edxapp_config.get("autoscaling_lms_requests_threshold")
         or "20",

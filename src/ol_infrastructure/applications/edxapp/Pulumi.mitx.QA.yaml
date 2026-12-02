@@ -146,6 +146,11 @@ config:
         memory_request: "2Gi"
         memory_limit: "2Gi"
   edxapp:k8s_vpc: residential_mitx_vpc
+  # Same limit as Production, so the route and its Redis connection are
+  # exercised here first.
+  edxapp:problem_check_rate_limit:
+    count: 500
+    time_window: 10800
   meilisearch:deploy: "true"
   meilisearch:enabled: "true"
   meilisearch:domain: meilisearch-mitx-qa.mitx.mit.edu

@@ -27,6 +27,15 @@ from ol_infrastructure.lib.pulumi_helper import StackInfo
 CMS_EXPORT_CELERY_QUEUE = "edx.cms.core.export"
 
 
+def lms_session_cookie_name(env_name: str) -> str:
+    """Return the LMS Django session cookie name for ``env_name``.
+
+    The APISIX problem_check rate limit in k8s_resources.py keys on this cookie,
+    so both read it from here.
+    """
+    return f"{env_name}-edx-lms-sessionid"
+
+
 def uses_cms_export_queue(stack_info: StackInfo) -> bool:
     """Whether this stack routes exports to CMS_EXPORT_CELERY_QUEUE.
 
@@ -939,7 +948,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
     lms_interpolated_config = {
         "APPZI_URL": edxapp_config.get("appzi_url", ""),
         "SITE_NAME": edxapp_config.require_object("domains")["lms"],
-        "SESSION_COOKIE_NAME": f"{env_name}-edx-lms-sessionid",
+        "SESSION_COOKIE_NAME": lms_session_cookie_name(env_name),
         "MIT_LEARN_SUPPORT_SITE_LINK": "https://support.learn.mit.edu/",
     }
 

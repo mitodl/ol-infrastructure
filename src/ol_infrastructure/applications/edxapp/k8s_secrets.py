@@ -53,6 +53,7 @@ class EdxappSecrets:
     webhook_tokens: OLVaultK8SSecret | None
     meilisearch: OLVaultK8SSecret | None
     typesense: OLVaultK8SSecret | None
+    problem_check_rate_limit_redis: OLVaultK8SSecret | None
 
     db_creds_secret_name: str
     db_connections_secret_name: str
@@ -69,6 +70,36 @@ class EdxappSecrets:
     webhook_tokens_secret_name: str | None
     meilisearch_secret_name: str | None
     typesense_secret_name: str | None
+    problem_check_rate_limit_redis_secret_name: str | None
+
+
+def _problem_check_rate_limit_redis_secret(
+    *,
+    builder: VaultSecretBuilder,
+    edxapp_config: Config,
+    stack_info: StackInfo,
+    secret_name: str,
+) -> OLVaultK8SSecret | None:
+    """Redis password for the LMS problem_check rate limit, when a stack sets one.
+
+    problem_check_rate_limit_plugin in k8s_resources.py reads it through
+    secretRef, which copies every key of this Secret into the plugin config, so
+    the template renders exactly the one key limit-count expects.
+    OLVaultK8SStaticSecretConfig's default transformation (excludeRaw, and
+    excludes ``.*``) keeps the raw Vault keys out of it.
+    """
+    if not edxapp_config.get_object("problem_check_rate_limit"):
+        return None
+    return builder.create_static(
+        name="problem-check-rate-limit-redis",
+        resource_name="problem-check-rate-limit-redis-secret",
+        secret_name=secret_name,
+        mount=f"secret-{stack_info.env_prefix}",
+        path="edxapp",
+        templates={
+            "redis_password": '{{ get .Secrets "redis_auth_token" }}',
+        },
+    )
 
 
 def create_k8s_secrets(
@@ -136,6 +167,9 @@ def create_k8s_secrets(
     meilisearch_secret_name = "15-meilisearch-yaml"  # pragma: allowlist secret
     typesense_secret_name = "16-typesense-yaml"  # pragma: allowlist secret
     webhook_tokens_secret_name = "17-webhook-tokens-yaml"  # pragma: allowlist secret
+    problem_check_rate_limit_redis_secret_name = (
+        "apisix-problem-check-rate-limit-redis"  # pragma: allowlist secret
+    )
 
     # Database credentials secret (dynamic - depends on DB outputs)
     _db_restart_targets = (
@@ -469,6 +503,13 @@ def create_k8s_secrets(
     else:
         webhook_tokens_secret = None
 
+    problem_check_rate_limit_redis_secret = _problem_check_rate_limit_redis_secret(
+        builder=builder,
+        edxapp_config=edxapp_config,
+        stack_info=stack_info,
+        secret_name=problem_check_rate_limit_redis_secret_name,
+    )
+
     # Return dataclass with all secrets
     return EdxappSecrets(
         db_creds=db_creds_secret,
@@ -486,6 +527,7 @@ def create_k8s_secrets(
         webhook_tokens=webhook_tokens_secret,
         meilisearch=meilisearch_secret,
         typesense=typesense_secret,
+        problem_check_rate_limit_redis=problem_check_rate_limit_redis_secret,
         db_creds_secret_name=db_creds_secret_name,
         db_connections_secret_name=db_connections_secret_name,
         mongo_db_creds_secret_name=mongo_db_creds_secret_name,
@@ -506,4 +548,9 @@ def create_k8s_secrets(
         else None,
         meilisearch_secret_name=meilisearch_secret_name,
         typesense_secret_name=typesense_secret_name,
+        problem_check_rate_limit_redis_secret_name=(
+            problem_check_rate_limit_redis_secret_name
+            if problem_check_rate_limit_redis_secret
+            else None
+        ),
     )

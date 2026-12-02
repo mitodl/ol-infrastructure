@@ -162,6 +162,13 @@ config:
         memory_request: "3Gi"
         memory_limit: "6Gi"
   edxapp:k8s_vpc: residential_mitx_vpc
+  # Per-session cap on problem_check POSTs (k8s_resources.py). On 2026-12-02 one
+  # learner sent 752 in three hours; from 11-25 to 12-02 every other learner
+  # peaked at 370 per three hours or fewer. Counted from graded-submission logs,
+  # which matched 96% of successful problem_check POSTs over 24 hours.
+  edxapp:problem_check_rate_limit:
+    count: 500
+    time_window: 10800
   edxapp:canvas_base_url: https://canvas.mit.edu
   meilisearch:deploy: "true"
   meilisearch:enabled: "true"

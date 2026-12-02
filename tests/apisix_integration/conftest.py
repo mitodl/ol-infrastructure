@@ -68,6 +68,7 @@ plugins:
   - serverless-pre-function
   - serverless-post-function
   - openid-connect
+  - limit-count
 """
 
 
