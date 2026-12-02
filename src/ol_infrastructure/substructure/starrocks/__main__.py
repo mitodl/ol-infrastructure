@@ -561,7 +561,8 @@ if enable_data_lake:
 # not hold, so narrowing data_lake_access takes effect. An unchanged apply
 # skips it, so a grant restored by hand stays until the next change or a
 # `pulumi up --replace` of the Command. The same goes for the revoke of
-# ol_instructor's default_catalog read (_base_revokes_sql below). Every other
+# ol_instructor's default_catalog read (_base_revokes_sql below) and of the
+# serving roles' ALL DATABASES grants (_serving_revokes_sql). Every other
 # GRANT here is additive. If enable_data_lake_integration is later set to
 # false, or a catalog is dropped from query_engine_lake_access, the grants
 # already on the roles are NOT
@@ -596,14 +597,6 @@ CREATE ROLE IF NOT EXISTS ol_business_analyst;
 -- default_catalog, so it has no grant below.
 CREATE ROLE IF NOT EXISTS ol_commerce_operations;
 
-GRANT USAGE ON CATALOG default_catalog TO ROLE readonly;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE readonly;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE readonly;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN ALL DATABASES TO ROLE app;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE app;
-
 GRANT cluster_admin TO ROLE admin;
 GRANT db_admin TO ROLE admin;
 GRANT user_admin TO ROLE admin;
@@ -623,32 +616,76 @@ GRANT ALL ON ALL DATABASES TO ROLE ol_platform_admin;
 GRANT db_admin TO ROLE ol_data_engineer;
 GRANT USAGE ON CATALOG default_catalog TO ROLE ol_data_engineer;
 GRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;
-GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;
+GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"""
 
--- The three read-only roles below read every database in default_catalog. It is
--- for StarRocks-native serving tables and MVs (b2b_analytics); the dbt layers
--- live in the lake, where their access is per layer (Iceberg catalog grants).
---
--- Each also needs SELECT ON ALL MATERIALIZED VIEWS.  MATERIALIZED VIEW is its
--- own privilege object type in StarRocks, so an ALL TABLES grant does not reach
--- an MV -- which is why readonly and app above carry the same pair.  Without it
--- these roles cannot read b2b_analytics.mv_b2b_*, the whole B2B analytics
--- surface.  admin, ol_platform_admin and ol_data_engineer need no equivalent:
--- db_admin already covers every MV.
---
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_data_analyst;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_analyst;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_data_analyst;
+# The StarRocks-native databases in default_catalog that people and services
+# read: the dbt b2b_analytics and b2b_learner_records groups (ol-data-platform
+# dbt_project.yml builds no other native database). The dbt layers live in the
+# lake, where access is per layer (Iceberg catalog grants above).
+#
+# The non-admin roles read these by name, not ALL DATABASES, so any other
+# database in default_catalog stays private until it is granted on its own.
+# StarRocks has no deny, and a database such as an AuditLoader audit table,
+# which holds every user's query text, has to stay out of reach of these
+# roles. The databases are created here, IF NOT EXISTS, because a
+# database grant fails on a database that does not exist yet (an empty FE after
+# a rebuild). Nothing drops them: roles_setup_cmd has no delete step, so a
+# replacement never touches the tables and MVs in them.
+#
+# Each grant comes in a pair because MATERIALIZED VIEW is its own privilege
+# object type, for reads and for creation: an ALL TABLES grant does not reach an
+# MV, so without the second these roles cannot read b2b_analytics.mv_b2b_*, and
+# app needs CREATE TABLE and CREATE MATERIALIZED VIEW on each database to build
+# the dbt models. admin, ol_platform_admin and ol_data_engineer need none of
+# these: db_admin covers every database and MV.
+#
+# b2b_learner_records holds individually identifying learner records for
+# ol-analytics-api's b2b_learner_records tenant. It is kept out of b2b_analytics
+# so it can be granted to that tenant's role on its own once per-tenant users
+# exist; until then the grants below reach both databases.
+SERVING_DATABASES = ("b2b_analytics", "b2b_learner_records")
+# Role -> its table privileges in SERVING_DATABASES. app also writes, for
+# `ol-dbt starrocks` builds from a laptop.
+_SERVING_TABLE_PRIVILEGES = {
+    "readonly": "SELECT",
+    "app": "SELECT, INSERT, UPDATE, DELETE",
+    "ol_data_analyst": "SELECT",
+    "ol_researcher": "SELECT",
+    "ol_business_analyst": "SELECT",
+}
+_serving_grants_sql = "\n".join(
+    [
+        *(f"CREATE DATABASE IF NOT EXISTS {db};" for db in SERVING_DATABASES),
+        *(
+            statement
+            for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+            for statement in (
+                f"GRANT USAGE ON CATALOG default_catalog TO ROLE {role};",
+                *(
+                    f"GRANT {privileges} ON ALL TABLES IN DATABASE {db} TO ROLE {role};"
+                    f"\nGRANT SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
+                    f" TO ROLE {role};"
+                    for db in SERVING_DATABASES
+                ),
+            )
+        ),
+        *(
+            f"GRANT CREATE TABLE ON DATABASE {db} TO ROLE app;"
+            f"\nGRANT CREATE MATERIALIZED VIEW ON DATABASE {db} TO ROLE app;"
+            for db in SERVING_DATABASES
+        ),
+    ]
+)
+# These roles held the same privileges ON ALL ... IN ALL DATABASES until
+# 2026-12. StarRocks revokes only the exact object named, so these leave the
+# per-database grants above in place.
+_serving_revokes_sql = "\n".join(
+    f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
+    f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE {role};"
+    for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+)
 
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_researcher;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_researcher;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_researcher;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_business_analyst;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_business_analyst;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_business_analyst;"""
-
-_roles_sql = _base_roles_sql + _iceberg_roles_sql
+_roles_sql = _base_roles_sql + "\n\n" + _serving_grants_sql + _iceberg_roles_sql
 # ol_instructor read every database in default_catalog until 2026-12. Instructors
 # get their course data through Superset under instructor RLS, which a direct
 # StarRocks login bypasses, and b2b_analytics aggregates every organization.
@@ -657,7 +694,7 @@ _base_revokes_sql = """\
 REVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE ol_instructor;
 REVOKE SELECT ON ALL TABLES IN ALL DATABASES FROM ROLE ol_instructor;
 REVOKE USAGE ON CATALOG default_catalog FROM ROLE ol_instructor;"""
-_revokes_sql = _base_revokes_sql + _iceberg_revokes_sql
+_revokes_sql = _base_revokes_sql + "\n" + _serving_revokes_sql + _iceberg_revokes_sql
 _role_deps: list[pulumi.Resource] = [starrocks_db_connection, *catalog_setups]
 
 # Valid Keycloak ol-starrocks-client role names.  These match StarRocks role
@@ -806,76 +843,6 @@ if gravitino_catalog_enabled:
         ),
         opts=ResourceOptions(depends_on=[gravitino_catalog_setup, roles_setup_cmd]),
     )
-
-# --- b2b_analytics database ---------------------------------------------
-# Dedicated database (default_catalog) backing the B2B self-serve analytics
-# StarRocks MVs (see hq#10006 / hq#10012). The `app` role has
-# SELECT/INSERT/UPDATE/DELETE ON ALL TABLES IN ALL DATABASES plus (see base
-# roles SQL above) SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES, which
-# together cover dbt's write path and ol-analytics-api's read path once
-# tables/MVs exist in this database. MATERIALIZED VIEW is its own privilege
-# object type in StarRocks, distinct from TABLE for both DDL and DML/SELECT
-# grants -- an "ALL TABLES" grant alone does not grant SELECT on MVs (this
-# was the cause of ol-analytics-api's "Access denied ... SELECT privilege(s)
-# on MATERIALIZED VIEW" errors querying mv_b2b_program_funnel and friends
-# before the explicit MV grant was added above). What's missing beyond that
-# — and StarRocks-specific — is that creating new tables/materialized views
-# requires its own CREATE TABLE / CREATE MATERIALIZED VIEW privilege,
-# granted at the database level, distinct from the table-level DML
-# privileges above.
-_b2b_analytics_db_sql = """\
-CREATE DATABASE IF NOT EXISTS b2b_analytics;
-GRANT CREATE TABLE ON DATABASE b2b_analytics TO ROLE app;
-GRANT CREATE MATERIALIZED VIEW ON DATABASE b2b_analytics TO ROLE app;"""
-
-# No delete step and no delete_before_replace. The database is persistent
-# infrastructure holding every b2b_analytics MV, and `triggers` replaces this
-# command whenever the SQL changes -- so with a DROP DATABASE delete, adding a
-# grant would destroy the tables and MVs before recreating an empty database,
-# and a stack teardown would do the same. CREATE DATABASE IF NOT EXISTS is
-# idempotent, so a replacement simply re-runs it. Same reasoning as
-# roles_setup_cmd above: dropping the database is a deliberate manual act.
-command.local.Command(
-    f"starrocks-{stack_info.env_suffix}-b2b-analytics-database-setup",
-    create=_exec_sql,
-    update=_exec_sql,
-    environment={
-        **_mysql_env,
-        "STARROCKS_SQL": _b2b_analytics_db_sql,
-    },
-    triggers=[hashlib.sha256(_b2b_analytics_db_sql.encode()).hexdigest()],
-    opts=ResourceOptions(
-        depends_on=[roles_setup_cmd],
-    ),
-)
-
-# --- b2b_learner_records database -------------------------------------------
-# Individually identifying learner records for ol-analytics-api's
-# b2b_learner_records tenant (ol-data-platform models/b2b_learner_records).
-# Kept out of b2b_analytics so these PII-bearing MVs can be granted to that
-# tenant's role on their own once per-tenant StarRocks users with
-# schema-scoped grants land; until then the catalog-wide SELECT grants above
-# still reach them. Same privilege shape as b2b_analytics (see there).
-_b2b_learner_records_db_sql = """\
-CREATE DATABASE IF NOT EXISTS b2b_learner_records;
-GRANT CREATE TABLE ON DATABASE b2b_learner_records TO ROLE app;
-GRANT CREATE MATERIALIZED VIEW ON DATABASE b2b_learner_records TO ROLE app;"""
-
-# No delete step, for the same reason as b2b_analytics above -- more so here,
-# since this database holds individually identifying learner records.
-command.local.Command(
-    f"starrocks-{stack_info.env_suffix}-b2b-learner-records-database-setup",
-    create=_exec_sql,
-    update=_exec_sql,
-    environment={
-        **_mysql_env,
-        "STARROCKS_SQL": _b2b_learner_records_db_sql,
-    },
-    triggers=[hashlib.sha256(_b2b_learner_records_db_sql.encode()).hexdigest()],
-    opts=ResourceOptions(
-        depends_on=[roles_setup_cmd],
-    ),
-)
 
 # --- Resource groups and query queue (ADR 0012 decision 3) -----------------
 # One cluster per environment serves both interactive and batch traffic, so
