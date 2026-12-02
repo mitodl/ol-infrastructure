@@ -51,6 +51,7 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
+from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
 
 # Team notebook sharing. Every user pod mounts the same RWX EFS volume here, so
@@ -327,24 +328,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         if trino_host
         else {}
     )
-    # The FE certificate names starrocks:domain, not the in-cluster Service, and
-    # ol_notebook verifies TLS against STARROCKS_HOST. So the pod dials the
-    # certificate's name, and hostAliases points that name at the FE Service's
-    # ClusterIP. The ClusterIP is read when this stack is applied, so a re-created
-    # FE Service needs this stack applied again; until then connections fail
-    # rather than going elsewhere, since the old address is unassigned or another
-    # Service's, which can't present the FE certificate.
-    #
-    # CI sets these too, but its StarRocks has neither TLS nor the keycloak_jwt
-    # integration (ssl_enabled and oidc_enabled are false there), so a CI
-    # notebook can't log in; the client plugin refuses to send a token without
-    # TLS.
-    starrocks_tls_server_name = starrocks_stack.require_output("fe_tls_server_name")
-    starrocks_fe_service = kubernetes.core.v1.Service.get(
-        f"{base_name}-starrocks-fe-service-{stack_info.env_suffix}",
-        starrocks_stack.require_output("fe_mysql_internal_host").apply(
-            lambda host: "/".join(reversed(host.split(".")[:2]))
-        ),
+    starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
+        starrocks_stack, f"{base_name}-starrocks-fe-service-{stack_info.env_suffix}"
     )
     # Single-user servers reach the hub API over TLS. Every call they make
     # (activity reports, the OAuth token exchange, ol_notebook reading the
@@ -955,7 +940,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "extraPodConfig": {
                         "hostAliases": [
                             {
-                                "ip": starrocks_fe_service.spec.cluster_ip,
+                                "ip": starrocks_fe_ip,
                                 "hostnames": [starrocks_tls_server_name],
                             },
                             {
