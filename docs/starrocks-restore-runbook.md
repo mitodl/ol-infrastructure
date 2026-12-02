@@ -171,8 +171,9 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    (`get serviceId: <id> by bootstrapService`). The bucket can hold prefixes of
    older clusters too (QA has one from 2026-06), so delete only the id you
    recorded in step 1, never one found by elimination. If no FE was up to
-   record it, take the prefix whose newest objects stop at the failure, and
-   check that `fe.log`'s new id is not it. Leave the old prefix until the
+   record it, take the prefix holding the newest
+   `<service_id>/meta/image/automated_cluster_snapshot_<ms>/` from before the
+   failure, and check that `fe.log`'s new id is not it. Leave the old prefix until the
    rebuild is verified, then delete it, with the trailing slash so no sibling
    prefix matches:
    `aws s3 rm --recursive s3://ol-starrocks-lakehouse-<env>/<old_service_id>/`.
@@ -374,8 +375,9 @@ restores the cluster as of the last snapshot, at most one hour old.
    start with empty PVCs (step 4), so they join through the entrypoint's
    `--helper` path.
 10. Check `SHOW DATABASES`, the b2b MVs' row counts and `SHOW RESOURCE GROUPS`,
-    then restart the schedules and sensors and unpause the CN ScaledObject. Restoring into a different bucket or cluster
-    needs every file under the old storage path copied first, plus a
+    then restart the schedules and sensors and unpause the CN ScaledObject.
+    Restoring into a different bucket or cluster needs every file under the
+    old storage path copied first, plus a
     `compute_nodes` section from StarRocks' `conf/cluster_snapshot.yaml`
     template.
 
