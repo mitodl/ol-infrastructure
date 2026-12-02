@@ -561,7 +561,8 @@ if enable_data_lake:
 # not hold, so narrowing data_lake_access takes effect. An unchanged apply
 # skips it, so a grant restored by hand stays until the next change or a
 # `pulumi up --replace` of the Command. The same goes for the revoke of
-# ol_instructor's default_catalog read (_base_revokes_sql below). Every other
+# ol_instructor's default_catalog read (_base_revokes_sql below) and of the
+# serving roles' ALL DATABASES grants (_serving_revokes_sql). Every other
 # GRANT here is additive. If enable_data_lake_integration is later set to
 # false, or a catalog is dropped from query_engine_lake_access, the grants
 # already on the roles are NOT
@@ -624,9 +625,9 @@ GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"""
 #
 # The non-admin roles read these by name, not ALL DATABASES, so any other
 # database in default_catalog stays private until it is granted on its own.
-# StarRocks has no deny, and the AuditLoader's starrocks_audit_db__ holds every
-# user's query text; OpenMetadata reads it only through a view granted to
-# batch_readonly. The databases are created here, IF NOT EXISTS, because a
+# StarRocks has no deny, and a database such as an AuditLoader audit table,
+# which holds every user's query text, has to stay out of reach of these
+# roles. The databases are created here, IF NOT EXISTS, because a
 # database grant fails on a database that does not exist yet (an empty FE after
 # a rebuild).
 #

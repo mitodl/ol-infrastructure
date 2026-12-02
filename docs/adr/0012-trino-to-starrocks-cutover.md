@@ -349,7 +349,7 @@ The `readonly` role reads more than `business_intelligence` did. In production i
 reads every database in `ol_data_lake_production` (raw, the IRx tables that dbt grants
 only to `mit_irx`, developers' dbt schemas), every database in `ol_data_lake_qa`
 (production writes QA's lake for the QA mirror), and every table and materialized
-view in `default_catalog`. SQL Lab can name any of them in full. A role without
+view in `default_catalog`'s `b2b_analytics` and `b2b_learner_records` databases. SQL Lab can name any of them in full. A role without
 `database_access` is held to the tables it has datasets for, so only roles that
 already read the whole catalog on StarRocks (`CATALOG_WIDE_WRITE_ROLES`) may hold
 it. `tests/ol_infrastructure/lib/test_data_lake_access.py` enforces that. A

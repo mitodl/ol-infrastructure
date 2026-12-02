@@ -34,7 +34,7 @@ What StarRocks holds itself:
 
 | State | Where it lives | Recreated by |
 |---|---|---|
-| Catalogs, roles, grants, resource groups, query queue, security integrations, `b2b_learner_records` database | FE metadata (`lakehouse-fe-storage-meta-*` PVCs) | `pulumi up` on `substructure/starrocks` (every statement is idempotent or drop-and-create) |
+| Catalogs, roles, grants, resource groups, query queue, security integrations, the `b2b_analytics` and `b2b_learner_records` databases | FE metadata (`lakehouse-fe-storage-meta-*` PVCs) | `pulumi up` on `substructure/starrocks` (every statement is idempotent or drop-and-create) |
 | Native tables and MVs: the `b2b_analytics` and `b2b_learner_records` dbt groups | FE metadata plus tablet files in `ol-starrocks-lakehouse-<env>` | the Dagster `dbt_starrocks` assets in `lakehouse`, which drop and recreate each MV on every build |
 | Vault dynamic users | FE metadata | Vault, on the next lease (revoke and reissue the VaultDynamicSecrets) |
 | OIDC users | nowhere: ephemeral per connection | the group sync CronJob rewrites the group file |
@@ -284,7 +284,9 @@ restores the cluster as of the last snapshot, at most one hour old.
    `pulumi up` changes nothing.
    1. Run Path 1 step 8 (gate check, Command state reset, Concourse deploy).
    2. Replaying the Commands restores what the code grants. It revokes only
-      the layer grants that `lake_grants` tracks, so a grant made by hand after
+      the layer grants that `lake_grants` tracks, `ol_instructor`'s
+      `default_catalog` read and the serving roles' old `ALL DATABASES`
+      grants (`_serving_revokes_sql`), so a grant made by hand after
       the code ran comes back with the snapshot. Compare `SHOW GRANTS FOR ROLE
       <role>` for each custom role, and `SHOW GRANTS FOR` each non-Vault user,
       with the SQL the deploy just ran, and revoke anything extra.
