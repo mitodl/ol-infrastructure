@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SNIPPETS_DIR = PROJECT_DIR.joinpath("snippets")
@@ -49,7 +50,7 @@ def vcl_suite() -> VclSuite:
     """
     return VclSuite(
         name="fastly_redirector",
-        snippets=SNIPPETS,
+        snippets=[*SNIPPETS, PERMANENT_REDIRECT_NO_STORE],
         dictionaries={
             "redirects": ovs_redirect_dictionary(),
             "domain_redirects": {

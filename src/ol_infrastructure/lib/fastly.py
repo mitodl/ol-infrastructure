@@ -6,6 +6,7 @@ import pulumi
 import pulumi_fastly as fastly
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 # Snippet-only. Fastly validates conditions and request settings more loosely and we
@@ -46,6 +47,22 @@ def vcl_snippet(
         content=content,
         type=type,
         priority=priority,
+    )
+
+
+def permanent_redirect_no_store_snippet() -> fastly.ServiceVclSnippetArgs:
+    """Snippet that sends 301s and 308s without Cache-Control as no-store.
+
+    Browsers keep a permanent redirect with no Cache-Control for a long time
+    (Chrome for good), so it could never be changed or removed. Each service that
+    can answer with a 301 or 308 adds this to its ``snippets``.
+    """
+    snippet = PERMANENT_REDIRECT_NO_STORE
+    return vcl_snippet(
+        name=snippet.name,
+        content=snippet.content,
+        type=snippet.type,
+        priority=snippet.priority,
     )
 
 

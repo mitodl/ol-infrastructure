@@ -17,7 +17,11 @@ from ol_infrastructure.lib.aws.route53_helper import (
     is_root_domain,
     lookup_zone_id_from_domain,
 )
-from ol_infrastructure.lib.fastly import get_fastly_provider, vcl_snippet
+from ol_infrastructure.lib.fastly import (
+    get_fastly_provider,
+    permanent_redirect_no_store_snippet,
+    vcl_snippet,
+)
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 
 stack_info = parse_stack()
@@ -89,13 +93,16 @@ ol_redirect_service = fastly.ServiceVcl(
         }
     ],
     snippets=[
-        vcl_snippet(
-            name=snippet.name,
-            type=snippet.type,
-            content=snippet.content,
-            priority=snippet.priority,
-        )
-        for snippet in SNIPPETS
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in SNIPPETS
+        ),
+        permanent_redirect_no_store_snippet(),
     ],
     # fastly_provider is already a ResourceOptions wrapper; add protect flag
     opts=fastly_opts.merge(pulumi.ResourceOptions(protect=True)),

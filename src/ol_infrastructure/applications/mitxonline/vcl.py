@@ -13,6 +13,7 @@ in ``__main__``.
 import textwrap
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 
@@ -264,5 +265,7 @@ def vcl_suite() -> VclSuite:
     return VclSuite(
         name="mitxonline",
         # __main__.py deploys these alongside mitxonline_snippets().
-        snippets=SECURITY_TXT_SNIPPETS + mitxonline_snippets("learn.mit.edu"),
+        snippets=SECURITY_TXT_SNIPPETS
+        + mitxonline_snippets("learn.mit.edu")
+        + [PERMANENT_REDIRECT_NO_STORE],
     )

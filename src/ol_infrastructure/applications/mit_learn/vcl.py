@@ -14,6 +14,7 @@ from pathlib import Path
 from string import Template
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 SNIPPETS_DIR = Path(__file__).resolve().parent.joinpath("snippets")
@@ -318,7 +319,8 @@ def vcl_suite() -> VclSuite:
             frontend_domain="rc.learn.mit.edu",
             legacy_frontend_domain="mitopen-rc.odl.mit.edu",
             image_optimization=True,
-        ),
+        )
+        + [PERMANENT_REDIRECT_NO_STORE],
         dictionaries={
             "path_redirects": PATH_REDIRECTS,
             "prefix_redirects": PREFIX_REDIRECTS,
