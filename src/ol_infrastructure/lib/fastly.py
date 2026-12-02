@@ -27,7 +27,7 @@ def validate_vcl_snippet_name(name: str) -> str:
 def vcl_snippet(
     *,
     name: str,
-    content: str,
+    content: pulumi.Input[str],
     type: str,  # noqa: A002
     priority: int | None = None,
 ) -> fastly.ServiceVclSnippetArgs:

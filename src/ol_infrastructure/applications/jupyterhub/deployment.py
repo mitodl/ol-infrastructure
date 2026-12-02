@@ -65,6 +65,12 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     env_name = f"{stack_info.name}"
     db_name_normalized = base_name.replace("-", "_")
     proxy_port = jupyterhub_deployment_config["proxy_port"]
+    # The name Fastly reaches APISIX by, once the deployment has a Fastly service.
+    origin_domain = (
+        jupyterhub_deployment_config["origin_domain"]
+        if jupyterhub_deployment_config.get("fastly_enabled")
+        else None
+    )
 
     # Read configuration files from paths in deployment config
     menu_override_json = (
@@ -233,6 +239,25 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             dns_names=[domain_name],
         ),
     )
+    if origin_domain:
+        # A certificate of its own rather than a second name on the one above.
+        # Fastly validates its certificate for the public name with a CNAME at
+        # _acme-challenge.<public name>, where cert-manager needs a TXT record,
+        # so the certificate above cannot be reissued while that CNAME exists.
+        # This one has to keep renewing: it is what Fastly verifies.
+        OLCertManagerCert(
+            f"ol-{base_name}-origin-cert-manager-certificate-{stack_info.env_suffix}",
+            cert_config=OLCertManagerCertConfig(
+                application_name=base_name,
+                resource_suffix="origin-cert",
+                k8s_namespace=namespace,
+                k8s_labels=application_labels,
+                create_apisixtls_resource=True,
+                apisixtls_ingress_class=apisix_ingress_class,
+                dest_secret_name=f"origin-{base_name}-tls-pair",
+                dns_names=[origin_domain],
+            ),
+        )
 
     # OIDC Configuration
     # ol-k8s-apisix-olapisixoidcresources-ci
@@ -289,7 +314,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 plugins=[
                     oidc.get_full_oidc_plugin_config(unauth_action="auth"),
                 ],
-                hosts=[domain_name],
+                hosts=[domain_name, *([origin_domain] if origin_domain else [])],
                 paths=["/*"],
                 backend_service_name="proxy-public",
                 backend_service_port="http",
