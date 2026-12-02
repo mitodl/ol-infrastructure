@@ -6,19 +6,15 @@ stacks wrap these snippets through ``lib.fastly.security_txt_snippets()``.
 
 from ol_infrastructure.lib.falco import VclSnippet
 
-# RFC 9116 wants Expires less than a year out, and readers ignore the file once it
-# passes. Platform Engineering renews it; the reminder is a GitHub issue due a month
-# before. Renewing is this one line.
-SECURITY_TXT_EXPIRES = "2027-11-30T23:59:59Z"
+CONTACT = "mailto:ol-security@mit.edu"
+POLICY = "https://github.com/mitodl/.github/blob/main/SECURITY.md"
 
-SECURITY_TXT = f"""\
-Contact: mailto:ol-security@mit.edu
-Expires: {SECURITY_TXT_EXPIRES}
-Policy: https://github.com/mitodl/.github/blob/main/SECURITY.md
-Preferred-Languages: en
-"""
+# RFC 9116 requires Expires and recommends less than a year out. Fastly computes it
+# per request, a year from now, so it never needs renewing and deploys see no diff.
+EXPIRES_VCL = 'strftime({"%Y-%m-%dT%H:%M:%SZ"}, time.add(now, 365d))'
 
-# A synthetic-response code no stack uses for anything else.
+# Fastly's convention for internal "error" signals is 600-699: no real HTTP status, so
+# it can't be confused with an origin's. Our services already use 600-606 and 618.
 _ERROR_CODE = 670
 
 # The same pair edxapp uses for its redirects: recv raises a synthetic error and
@@ -45,7 +41,8 @@ SECURITY_TXT_SNIPPETS = [
             "  set obj.status = 200;\n"
             '  set obj.response = "OK";\n'
             '  set obj.http.Content-Type = "text/plain; charset=utf-8";\n'
-            f'  synthetic {{"{SECURITY_TXT}"}};\n'
+            f'  synthetic {{"Contact: {CONTACT}\nExpires: "}} {EXPIRES_VCL}'
+            f' {{"\nPolicy: {POLICY}\nPreferred-Languages: en\n"}};\n'
             "  return (deliver);\n"
             "}"
         ),
