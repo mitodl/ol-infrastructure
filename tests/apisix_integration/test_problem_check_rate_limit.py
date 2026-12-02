@@ -26,6 +26,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import itertools
+import os
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any
@@ -175,16 +176,13 @@ def _write_tls_material(directory: Path) -> Path:
     ca_path = directory / "ca.crt"
     ca_path.write_bytes(ca_cert.public_bytes(pem))
     (directory / "server.crt").write_bytes(server_cert.public_bytes(pem))
-    key_path = directory / "server.key"
-    key_path.write_bytes(
+    (directory / "server.key").write_bytes(
         server_key.private_bytes(
             pem,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
     )
-    # Valkey runs as its own user in the container; a throwaway test key.
-    key_path.chmod(0o644)
     return ca_path
 
 
@@ -269,6 +267,10 @@ def shared_redis_gateways(tmp_path_factory) -> Generator[tuple[str, str]]:
             REDIS_NETWORK,
             "--network-alias",
             REDIS_HOSTNAME,
+            # As the owner of the TLS files: pytest makes its temp directories
+            # 0700, so the image's own valkey user cannot read them on Linux.
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "-v",
             f"{tls_dir}:/tls:ro",
             VALKEY_IMAGE,
