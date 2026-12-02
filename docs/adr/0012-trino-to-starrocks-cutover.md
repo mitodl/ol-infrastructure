@@ -406,7 +406,8 @@ below rather than to the January column.
 ### Positive Consequences
 
 - One engine, one credential system and one set of grants replace Galaxy's RBAC and
-  static credentials, and Galaxy spend ends with the term on 2027-01-30.
+  static credentials, and Galaxy spend ends with the term on 2027-01-30, once the
+  non-renewal is confirmed.
 - The warehouse stays Iceberg in Glue, so pyiceberg, IRx, DuckDB and a future REST
   catalog keep working without depending on StarRocks.
 - Notebooks and published apps get working credential paths that Galaxy could not
