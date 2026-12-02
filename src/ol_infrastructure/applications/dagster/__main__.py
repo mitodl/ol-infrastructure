@@ -174,6 +174,15 @@ data_loading_edxapp_stacks = (
     if stack_info.env_suffix in ("ci", "qa", "production")
     else []
 )
+# Superset's metadata database, which the superset_app dlt source reads for usage
+# monitoring. It has no read replica in any environment (#6129), so the source
+# reads the primary, incrementally and off-peak. The stack exports the host as
+# superset["db_host"].
+data_loading_superset_stack = (
+    make_stack_reference(projects.SUPERSET, stack_info.name)
+    if stack_info.env_suffix in ("ci", "qa", "production")
+    else None
+)
 
 
 def data_loading_db_host(app_stack: StackReference, output_name: str) -> Output[str]:
@@ -3133,6 +3142,15 @@ for location in code_locations:
             {"name": env_var, "value": data_loading_edxapp_db_host(edxapp_stack)}
             for env_var, edxapp_stack in data_loading_edxapp_stacks
         )
+        if data_loading_superset_stack is not None:
+            deployment["env"].append(
+                {
+                    "name": "SUPERSET_APP_DB_HOST",
+                    "value": data_loading_superset_stack.require_output("superset")[
+                        "db_host"
+                    ],
+                }
+            )
 
     # ml's Opik tracing and Prompt Library. Only the non-secret settings live
     # here: the code reads the Keycloak client-credentials from Vault itself, at
