@@ -380,7 +380,10 @@ production to get it.
 
 ## Milestones
 
-The contract ends 2027-01-30. The schedule as first written carried a column for a
+The schedule anchors on the 2027-01-30 term end, which holds only once the written
+non-renewal notice is sent and Starburst confirms it (see Current Situation; tracked in
+`tk-confirm-the-starburst-contract-end-date-notice-p-678ca1`). The schedule as first
+written carried a column for a
 February end (M3 2027-01-15, M4 2027-02-13) and one for a January end (M3 2026-12-18,
 M4 2027-01-15). On 2026-11-24, with the date confirmed, M3 and M4 moved to the dates
 below rather than to the January column.
