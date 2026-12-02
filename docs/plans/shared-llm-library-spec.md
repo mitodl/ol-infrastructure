@@ -1165,9 +1165,10 @@ tokens only. Exchange is not the only way to get such a token: an app's own logi
 the optional audience scope, and the service cannot tell the two apart. Both take the app
 client's secret, and neither reaches past the token's own learner.
 
-Which client each app exchanges as. APISIX 3.19.0 forwards the session access token upstream as
-`X-Access-Token` by default and strips a client-supplied one, and ol-infrastructure does not
-override that. Both of learn-ai's OIDC resources log learners in through `ol-mitlearn-client`
+Which client each app exchanges as. APISIX 3.19.0's OIDC plugin can forward the session access
+token upstream as `X-Access-Token`, replacing a client-supplied one. ol-infrastructure's
+`OLApisixOIDCConfig` turns that off unless a route opts in with `set_access_token_header`, as
+learn-ai's routes do. Both of learn-ai's OIDC resources log learners in through `ol-mitlearn-client`
 (Vault `secret-operations/sso/mitlearn`); the `/ai/*` routes also share mit-learn's session
 cookie, while the legacy host keeps its own. Every token either app receives therefore has `azp`
 `ol-mitlearn-client`, and `azp` cannot tell them apart. That client cannot be a memory identity
