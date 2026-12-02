@@ -260,7 +260,6 @@ def create_ovs_k8s_secrets(
         templates={
             "SOCIAL_AUTH_KEYCLOAK_KEY": '{{ get .Secrets "client_id" }}',
             "SOCIAL_AUTH_KEYCLOAK_SECRET": '{{ get .Secrets "client_secret" }}',  # pragma: allowlist secret
-            "SOCIAL_AUTH_KEYCLOAK_PUBLIC_KEY": '{{ get .Secrets "realm_public_key" }}',
             "SOCIAL_AUTH_KEYCLOAK_AUTHORIZATION_URL": '{{ printf "%s/protocol/openid-connect/auth" (get .Secrets "url") }}',
             "SOCIAL_AUTH_KEYCLOAK_ACCESS_TOKEN_URL": '{{ printf "%s/protocol/openid-connect/token" (get .Secrets "url") }}',
             # Admin API settings for the request-path group and member lookups
