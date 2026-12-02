@@ -56,7 +56,7 @@ CONFIG_YAML = f"""
 apisix:
   node_listen: 9080
   enable_admin: false
-nginx_config:
+{{ssl}}nginx_config:
   http:
     custom_lua_shared_dict:
       {OIDC_RECOVERY_SHARED_DICT}: {OIDC_RECOVERY_SHARED_DICT_SIZE}
@@ -70,6 +70,9 @@ plugins:
   - openid-connect
   - limit-count
 """
+# Where run_apisix mounts a trusted CA, for plugins that verify TLS (limit-count's
+# Redis connection).
+TRUSTED_CA_PATH = "/usr/local/apisix/conf/test-ca.pem"
 
 
 def _free_port() -> int:
@@ -223,10 +226,25 @@ def apisix_routes() -> dict[str, Any]:
 
 @contextmanager
 def run_apisix(
-    conf_dir: Path, routes: dict[str, Any], container_name: str = CONTAINER_NAME
+    conf_dir: Path,
+    routes: dict[str, Any],
+    container_name: str = CONTAINER_NAME,
+    *,
+    network: str | None = None,
+    trusted_ca: Path | None = None,
 ) -> Generator[str]:
-    """Start APISIX on a free port with ``routes`` and yield its base URL."""
-    (conf_dir / "config.yaml").write_text(CONFIG_YAML)
+    """Start APISIX on a free port with ``routes`` and yield its base URL.
+
+    ``network`` attaches the container to a Docker network, so it can reach other
+    containers on it by name. ``trusted_ca`` is a PEM file APISIX trusts for
+    outbound TLS (``apisix.ssl.ssl_trusted_certificate``).
+    """
+    ssl = (
+        f"  ssl:\n    ssl_trusted_certificate: {TRUSTED_CA_PATH}\n"
+        if trusted_ca
+        else ""
+    )
+    (conf_dir / "config.yaml").write_text(CONFIG_YAML.format(ssl=ssl))
     # APISIX's standalone loader requires the #END terminator.  JSON is a YAML
     # subset, so dumping the document avoids depending on a YAML writer here.
     (conf_dir / "apisix.yaml").write_text(json.dumps(routes, indent=2) + "\n#END\n")
@@ -250,6 +268,8 @@ def run_apisix(
             f"{conf_dir / 'config.yaml'}:/usr/local/apisix/conf/config.yaml:ro",
             "-v",
             f"{conf_dir / 'apisix.yaml'}:/usr/local/apisix/conf/apisix.yaml:ro",
+            *(["--network", network] if network else []),
+            *(["-v", f"{trusted_ca}:{TRUSTED_CA_PATH}:ro"] if trusted_ca else []),
             APISIX_IMAGE,
         ],
         capture_output=True,

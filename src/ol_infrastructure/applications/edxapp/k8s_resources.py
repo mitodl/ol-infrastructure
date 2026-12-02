@@ -39,6 +39,7 @@ from ol_infrastructure.applications.edxapp.meilisearch import (
 from ol_infrastructure.applications.edxapp.problem_check_rate_limit import (
     problem_check_rate_limit_plugin,
     problem_check_route_exprs,
+    problem_check_session_digest_plugin,
 )
 from ol_infrastructure.applications.edxapp.typesense import create_typesense_resources
 from ol_infrastructure.components.aws.cache import OLAmazonCache
@@ -2593,13 +2594,15 @@ def create_k8s_resources(  # noqa: C901
                     route_name="lms-problem-check",
                     priority=10,
                     plugins=[
+                        problem_check_session_digest_plugin(
+                            lms_session_cookie_name(env_name)
+                        ),
                         problem_check_rate_limit_plugin(
-                            session_cookie_name=lms_session_cookie_name(env_name),
                             count=int(problem_check_rate_limit["count"]),
                             time_window=int(problem_check_rate_limit["time_window"]),
                             redis_host=edxapp_cache.address,
                             redis_secret_name=redis_secret_name,
-                        )
+                        ),
                     ],
                     shared_plugin_config_name=edxapp_shared_plugins.resource_name,
                     hosts=[
