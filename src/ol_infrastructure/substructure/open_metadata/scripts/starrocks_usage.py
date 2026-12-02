@@ -29,10 +29,11 @@ OM_USAGE_LAKE_SERVICE_NAMES   JSON list of the OM services holding the lake tabl
                               in lookup order.
 
 Each run reads yesterday's log (UTC, the FE's time zone), leaving out statements
-that failed (state ERR). queryLogDuration 1 alone would also read today so far
-and publish a partial count for today. The usage API replaces a day's count on
-each POST, so the next run would correct it, but the cutoff keeps every
-published count a whole day's and lets a run repeat safely.
+that failed (state ERR). queryLogDuration 1 alone would also read today so far.
+Each usage POST replaces the table's count for the day but adds it to the
+schema's and database's, so the next run would count that morning a second time
+in those two. The cutoff publishes each day once. A second run for the same day
+still adds yesterday to the schema and database counts again.
 """
 
 import json
