@@ -27,18 +27,26 @@ OM_STARROCKS_PASSWORD         Its password.
 OM_STARROCKS_DATABASE_NAME    Name of the service-level database in OM.
 OM_USAGE_LAKE_SERVICE_NAMES   JSON list of the OM services holding the lake tables,
                               in lookup order.
-OM_QUERY_LOG_DAYS             Days of query log to read per run.
+
+Each run reads yesterday's log (UTC, the FE's time zone), completed queries
+only. queryLogDuration 1 alone would read yesterday and today so far, and the
+next run would count the morning again, since each run adds its counts to the
+days it covers. A second run on the same day still counts yesterday twice.
 """
 
 import json
 import os
 import tempfile
+from datetime import UTC, datetime
 
 from metadata.entity_resolution.table import TableResolver, _parse_reference
 from metadata.ingestion.bulksink import metadata_usage
 from metadata.workflow.usage import UsageWorkflow
 
 STARROCKS_SERVICE = os.environ["OM_SERVICE_NAME"]
+STARROCKS_DATABASE = os.environ["OM_STARROCKS_DATABASE_NAME"]
+# OM's default is 1000 queries per day, newest first, which a busy day exceeds.
+QUERIES_PER_DAY_LIMIT = 200_000
 LAKE_SERVICES: tuple[str, ...] = tuple(
     json.loads(os.environ["OM_USAGE_LAKE_SERVICE_NAMES"])
 )
@@ -56,7 +64,8 @@ class LakeAwareTableResolver(TableResolver):
             kwargs.get("database_name"),
             kwargs.get("database_schema"),
         )
-        if not reference.schema:
+        # A name qualified with default_catalog is StarRocks' own, never the lake's.
+        if not reference.schema or reference.database == STARROCKS_DATABASE:
             return ()
         return super().resolve(
             **{
@@ -82,13 +91,18 @@ config = {
                 "hostPort": os.environ["OM_STARROCKS_HOST_PORT"],
                 "username": os.environ["OM_STARROCKS_USERNAME"],
                 "password": os.environ["OM_STARROCKS_PASSWORD"],
-                "databaseName": os.environ["OM_STARROCKS_DATABASE_NAME"],
+                "databaseName": STARROCKS_DATABASE,
             }
         },
         "sourceConfig": {
             "config": {
                 "type": "DatabaseUsage",
-                "queryLogDuration": int(os.environ["OM_QUERY_LOG_DAYS"]),
+                "queryLogDuration": 1,
+                "resultLimit": QUERIES_PER_DAY_LIMIT,
+                "filterCondition": (
+                    f"`timestamp` < '{datetime.now(UTC).date().isoformat()} 00:00:00'"
+                    " AND `state` = 'EOF'"
+                ),
             }
         },
     },

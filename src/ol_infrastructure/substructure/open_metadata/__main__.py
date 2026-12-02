@@ -828,7 +828,8 @@ if starrocks_host_port:
 # AuditLoader plugin is installed, so open_metadata:enable_starrocks_usage turns
 # this on per stack. Most queries read lake tables through StarRocks' external
 # catalogs; the script attributes those to the services in
-# open_metadata:starrocks_usage_lake_services (see starrocks_usage.py).
+# open_metadata:starrocks_usage_lake_services, the Glue service by default (see
+# starrocks_usage.py). Each daily run reads the previous UTC day.
 if starrocks_host_port and om_config.get_bool("enable_starrocks_usage"):
     _make_cronjob(
         name="starrocks-usage",
@@ -843,11 +844,11 @@ if starrocks_host_port and om_config.get_bool("enable_starrocks_usage"):
             _plain_env("OM_STARROCKS_DATABASE_NAME", STARROCKS_OM_DATABASE_NAME),
             _plain_env(
                 "OM_USAGE_LAKE_SERVICE_NAMES",
-                json.dumps(om_config.require_object("starrocks_usage_lake_services")),
+                json.dumps(
+                    om_config.get_object("starrocks_usage_lake_services")
+                    or [service_name_glue]
+                ),
             ),
-            # Runs daily, so one day of log per run. The usage API adds each
-            # run's counts to the day it covers.
-            _plain_env("OM_QUERY_LOG_DAYS", "1"),
             _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
             _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
         ],
