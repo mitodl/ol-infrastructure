@@ -12,6 +12,10 @@ from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 # without ListBucket a missing key reads as 403 instead of 404. There is no
 # DeleteObject: published keys are permanent, and the bucket policy refuses a
 # put that would replace one.
+#
+# The last statement is the one image whose source is an S3 archive rather than
+# a git repository (base_authoring_image). The bucket is versioned and the
+# Concourse s3 resource fetches by version id, hence GetObjectVersion.
 policy_definition = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
@@ -24,6 +28,11 @@ policy_definition = {
             "Effect": "Allow",
             "Action": ["s3:GetObject", "s3:PutObject"],
             "Resource": f"arn:aws:s3:::{JUPYTER_STATIC_BUCKET}/*",
+        },
+        {
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+            "Resource": "arn:aws:s3:::jupyter-courses-ci/ol-jupyter-courses/admin/*",
         },
     ],
 }
