@@ -102,6 +102,7 @@ from ol_infrastructure.lib.azure_workload_identity import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -1235,6 +1236,7 @@ mitlearn_fastly_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
+        *security_txt_snippets(),
         vcl_snippet(
             name="handle domain redirect",
             content=textwrap.dedent(

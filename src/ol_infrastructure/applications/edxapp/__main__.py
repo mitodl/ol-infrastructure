@@ -65,6 +65,7 @@ from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -1148,6 +1149,7 @@ edxapp_fastly_service = fastly.ServiceVcl(
         )
     ],
     snippets=[
+        *security_txt_snippets(),
         *_site_project_snippets,
         vcl_snippet(
             content=textwrap.dedent(

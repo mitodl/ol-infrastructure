@@ -33,6 +33,7 @@ from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -1071,7 +1072,8 @@ for purpose in ("draft", "live", "test"):
                 status=HTTP_STATUS_NOT_FOUND,
             ),
         ],
-        snippets=[
+        snippets=security_txt_snippets()
+        + [
             vcl_snippet(
                 name=snippet.name,
                 type=snippet.type,

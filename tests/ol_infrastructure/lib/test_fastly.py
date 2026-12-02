@@ -1,4 +1,5 @@
 import ast
+import datetime as dt
 import re
 from pathlib import Path
 
@@ -7,9 +8,11 @@ import pytest
 from ol_infrastructure.lib.fastly import (
     fastly_backend_identifier,
     s3_sigv4_signing_vcl,
+    security_txt_snippets,
     validate_vcl_snippet_name,
     vcl_snippet,
 )
+from ol_infrastructure.lib.security_txt import SECURITY_TXT, SECURITY_TXT_EXPIRES
 
 SRC_ROOT = Path(__file__).parents[3] / "src"
 HELPER_MODULE = SRC_ROOT / "ol_infrastructure" / "lib" / "fastly.py"
@@ -172,3 +175,33 @@ def test_sigv4_vcl_percent_signs_are_valid_vcl_escapes():
     for quoted in re.findall(r'"([^"]*)"', vcl):
         for match in re.finditer(r"%(.{0,2})", quoted):
             assert re.fullmatch(r"[0-9A-Fa-f]{2}", match.group(1)), quoted
+
+
+def test_security_txt_has_the_rfc_9116_fields():
+    fields = dict(line.split(": ", 1) for line in SECURITY_TXT.splitlines())
+    assert fields["Contact"] == "mailto:ol-security@mit.edu"
+    assert fields["Policy"].startswith("https://")
+    # Parses as an RFC 3339 timestamp; renewing it is a separate, dated issue.
+    dt.datetime.fromisoformat(fields["Expires"])
+    assert fields["Expires"] == SECURITY_TXT_EXPIRES
+
+
+def test_security_txt_snippets_raise_and_answer_the_same_code():
+    recv, error = security_txt_snippets()
+    assert recv.type == "recv"
+    assert error.type == "error"
+    match = re.search(r"error (\d{3}) ", recv.content)
+    assert match
+    code = match.group(1)
+    assert f"obj.status == {code}" in error.content
+    assert f'synthetic {{"{SECURITY_TXT}"}};' in error.content
+
+
+@pytest.mark.parametrize(
+    "app", ["edxapp", "mit_learn", "mitxonline", "ocw_site", "xpro"]
+)
+def test_public_sites_serve_security_txt(app):
+    source = (
+        SRC_ROOT / "ol_infrastructure" / "applications" / app / "__main__.py"
+    ).read_text()
+    assert "security_txt_snippets()" in source

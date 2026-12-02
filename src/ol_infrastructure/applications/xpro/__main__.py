@@ -78,6 +78,7 @@ from ol_infrastructure.lib.aws.route53_helper import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -1064,6 +1065,7 @@ xpro_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
+        *security_txt_snippets(),
         vcl_snippet(
             content=f"""// The app needx X-Forwarded-Host to be accurate, and it must not be the
 // comma-separated list that it would be if using a Fastly shield POP and
