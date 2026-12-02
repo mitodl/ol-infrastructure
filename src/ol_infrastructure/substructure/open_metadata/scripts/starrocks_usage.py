@@ -28,10 +28,10 @@ OM_STARROCKS_DATABASE_NAME    Name of the service-level database in OM.
 OM_USAGE_LAKE_SERVICE_NAMES   JSON list of the OM services holding the lake tables,
                               in lookup order.
 
-Each run reads yesterday's log (UTC, the FE's time zone), completed queries
-only. queryLogDuration 1 alone would read yesterday and today so far, and the
-next run would count the morning again, since each run adds its counts to the
-days it covers. A second run on the same day still counts yesterday twice.
+Each run reads yesterday's log (UTC, the FE's time zone), leaving out statements
+that failed (state ERR). queryLogDuration 1 alone would read yesterday and today
+so far, and the next run would count the morning again, since each run adds its
+counts to the days it covers. A second run on the same day still counts yesterday twice.
 """
 
 import json
@@ -101,7 +101,7 @@ config = {
                 "resultLimit": QUERIES_PER_DAY_LIMIT,
                 "filterCondition": (
                     f"`timestamp` < '{datetime.now(UTC).date().isoformat()} 00:00:00'"
-                    " AND `state` = 'EOF'"
+                    " AND `state` != 'ERR'"
                 ),
             }
         },
