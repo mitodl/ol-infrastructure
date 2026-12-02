@@ -129,6 +129,7 @@ AUTH_ROLES_MAPPING = {
     "ol_instructor": ["ol_instructor"],
     "ol_business_analyst": ["ol_business_analyst"],
     "ol_commerce_operations": ["ol_commerce_operations"],
+    "ol_learner_support": ["ol_learner_support"],
 }
 
 # if we should replace ALL the user's roles each login, or only on registration

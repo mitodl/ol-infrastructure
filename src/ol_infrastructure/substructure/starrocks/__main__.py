@@ -593,9 +593,10 @@ CREATE ROLE IF NOT EXISTS ol_data_analyst;
 CREATE ROLE IF NOT EXISTS ol_researcher;
 CREATE ROLE IF NOT EXISTS ol_instructor;
 CREATE ROLE IF NOT EXISTS ol_business_analyst;
--- ol_commerce_operations reads single lake tables (orders) and nothing in
--- default_catalog, so it has no grant below.
+-- ol_commerce_operations and ol_learner_support read single lake tables (orders;
+-- the learner lookup) and nothing in default_catalog, so they have no grant below.
 CREATE ROLE IF NOT EXISTS ol_commerce_operations;
+CREATE ROLE IF NOT EXISTS ol_learner_support;
 
 GRANT cluster_admin TO ROLE admin;
 GRANT db_admin TO ROLE admin;
