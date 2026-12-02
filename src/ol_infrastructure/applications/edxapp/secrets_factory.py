@@ -83,6 +83,7 @@ class VaultSecretBuilder:
         templates: dict[str, str],
         mount_type: str = "kv-v1",
         resource_name: str | None = None,
+        annotations: dict[str, str] | None = None,
     ) -> OLVaultK8SSecret:
         """Create a static Vault secret (no Output.apply wrapper needed).
 
@@ -94,6 +95,7 @@ class VaultSecretBuilder:
             templates: Dict of filename -> template content
             mount_type: Vault mount type (kv-v1 or kv-v2)
             resource_name: Optional override for Pulumi resource name (defaults to name)
+            annotations: Optional annotations on the VaultStaticSecret itself
 
         Returns:
             OLVaultK8SSecret resource
@@ -104,6 +106,7 @@ class VaultSecretBuilder:
         return OLVaultK8SSecret(
             self.get_resource_name(resource_name or name),
             OLVaultK8SStaticSecretConfig(
+                annotations=annotations,
                 name=secret_name,
                 namespace=self.namespace,
                 dest_secret_labels=self.k8s_global_labels,

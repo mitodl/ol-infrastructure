@@ -87,6 +87,12 @@ def _problem_check_rate_limit_redis_secret(
     the template renders exactly the one key limit-count expects.
     OLVaultK8SStaticSecretConfig's default transformation (excludeRaw, and
     excludes ``.*``) keeps the raw Vault keys out of it.
+
+    Pulumi waits for VSO to report the VaultStaticSecret Ready, which it does once
+    it has written the Secret. The ApisixRoute depends on this resource, and the
+    ingress controller's admission webhook denies a route whose secretRef Secret
+    does not exist yet (apisix-ingress-controller 2.2.0,
+    ApisixRouteReconciler.validateSecrets).
     """
     if not edxapp_config.get_object("problem_check_rate_limit"):
         return None
@@ -99,6 +105,7 @@ def _problem_check_rate_limit_redis_secret(
         templates={
             "redis_password": '{{ get .Secrets "redis_auth_token" }}',
         },
+        annotations={"pulumi.com/waitFor": "condition=Ready"},
     )
 
 

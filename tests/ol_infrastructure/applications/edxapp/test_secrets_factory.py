@@ -116,6 +116,27 @@ class TestVaultSecretBuilder:
 
         assert secret is not None
 
+    def test_create_static_passes_annotations_to_the_vault_static_secret(
+        self, vault_builder, monkeypatch
+    ):
+        """pulumi.com/waitFor has to land on the VaultStaticSecret's metadata."""
+        fake_secret = MagicMock()
+        monkeypatch.setattr(
+            "ol_infrastructure.applications.edxapp.secrets_factory.OLVaultK8SSecret",
+            fake_secret,
+        )
+        vault_builder.create_static(
+            name="test-secret",
+            secret_name="test-secret-yaml",  # pragma: allowlist secret
+            mount="secret-mitx",
+            path="test",
+            templates={"test.yaml": "TEST: value"},
+            annotations={"pulumi.com/waitFor": "condition=Ready"},
+        )
+
+        _name, config = fake_secret.call_args.args
+        assert config.annotations == {"pulumi.com/waitFor": "condition=Ready"}
+
     def test_create_dynamic_returns_callable(self, vault_builder):
         """Test create_dynamic returns a callable."""
         factory = vault_builder.create_dynamic(
