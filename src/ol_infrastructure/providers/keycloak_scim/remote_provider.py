@@ -228,9 +228,9 @@ def _list(
 
     The backend pages in no stable order unless asked to sort, so plain
     startIndex paging can return a resource twice and another never (QA's
-    schema attributes came back as 263 rows, 198 distinct). A listing that
-    can exceed one page passes a sortBy in query, and a listing read in more
-    than one page fails loudly on a repeated id.
+    schema attributes came back as 263 rows, 198 distinct). Schema attributes
+    are read with a sortBy; the provider and schema listings fit in one page
+    and send none. Any listing that repeats an id fails loudly.
     """
     resources: list[dict[str, Any]] = []
     total_results = 1
@@ -252,9 +252,8 @@ def _list(
             break
         resources.extend(page_resources)
         total_results = page["totalResults"]
-    # Only a listing read in more than one page can repeat a row. A single page
-    # may hold resources without an id (an unsaved service provider config).
-    ids = [item["id"] for item in resources] if total_results > LIST_PAGE_SIZE else []
+    # An unsaved service provider config is listed without an id.
+    ids = [item["id"] for item in resources if "id" in item]
     if len(set(ids)) != len(ids):
         msg = (
             f"{resource} paging returned {len(ids)} rows but only "

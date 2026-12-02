@@ -412,6 +412,38 @@ def test_existing_attribute_past_the_first_page_is_not_posted_again(
     assert not _attribute_writes(backend)
 
 
+class _OnePageSession:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def get(self, _url: str, params: Any = None, timeout: int = 0) -> FakeResponse:  # noqa: ARG002
+        return FakeResponse({"Resources": self.rows, "totalResults": len(self.rows)})
+
+
+def test_a_repeat_within_one_page_fails_loudly() -> None:
+    session = _OnePageSession([{"id": "a1"}, {"id": "a1"}])
+
+    with pytest.raises(RuntimeError, match="distinct ids"):
+        remote_provider._list(
+            session,
+            {"keycloak_url": KEYCLOAK_URL},
+            "KeycloakResourceSchemaAttributes",
+        )
+
+
+def test_a_single_page_without_ids_is_returned() -> None:
+    rows = [{"realm": {"name": "olapps"}}, {"realm": {"name": "ol-platform"}}]
+
+    assert (
+        remote_provider._list(
+            _OnePageSession(rows),
+            {"keycloak_url": KEYCLOAK_URL},
+            "ServiceProviderConfig",
+        )
+        == rows
+    )
+
+
 def test_another_providers_attributes_are_left_alone_if_the_filter_is_ignored(
     backend: FakeBackend,
 ) -> None:
