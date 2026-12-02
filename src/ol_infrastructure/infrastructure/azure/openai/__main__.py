@@ -141,9 +141,10 @@ class ModelConfig(BaseModel):
     # deployments of it with ServiceModelDeprecating. gpt-5-mini is its stand-in, so an
     # app moving that workload to Azure changes its model name deliberately rather than
     # silently. The gpt-5.4 family is offered to every consumer so apps can move to it
-    # without an infra change. An app can call only the deployments on its own account,
-    # so this list bounds what it can reach through Azure. README.md "Changing the
-    # deployed models" covers adding or removing one.
+    # without an infra change. gpt-6-luna and gpt-6-sol are learn-ai's QA defaults
+    # (mitodl/ol-infrastructure#7280). An app can call only the deployments on its own
+    # account, so this list bounds what it can reach through Azure. README.md "Changing
+    # the deployed models" covers adding or removing one.
     models: list[str] = Field(
         default_factory=lambda: [
             "gpt-4o",
@@ -153,6 +154,8 @@ class ModelConfig(BaseModel):
             "gpt-5.4-mini",
             "gpt-5.4-nano",
             "gpt-5.4-pro",
+            "gpt-6-luna",
+            "gpt-6-sol",
         ]
     )
 

@@ -34,6 +34,9 @@ config:
     gpt-5.4-mini: "2026-03-17"
     gpt-5.4-nano: "2026-03-17"
     gpt-5.4-pro: "2026-03-05"
+    # The only version of each in list-models on 2026-12-02.
+    gpt-6-luna: "2026-09-22"
+    gpt-6-sol: "2026-09-22"
     # "1" is the only version either model has (list-models, 2026-09-30). -small
     # deploys on mitlearn's account only, using 1000 of its own 10000-unit pool; -large
     # also deploys on dagster-ml's, using 2000 of its pool here plus QA's 305 and CI's 5.
