@@ -20,14 +20,15 @@ CN) on 2026-12-02. The steps below include what the QA run changed.
   after the 16:50:49Z snapshot, and the 17:00:49Z snapshot then purged it.
   Restoring the old image directory (9 files) and the 705 files deleted after
   16:50:49Z brought the canary back with its row and without the later table.
-  FE 0's restore took 14 s. Role grants, databases,
-  catalogs, resource groups and b2b row counts matched the pre-rehearsal state.
-  The two followers rejoined through `--helper`.
+  FE 0's restore took 14 s. Role grants, databases, catalogs, resource groups
+  and b2b row counts matched the pre-rehearsal state. The two followers
+  rejoined through `--helper`.
 - QA, Path 1: the replica-count `pulumi up` made the operator re-render the FE
   StatefulSet (step 3) and add the followers (step 7). Step 10 rebuilt every b2b
   table and MV with the pre-rehearsal row counts in under 6 minutes. Only a
-  hand-made `b2b_analytics.smoke_test` table was lost. Superset's, MIT Learn's
-  and ol-analytics-api's new users read the b2b MVs.
+  hand-made `b2b_analytics.smoke_test` table was lost. Superset's and MIT
+  Learn's new users read the b2b MVs from inside their pods, and
+  ol-analytics-api's readiness check, which pings its StarRocks pool, passed.
 
 Not run: restoring into a different bucket or cluster, and opening MIT Learn's B2B
 dashboards in a browser (step 11 checked Learn's user from its pod instead).
@@ -142,7 +143,9 @@ If the Secret did not change, there is nothing to do.
 Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
 `default_catalog` needs to survive. Nothing in Iceberg is touched.
 
-1. [Stop the cluster](#stopping-the-cluster).
+1. While an FE is still up, record the service id the cluster writes under:
+   `SELECT storage_path FROM information_schema.cluster_snapshots`. Then
+   [stop the cluster](#stopping-the-cluster).
 2. Delete every FE PVC (`lakehouse-fe-storage-meta-*` and
    `lakehouse-fe-storage-log-*`) and wait until `kubectl get pvc` no longer lists
    them. A follower that keeps its old meta skips the entrypoint's `--helper`
@@ -166,9 +169,13 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    could not log in. `SHOW COMPUTE NODES` should list them all as alive.
 6. A new FE writes under a new service id in the same bucket. `fe.log` names it
    (`get serviceId: <id> by bootstrapService`). The bucket can hold prefixes of
-   older clusters too (QA has one from 2026-06), so take the old id from step 1
-   or the `cluster_snapshots` query, not by elimination. Leave the old prefix
-   until the rebuild is verified, then delete it with `aws s3 rm --recursive`.
+   older clusters too (QA has one from 2026-06), so delete only the id you
+   recorded in step 1, never one found by elimination. If no FE was up to
+   record it, take the prefix whose newest objects stop at the failure, and
+   check that `fe.log`'s new id is not it. Leave the old prefix until the
+   rebuild is verified, then delete it, with the trailing slash so no sibling
+   prefix matches:
+   `aws s3 rm --recursive s3://ol-starrocks-lakehouse-<env>/<old_service_id>/`.
    Versioning keeps it recoverable for 14 days.
 7. Set the FE replicas back to the stack's configured count (CI runs one) and
    `pulumi up` on `applications/starrocks`. The followers start on empty volumes
@@ -217,14 +224,17 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
       each VaultDynamicSecret from its own object instead: `kubectl get
       vaultdynamicsecret <name> -o json`, keep `apiVersion`, `kind`,
       `metadata.name`, `namespace`, `labels`, `annotations` and `spec`, delete
-      it and `kubectl create` the copy. The spec is unchanged, so Pulumi sees no
-      drift.
+      it and `kubectl create` the copy. VSO issues a new lease for it at once.
+      The copy can lose empty lists from the spec, and the owning stack's next
+      preview then shows them added back (on QA, `transformation.includes: []` on
+      the group sync's), which changes nothing.
    3. Make each consumer use them:
 
       | Consumer | VaultDynamicSecret (namespace, cluster) | Picks up the new user |
       |---|---|---|
       | Superset | `superset-starrocks-creds` (`superset`, data) | `kubectl rollout restart` of `superset`, `superset-worker`, `superset-celerybeat` and `superset-mcp`; `DB_CONNECTION_MUTATOR` reads `STARROCKS_USER`/`STARROCKS_PASS` from the environment |
-      | MIT Learn | `starrocks-secrets-dynamic-secret` (`mitlearn`, applications) | its `rolloutRestartTargets` restart Learn's Deployments |
+      | MIT Learn | `starrocks-secrets-dynamic-secret` (`mitlearn`, applications) | its `rolloutRestartTargets` restart Learn's Deployments (on QA, as soon as the copy was created) |
+      | MITx Online, Production only (where `mitxonline:vars` sets `STARROCKS_HOST`) | `starrocks-mitxonline-dynamic-secret` (`mitxonline`, applications) | its `rolloutRestartTargets` |
       | OpenMetadata | `openmetadata-connector-starrocks` (`open-metadata`, data) | the next CronOMJob run |
       | Keycloak group sync | `starrocks-group-sync-starrocks` (`starrocks`, data) | the next CronJob run |
       | ol-analytics-api | none: it reads `creds/app` with hvac at startup | `kubectl -n ol-analytics rollout restart deploy/ol-analytics-api-app` |
@@ -352,7 +362,8 @@ restores the cluster as of the last snapshot, at most one hour old.
       fails to revoke; confirm the user is absent (`SHOW USERS`), then revoke
       that lease with `vault lease revoke -force -prefix <lease-id>` (`-force`
       requires `-prefix`). Drop any `v-` user still listed afterwards.
-   4. Do Path 1 step 9, which issues every consumer a new user.
+   4. Do Path 1 step 9 from its second sub-step (the leases are already
+      revoked), which issues every consumer a new user.
 
    Writers stay paused until step 10.
 9. Scale the CN StatefulSet back to the `StarRocksCluster`'s CN replicas; the
