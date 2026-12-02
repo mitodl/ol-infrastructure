@@ -1,5 +1,6 @@
 """Create the resources needed to run a tika server.  # noqa: D200"""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -127,6 +128,24 @@ tika_access_token_secret = kubernetes.core.v1.Secret(
     ),
 )
 
+# How long one parse may run. A scanned PDF's OCR takes about 6.7s a page, so
+# 300s cut off scans over ~45 pages. The platform's clients (ol-data-platform's
+# TikaResource and ol_dlt.tika) wait 900s, under this budget, so they give up
+# first and read the PDF again without OCR; if Tika's watchdog stopped the parse
+# first, its restart would answer every request on the pod with a 502. The
+# clients send TCP keepalives so the NLB in front of APISIX, which drops a flow
+# after 350s with no packets, keeps the connection open. The APISIX read
+# timeout and the preStop drain below sit above this budget.
+tika_task_timeout_seconds = 960
+tika_gateway_timeout_seconds = tika_task_timeout_seconds + 30
+# The chart mounts this as /tika-config/tika-config.xml and passes it with -c.
+# Only the server's task timeout is set; parsers keep Tika's defaults.
+tika_server_config = (
+    "<properties><server><params>"
+    f"<taskTimeoutMillis>{tika_task_timeout_seconds * 1000}</taskTimeoutMillis>"
+    "</params></server></properties>"
+)
+
 # Deploy Tika using Helm chart
 tika_helm_release = kubernetes.helm.v3.Release(
     f"tika-{stack_info.env_suffix}-helm-release",
@@ -153,10 +172,12 @@ tika_helm_release = kubernetes.helm.v3.Release(
             # out: in that batch it rose and fell with CPU, so it adds no
             # earlier signal. The default scale-down behavior (300s
             # stabilization) is kept; the chart can't set `behavior`.
+            # maxReplicas 12: in the 30 days to 2026-12-01 the HPA sat at its old
+            # ceiling of 6 on about 9 days, with tika CPU peaking at ~14 cores.
             "autoscaling": {
                 "enabled": True,
                 "minReplicas": 3,
-                "maxReplicas": 6,
+                "maxReplicas": 12,
                 "targetCPUUtilizationPercentage": 200,
                 "targetMemoryUtilizationPercentage": 0,
             },
@@ -193,6 +214,14 @@ tika_helm_release = kubernetes.helm.v3.Release(
                     "cpu": "4",
                     "memory": "6Gi",
                 },
+            },
+            "tikaConfig": tika_server_config,
+            # The chart's pod template doesn't hash its ConfigMap, so a config
+            # change alone would not restart the pods.
+            "podAnnotations": {
+                "ol.mit.edu/tika-config-sha256": hashlib.sha256(
+                    tika_server_config.encode()
+                ).hexdigest(),
             },
             # By default the JVM's container-aware ergonomics only give the
             # heap 25% of the container memory limit, leaving the rest
@@ -232,9 +261,9 @@ tika_helm_release = kubernetes.helm.v3.Release(
 # The chart exposes neither lifecycle hooks nor the grace period. On SIGTERM the
 # Tika watchdog's shutdown hook force-kills the forked server, so a scale-down
 # would drop every in-flight parse. The preStop sleep runs before SIGTERM and
-# keeps the pod serving those parses (up to the 300s APISIX read timeout) after
-# it has left the Service endpoints.
-tika_prestop_sleep_seconds = 300
+# keeps the pod serving those parses (up to the APISIX read timeout) after it
+# has left the Service endpoints.
+tika_prestop_sleep_seconds = tika_gateway_timeout_seconds
 kubernetes.apps.v1.DeploymentPatch(
     f"tika-{stack_info.env_suffix}-graceful-shutdown-patch",
     metadata=kubernetes.meta.v1.ObjectMetaPatchArgs(
@@ -266,7 +295,7 @@ kubernetes.apps.v1.DeploymentPatch(
 
 # Endpoint granularity on the route gives APISIX one node per pod, so its
 # default retries now apply. Nginx treats PUT as idempotent, so a parse that hit
-# the 300s read timeout would be re-sent and start a second heavy parse on
+# the read timeout would be re-sent and start a second heavy parse on
 # another pod while Tika is already overloaded. Callers own retrying.
 OLApisixUpstream(
     name=f"tika-apisix-upstream-{stack_info.env_suffix}",
@@ -306,11 +335,13 @@ tika_apisix_route = OLApisixRoute(
             route_name="tika-all",
             priority=10,
             shared_plugin_config_name=tika_shared_plugins.resource_name,
-            timeout_send="300s",  # Tika can take a while to process large files
+            # Tika can take a while to process large files
+            timeout_send=f"{tika_gateway_timeout_seconds}s",
             # A slow parse hits the read timeout, not the send timeout. Left at
             # the 60s default, the gateway answers 504 long before the client's
-            # own 300s timeout.
-            timeout_read="300s",
+            # own timeout. Set above Tika's task timeout so the client or Tika
+            # ends a slow parse, not the gateway.
+            timeout_read=f"{tika_gateway_timeout_seconds}s",
             plugins=[
                 # Use serverless-pre-function to validate X-Access-Token header
                 # This is simpler than request-validation and more flexible
