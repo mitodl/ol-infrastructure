@@ -82,7 +82,7 @@ def _problem_check_rate_limit_redis_secret(
 ) -> OLVaultK8SSecret | None:
     """Redis password for the LMS problem_check rate limit, when a stack sets one.
 
-    problem_check_rate_limit_plugin in k8s_resources.py reads it through
+    problem_check_rate_limit_plugin in problem_check_rate_limit.py reads it through
     secretRef, which copies every key of this Secret into the plugin config, so
     the template renders exactly the one key limit-count expects.
     OLVaultK8SStaticSecretConfig's default transformation (excludeRaw, and

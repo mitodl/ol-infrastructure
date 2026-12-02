@@ -2,10 +2,11 @@
 
 Routes are built from the same helpers the edxapp stack uses
 (``problem_check_route_exprs`` and ``problem_check_rate_limit_plugin`` in
-src/ol_infrastructure/applications/edxapp/k8s_resources.py). The match exprs are
-translated into route ``vars`` the way apisix-ingress-controller 2.2.0 does
-(``ApisixRouteHTTPMatchExprs.ToVars``), and a ``secretRef`` Secret's keys are
-merged into the plugin config as its ``buildPluginConfig`` does.
+src/ol_infrastructure/applications/edxapp/problem_check_rate_limit.py).
+The match exprs are translated into route ``vars`` the way
+apisix-ingress-controller 2.2.0 does (``ApisixRouteHTTPMatchExprs.ToVars``),
+and a ``secretRef`` Secret's keys are merged into the plugin config as its
+``buildPluginConfig`` does.
 
 The enforcement routes swap the Redis policy for ``local`` so no Redis is
 needed; which requests are counted, and under which key, does not depend on the
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import urllib3
 
-from ol_infrastructure.applications.edxapp.k8s_resources import (
+from ol_infrastructure.applications.edxapp.problem_check_rate_limit import (
     problem_check_rate_limit_plugin,
     problem_check_route_exprs,
 )
