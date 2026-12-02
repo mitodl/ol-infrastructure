@@ -11,8 +11,9 @@ config:
     dagster-ml:
     - text-embedding-3-large
   # 1M TPM per deployment. Four consumers x 1000 is 4000 units of each model's
-  # subscription-wide pool; the tightest at that size are gpt-5-mini, gpt-5.4 and
-  # gpt-5.4-mini at 10000 (measured 2026-09-29 and 2026-11-16).
+  # subscription-wide pool; the tightest at that size are gpt-5-mini, gpt-5.4,
+  # gpt-5.4-mini, gpt-6-luna and gpt-6-sol at 10000 (measured 2026-09-29, 2026-11-16 and
+  # 2026-12-02).
   azure_openai:model_capacity: 1000
   # gpt-5.4-pro's pool is 1600 units (2026-11-16), below 4 x 1000. 4 x 300 here plus
   # 8 x 5 in CI and QA is 1240.
