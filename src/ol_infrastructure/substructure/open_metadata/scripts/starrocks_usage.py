@@ -33,7 +33,10 @@ that failed (state ERR). queryLogDuration 1 alone would also read today so far.
 Each usage POST replaces the table's count for the day but adds it to the
 schema's and database's, so the next run would count that morning a second time
 in those two. The cutoff publishes each day once. A second run for the same day
-still adds yesterday to the schema and database counts again.
+still adds yesterday to the schema and database counts again, including a rerun
+after a run that failed partway, so don't rerun one by hand. The OMJob operator
+doesn't retry a run either. A day whose run failed or never started is not
+published at all: the next run reads only its own yesterday.
 """
 
 import json
