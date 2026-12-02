@@ -663,11 +663,10 @@ The stack runs [RustFS](https://rustfs.com), an S3-compatible object store, as t
 local stand-in for AWS S3. It is the maintained replacement for MinIO, whose community
 server is effectively frozen.
 
-It is **not** deployed by default. The core Pulumi stack brings it up only when
-`enabled_apps` contains an app listed in `OBJECT_STORE_APPS`
-(`local-dev/infra/modules/objectstore.py`), which today means `mit-learn`,
-`ocw-studio` or `data-platform`. `mit-learn` is in the default `enabled_apps`, so
-most setups get RustFS.
+The core Pulumi stack brings it up whenever `enabled_apps` contains an app listed in
+`OBJECT_STORE_APPS` (`local-dev/infra/modules/objectstore.py`), which today means
+`mit-learn`, `ocw-studio` or `data-platform`. `mit-learn` is in the default
+`enabled_apps`, so a default setup runs RustFS.
 
 Two addresses, and apps generally need both:
 
@@ -700,8 +699,9 @@ To add buckets for another app, add it to `OBJECT_STORE_BUCKETS` with an
 Removing the last such app from `enabled_apps` tears the object store back down on the
 next reconcile. The objects survive: the StatefulSet's `data-rustfs-0` PVC is not
 garbage collected with it, so re-enabling the app reattaches the same volume and the
-buckets are still there. Delete the PVC as well if you actually want the disk back,
-and note that this does discard the objects:
+buckets are still there. Delete the PVC as well if you actually want the disk back.
+This is a full RustFS reset: it discards every bucket on it, mit-learn's,
+ocw-studio's and the data lake's, including those of apps you have since disabled:
 
 ```bash
 kubectl --context local-dev -n local-infra delete pvc data-rustfs-0
@@ -932,13 +932,24 @@ differs from it in ways that can hide a problem:
 
 Removing `data-platform` from `enabled_apps` tears all of it down on the next
 reconcile. The `data-starrocks-0` and `data-rustfs-0` PVCs and the two Postgres
-databases are left behind, so re-enabling it picks the lake back up. To start clean
-(leave `data-rustfs-0` alone if ocw-studio is enabled, it holds those buckets too):
+databases are left behind, so re-enabling it picks the lake back up. To start the lake
+clean, empty its `ol-data-lake-local` bucket rather than deleting `data-rustfs-0`,
+which also holds every other app's buckets:
 
 ```bash
-kubectl --context local-dev -n local-infra delete pvc data-starrocks-0 data-rustfs-0
+kubectl --context local-dev -n local-infra delete pvc data-starrocks-0
 kubectl --context local-dev -n local-infra exec local-pg-1 -- psql -U postgres -c 'DROP DATABASE gravitino WITH (FORCE)' -c 'DROP DATABASE iceberg WITH (FORCE)'
+kubectl --context local-dev -n local-infra run lake-reset --rm -i --restart=Never \
+  --image=amazon/aws-cli --env AWS_ACCESS_KEY_ID=localdevaccess \
+  --env AWS_SECRET_ACCESS_KEY=localdevsecret123 --env AWS_DEFAULT_REGION=us-east-1 \
+  -- --endpoint-url http://rustfs.local-infra.svc.cluster.local:9000 \
+  s3 rm s3://ol-data-lake-local --recursive
 ```
+
+The bucket can only be emptied while RustFS is running, that is, while another app in
+`OBJECT_STORE_APPS` is still enabled. If none is, RustFS is already gone, and the full
+reset under [S3 Storage (RustFS)](#s3-storage-rustfs) (deleting `data-rustfs-0`) loses
+nothing you still use.
 
 #### Rehearsing a webhook cutover
 

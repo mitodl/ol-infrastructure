@@ -4,7 +4,8 @@
 #
 # Derived from:
 #   ol-infrastructure/src/ol_infrastructure/applications/mit_learn/__main__.py
-# with local-dev overrides (no S3, no AWS, dense-only Qdrant, Mailpit SMTP).
+# with local-dev overrides (file storage in the in-cluster RustFS instead of
+# AWS S3, dense-only Qdrant, Mailpit SMTP).
 apiVersion: v1
 kind: ConfigMap
 metadata:
