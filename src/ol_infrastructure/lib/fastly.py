@@ -6,6 +6,7 @@ import pulumi
 import pulumi_fastly as fastly
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 # Snippet-only. Fastly validates conditions and request settings more loosely and we
 # have live ones (with '/' and ',') that this pattern would reject.
@@ -51,6 +52,14 @@ def vcl_snippet(
 # The SHA256 hash of an empty string -- a fixed, public constant (not a secret),
 # used as the payload hash for unsigned-body GET requests in AWS SigV4 signing.
 _SHA256_EMPTY_STRING = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"  # pragma: allowlist secret
+
+
+def security_txt_snippets() -> list[fastly.ServiceVclSnippetArgs]:
+    """Serve /.well-known/security.txt from Fastly on every domain of a service."""
+    return [
+        vcl_snippet(name=s.name, type=s.type, content=s.content, priority=s.priority)
+        for s in SECURITY_TXT_SNIPPETS
+    ]
 
 
 def fastly_backend_identifier(backend_name: str) -> str:
