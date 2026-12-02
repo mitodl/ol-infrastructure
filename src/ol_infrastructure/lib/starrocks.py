@@ -16,6 +16,8 @@ def fe_host_alias(
     applied, so a re-created FE Service needs that stack applied again; until
     then connections fail rather than going elsewhere, since the old address is
     unassigned or another Service's, which can't present the FE certificate.
+    A published marimo app keeps the address it was published with in its
+    MarimoNotebook, so after that each app also has to be published again.
 
     CI's StarRocks has neither TLS nor the keycloak_jwt integration
     (ssl_enabled and oidc_enabled are false there), so a CI notebook can't log
