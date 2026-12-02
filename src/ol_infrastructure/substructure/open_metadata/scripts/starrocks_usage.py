@@ -29,9 +29,10 @@ OM_USAGE_LAKE_SERVICE_NAMES   JSON list of the OM services holding the lake tabl
                               in lookup order.
 
 Each run reads yesterday's log (UTC, the FE's time zone), leaving out statements
-that failed (state ERR). queryLogDuration 1 alone would read yesterday and today
-so far, and the next run would count the morning again, since each run adds its
-counts to the days it covers. A second run on the same day still counts yesterday twice.
+that failed (state ERR). queryLogDuration 1 alone would also read today so far
+and publish a partial count for today. The usage API replaces a day's count on
+each POST, so the next run would correct it, but the cutoff keeps every
+published count a whole day's and lets a run repeat safely.
 """
 
 import json
@@ -45,7 +46,7 @@ from metadata.workflow.usage import UsageWorkflow
 
 STARROCKS_SERVICE = os.environ["OM_SERVICE_NAME"]
 STARROCKS_DATABASE = os.environ["OM_STARROCKS_DATABASE_NAME"]
-# OM's default is 1000 queries per day, newest first, which a busy day exceeds.
+# OM's default is 1000 queries per day, newest first; QA alone logs more.
 QUERIES_PER_DAY_LIMIT = 200_000
 LAKE_SERVICES: tuple[str, ...] = tuple(
     json.loads(os.environ["OM_USAGE_LAKE_SERVICE_NAMES"])
