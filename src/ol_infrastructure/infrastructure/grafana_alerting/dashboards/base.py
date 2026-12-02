@@ -17,6 +17,9 @@ Sub-modules
   service_red — Rate/errors/duration for the OTel-instrumented Django
     services, read from each app's own MeterProvider rather than from
     Tempo-derived spanmetrics.
+  mit_learn_nextjs_memory — Where the MIT Learn Next.js server's memory
+    lives (JS heap floor, heap by V8 space, external, native, V8 contexts and
+    handles) and its GC time, to tell a JS heap leak from a native one.
   clickhouse_altinity — Altinity's operator and Keeper dashboards for the
     shared LLMOps ClickHouse cluster, vendored as upstream JSON in vendor/.
   starrocks_overview — Service health for the StarRocks lakehouse (FE quorum,
@@ -50,6 +53,7 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
     keycloak_incident_lookup,
     keycloak_olapps_realm,
     keycloak_overview,
+    mit_learn_nextjs_memory,
     service_red,
     starrocks_overview,
     user_journey,
@@ -608,6 +612,14 @@ def create(resource_opts: ResourceOptions) -> None:
         _timeseries_panel,
         _stat_panel,
         _table_panel,
+        _row_panel,
+        _create_dashboard,
+        resource_opts,
+    )
+
+    mit_learn_nextjs_memory.create(
+        apm_folder.uid,
+        _timeseries_panel,
         _row_panel,
         _create_dashboard,
         resource_opts,
