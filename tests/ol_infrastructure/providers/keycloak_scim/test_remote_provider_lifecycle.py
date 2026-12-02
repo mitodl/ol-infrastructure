@@ -28,6 +28,7 @@ class FakeBackend:
         self.schemas: list[dict[str, Any]] = []
         self.attributes: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str, Any]] = []
+        self.unstable_paging = False
 
     def add_provider(self, body: dict[str, Any]) -> dict[str, Any]:
         provider = {**body, "id": f"p{len(self.providers)}"}
@@ -63,17 +64,30 @@ class FakeBackend:
         self.providers[provider_id]["bulkSupported"] = False
 
     def get(self, url: str, params: Any = None, timeout: int = 0) -> FakeResponse:  # noqa: ARG002
-        self.calls.append(("GET", url, None))
+        self.calls.append(("GET", url, params))
         listings = {
             PROVIDERS: list(self.providers.values()),
             SCHEMAS: self.schemas,
             ATTRIBUTES: list(self.attributes.values()),
         }
-        if url in listings:
-            return FakeResponse(
-                {"Resources": listings[url], "totalResults": len(listings[url])}
-            )
-        return FakeResponse(self.providers[url.rsplit("/", 1)[1]])
+        if url not in listings:
+            return FakeResponse(self.providers[url.rsplit("/", 1)[1]])
+        params = params or {}
+        rows = listings[url]
+        if "filter" in params:
+            schema_id = params["filter"].removeprefix('schemaId eq "').rstrip('"')
+            rows = [row for row in rows if row["schemaId"] == schema_id]
+        start = params.get("startIndex", 1) - 1
+        count = params.get("count", len(rows))
+        if "sortBy" in params:
+            rows = sorted(rows, key=lambda row: row[params["sortBy"]])
+        elif self.unstable_paging:
+            # Like the plugin without sortBy: pages overlap, so some rows come
+            # back twice and the rows at the end are never returned.
+            start //= 2
+        return FakeResponse(
+            {"Resources": rows[start : start + count], "totalResults": len(rows)}
+        )
 
     def post(self, url: str, json: dict[str, Any], timeout: int = 0) -> FakeResponse:  # noqa: ARG002
         self.calls.append(("POST", url, json))
@@ -358,6 +372,58 @@ def test_matching_attribute_is_left_alone_and_a_changed_one_corrected(
     assert [method for method, _, _ in writes] == ["PUT"]
     assert writes[0][2]["customAttributeName"] == "displayName"
     assert _default_loads(backend) == 0
+
+
+def _pad_user_schema(backend: FakeBackend, rows: int) -> str:
+    """Give the provider's User schema more RFC attributes than one page holds."""
+    schema_id = backend.schemas[0]["id"]
+    for index in range(rows):
+        backend.attributes[f"a-rfc-{index:03}"] = {
+            "id": f"a-rfc-{index:03}",
+            "schemaId": schema_id,
+            "name": f"rfc{index:03}",
+            "type": "string",
+        }
+    return schema_id
+
+
+def test_existing_attribute_past_the_first_page_is_not_posted_again(
+    backend: FakeBackend,
+) -> None:
+    # QA's backend paged schema attributes in no stable order (263 rows, 198
+    # distinct), so emailOptIn was never read back and the update POSTed it
+    # again: 409 "Schema attribute with name 'emailOptIn' does already exist".
+    olds = _props(user_attributes=[FULL_NAME])
+    created = ScimRemoteProviderProvider().create(olds)
+    _pad_user_schema(backend, remote_provider.LIST_PAGE_SIZE + 50)
+    # Last in the unsorted listing, where overlapping pages never reach.
+    full_name = next(
+        key for key, a in backend.attributes.items() if a["name"] == "fullName"
+    )
+    backend.attributes["a-zz-fullName"] = backend.attributes.pop(full_name)
+    backend.unstable_paging = True
+    backend.calls.clear()
+
+    ScimRemoteProviderProvider().update(
+        created.id, olds, _props(user_attributes=[FULL_NAME])
+    )
+
+    assert not _attribute_writes(backend)
+
+
+def test_listing_that_repeats_rows_across_pages_fails_loudly(
+    backend: FakeBackend,
+) -> None:
+    ScimRemoteProviderProvider().create(_props(user_attributes=[FULL_NAME]))
+    _pad_user_schema(backend, remote_provider.LIST_PAGE_SIZE + 50)
+    backend.unstable_paging = True
+
+    with pytest.raises(RuntimeError, match="distinct ids"):
+        remote_provider._list(
+            backend,
+            {"keycloak_url": KEYCLOAK_URL},
+            "KeycloakResourceSchemaAttributes",
+        )
 
 
 @pytest.mark.parametrize(
