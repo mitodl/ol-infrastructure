@@ -18,9 +18,11 @@ STATIC_BUCKET_BACKEND = "static_bucket"
 
 # The request paths the bucket can answer, capturing the object key. This is
 # the key scheme of publish_jupyter_static.py in ol_concourse: the path below
-# /user/<name>/, for a file whose name carries a webpack content hash. Any
-# other static file (favicons, the OL extensions) was never published, so
-# asking the bucket for it would only add a round trip.
+# /user/<name>/, for a file whose name carries a webpack content hash. A file
+# without one (favicons, index.html) was never published, so asking the bucket
+# for it would only add a round trip. A hashed file from a package the build
+# does not publish, such as the OL extensions, still costs that round trip
+# before the pod serves it.
 #
 # No backslashes and no %: a VCL "..." string passes backslashes to PCRE as
 # written and reads % as the start of a hex escape.
