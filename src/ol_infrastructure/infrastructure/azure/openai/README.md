@@ -16,7 +16,7 @@ Services account and one user-assigned managed identity:
 | Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-user-code` |
 
 Each account gets a deployment of `gpt-4o`, `gpt-5-mini`, `gpt-5.2`, `gpt-5.4`,
-`gpt-5.4-mini`, `gpt-5.4-nano`, and `gpt-5.4-pro`. `gpt-5-mini` stands in for
+`gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-6-luna`, and `gpt-6-sol`. `gpt-5-mini` stands in for
 `gpt-4o-mini`, which Azure no longer accepts new deployments of. Each deployment is named
 after its model, so the model name an app sends is the deployment name. An app can only
 call models deployed on its own account, so this list is the set of models an app can
@@ -141,6 +141,8 @@ The `ol-engineering` subscription's `GlobalStandard` limits in capacity units (1
 | `gpt-5.4-mini` | 10000 | 2026-11-16 |
 | `gpt-5.4-nano` | 150000 | 2026-11-16 |
 | `gpt-5.4-pro` | 1600 | 2026-11-16 |
+| `gpt-6-luna` | 10000 | 2026-12-02 |
+| `gpt-6-sol` | 10000 | 2026-12-02 |
 | `text-embedding-3-large` | 10000 | 2026-09-30 |
 | `text-embedding-3-small` | 10000 | 2026-09-30 |
 
