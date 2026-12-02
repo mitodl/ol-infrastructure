@@ -20,9 +20,9 @@ CN) on 2026-12-02. The steps below include what the QA run changed.
   after the 16:50:49Z snapshot, and the 17:00:49Z snapshot then purged it.
   Restoring the old image directory (9 files) and the 705 files deleted after
   16:50:49Z brought the canary back with its row and without the later table.
-  FE 0's restore took 14 s. Role grants, databases, catalogs, resource groups
-  and b2b row counts matched the pre-rehearsal state. The two followers
-  rejoined through `--helper`.
+  FE 0 finished restoring 29 s after its container started. Role grants,
+  databases, catalogs, resource groups and b2b row counts matched the
+  pre-rehearsal state. The two followers rejoined through `--helper`.
 - QA, Path 1: the replica-count `pulumi up` made the operator re-render the FE
   StatefulSet (step 3) and add the followers (step 7). Step 10 rebuilt every b2b
   table and MV with the pre-rehearsal row counts in under 6 minutes. Only a
