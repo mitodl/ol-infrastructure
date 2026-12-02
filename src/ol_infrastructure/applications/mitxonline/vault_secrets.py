@@ -165,13 +165,6 @@ def vault_secrets(
                 # Rotating this makes every user look new to Sentry.
                 "SENTRY_USER_HASH_KEY": ("sentry", "user-hash-key"),
                 "STATUS_TOKEN": ("django", "status-token"),
-                "TRINO_CATALOG": Template("ol_data_lake_production"),
-                "TRINO_HOST": Template(
-                    "mitol-ol-data-interactive.trino.galaxy.starburst.io"
-                ),
-                "TRINO_PASSWORD": ("data_platform", "trino_password"),
-                "TRINO_PORT": Template("443"),
-                "TRINO_USER": ("data_platform", "trino_username"),
             },
         ),
         VaultSecret(
