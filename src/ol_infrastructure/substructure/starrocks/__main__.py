@@ -40,6 +40,7 @@ from pulumi_vault.generic.get_secret import get_secret_output as vault_get_secre
 from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
 from bridge.lib.versions import VAULT_PLUGIN_STARROCKS_SHA256
 from ol_infrastructure.lib import pulumi_projects
+from ol_infrastructure.lib import starrocks_audit_loader as audit_loader
 from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.aws.iam_helper import query_engine_lake_access
 from ol_infrastructure.lib.data_lake_access import GOVERNANCE_ROLES
@@ -997,6 +998,68 @@ cluster_snapshot_cmd = command.local.Command(
     },
     opts=ResourceOptions(depends_on=[starrocks_db_connection]),
 )
+
+# --- AuditLoader: the query log OpenMetadata reads -------------------------
+# See lib/starrocks_audit_loader.py. applications/starrocks mounts the zip on
+# every FE and exports the loader password and the zip's md5, so turn
+# audit_loader_enabled on there first and off here first. A changed zip (a new
+# password or plugin.conf) rolls the FEs, and each FE extracts it again as it
+# starts, so the plugin is installed once and only the password is reset here;
+# loads fail authentication between the two stacks' applies. The install
+# uninstalls first because INSTALL PLUGIN refuses a plugin that is already
+# installed (QA's was installed by hand from another path).
+if starrocks_config.get_bool("audit_loader_enabled"):
+    _audit_loader_output = applications_stack.require_output("audit_loader")
+    _audit_setup_sql = audit_loader.setup_sql()
+    # No delete step: dropping the database would lose the retained query log.
+    _audit_setup_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-setup",
+        create=_exec_sql,
+        update=_exec_sql,
+        environment={**_mysql_env, "STARROCKS_SQL": _audit_setup_sql},
+        triggers=[hashlib.sha256(_audit_setup_sql.encode()).hexdigest()],
+        opts=ResourceOptions(depends_on=[roles_setup_cmd]),
+    )
+    _audit_user_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-user",
+        create=_exec_sql_then_revokes,
+        update=_exec_sql_then_revokes,
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": _audit_loader_output.apply(
+                lambda loader: audit_loader.loader_user_sql(loader["password"])
+            ),
+            "STARROCKS_REVOKE_SQL": audit_loader.LOADER_REVOKE_SQL,
+            "STARROCKS_DELETE_SQL": (
+                f"DROP USER IF EXISTS '{audit_loader.LOADER_USER}'@'%';"
+            ),
+        },
+        # The md5 covers the password, which is in the zip's plugin.conf.
+        triggers=[_audit_loader_output.apply(lambda loader: loader["zip_md5"])],
+        opts=ResourceOptions(depends_on=[_audit_setup_cmd]),
+    )
+    # A failed UNINSTALL (the plugin not installed) is expected on the first run;
+    # anything worse shows in the output and the INSTALL then fails.
+    _exec_reinstall_sql = (
+        f"{_mysql_opts_setup}"
+        f" && {{ printf '%s' \"$STARROCKS_DELETE_SQL\" | {_mysql_client} || true; }}"
+        f" && printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}"
+        f"; {_mysql_opts_cleanup}"
+    )
+    command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-plugin",
+        create=_exec_reinstall_sql,
+        update=_exec_reinstall_sql,
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": audit_loader.INSTALL_SQL,
+            "STARROCKS_DELETE_SQL": audit_loader.UNINSTALL_SQL,
+        },
+        triggers=[audit_loader.INSTALL_SQL],
+        opts=ResourceOptions(depends_on=[_audit_user_cmd]),
+    )
 
 # --- OIDC / OAuth2 authentication via Keycloak ------------------------------
 # StarRocks v3.5+ uses a "security integration" (SQL object) to hold OAuth2

@@ -1,5 +1,7 @@
 """Deploy the StarRocks application to the data EKS cluster."""
 
+import base64
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -58,6 +60,12 @@ from ol_infrastructure.lib.pulumi_helper import (
     make_stack_reference,
     parse_stack,
     require_stack_output_value,
+)
+from ol_infrastructure.lib.starrocks_audit_loader import (
+    PLUGIN_MOUNT_DIR,
+    PLUGIN_ZIP_NAME,
+    UPSTREAM_ZIP,
+    build_plugin_zip,
 )
 from ol_infrastructure.lib.vault import setup_vault_provider
 
@@ -1278,6 +1286,56 @@ if _needs_fe_config:
     if _fe_secret_env_vars:
         fe_spec["feEnvVars"] = [*fe_spec.get("feEnvVars", []), *_fe_secret_env_vars]
 
+# AuditLoader (lib/starrocks_audit_loader.py), installed by substructure/starrocks.
+# The zip's plugin.conf holds the loader user's password, so it is a Secret. It
+# is mounted on every FE because each FE extracts the plugin from this path on
+# every start. Its md5 is a pod annotation, so a changed zip rolls the FEs and
+# each one loads the new copy: StarRocks checks no checksum on a local zip, and
+# a running pod sees a changed Secret only when its kubelet syncs it.
+audit_loader_secrets: list[kubernetes.core.v1.Secret] = []
+if starrocks_config.get_bool("audit_loader_enabled"):
+    _audit_loader_password = starrocks_config.require_secret("audit_loader_password")
+    _audit_loader_zip = _audit_loader_password.apply(
+        lambda password: build_plugin_zip(UPSTREAM_ZIP.read_bytes(), password)
+    )
+    _audit_loader_secret_name = f"{stack_info.env_prefix}-starrocks-audit-loader"
+    audit_loader_secrets.append(
+        kubernetes.core.v1.Secret(
+            f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-audit-loader-secret",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=_audit_loader_secret_name,
+                namespace=namespace,
+                labels=k8s_app_labels.model_dump(),
+            ),
+            data={
+                PLUGIN_ZIP_NAME: _audit_loader_zip.apply(
+                    lambda zip_bytes: base64.b64encode(zip_bytes).decode()
+                )
+            },
+        )
+    )
+    _fe_audit_spec = cast(dict[str, Any], starrocks_values["starrocksFESpec"])
+    _fe_audit_spec["secrets"] = [
+        *_fe_audit_spec.get("secrets", []),
+        {"name": _audit_loader_secret_name, "mountPath": PLUGIN_MOUNT_DIR},
+    ]
+    # Not a secret: a digest of a 20 KB zip gives the password away no more
+    # than the zip's size does, and a secret value would hide the Helm diff.
+    _audit_loader_md5 = Output.unsecret(
+        _audit_loader_zip.apply(
+            lambda zip_bytes: hashlib.md5(zip_bytes, usedforsecurity=False).hexdigest()
+        )
+    )
+    _fe_audit_spec["annotations"] = {
+        **_fe_audit_spec.get("annotations", {}),
+        "ol.mit.edu/audit-loader-zip-md5": _audit_loader_md5,
+    }
+    # substructure/starrocks resets the loader's password when the md5 changes.
+    export(
+        "audit_loader",
+        {"zip_md5": _audit_loader_md5, "password": _audit_loader_password},
+    )
+
 starrocks_release = kubernetes.helm.v3.Release(
     f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-helm-release",
     kubernetes.helm.v3.ReleaseArgs(
@@ -1303,6 +1361,7 @@ starrocks_release = kubernetes.helm.v3.Release(
             starrocks_auth_binding,
             *([ssl_keystore_password_secret] if ssl_keystore_password_secret else []),
             *gravitino_fe_configmaps,
+            *audit_loader_secrets,
         ],
     ),
 )
