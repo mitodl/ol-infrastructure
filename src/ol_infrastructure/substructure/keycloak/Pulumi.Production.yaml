@@ -11,6 +11,7 @@ config:
     secure: v1:+2lwPPgixsEOH7Jm:YdY9hefdk89jlxKxSZ0zRDLR9KBur8s1b/RRtWLomgvlGuBQoE4KpVh/s+fl5lshzM+EN+VceaM=
   keycloak_realm:captcha_site_key:
     secure: v1:qDXb5a4r5u14p5+0:tQYSp96mFiMQU4+20B7g2w9mBlq21WaIPI1A9XSIHSM7cNCoGmyujm9OFnu+CWoOcSiGI8LCVr4=
+  keycloak_realm:enforce_secure_redirect_uris: "false"
   keycloak_realm:clients:
     dagster: https://pipelines.odl.mit.edu
   keycloak_realm:mailgun_email_host:
