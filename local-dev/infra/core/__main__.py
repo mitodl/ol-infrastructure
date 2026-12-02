@@ -310,8 +310,9 @@ db = create_database(
 create_ai_services(_k8s, namespaces["local-infra"], db.cluster, _infra_dir)
 
 # S3-compatible object storage (RustFS). Roughly a 1GB workload with a 20Gi
-# volume, and only optional apps use it, so it is deployed on demand rather
-# than as unconditional shared infrastructure.
+# volume, so it is deployed only while an enabled app needs it rather than
+# as unconditional shared infrastructure. mit-learn is one of those apps and
+# is enabled by default, so a default setup runs it.
 object_store_apps = [app for app in OBJECT_STORE_APPS if app in enabled_apps]
 if object_store_apps:
     object_store = create_object_store(
@@ -324,7 +325,8 @@ if object_store_apps:
     )
 
 # Local data lake: Gravitino (Iceberg REST catalog) and StarRocks, about 2GB
-# resident and a 3GB image, so opt-in like the object store it sits on.
+# resident and a 3GB image, so opt-in. It needs the object store, which
+# enabling data-platform brings up if no other app already has.
 data_platform_enabled = DATA_PLATFORM_APP in enabled_apps
 if data_platform_enabled:
     create_lakehouse(

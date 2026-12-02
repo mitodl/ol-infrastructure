@@ -62,7 +62,8 @@ HOSTS=(
     "concourse.ocw.${ROOT_DOMAIN}"
     # micromasters (only deployed when it is in enabled_apps)
     "micromasters.${ROOT_DOMAIN}"
-    # Shared S3-compatible object store (RustFS), deployed with ocw-studio
+    # Shared S3-compatible object store (RustFS), deployed with mit-learn,
+    # ocw-studio or data-platform
     "s3.${ROOT_DOMAIN}"
     # GitLab (optional; only deployed when enabled_apps includes gitlab, but
     # a hosts entry for an app you have not enabled costs nothing).

@@ -35,10 +35,10 @@ config.define_string("log_retention_period", usage="How long Grafana/Loki keeps 
 config.define_string("keycloak_image", usage="Keycloak server image for the core stack (default: the published mitodl/keycloak digest). Set and cleared by local-dev/scripts/kc-theme-image.sh to test an unreleased ol-keycloakify theme. Overrides LOCAL_DEV_KEYCLOAK_IMAGE env var.")
 cfg = config.parse()
 
-# ocw-studio is deliberately absent from this default. It brings an object
-# store and a privileged Concourse worker along with it, which is a lot of
-# machine for a developer who is not working on OCW — add it to enabled_apps
-# in tilt_config.json to switch it on.
+# ocw-studio is deliberately absent from this default. It brings a privileged
+# Concourse worker along with it, which is a lot of machine for a developer
+# who is not working on OCW — add it to enabled_apps in tilt_config.json to
+# switch it on. (The object store it also needs already runs for mit-learn.)
 # Split each entry on commas, because the Pulumi stacks split
 # LOCAL_DEV_ENABLED_APPS on commas. Without this, `--enabled_apps a,b` is one
 # entry here (loading no app Tiltfile) but two apps to Pulumi.
