@@ -1177,9 +1177,11 @@ any of them could write as mit-learn. Each app exchanges with a client only it h
 - learn-ai as `ol-learn-ai-client` (Vault `secret-operations/sso/learn-ai`, already in
   learn-ai's policy).
 - mit-learn as `ol-mitlearn-memory-client`, which has no login flow and only exchanges (Vault
-  `secret-operations/sso/mitlearn-memory`, granted in mit-learn's policy by
-  ol-infrastructure#6934). Once its profile notes are removed (§5.1), mit-learn writes nothing
-  until a use case in §5.3 gives it something to write.
+  `secret-operations/sso/mitlearn-memory`). Its profile notes are removed (§5.1), so mit-learn
+  writes nothing until a use case in §5.3 gives it something to write. The client stays, but
+  the mit-learn stack no longer delivers its secret, the `OL_LLM_MEMORY_*` settings or the
+  forwarded `X-Access-Token`, and mit-learn's Vault policy no longer grants the path; a use
+  case that writes restores them.
 
 `ol-mitlearn-client`'s default scopes name both clients as audiences of its tokens, which is what
 lets them exchange. The Canvas bot routes use key-auth and carry no learner token, so they cannot
