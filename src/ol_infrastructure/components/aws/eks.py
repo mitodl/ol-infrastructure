@@ -19,7 +19,7 @@ class OLEKSGatewayRouteConfig(BaseModel):
     backend_service_name: str | None
     backend_service_namespace: str | None
     backend_service_port: int | None
-    filters: list[dict[str, Any]] | None = []
+    filters: list[dict[str, Any]] = []
     # The API server stores an omitted or null `matches` as this default, so
     # sending null made every deploy plan an update back to null.
     matches: list[dict[str, Any]] = [{"path": {"type": "PathPrefix", "value": "/"}}]
