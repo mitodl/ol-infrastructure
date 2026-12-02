@@ -943,14 +943,12 @@ home_redirect_vcl = (
 
 # Legacy certificate links (shared on LinkedIn, CVs, emails) redirect to the
 # matching MIT Learn certificate page - per hq#14307. Both sites use the same
-# UUID, so no lookup is needed. The UUID is matched in full so
-# /certificate/program/ can't be read as a course certificate whose UUID is
-# "program". Uses a distinct error code (606) from the redirects above.
-_certificate_uuid = (
-    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
+# UUID, so no lookup is needed. Any single path segment is forwarded, not just
+# well-formed UUIDs: Learn 404s on unknown IDs, which beats the 500 MITx Online
+# serves for hex-but-not-UUID ones like /certificate/11/ (hq#14605). Uses a
+# distinct error code (606) from the redirects above.
 certificate_redirect_vcl = "\n".join(
-    f'if (req.url.path ~ "^/certificate/{legacy_prefix}({_certificate_uuid})/?$") {{\n'
+    f'if (req.url.path ~ "^/certificate/{legacy_prefix}([^/]+)/?$") {{\n'
     f'  set req.http.x-redir-location = "https://{learn_frontend_domain}/certificate/{learn_type}/" re.group.1;\n'
     f"  error 606;\n"
     f"}}"
