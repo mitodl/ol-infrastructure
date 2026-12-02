@@ -229,8 +229,8 @@ def _list(
     The backend pages in no stable order unless asked to sort, so plain
     startIndex paging can return a resource twice and another never (QA's
     schema attributes came back as 263 rows, 198 distinct). A listing that
-    can exceed one page passes a sortBy in query; a repeated id fails loudly
-    rather than letting a short read pass for a missing resource.
+    can exceed one page passes a sortBy in query, and a listing read in more
+    than one page fails loudly on a repeated id.
     """
     resources: list[dict[str, Any]] = []
     total_results = 1
@@ -428,7 +428,9 @@ def _live_user_attributes(
             "customAttributeName": attribute["customAttributeName"],
         }
         for attribute in _schema_attributes(session, props, schema["id"])
-        if not attribute.get("parentAttribute") and attribute.get("customAttributeName")
+        if attribute["schemaId"] == schema["id"]
+        and not attribute.get("parentAttribute")
+        and attribute.get("customAttributeName")
     }
     # A refresh that found no User schema left NO_USER_SCHEMA in state, which
     # is what a later refresh is handed, so it has no declared order to follow.
@@ -519,7 +521,8 @@ def _ensure_user_attributes(
     live = {
         attribute["name"]: attribute
         for attribute in _schema_attributes(session, props, schema["id"])
-        if not attribute.get("parentAttribute")
+        if attribute["schemaId"] == schema["id"]
+        and not attribute.get("parentAttribute")
     }
     declared_names = {attribute["name"] for attribute in declared}
     for name, attribute in live.items():

@@ -29,6 +29,7 @@ class FakeBackend:
         self.attributes: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str, Any]] = []
         self.unstable_paging = False
+        self.ignore_filter = False
 
     def add_provider(self, body: dict[str, Any]) -> dict[str, Any]:
         provider = {**body, "id": f"p{len(self.providers)}"}
@@ -74,7 +75,7 @@ class FakeBackend:
             return FakeResponse(self.providers[url.rsplit("/", 1)[1]])
         params = params or {}
         rows = listings[url]
-        if "filter" in params:
+        if "filter" in params and not self.ignore_filter:
             schema_id = params["filter"].removeprefix('schemaId eq "').rstrip('"')
             rows = [row for row in rows if row["schemaId"] == schema_id]
         start = params.get("startIndex", 1) - 1
@@ -409,6 +410,37 @@ def test_existing_attribute_past_the_first_page_is_not_posted_again(
     )
 
     assert not _attribute_writes(backend)
+
+
+def test_another_providers_attributes_are_left_alone_if_the_filter_is_ignored(
+    backend: FakeBackend,
+) -> None:
+    olds = _props(user_attributes=[FULL_NAME])
+    created = ScimRemoteProviderProvider().create(olds)
+    backend.schemas.append(
+        {
+            "id": "s-other",
+            "schemaId": SCIM_USER_SCHEMA,
+            "scimRemoteProviderId": "p-other",
+        }
+    )
+    backend.attributes["a-other-emailOptIn"] = {
+        "id": "a-other-emailOptIn",
+        "schemaId": "s-other",
+        "name": "emailOptIn",
+        "type": "integer",
+        "customAttributeName": "emailOptIn",
+    }
+    backend.ignore_filter = True
+    backend.calls.clear()
+
+    ScimRemoteProviderProvider().update(
+        created.id, olds, _props(user_attributes=[FULL_NAME])
+    )
+    read = ScimRemoteProviderProvider().read(created.id, olds)
+
+    assert not _attribute_writes(backend)
+    assert [a["name"] for a in read.outs["user_attributes"]] == ["fullName"]
 
 
 def test_listing_that_repeats_rows_across_pages_fails_loudly(
