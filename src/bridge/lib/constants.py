@@ -10,6 +10,11 @@ from typing import ClassVar
 # every data cluster; the operator watches only this namespace.
 CLICKHOUSE_NAMESPACE = "clickhouse"
 
+# Holds the content-hashed Jupyter static bundles of every course notebook image
+# (ECR ol-course-notebooks). One bucket for all environments, because QA and
+# Production spawn the same images.
+JUPYTER_STATIC_BUCKET = "ol-course-notebooks-static"
+
 
 def not_spot_node_match_expression() -> dict[str, str | list[str]]:
     """Return a node affinity match expression that keeps a pod off Spot capacity.

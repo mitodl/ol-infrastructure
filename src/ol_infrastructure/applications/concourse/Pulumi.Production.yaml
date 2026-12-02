@@ -68,6 +68,8 @@ config:
     - cloud_custodian
     - pulumi_state
     - pulumi_infra
+    # Production only: the course notebook images are built on this deployment.
+    - jupyter_static_publish
     # Production only: the scheduled iam-policy-drift pipeline is set on this
     # deployment's infrastructure team and analyzes this pool's Production
     # role, so CI/QA workers have no reason to hold Access Analyzer access.
@@ -103,6 +105,7 @@ config:
     - pulumi_state
     # An infrastructure-team build can land on this global pool too.
     - openmetadata_contracts_sync
+    - jupyter_static_publish
     instance_type: general_purpose_intel_flex_xlarge
     name: generic
     spot_options:
