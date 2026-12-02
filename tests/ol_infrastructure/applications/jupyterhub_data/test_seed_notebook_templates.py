@@ -106,3 +106,15 @@ def test_dangling_symlink_is_not_written_through(
     seeder.seed(templates, notebooks)
     assert not target.exists()
     assert (notebooks / "getting_started.py").is_symlink()
+
+
+def test_move_aside_skips_a_dangling_symlink_name(
+    seeder: ModuleType, templates: Path, tmp_path: Path
+) -> None:
+    notebooks = tmp_path / "notebooks"
+    notebooks.mkdir()
+    (notebooks / "getting_started.py").write_text(GALAXY_TEMPLATE)
+    (notebooks / "getting_started.galaxy.py").symlink_to(tmp_path / "gone.py")
+    seeder.seed(templates, notebooks)
+    assert (notebooks / "getting_started.galaxy.py").is_symlink()
+    assert (notebooks / "getting_started.galaxy-2.py").read_text() == GALAXY_TEMPLATE

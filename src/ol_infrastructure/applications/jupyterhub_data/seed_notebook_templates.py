@@ -43,7 +43,8 @@ def free_galaxy_name(path: Path) -> Path:
     """
     candidate = path.with_name(f"{path.stem}.galaxy{path.suffix}")
     counter = 2
-    while candidate.exists():
+    # exists() is False for a dangling symlink, and rename() would replace it.
+    while candidate.exists() or candidate.is_symlink():
         candidate = path.with_name(f"{path.stem}.galaxy-{counter}{path.suffix}")
         counter += 1
     return candidate
