@@ -21,6 +21,7 @@ config:
     AI_CHATBOTS_SESSION_EXPIRY_DAYS: 36500
     AI_CITED_PROMPTS: '["syllabus_canvas"]'
     AI_DEFAULT_RECOMMENDATION_MODEL: "openai/gpt-4o-mini"
+    AI_DEFAULT_SUPPORT_MODEL: "openai/gpt-4o-mini"
     AI_DEFAULT_SYLLABUS_MODEL: "openai/gpt-4o-mini"
     AI_DEFAULT_TUTOR_MODEL: "openai/gpt-4o"
     AI_DEFAULT_VIDEO_GPT_MODEL: "openai/gpt-4o-mini"
