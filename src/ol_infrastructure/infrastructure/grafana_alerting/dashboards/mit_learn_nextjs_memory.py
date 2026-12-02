@@ -17,7 +17,7 @@ this dashboard reads them in the order a triage goes:
      `ol_nodejs_memory_external_bytes` covers Buffers, ArrayBuffers and memory
      native addons report to V8.
   3. If not, the remainder is native memory V8 never sees: RSS minus the
-     heap's committed size minus external. Growth there with a flat heap floor
+     heap's committed size, external, and V8's own malloc. Growth there with a flat heap floor
      is a native leak (sharp/libvips, another addon) or allocator
      fragmentation, not a JS one.
   4. V8 internals that libraries leak without growing the heap much: native
@@ -53,14 +53,18 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
 SERVICE_SELECTOR = 'service_name="learn-nextjs", instance=~"$pod"'
 CONTAINER_SELECTOR = 'namespace="mitlearn", container="nextjs-app", pod=~"$pod"'
 
-# RSS minus the heap's committed pages minus V8-tracked external memory.
-# `on(instance)` because the per-space sum has fewer labels than RSS; the
-# result keeps RSS's labels, so the legend can still use {{instance}}.
+# RSS minus everything V8 accounts for: the heap's committed pages,
+# external memory, and V8's own malloc (compiler and parser zones), which is
+# in neither of the other two. What is left is memory V8 never sees.
+# `on(instance)` because the per-space sum carries only `instance`. A one-to-one
+# match keeps only the `on()` labels, so the result has `instance` and nothing
+# else; the legend must not use any other label.
 NATIVE_RESIDUAL_EXPR = (
     f"process_memory_usage_bytes{{{SERVICE_SELECTOR}}}"
     " - on(instance) sum by (instance) ("
     f"v8js_memory_heap_space_physical_size_bytes{{{SERVICE_SELECTOR}}})"
     f" - on(instance) ol_nodejs_memory_external_bytes{{{SERVICE_SELECTOR}}}"
+    f" - on(instance) ol_v8js_memory_malloced_bytes{{{SERVICE_SELECTOR}}}"
 )
 
 
@@ -178,13 +182,22 @@ def _dashboard_json(
                         ),
                         "legend_format": "limit",
                     },
+                    {
+                        "expr": f"process_memory_usage_bytes{{{SERVICE_SELECTOR}}}",
+                        "legend_format": "{{instance}} process RSS",
+                    },
                 ],
                 grid_pos={"h": 9, "w": 8, "x": 0, "y": 11},
                 unit="bytes",
                 legend_calc="max",
                 description=(
-                    "What the kubelet sees and OOM-kills on. The panels to the "
-                    "right split this into heap, external and native memory."
+                    "Working set is what the kubelet sees and OOM-kills on. "
+                    "Process RSS is the Node process alone, and it is what the "
+                    "panels to the right split into heap, external and native "
+                    "memory. If working set grows while RSS stays flat, the "
+                    "growth is outside the process (page cache from files "
+                    "written to the container filesystem, kernel memory) and "
+                    "none of the split panels will show it."
                 ),
             ),
             timeseries_panel(
@@ -220,8 +233,9 @@ def _dashboard_json(
                 unit="bytes",
                 legend_calc="max",
                 description=(
-                    "RSS minus the heap's committed size minus external: "
-                    "memory libraries allocate themselves (sharp/libvips for "
+                    "RSS minus the heap's committed size, external and V8's "
+                    "own malloc (the panel below): memory libraries allocate "
+                    "themselves (sharp/libvips for "
                     "image optimization, other native addons), plus the Node "
                     "binary, thread stacks and allocator fragmentation. The "
                     "baseline is not zero; the trend is the signal. Rising "

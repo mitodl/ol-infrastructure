@@ -40,15 +40,26 @@ def test_every_query_is_scoped_to_the_nextjs_pods() -> None:
             ), expr
 
 
-def test_the_native_residual_subtracts_heap_and_external_from_rss() -> None:
+def test_the_native_residual_subtracts_everything_v8_accounts_for() -> None:
+    """V8's own malloc is in neither heap nor external, so it is subtracted too."""
     expr = mit_learn_nextjs_memory.NATIVE_RESIDUAL_EXPR
 
-    rss, heap, external = expr.split(" - on(instance) ")
+    rss, heap, external, malloced = expr.split(" - on(instance) ")
     assert rss.startswith("process_memory_usage_bytes{")
     assert heap.startswith(
         "sum by (instance) (v8js_memory_heap_space_physical_size_bytes{"
     )
     assert external.startswith("ol_nodejs_memory_external_bytes{")
+    assert malloced.startswith("ol_v8js_memory_malloced_bytes{")
+
+
+def test_the_container_panel_shows_rss_beside_the_working_set() -> None:
+    """The split panels divide RSS, so growth outside RSS must be visible."""
+    panel = next(
+        p for p in _queried_panels() if p["title"] == "Container working set vs limit"
+    )
+
+    assert any(expr.startswith("process_memory_usage_bytes{") for expr in _exprs(panel))
 
 
 def test_gauge_panels_do_not_sum_their_legend() -> None:
