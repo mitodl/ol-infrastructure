@@ -4,7 +4,8 @@
 **Date:** 2026-09-25
 **Amended:** 2026-11-20 (batch-cluster trigger in decision 3; status of the stale-read
 cost in decision 1; soft-isolation consequence), 2026-11-30 (which lake a QA build
-reads, in decision 6; Superset's StarRocks identity and governance, in decision 5)
+reads, in decision 6; Superset's StarRocks identity and governance, in decision 5),
+2026-12-02 (confirmed contract end date and the schedule moved to it on 2026-11-24)
 **Deciders:** tmacey, Data Platform team
 **Technical Story:** `wp-trino-starburst-galaxy-starrocks-migration-decom-62b677` /
 `tk-e1-architecture-decisions-and-adr-for-the-trino--6f3075`
@@ -13,11 +14,13 @@ reads, in decision 6; Superset's StarRocks identity and governance, in decision 
 
 ### Current Situation
 
-The Starburst Galaxy agreement will not be renewed. Project scoping puts its expiry at
-the end of February 2027, while the FY27 budget draft books Galaxy at $72K/yr through
-January 2027. The exact end date and notice period are being confirmed
-(`tk-confirm-the-starburst-contract-end-date-notice-p-678ca1`). The milestones below
-carry a schedule for each date, and confirming it is a gate before M2.
+We do not intend to renew the Starburst Galaxy agreement. Project scoping put its
+expiry at the end of February 2027. The order form and the AWS Marketplace agreement
+both end the term on 2027-01-30 (confirmed 2026-11-24 in
+`tk-confirm-the-starburst-contract-end-date-notice-p-678ca1`), and the milestones
+below follow that date. Ending it there still depends on the written non-renewal
+notice and Starburst's confirmation tracked in that task, since Galaxy's terms of
+service renew the subscription without one.
 
 StarRocks 4.1.4 (operator/chart 1.11.7) already runs in CI, QA and Production on the
 data EKS clusters in shared-data mode (`applications/starrocks`,
@@ -38,8 +41,9 @@ it, and what shape the StarRocks deployment has to take to be the only one.
 
 ### Constraints
 
-- Galaxy access must be revoked, and its IaC removed, at least two weeks before the
-  confirmed contract end date.
+- Galaxy access must be revoked, and its IaC removed, before the contract ends on
+  2027-01-30. This ADR first asked for a two-week buffer. The schedule set on
+  2026-11-24 puts M4 on 2027-01-29, so there is no buffer after it.
 - StarRocks here is the open source build. Enterprise-only features are not options.
 - The Lakekeeper/Gravitino Iceberg REST catalog work
   (`wp-starrocks-iceberg-rest-catalog-jwt-identity-dele-13ccbe`) is in flight on its
@@ -376,17 +380,18 @@ production to get it.
 
 ## Milestones
 
-The contract end date gates the schedule. It must be confirmed before M2. If the
-agreement ends 2027-02-28, the February column applies. If it ends 2027-01-31, M3 and
-M4 move to the January column, which keeps the same two-week buffer.
+The contract ends 2027-01-30. The schedule as first written carried a column for a
+February end (M3 2027-01-15, M4 2027-02-13) and one for a January end (M3 2026-12-18,
+M4 2027-01-15). On 2026-11-24, with the date confirmed, M3 and M4 moved to the dates
+below rather than to the January column.
 
-| Milestone | Feb 28 end | Jan 31 end | Exit condition |
-|-----------|------------|------------|----------------|
-| M0 | 2026-09-25 | 2026-09-25 | This ADR |
-| M1 | 2026-10-31 | 2026-10-31 | Full warehouse green on QA StarRocks |
-| M2 | 2026-11-30 | 2026-11-30 | Production parallel run; QA consumers repointed; contract end date confirmed |
-| M3 | 2027-01-15 | 2026-12-18 | All production consumers on StarRocks; Trino build disabled |
-| M4 | 2027-02-13 | 2027-01-15 | Galaxy access revoked; Galaxy IaC, IAM trust role and secrets removed |
+| Milestone | Date | Exit condition |
+|-----------|------|----------------|
+| M0 | 2026-09-25 | This ADR |
+| M1 | 2026-10-31 | Full warehouse green on QA StarRocks |
+| M2 | 2026-11-30 | Production parallel run; QA consumers repointed; contract end date confirmed |
+| M3 | 2027-01-08 | All production consumers on StarRocks; Trino build disabled |
+| M4 | 2027-01-29 | Galaxy access revoked; Galaxy IaC, IAM trust role and secrets removed |
 
 ## Out of Scope
 
@@ -401,7 +406,7 @@ M4 move to the January column, which keeps the same two-week buffer.
 ### Positive Consequences
 
 - One engine, one credential system and one set of grants replace Galaxy's RBAC and
-  static credentials, and the $72K/yr Galaxy cost ends in FY28.
+  static credentials, and Galaxy spend ends with the term on 2027-01-30.
 - The warehouse stays Iceberg in Glue, so pyiceberg, IRx, DuckDB and a future REST
   catalog keep working without depending on StarRocks.
 - Notebooks and published apps get working credential paths that Galaxy could not
