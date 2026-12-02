@@ -3941,35 +3941,40 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
 )
 
 # The second replica of a multi-replica code server only helps if both are
-# never evicted together. Karpenter consolidation drains up to 10% of nodes at
-# once and honours budgets, so without one it can take both replicas down,
-# which fails any asset backfill the daemon evaluates while the location is
-# gone. maxUnavailable 1 lets drains proceed one replica at a time. A spot
-# interruption that lands both replicas on the same node still loses both (the
-# second eviction is refused and the pod dies with the node), the same outcome
-# as with no budget. The selector is the chart's Deployment selector, which run
-# and step workers don't carry.
+# never evicted together. Without a budget, a drain (Karpenter consolidation or
+# drift, an ASG instance refresh through NTH) can take both down, and while the
+# location is gone its sensors and schedules stop and every backfill waits.
+# maxUnavailable 1 lets drains proceed one replica at a time. When the second
+# replica is already gone (same spot node, or unready elsewhere), an
+# interruption still loses the location: the eviction is refused and the pod
+# dies with the node, the same outcome as with no budget. AlwaysAllow keeps a
+# location whose replicas are both unready from blocking drains for
+# Karpenter's 48h termination grace. The selector is the chart's Deployment
+# selector, which run and step workers don't carry.
 dagster_code_server_pdbs = [
     kubernetes.policy.v1.PodDisruptionBudget(
-        f"dagster-code-server-pdb-{location.replace('_', '-')}-{stack_info.env_suffix}",
+        f"dagster-code-server-pdb-{deployment_name}-{stack_info.env_suffix}",
         metadata=kubernetes.meta.v1.ObjectMetaArgs(
-            name=f"dagster-code-server-{location.replace('_', '-')}",
+            name=f"dagster-code-server-{deployment_name}",
             namespace=dagster_namespace,
             labels=k8s_global_labels.model_dump(),
         ),
         spec=kubernetes.policy.v1.PodDisruptionBudgetSpecArgs(
             max_unavailable=1,
+            unhealthy_pod_eviction_policy="AlwaysAllow",
             selector=kubernetes.meta.v1.LabelSelectorArgs(
                 match_labels={
                     "app.kubernetes.io/instance": "dagster-user-code",
                     "component": "user-deployments",
-                    "deployment": location.replace("_", "-"),
+                    "deployment": deployment_name,
                 },
             ),
         ),
         opts=ResourceOptions(depends_on=[dagster_user_code_release]),
     )
-    for location in sorted(multi_replica_locations)
+    for deployment_name in sorted(
+        location.replace("_", "-") for location in multi_replica_locations
+    )
 ]
 
 # APISix route configuration
