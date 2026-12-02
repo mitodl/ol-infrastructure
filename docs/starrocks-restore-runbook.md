@@ -170,12 +170,12 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
 6. A new FE writes under a new service id in the same bucket. `fe.log` names it
    (`get serviceId: <id> by bootstrapService`). The bucket can hold prefixes of
    older clusters too (QA has one from 2026-06), so delete only the id you
-   recorded in step 1, never one found by elimination. If no FE was up to
-   record it, take the prefix holding the newest
-   `<service_id>/meta/image/automated_cluster_snapshot_<ms>/` from before the
-   failure, and check that `fe.log`'s new id is not it. Leave the old prefix until the
-   rebuild is verified, then delete it, with the trailing slash so no sibling
-   prefix matches:
+   recorded in step 1, never one found by elimination. If step 1 recorded no
+   id, skip this step: the newest snapshot in the bucket need not belong to
+   the failed cluster, step 2 deleted its `fe.log`, and a prefix left behind
+   costs only storage. Otherwise check that the recorded id differs from
+   `fe.log`'s new one, and leave the old prefix until the rebuild is verified.
+   Then delete it, with the trailing slash so no sibling prefix matches:
    `aws s3 rm --recursive s3://ol-starrocks-lakehouse-<env>/<old_service_id>/`.
    Versioning keeps it recoverable for 14 days.
 7. Set the FE replicas back to the stack's configured count (CI runs one) and
