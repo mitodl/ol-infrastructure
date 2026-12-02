@@ -822,6 +822,37 @@ if starrocks_host_port:
         ],
     )
 
+# Query usage from StarRocks' query log: how often each table is queried, by
+# whom, with which queries, and what it is joined with. The usage source reads
+# starrocks_audit_db__.starrocks_audit_tbl__, which only exists where the
+# AuditLoader plugin is installed, so open_metadata:enable_starrocks_usage turns
+# this on per stack. Most queries read lake tables through StarRocks' external
+# catalogs; the script attributes those to the services in
+# open_metadata:starrocks_usage_lake_services (see starrocks_usage.py).
+if starrocks_host_port and om_config.get_bool("enable_starrocks_usage"):
+    _make_cronjob(
+        name="starrocks-usage",
+        schedule="30 9 * * *",
+        python_script=(
+            Path(__file__).parent / "scripts" / "starrocks_usage.py"
+        ).read_text(),
+        extra_env=[
+            _plain_env("OM_SERVER_URL", OM_SERVER_URL),
+            _plain_env("OM_SERVICE_NAME", service_name_starrocks),
+            _plain_env("OM_STARROCKS_HOST_PORT", starrocks_host_port),
+            _plain_env("OM_STARROCKS_DATABASE_NAME", STARROCKS_OM_DATABASE_NAME),
+            _plain_env(
+                "OM_USAGE_LAKE_SERVICE_NAMES",
+                json.dumps(om_config.require_object("starrocks_usage_lake_services")),
+            ),
+            # Runs daily, so one day of log per run. The usage API adds each
+            # run's counts to the day it covers.
+            _plain_env("OM_QUERY_LOG_DAYS", "1"),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
+        ],
+    )
+
 if starrocks_host_port and om_config.require_bool("enable_starrocks_dbt"):
     starrocks_dbt_artifacts_prefix = f"{dbt_artifacts_prefix}/starrocks"
 
