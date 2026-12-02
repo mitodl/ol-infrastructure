@@ -1291,6 +1291,7 @@
       "ol_warehouse_production_mart.marts__micromasters_course_certificates",
       "ol_warehouse_production_mart.marts__mitxonline_course_certificates",
       "ol_warehouse_production_reporting.cheating_detection_report",
+      "ol_warehouse_production_reporting.course_feedback_report",
       "ol_warehouse_production_reporting.course_staff_report",
       "ol_warehouse_production_reporting.data_detail_nav",
       "ol_warehouse_production_reporting.data_detail_problems",
