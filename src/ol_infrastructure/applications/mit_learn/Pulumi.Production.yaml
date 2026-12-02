@@ -29,6 +29,7 @@ config:
     - "https://mitopen.odl.mit.edu"   # legacy
     - "https://draft.ocw.mit.edu"
     - "https://ocw.mit.edu"
+    - "https://learn-ai.ol.mit.edu"   # learn-ai sandbox: SyllabusGPT resource lookup
     csrf_domains:
     - "https://api.learn.mit.edu"
     - "https://learn.mit.edu"
