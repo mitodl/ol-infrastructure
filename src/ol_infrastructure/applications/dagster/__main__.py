@@ -3940,6 +3940,38 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
     opts=ResourceOptions(depends_on=[dagster_helm_release, dagster_user_code_release]),
 )
 
+# The second replica of a multi-replica code server only helps if both are
+# never evicted together. Karpenter consolidation drains up to 10% of nodes at
+# once and honours budgets, so without one it can take both replicas down,
+# which fails any asset backfill the daemon evaluates while the location is
+# gone. maxUnavailable 1 lets drains proceed one replica at a time. A spot
+# interruption that lands both replicas on the same node still loses both (the
+# second eviction is refused and the pod dies with the node), the same outcome
+# as with no budget. The selector is the chart's Deployment selector, which run
+# and step workers don't carry.
+dagster_code_server_pdbs = [
+    kubernetes.policy.v1.PodDisruptionBudget(
+        f"dagster-code-server-pdb-{location.replace('_', '-')}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"dagster-code-server-{location.replace('_', '-')}",
+            namespace=dagster_namespace,
+            labels=k8s_global_labels.model_dump(),
+        ),
+        spec=kubernetes.policy.v1.PodDisruptionBudgetSpecArgs(
+            max_unavailable=1,
+            selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={
+                    "app.kubernetes.io/instance": "dagster-user-code",
+                    "component": "user-deployments",
+                    "deployment": location.replace("_", "-"),
+                },
+            ),
+        ),
+        opts=ResourceOptions(depends_on=[dagster_user_code_release]),
+    )
+    for location in sorted(multi_replica_locations)
+]
+
 # APISix route configuration
 dagster_tls_secret_name = "dagster-tls-pair"  # pragma: allowlist secret # noqa: S105
 cert_manager_certificate = OLCertManagerCert(
