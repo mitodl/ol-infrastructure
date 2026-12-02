@@ -109,6 +109,7 @@ _UV_CACHE_SEED_COMMAND = (
     '-exec cp -a -t "$UV_CACHE_DIR" {{}} +'
 )
 _MARIMO_AI_DEFAULTS_SCRIPT = "/etc/marimo/marimo_ai_defaults.py"
+_SEED_TEMPLATES_SCRIPT = "/etc/marimo/seed_notebook_templates.py"
 _MARIMO_AI_DEFAULTS_JSON = "/etc/marimo/ai_defaults.json"
 # JupyterLab reads overrides.json from <sys.prefix>/share/jupyter/lab/settings,
 # and the image's prefix is /opt/conda (quay.io/jupyter/minimal-notebook).
@@ -888,14 +889,15 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # a new template ships with the image rather than needing a
                     # matching change here.
                     #
-                    # cp -n is load-bearing: home is a persistent EFS volume, so
-                    # it must never overwrite a copy the user has edited. The
-                    # corollary is that template FIXES do not reach users who
-                    # already have a copy.
+                    # Home is a persistent EFS volume, so the script never
+                    # overwrites a copy the user may have edited, and template
+                    # fixes don't reach users who already have one. The
+                    # exception is a Galaxy-era copy, which it renames (e.g.
+                    # getting_started.galaxy.py) before seeding the StarRocks
+                    # template (see seed_notebook_templates.py).
                     #
                     # `|| true` guards the container: a postStart hook that exits
-                    # non-zero kills it, and the glob fails if the templates
-                    # directory is ever empty.
+                    # non-zero kills it.
                     #
                     # It then fills in the Bedrock assistant defaults for any key
                     # the user hasn't set (see marimo_ai_defaults.py), and the
@@ -906,9 +908,9 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                                 "command": [
                                     "sh",
                                     "-c",
-                                    "mkdir -p /home/jovyan/notebooks && "
-                                    "cp -n /usr/local/share/marimo/templates/* "
-                                    "/home/jovyan/notebooks/ || true; "
+                                    f"python3 {_SEED_TEMPLATES_SCRIPT} "
+                                    "/usr/local/share/marimo/templates "
+                                    "/home/jovyan/notebooks || true; "
                                     f"{_GIT_IDENTITY_SEED_COMMAND}"
                                     f"python3 {_MARIMO_AI_DEFAULTS_SCRIPT} "
                                     f"{_MARIMO_AI_DEFAULTS_JSON} || true",
@@ -932,6 +934,12 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                         "lab-settings-overrides": {
                             "mountPath": _LAB_SETTINGS_OVERRIDES_PATH,
                             "stringData": json.dumps(_LAB_SETTINGS_OVERRIDES),
+                        },
+                        "seed-notebook-templates-script": {
+                            "mountPath": _SEED_TEMPLATES_SCRIPT,
+                            "stringData": Path(__file__)
+                            .parent.joinpath("seed_notebook_templates.py")
+                            .read_text(),
                         },
                         "marimo-ai-defaults-script": {
                             "mountPath": _MARIMO_AI_DEFAULTS_SCRIPT,
