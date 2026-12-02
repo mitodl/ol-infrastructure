@@ -14,7 +14,6 @@ from ol_infrastructure.lib.opik import (
 from ol_infrastructure.lib.secret_env import Template, VaultSecret, env_names
 
 OPIK_SECRET = "secret-opik-sdk-client"  # noqa: S105  # pragma: allowlist secret
-MEMORY_SECRET = "secret-ops-sso-mitlearn-memory"  # noqa: S105  # pragma: allowlist secret
 STARROCKS_SECRET = "starrocks-secrets"  # noqa: S105  # pragma: allowlist secret
 
 
@@ -24,7 +23,6 @@ def vault_secrets(
     database_mount: str | Output[str],
     database_host: str,
     starrocks_mount: str | None,
-    memory_enabled: bool,
 ) -> list[VaultSecret]:
     """Describe every Vault path the app reads and the variables it supplies.
 
@@ -33,32 +31,7 @@ def vault_secrets(
     :param database_host: ``host:port`` of the app's database.
     :param starrocks_mount: The Vault StarRocks database engine's mount, or None
         for a stack that does not read the warehouse.
-    :param memory_enabled: Whether the stack runs the memory service, whose
-        token-exchange client only exists there.
     """
-    # ol-mitlearn-memory-client, which ol-llm's memory interface exchanges a
-    # learner's session token with. The keycloak substructure writes it
-    # (ol_memory.py). Required, unlike the Opik client: the rest of the memory
-    # settings are plain env, and MemoryConfig.from_env accepts them with no
-    # exchange pair, so a pod that started before VSO's first sync would hand
-    # raw session tokens to Hindsight and get 401 on every call.
-    memory = (
-        [
-            VaultSecret(
-                name=MEMORY_SECRET,
-                kind="static",
-                mount="secret-operations",
-                mount_type="kv-v1",
-                path="sso/mitlearn-memory",
-                env={
-                    "OL_LLM_MEMORY_EXCHANGE_CLIENT_ID": ("client_id",),
-                    "OL_LLM_MEMORY_EXCHANGE_CLIENT_SECRET": ("client_secret",),
-                },
-            )
-        ]
-        if memory_enabled
-        else []
-    )
     # Read by learning_resources.lib.warehouse to query the
     # integrations__learn__* views.
     starrocks = (
@@ -202,7 +175,6 @@ def vault_secrets(
                 for name, text in OPIK_KEYCLOAK_SECRET_TEMPLATES.items()
             },
         ),
-        *memory,
         VaultSecret(
             name="secret-global-mailgun",
             kind="static",
@@ -257,12 +229,12 @@ def vault_secrets(
     ]
 
 
-def secret_env_names(*, starrocks_mount: str | None, memory_enabled: bool) -> list[str]:
+def secret_env_names(*, starrocks_mount: str | None) -> list[str]:
     """Return the variables ``vault_secrets`` writes.
 
     The other arguments only reach mounts and template text, so empty ones
-    yield the same names. ``starrocks_mount`` and ``memory_enabled`` decide
-    whether two secrets exist, so they come from the caller.
+    yield the same names. ``starrocks_mount`` decides whether a secret
+    exists, so it comes from the caller.
     """
     return env_names(
         vault_secrets(
@@ -270,6 +242,5 @@ def secret_env_names(*, starrocks_mount: str | None, memory_enabled: bool) -> li
             database_mount="",
             database_host="",
             starrocks_mount=starrocks_mount,
-            memory_enabled=memory_enabled,
         )
     )

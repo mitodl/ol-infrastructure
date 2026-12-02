@@ -11,7 +11,6 @@ from pulumi_vault import Mount
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
 from ol_infrastructure.applications.mit_learn.vault_secrets import (
-    MEMORY_SECRET,
     OPIK_SECRET,
     STARROCKS_SECRET,
     vault_secrets,
@@ -38,8 +37,6 @@ def create_mitlearn_k8s_secrets(
     redis_cache: OLAmazonCache,
     restart_targets: list[OLVaultRestartTarget],
     starrocks_vault_mount_path: str | None = None,
-    *,
-    memory_enabled: bool = False,
 ) -> tuple[list[str], list[str], list[OLVaultK8SSecret | kubernetes.core.v1.Secret]]:
     """Create all Kubernetes secrets required by the mitlearn application.
 
@@ -52,14 +49,12 @@ def create_mitlearn_k8s_secrets(
     :param redis_password: The Redis auth token.
     :param redis_cache: The app's Redis cache.
     :param restart_targets: Every Deployment that reads these secrets through
-        envFrom, rolled when the StarRocks lease rotates or the Opik or memory
-        Keycloak client changes. Without these the new value lands in the
+        envFrom, rolled when the StarRocks lease rotates or the Opik Keycloak
+        client changes. Without these the new value lands in the
         Secret while running pods keep the old one.
     :param starrocks_vault_mount_path: Vault mount serving dynamic StarRocks
         credentials, or None to skip them. None for any stack that has no
         STARROCKS_HOST configured; see the caller.
-    :param memory_enabled: Deliver the memory token-exchange client, in the
-        environments that run the memory service.
     :returns: The names of the Secrets pods require, in the order pods list
         them under ``envFrom``; the names of those pods mount as optional (the
         Opik client, which another stack writes to Vault, so pods still start
@@ -73,7 +68,6 @@ def create_mitlearn_k8s_secrets(
         database_mount=db_config.db_mount.path,
         database_host=f"ol-mitlearn-db-{stack_info.name.lower()}.cbnm7ajau6mi.us-east-1.rds.amazonaws.com:5432",
         starrocks_mount=starrocks_vault_mount_path,
-        memory_enabled=memory_enabled,
     )
     vso = vault_k8s_secrets(
         secrets,
@@ -84,7 +78,7 @@ def create_mitlearn_k8s_secrets(
         restart_targets={
             secret.name: restart_targets
             for secret in secrets
-            if secret.name in {OPIK_SECRET, MEMORY_SECRET, STARROCKS_SECRET}
+            if secret.name in {OPIK_SECRET, STARROCKS_SECRET}
         },
     )
 

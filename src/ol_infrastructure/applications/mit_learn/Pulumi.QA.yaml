@@ -60,7 +60,6 @@ config:
   mitlearn:support_url: "support.qa.learn.mit.edu"
   mitlearn:enable_fastly_shielding: true
   mitlearn:enable_fastly_image_optimization: true
-  mitlearn:enable_memory: true
   mitlearn:use_granian: true
   mitlearn:webapp_endpoint_routing: true
   mitlearn:vars:

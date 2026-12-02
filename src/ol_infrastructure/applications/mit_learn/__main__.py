@@ -1675,24 +1675,6 @@ env_vars.update(
     }
 )
 
-# Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
-# mit-learn exchanges the learner's session token as ol-mitlearn-memory-client,
-# whose id and secret arrive as OL_LLM_MEMORY_EXCHANGE_* from k8s_secrets.py.
-# A config switch rather than always on, because the Hindsight stack and that
-# Keycloak client exist only in some environments, and a StackReference to a
-# missing stack fails the preview.
-memory_enabled = mitlearn_config.get_bool("enable_memory") or False
-if memory_enabled:
-    hindsight_stack = make_stack_reference(projects.HINDSIGHT, stack_info.name)
-    env_vars.update(
-        {
-            "OL_LLM_MEMORY_BACKEND": "hindsight",
-            "OL_LLM_MEMORY_APP": "mit-learn",
-            "OL_LLM_MEMORY_URL": hindsight_stack.require_output("hindsight")["url"],
-            "OL_LLM_MEMORY_TOKEN_URL": interpolated_vars["ACCESS_TOKEN_URL"],
-        }
-    )
-
 # Unconditionally append k8s labels to OTEL_RESOURCE_ATTRIBUTES so all telemetry
 # carries organizational metadata regardless of stack environment.
 merge_otel_resource_attributes(env_vars, k8s_app_labels)
@@ -2083,7 +2065,6 @@ secret_names, optional_secret_names, secret_resources = create_mitlearn_k8s_secr
     redis_cache=redis_cache,
     starrocks_vault_mount_path=starrocks_vault_mount_path,
     restart_targets=env_secret_restart_targets,
-    memory_enabled=memory_enabled,
 )
 
 # Configure and deploy the mitlearn application using OLApplicationK8s
@@ -2232,8 +2213,6 @@ mitlearn_oidc_credentials = OLApisixOIDCVaultCredentials(
     path=LearnSession.vault_path,
     vaultauth=vault_k8s_resources.auth_name,
 )
-# mit-learn exchanges the forwarded X-Access-Token for its memory token
-# (profiles/memory.py), so only a stack with memory enabled receives it.
 mitlearn_k8s_app_oidc_resources_no_prefix = OLApisixOIDCResources(
     f"ol-mitlearn-k8s-olapisixoidcresources-no-prefix-{stack_info.env_suffix}",
     oidc_config=learn_session_oidc_config(
@@ -2243,7 +2222,6 @@ mitlearn_k8s_app_oidc_resources_no_prefix = OLApisixOIDCResources(
         k8s_labels=application_labels,
         k8s_namespace=learn_namespace,
         credentials=mitlearn_oidc_credentials,
-        set_access_token_header=memory_enabled,
     ),
 )
 mitlearn_k8s_app_oidc_resources = OLApisixOIDCResources(
@@ -2255,7 +2233,6 @@ mitlearn_k8s_app_oidc_resources = OLApisixOIDCResources(
         k8s_labels=application_labels,
         k8s_namespace=learn_namespace,
         credentials=mitlearn_oidc_credentials,
-        set_access_token_header=memory_enabled,
     ),
 )
 
