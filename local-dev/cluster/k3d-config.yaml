@@ -11,6 +11,37 @@ metadata:
 servers: 1
 agents: 2
 
+# Give the server a fixed IP on the cluster network. k3s saves each node's IP
+# in its Node record, and on startup its network-policy controller looks that
+# IP up on the node's own interfaces and shuts k3s down if it is not there
+# ("failed to find interface with specified node ip"). Without a fixed IP,
+# Docker hands each container the lowest free address when it starts, so a
+# stop/start, or a VM restart that brings the containers up in another order,
+# can move a node to a different IP.
+#
+# A server that comes back on a different IP can stay down for good. The
+# controller that rewrites saved IPs runs inside the server's own k3s, and
+# k3d's server entrypoint retries `kubectl uncordon` until it succeeds before
+# waiting on k3s. If k3s exits before an uncordon gets through, the container
+# keeps running with k3s dead, and Docker never restarts it. k3d fixes the IP
+# of server nodes only. An agent that moves crash-loops for up to about a
+# minute, until the server rewrites its IP, and then recovers by itself.
+#
+# Docker does not hold a fixed address while its container is stopped. After
+# a VM restart Docker starts every container at once, so if enough others
+# start before the server, one of them can take its address, and the server
+# then fails to start with "Address already in use". stop.sh and then
+# start.sh recover: stop.sh stops the agents and the load balancer, and
+# `k3d cluster start` starts the server before them. stop.sh leaves the
+# registry running, so if the registry holds the address, also run
+# `docker stop k3d-registry.localhost` before start.sh, which restarts it
+# after the cluster.
+#
+# k3d only applies `subnet:` to a network it creates; setup.sh removes a
+# leftover cluster network first. Applies on cluster (re)create:
+# teardown.sh + setup.sh.
+subnet: auto
+
 # The node image fixes the containerd version, and containerd 2.x is required.
 # mitodl/ol-python-base is built on Docker Hardened Images whose base layers
 # are zstd-compressed, and Tilt's docker_build exports them with the media type

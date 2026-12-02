@@ -327,7 +327,16 @@ if cluster_listed; then
     log "  Ensuring cluster is running..."
     if ! k3d cluster list 2>/dev/null | grep -q "^${CLUSTER_NAME}.*1/1"; then
         log "  Starting cluster for resource cleanup..."
-        k3d cluster start "${CLUSTER_NAME}"
+        # Stop it first: with the server down, the agents and the load
+        # balancer can still be running and holding the server's fixed IP
+        # (see `subnet:` in k3d-config.yaml), and the start then fails.
+        k3d cluster stop "${CLUSTER_NAME}"
+        if ! k3d cluster start "${CLUSTER_NAME}"; then
+            warn "Could not start cluster '${CLUSTER_NAME}'; nothing was destroyed."
+            warn "If the output above says 'Address already in use', the registry may hold the"
+            warn "server's fixed IP: run 'docker stop k3d-registry.localhost' and re-run teardown."
+            exit 1
+        fi
         sleep 10  # Give cluster time to stabilize
         ok "Cluster started."
     else
