@@ -83,3 +83,26 @@ def test_second_start_changes_nothing(
         "getting_started.galaxy.py",
         "getting_started.py",
     ]
+
+
+def test_bad_entry_does_not_stop_the_rest(
+    seeder: ModuleType, templates: Path, tmp_path: Path
+) -> None:
+    notebooks = tmp_path / "notebooks"
+    (notebooks / "README.md").mkdir(parents=True)
+    seeder.seed(templates, notebooks)
+    assert (notebooks / "getting_started.py").read_text() == STARROCKS_TEMPLATE
+    assert (notebooks / "README.md").is_dir()
+
+
+def test_dangling_symlink_is_not_written_through(
+    seeder: ModuleType, templates: Path, tmp_path: Path
+) -> None:
+    notebooks = tmp_path / "notebooks"
+    notebooks.mkdir()
+    target = tmp_path / "shared" / "getting_started.py"
+    target.parent.mkdir()
+    (notebooks / "getting_started.py").symlink_to(target)
+    seeder.seed(templates, notebooks)
+    assert not target.exists()
+    assert (notebooks / "getting_started.py").is_symlink()

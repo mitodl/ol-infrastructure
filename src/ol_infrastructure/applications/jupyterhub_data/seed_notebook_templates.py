@@ -62,12 +62,31 @@ def seed(templates: Path, notebooks: Path) -> None:
     for template in sorted(templates.iterdir()):
         if not template.is_file():
             continue
-        copy = notebooks / template.name
-        if copy.exists():
-            if not mentions_galaxy(copy) or mentions_galaxy(template):
-                continue
-            copy.rename(free_galaxy_name(copy))
-        shutil.copyfile(template, copy)
+        try:
+            seed_one(template, notebooks / template.name)
+        except OSError as error:
+            sys.stderr.write(f"Not seeding {template.name}: {error}\n")
+
+
+def seed_one(template: Path, copy: Path) -> None:
+    """Copy ``template`` to ``copy`` unless the user already has one.
+
+    A symlink at ``copy``, even a dangling one, counts as the user's: writing
+    through it could create a file on the shared volume.
+
+    :param template: One file from the image's template directory.
+    :type template: Path
+
+    :param copy: Where it goes in the user's notebook directory.
+    :type copy: Path
+    """
+    if copy.is_symlink():
+        return
+    if copy.exists():
+        if not copy.is_file() or not mentions_galaxy(copy) or mentions_galaxy(template):
+            return
+        copy.rename(free_galaxy_name(copy))
+    shutil.copyfile(template, copy)
 
 
 if __name__ == "__main__":

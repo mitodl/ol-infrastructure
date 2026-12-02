@@ -892,9 +892,9 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # Home is a persistent EFS volume, so the script never
                     # overwrites a copy the user may have edited, and template
                     # fixes don't reach users who already have one. The
-                    # exception is a Galaxy-era copy, which it renames to
-                    # *.galaxy.* before seeding the StarRocks template (see
-                    # seed_notebook_templates.py).
+                    # exception is a Galaxy-era copy, which it renames (e.g.
+                    # getting_started.galaxy.py) before seeding the StarRocks
+                    # template (see seed_notebook_templates.py).
                     #
                     # `|| true` guards the container: a postStart hook that exits
                     # non-zero kills it.
