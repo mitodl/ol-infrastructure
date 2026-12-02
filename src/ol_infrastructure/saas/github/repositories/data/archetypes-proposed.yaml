@@ -297,6 +297,7 @@ library:
 - mitxpro-theme
 - ocw-hugo-projects
 - ocw_oer_export
+- ol-analytics-api-clients
 - ol-customizations-nytimes-library
 - ol-data-platform
 - ol-django
@@ -304,6 +305,7 @@ library:
 - ol-infra-health-checks
 - ol-keycloak
 - ol-keycloakify
+- ol-llm
 - ol-notebook-extensions
 - ol-parliament
 - oldevops-scratch
