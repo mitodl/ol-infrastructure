@@ -98,7 +98,7 @@ consolidation (nothing to re-create in `mitol01`) and outside our usage signal
 
 These projects are alive via **API keys or OAuth clients**, which no prior pass counted
 because they are invisible to service-account triage. Several are inside projects
-currently slated for deletion.
+the 2026-07-21 triage had slated for deletion.
 
 | Credential | Project | API traffic (30d) | Consumer |
 |---|---|---|---|
@@ -245,7 +245,7 @@ be pointed at managed projects now, or the target keeps moving.
 ### Confirmed dead (no traffic, no recent auth)
 
 - `bigquery-redash@mitx-residential` — never authenticated. Retire. (But **not** its project — see below.)
-- `bi-odl-mit-edu@open-learning-analytics`, `google-analytics@open-learning-analytics` — never authenticated; project has zero API traffic. Retire project.
+- `bi-odl-mit-edu@open-learning-analytics`, `google-analytics@open-learning-analytics` — never authenticated; project has zero API traffic. Project deleted 2026-12-03.
 - `mitxonline-app-production@mitx-online-production` — last auth 2022-09-22; zero traffic. Retire **the SA only** — the project is very much alive via its OAuth clients.
 - All Google-managed `appspot`/`compute` defaults — never authenticated.
 - `edx2github` — zero API traffic of any kind.
@@ -367,7 +367,7 @@ Five open questions closed by the project owner. These narrow the scope substant
    2026-04). Redirecting new-credential creation to managed projects should not wait for the
    migration design, or the scope keeps growing under it.
 
-## Deleted projects (deleted 2026-12-03)
+## Projects deleted 2026-12-03
 
 The 2026-07-21 triage listed seven "zero-resource" projects. Two of them are not empty, and
 `open-learning-analytics` belongs on the list instead. These six held nothing that needed to
