@@ -199,16 +199,16 @@ def validate_desired_roles(roles: dict[str, list[dict[str, Any]]]) -> None:
 def usable_principal(user: dict[str, Any]) -> tuple[str, str | None]:
     """Return a Keycloak user's Gravitino principal and why it is unusable, if so.
 
-    Gravitino resolves the principal from ``starrocks_username`` (which Keycloak
-    fills from the ``saml_uid`` attribute) and falls back to
-    ``preferred_username``. An ``@`` means ``saml_uid`` was missing for a human
-    and the fallback was their email address: adding it would give one person two
-    names.
+    Gravitino resolves the principal from ``starrocks_username``, which
+    Keycloak's StarRocks clients fill from the user id, and falls back to
+    ``preferred_username`` for a token from a client without that mapper.
+    Service accounts are never holders. Keycloak makes ids as UUIDs, but an
+    imported user keeps the id it came with, so the form is still checked.
+    Users added under their saml_uid before the switch stay (this job never
+    removes a user), so a token issued under either name resolves while the
+    Keycloak mappers roll out.
     """
-    saml_uid = (user.get("attributes", {}).get("saml_uid") or [""])[0]
-    principal = saml_uid or user["username"]
-    if "@" in principal:
-        return principal, "contains '@' (no saml_uid, so the email was used)"
+    principal = user["id"]
     if len(principal) > MAX_PRINCIPAL_LENGTH:
         return principal, f"is longer than {MAX_PRINCIPAL_LENGTH} characters"
     if not PRINCIPAL_PATTERN.fullmatch(principal):
@@ -606,15 +606,11 @@ def reconcile_users(
             refused += len(usernames)
             continue
         wanted.add(principal)
-    # The admin API omits attributes the realm's user profile does not expose. If
-    # every holder was refused that is the likely cause, and it would otherwise
-    # look like a quiet, successful run that admitted nobody.
+    # Otherwise this would look like a quiet, successful run that admitted nobody.
     if holders and not wanted:
         msg = (
             f"{len(holders)} users hold governance roles and none has a usable "
-            "principal; the warnings above give the reason for each. If every "
-            "one is an '@' refusal, check that the realm's user profile exposes "
-            "saml_uid"
+            "principal; the warnings above give the reason for each"
         )
         raise ReconcileError(msg)
     for principal in sorted(wanted - existing):
@@ -770,8 +766,7 @@ def governance_role_holders(
     first = 0
     while True:
         page = get(
-            f"{admin_base}/users?briefRepresentation=false"
-            f"&first={first}&max={KEYCLOAK_PAGE_SIZE}",
+            f"{admin_base}/users?first={first}&max={KEYCLOAK_PAGE_SIZE}",
             token,
         )
         for user in page:

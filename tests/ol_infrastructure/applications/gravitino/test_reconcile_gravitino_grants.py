@@ -238,14 +238,8 @@ def _desired() -> dict[str, Any]:
     )
 
 
-def _user(username: str, saml_uid: str | None = None) -> dict[str, Any]:
-    attributes = {"saml_uid": [saml_uid]} if saml_uid else {}
-    return {
-        "id": username,
-        "username": username,
-        "enabled": True,
-        "attributes": attributes,
-    }
+def _user(username: str, user_id: str | None = None) -> dict[str, Any]:
+    return {"id": user_id or username, "username": username, "enabled": True}
 
 
 def _run(
@@ -541,7 +535,7 @@ def test_email_principal_is_refused_but_others_are_added(server, capsys):
 
 
 def test_every_holder_unusable_fails_the_run(server):
-    with pytest.raises(ReconcileError, match="saml_uid"):
+    with pytest.raises(ReconcileError, match="none has a usable principal"):
         _run(server, holders=[_user("carol@mit.edu"), _user("dave@mit.edu")])
 
 
@@ -608,7 +602,10 @@ def test_lone_deny_is_refused():
 def test_long_principal_is_unusable():
     _, problem = usable_principal(_user("service-account-" + "x" * 40))
     assert problem is not None
-    assert usable_principal(_user("alice@mit.edu", "alice")) == ("alice", None)
+    alice_id = "6f1c2e7a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+    # The id, not anything taken from the username or a saml_uid attribute.
+    alice = {**_user("alice@mit.edu", alice_id), "attributes": {"saml_uid": ["alice"]}}
+    assert usable_principal(alice) == (alice_id, None)
 
 
 def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
@@ -617,7 +614,7 @@ def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
         _user("bob@mit.edu", "bob"),
         {**_user("eve@mit.edu", "eve"), "enabled": False},
     ]
-    effective = {"alice@mit.edu": ["ol_data_analyst"], "bob@mit.edu": ["unrelated"]}
+    effective = {"alice": ["ol_data_analyst"], "bob": ["unrelated"]}
     requested = []
 
     def get(url: str, _token: Any) -> Any:
@@ -642,7 +639,7 @@ def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
     assert requested[0].startswith(
         "https://sso.example/admin/realms/ol-data-platform/clients"
     )
-    assert not any("eve@mit.edu" in url for url in requested)
+    assert not any("/users/eve/" in url for url in requested)
 
 
 def test_blank_catalog_property_is_removed_not_set(server):
@@ -752,9 +749,11 @@ def test_object_types_outside_the_allow_list_are_refused(object_type):
         )
 
 
-@pytest.mark.parametrize("saml_uid", ["alice:admin", "alice smith", "alice,bob", "a/b"])
-def test_principal_outside_the_starrocks_form_is_unusable(saml_uid):
-    _, problem = usable_principal(_user("alice@mit.edu", saml_uid))
+@pytest.mark.parametrize(
+    "user_id", ["alice:admin", "alice smith", "alice,bob", "a/b", "a@b"]
+)
+def test_principal_outside_the_starrocks_form_is_unusable(user_id):
+    _, problem = usable_principal(_user("alice@mit.edu", user_id))
     assert problem is not None
 
 
