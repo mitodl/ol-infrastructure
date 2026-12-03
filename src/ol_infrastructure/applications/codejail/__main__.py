@@ -93,6 +93,11 @@ codejail_deployment = kubernetes.apps.v1.Deployment(
                 # Jailed code runs in this pod, and a mounted token is readable
                 # by every user in it. codejail never calls the Kubernetes API.
                 automount_service_account_token=False,
+                # A user namespace per pod gives its UIDs their own host range,
+                # so the per-UID process limit on jailed code (RLIMIT_NPROC)
+                # counts only this pod's processes, not every codejail pod's on
+                # the node.
+                host_users=False,
                 containers=[
                     kubernetes.core.v1.ContainerArgs(
                         name="codejail",

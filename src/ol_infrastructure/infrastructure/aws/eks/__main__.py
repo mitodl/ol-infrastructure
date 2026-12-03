@@ -419,8 +419,9 @@ cluster = eks.Cluster(
         configuration_values={"env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"}},
         custom_network_config=False,
         disable_tcp_early_demux=True,
-        # Turns on the node agent that enforces Kubernetes NetworkPolicy. In
-        # standard mode a pod no policy selects keeps allowing all traffic.
+        # Turns on the node agent that enforces Kubernetes NetworkPolicy. With
+        # the agent's default NETWORK_POLICY_ENFORCING_MODE (standard), a pod
+        # no policy selects keeps allowing all traffic.
         enable_network_policy=eks_config.get_bool("enable_network_policy") or False,
         enable_pod_eni=True,
         enable_prefix_delegation=True,
