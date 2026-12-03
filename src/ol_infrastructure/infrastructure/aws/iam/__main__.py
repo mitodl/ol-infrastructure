@@ -86,11 +86,6 @@ read_only_iam_group = iam.Group(
     name="ReadOnly",
     path=CONSOLE_GROUP_PATH,
 )
-read_only_iam_group_membership = iam.GroupMembership(
-    "read-only-iam-group-membership",
-    group=read_only_iam_group.name,
-    users=CONSOLE_USERNAMES,
-)
 iam.GroupPolicyAttachment(
     "read-only-iam-group-read-only-access",
     group=read_only_iam_group.name,
@@ -252,10 +247,18 @@ require_mfa_policy = iam.Policy(
     description="Deny console sessions without MFA everything except MFA setup.",
     policy=json.dumps(require_mfa_policy_document),
 )
-iam.GroupPolicyAttachment(
+read_only_require_mfa_attachment = iam.GroupPolicyAttachment(
     "read-only-iam-group-require-mfa",
     group=read_only_iam_group.name,
     policy_arn=require_mfa_policy.arn,
+)
+# Users join ReadOnly only after the MFA deny is attached, so a partial apply
+# can't give password-only sessions the group's ReadOnlyAccess.
+read_only_iam_group_membership = iam.GroupMembership(
+    "read-only-iam-group-membership",
+    group=read_only_iam_group.name,
+    users=CONSOLE_USERNAMES,
+    opts=ResourceOptions(depends_on=[read_only_require_mfa_attachment]),
 )
 
 # GitHub Actions jobs exchange their OIDC token for credentials of a role that
