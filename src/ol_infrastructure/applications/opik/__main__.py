@@ -379,10 +379,11 @@ opik_helm_release = kubernetes.helm.v3.Release(
                     # Liveness deliberately probes `type=ready`, not the chart's
                     # `type=alive`. The ClickHouse checks are all `type=ready`, and
                     # the backend's client-v2 connection pool can leak every one of
-                    # its 10 slots (opik never calls setMaxConnections /
-                    # setConnectionTTL, so connection_ttl=-1 and nothing evicts a
-                    # leaked lease). A pod in that state is unrecoverable without a
-                    # restart -- config.yml says so outright -- yet stays Running
+                    # its 10 slots (ANALYTICS_DB_CLIENT_MAX_OPEN_CONNECTIONS; opik
+                    # never calls setConnectionTTL, so connection_ttl=-1 and
+                    # nothing evicts a leaked lease). A pod in that state is
+                    # unrecoverable without a restart -- config.yml says so
+                    # outright -- yet stays Running
                     # forever at 0 restarts, which is how opik-backend sat out of
                     # rotation for ~12h on 2026-09-23.
                     #
