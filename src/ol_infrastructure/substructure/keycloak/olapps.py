@@ -451,6 +451,26 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         user_attribute="fullName",
         claim_name="name",
     )
+    # The alias of the IdP this session came through, so "did this session log
+    # in through an IdP", not "does the account have a linked IdP". Keycloak
+    # sets the note on every broker login, first or returning
+    # (IdentityBrokerService.finishBrokerAuthentication), and when a session
+    # links an IdP; it is never removed for the life of the session. A session
+    # that only ever used a password has no claim. Userinfo only: the gateways
+    # read it from X-Userinfo, and a copy in each token would grow the session
+    # cookie.
+    keycloak.openid.UserSessionNoteProtocolMapper(
+        "identity-provider-session-note-mapper",
+        realm_id=ol_apps_realm.id,
+        client_scope_id=ol_apps_profile_client_scope.id,
+        name="identity-provider-session-note-mapper",
+        session_note="identity_provider",
+        claim_name="identity_provider",
+        claim_value_type="String",
+        add_to_id_token=False,
+        add_to_access_token=False,
+        add_to_userinfo=True,
+    )
 
     # Learn AI [START]
     olapps_learn_ai_client = keycloak.openid.Client(
