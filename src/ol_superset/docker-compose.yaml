@@ -35,7 +35,7 @@ services:
 
   db:
     env_file: docker/.env-non-dev
-    image: postgres:18
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     container_name: superset_db
     restart: unless-stopped
     volumes:
