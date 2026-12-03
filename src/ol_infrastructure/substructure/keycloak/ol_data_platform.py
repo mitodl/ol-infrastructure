@@ -1047,7 +1047,10 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # GRAVITINO [END] # noqa: ERA001
 
     # MARIMO [START] # noqa: ERA001
-    # ol-marimo-client: used by JupyterHub GenericOAuthenticator (auth code flow)
+    # ol-marimo-client: used only by JupyterHub GenericOAuthenticator (auth code
+    # flow). oauthenticator 17.4.0 (the k8s-hub 4.4.5 image) sends S256 with
+    # enable_pkce on by default. Published-notebook routes use
+    # ol-marimo-app-client below.
     ol_data_platform_marimo_client = keycloak.openid.Client(
         "ol-data-platform-marimo-client",
         name="ol-data-platform-marimo-client",
@@ -1059,7 +1062,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         enabled=True,
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
-        **MANAGED_CLIENT_ARGS,
+        **PKCE_REQUIRED_CLIENT_ARGS,
         service_accounts_enabled=False,
         valid_redirect_uris=[
             "https://nb.data.ol.mit.edu/hub/oauth_callback",
