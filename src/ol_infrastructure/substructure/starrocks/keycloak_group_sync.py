@@ -3,7 +3,7 @@
 
 The ConfigMap is consumed by StarRocks' file-based group provider.
 Format: one line per non-empty role — "role_name:user1,user2,...", where each
-user is the holder's saml_uid (the starrocks_username claim).
+user is the holder's Keycloak user id (the starrocks_username claim).
 
 Required environment variables:
   KEYCLOAK_ISSUER_URL    - Keycloak realm issuer URL
@@ -100,7 +100,7 @@ def _api_get_all(url: str, headers: dict[str, str]) -> list[Any]:
 def effective_role_members(
     admin_base: str, client_uuid: str, headers: dict[str, str]
 ) -> dict[str, set[str]]:
-    """Map each governance role to the saml_uid of every user who holds it.
+    """Map each governance role to the user id of every user who holds it.
 
     GET /clients/{id}/roles/{role}/users returns direct mappings only, and the
     realm hands these roles out through composite realm roles (the shared ol-*
@@ -108,19 +108,19 @@ def effective_role_members(
     each user's effective client role mappings covers composites and group
     membership.
 
-    The value written is saml_uid because both security integrations set
-    principal_field=starrocks_username, which Keycloak fills from saml_uid.
+    The value written is the user id because both security integrations set
+    principal_field=starrocks_username, which Keycloak fills from the user id.
     Writing any other form (e.g. the Keycloak username, an email) makes the
     group provider return no groups, and permitted_groups then refuses login.
 
     :param admin_base: Keycloak admin API base URL for the realm.
     :param client_uuid: Internal id of the ol-starrocks-client client.
     :param headers: Authorization headers for the admin API.
-    :returns: Governance role name to the set of saml_uid values holding it.
+    :returns: Governance role name to the set of user ids holding it.
     :rtype: dict[str, set[str]]
     """
     members: dict[str, set[str]] = {role: set() for role in _GOVERNANCE_ROLES}
-    users = _api_get_all(f"{admin_base}/users?briefRepresentation=false", headers)
+    users = _api_get_all(f"{admin_base}/users", headers)
     enabled = 0
     with_client_role = 0
     holders = 0
@@ -139,24 +139,24 @@ def effective_role_members(
         if not granted:
             continue
         holders += 1
-        saml_uid = (user.get("attributes", {}).get("saml_uid") or [""])[0]
-        if not _PRINCIPAL_PATTERN.fullmatch(saml_uid):
+        # Keycloak makes UUIDs, but an imported user keeps the id it came with.
+        if not _PRINCIPAL_PATTERN.fullmatch(user["id"]):
             sys.stderr.write(
-                f"Skipping {user['username']}: holds {sorted(granted)} but saml_uid "
-                f"{saml_uid!r} is missing or not a valid StarRocks principal\n"
+                f"Skipping {user['username']}: holds {sorted(granted)} but its id "
+                f"{user['id']!r} is not a valid StarRocks principal\n"
             )
             skipped += 1
             continue
-        for role in granted:
-            members[role].add(saml_uid)
-    # The admin API omits attributes the realm's user profile doesn't expose, while
-    # protocol mappers still read them. If every holder lacks saml_uid, that is the
-    # likely cause, and writing an empty file would silently deny every OIDC login.
-    if holders and not any(members.values()):
-        sys.exit(
-            f"{holders} users hold governance roles but none has a usable saml_uid; "
-            "check the realm's unmanagedAttributePolicy before writing an empty file"
+        # Until every StarRocks client's starrocks_username mapper reads the user
+        # id, tokens still carry saml_uid, so a holder is listed under both names
+        # and a login works whichever one the token has. Drop saml_uid once the
+        # Keycloak stack's user-id mappers are live in every environment.
+        saml_uid = (user.get("attributes", {}).get("saml_uid") or [""])[0]
+        names = {user["id"]} | (
+            {saml_uid} if _PRINCIPAL_PATTERN.fullmatch(saml_uid) else set()
         )
+        for role in granted:
+            members[role] |= names
     # An empty file is a legitimate result (nobody holds a role yet), and it is also
     # what an admin API that returns no users looks like. The counts separate those.
     # They cannot separate "nobody was assigned a role" from "role mappings came back
@@ -174,8 +174,8 @@ def effective_role_members(
 def render_group_file(members: dict[str, set[str]]) -> str:
     """Render groups.txt from the role membership map.
 
-    :param members: Governance role name to the saml_uid values holding it.
-    :returns: One "role:uid1,uid2" line per role with at least one holder.
+    :param members: Governance role name to the user ids holding it.
+    :returns: One "role:id1,id2" line per role with at least one holder.
     :rtype: str
     """
     return "\n".join(
