@@ -190,6 +190,9 @@ def provision_jupyterhub_fastly(
             subscription_resource_name=f"fastly-jupyterhub-{env}-tls-subscription",
             validation_resource_name=f"fastly-jupyterhub-{env}-tls-subscription-validation",
             domains=[domain_name],
+            # Fastly put the subscription on a different configuration than the
+            # "TLS v1.3" lookup returns, and every apply tried to move it.
+            pin_configuration=True,
             dns_records=[
                 OLFastlyDNSRecordConfig(
                     resource_name=f"jupyterhub-fastly-dns-record-{env}",
