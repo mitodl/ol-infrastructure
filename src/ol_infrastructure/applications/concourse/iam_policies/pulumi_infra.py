@@ -572,10 +572,9 @@ policy_definition = {
         },
         {
             # infrastructure/aws/iam/__main__.py gives the console user groups
-            # their permissions with managed policy attachments. The conditions
-            # keep AdministratorAccess to Admins and other AWS-managed policies
-            # off these groups. They don't limit the worker itself, which can
-            # write its own policies under /ol-infrastructure/console/.
+            # their permissions with managed policy attachments. Each grant
+            # names the one group and the policies the stack attaches to it,
+            # since a wrong attachment to either group reaches every member.
             "Effect": "Allow",
             "Action": ["iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
             "Resource": "arn:aws:iam::*:group/Admins",
@@ -586,15 +585,8 @@ policy_definition = {
         {
             "Effect": "Allow",
             "Action": ["iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
-            "Resource": f"arn:aws:iam::*:group{CONSOLE_GROUP_PATH}*",
-            "Condition": {
-                "ArnLike": {
-                    "iam:PolicyARN": [
-                        READ_ONLY_ACCESS_POLICY_ARN,
-                        f"arn:aws:iam::*:policy{CONSOLE_GROUP_PATH}*",
-                    ]
-                }
-            },
+            "Resource": f"arn:aws:iam::*:group{CONSOLE_GROUP_PATH}ReadOnly",
+            "Condition": {"ArnEquals": {"iam:PolicyARN": READ_ONLY_ACCESS_POLICY_ARN}},
         },
         {
             # Refresh reads every group policy attachment in the stack.
