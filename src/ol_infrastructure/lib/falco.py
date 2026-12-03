@@ -66,6 +66,7 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 
 # Suite name -> module exposing ``vcl_suite() -> VclSuite``.
 SUITES = {
+    "jupyterhub": "ol_infrastructure.applications.jupyterhub.vcl",
     "edxapp": "ol_infrastructure.applications.edxapp.vcl",
     "fastly_redirector": "ol_infrastructure.applications.fastly_redirector.vcl",
     "mitxonline": "ol_infrastructure.applications.mitxonline.vcl",
@@ -101,11 +102,13 @@ class VclSnippet:
 
 @dataclass(frozen=True)
 class VclSuite:
-    """A service's VCL plus the edge dictionaries its snippets read."""
+    """A service's VCL plus the edge dictionaries and backends its snippets name."""
 
     name: str
     snippets: list[VclSnippet]
     dictionaries: dict[str, dict[str, str]] = field(default_factory=dict)
+    # VCL identifiers (``F_<name>``) of the backends Fastly generates.
+    backends: list[str] = field(default_factory=list)
 
     @property
     def tests_dir(self) -> Path:
@@ -152,8 +155,8 @@ def render_main_vcl(suite: VclSuite) -> str:
 
     Snippets of one type are placed in that subroutine in priority order, the
     way Fastly expands its ``#FASTLY <type>`` macro. Edge dictionaries become
-    tables. Fastly-generated configuration that is not a snippet (conditions,
-    response objects, request settings) is not reproduced.
+    tables and backends become stubs. Fastly-generated configuration that is not
+    a snippet (conditions, response objects, request settings) is not reproduced.
 
     :param suite: The service's snippets and dictionaries.
     :returns: A main VCL that falco can lint and test.
@@ -180,6 +183,10 @@ def render_main_vcl(suite: VclSuite) -> str:
             for key, value in sorted(items.items())
         )
         parts.append(f"table {name} {{\n{entries}}}")
+    parts.extend(
+        f'backend {backend} {{\n  .host = "127.0.0.1";\n}}'
+        for backend in suite.backends
+    )
     parts.extend(
         f"# snippet: {snippet.name}\n{snippet.content.strip()}"
         for snippet in ordered(by_type.get("init", []))

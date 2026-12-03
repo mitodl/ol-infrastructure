@@ -62,12 +62,13 @@ def _proxy_credentials(monkeypatch):
     )
 
 
-def _args():
+def _args(**kwargs):
     return fastly_logging.fastly_logging_args(
         name="fastly-app-qa",
         application="app",
         environment="qa",
         s3_path="/app/qa/",
+        **kwargs,
     )
 
 
@@ -156,3 +157,25 @@ def test_a_second_service_reuses_the_stack_references():
             )
         )
     ).apply(check)
+
+
+@pulumi.runtime.test
+def test_query_strings_are_logged_unless_redacted():
+    for endpoint in (_args()["logging_https"][0], _args()["logging_s3s"][0]):
+        assert '"url":"%{json.escape(req.url)}V"' in endpoint.format
+        assert (
+            '"request_referer":"%{json.escape(req.http.referer)}V"' in endpoint.format
+        )
+
+
+@pulumi.runtime.test
+def test_redaction_drops_query_strings_from_both_endpoints():
+    args = _args(redact_query_strings=True)
+    for endpoint in (args["logging_https"][0], args["logging_s3s"][0]):
+        assert '"url":"%{json.escape(req.url.path)}V"' in endpoint.format
+        assert (
+            '"request_referer":"%{json.escape(regsub(req.http.referer, "[?].*", ""))}V"'
+            in endpoint.format
+        )
+        assert "req.url)" not in endpoint.format
+        assert "req.http.referer)" not in endpoint.format
