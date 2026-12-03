@@ -746,8 +746,9 @@ OPEN_METADATA_LLM_PROFILE = "us.anthropic.claude-haiku-5-5"
 # 4096 it spent the whole budget reasoning on a 35 KB article and returned no
 # text, and extraction failed. With room to finish, that article took 7,714
 # tokens in 28s. The server also gives each call 60s (bedrock timeoutSeconds,
-# not settable by env in 2.1), and this model produced ~280 tokens/s, so a
-# larger cap would only turn a truncated reply into a timeout.
+# which has no env var in 2.1), and this model produced ~280 tokens/s, so a
+# larger cap would turn a truncated reply into a timeout unless the timeout is
+# raised too (-Ddw.llmConfiguration.bedrock.timeoutSeconds in OPENMETADATA_OPTS).
 OPEN_METADATA_LLM_MAX_OUTPUT_TOKENS = 16384
 open_metadata_llm_policy_document = {
     "Version": IAM_POLICY_VERSION,
