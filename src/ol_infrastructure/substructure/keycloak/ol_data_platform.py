@@ -84,6 +84,40 @@ KEYCLOAK_STOCK_DEFAULT_ROLES = (
 )
 
 
+def _starrocks_username_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.UserPropertyProtocolMapper:
+    """Put the Keycloak user id in the client's ``starrocks_username`` claim.
+
+    StarRocks' security integrations and Gravitino name a user by this claim
+    (``principal_field``), and the StarRocks group sync and Gravitino reconciler
+    write the same value. The user id exists for every account however it logs
+    in (Touchstone or passkey), nobody can edit it, and StarRocks accepts it as a
+    user name. ``preferred_username`` is an email address, which StarRocks
+    refuses, and the old ``saml_uid`` attribute was written only by Touchstone
+    logins.
+
+    The Keycloak name differs from the ``saml_uid`` mapper it replaces, which
+    Pulumi deletes after creating this one: two mappers of one name on a client
+    conflict.
+    """
+    return keycloak.openid.UserPropertyProtocolMapper(
+        f"{resource_prefix}-user-id-mapper",
+        name="starrocks-username-user-id",
+        realm_id=realm_id,
+        client_id=client_id,
+        user_property="id",
+        claim_name="starrocks_username",
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=True,
+        opts=opts,
+    )
+
+
 def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
@@ -198,9 +232,9 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # saml_uid has to be a managed attribute. With no unmanagedAttributePolicy
     # the admin API omits unmanaged attributes from user representations
     # (DefaultAttributes.isAllowUnmanagedAttribute), while protocol mappers
-    # read the user model directly. Without this,
-    # substructure/starrocks/keycloak_group_sync.py and the Gravitino grant
-    # reconciler, which read saml_uid through GET /users, could never see it.
+    # read the user model directly. Nothing reads it since the StarRocks and
+    # Gravitino principal moved to the user id (_starrocks_username_mapper); it
+    # stays until removing the attribute and its importer is its own change.
     #
     # RealmUserProfile replaces the whole profile, so the first four attributes
     # and the group restate Keycloak's keycloak-default-user-profile.json.
@@ -859,22 +893,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
-    # StarRocks 4.x rejects '@' in usernames.  Expose the Kerberos short username
-    # stored in the "saml_uid" user attribute (populated by the Touchstone eppn
-    # mapper below) as the "starrocks_username" JWT claim so that the
-    # StarRocks security integration principal_field can reference it.
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-starrocks-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_starrocks_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-starrocks-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_client.id,
+        resource_options,
     )
 
     # Public client for CLI / developer PKCE flows (no client secret required).
@@ -911,18 +934,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ],
         opts=resource_options,
     )
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-starrocks-cli-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_starrocks_cli_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-starrocks-cli-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_cli_client.id,
+        resource_options,
     )
     # The interactive PKCE path issues through ol-starrocks-cli, so without this
     # mapper role-driven policy downstream of the token (e.g. Gravitino groups)
@@ -1110,18 +1126,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # ol-gravitino-catalog audience the Gravitino catalog requires of the token
     # StarRocks forwards, so notebooks read the Glue catalogs, which StarRocks
     # grants alone gate.
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-marimo-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        resource_options,
     )
 
     # ol-marimo-app-client: the APISIX openid-connect client for the published
@@ -1190,18 +1199,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
     # StarRocks' keycloak_jwt integration logs the viewer in by this claim.
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-marimo-app-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_app_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        resource_options,
     )
     # Gravitino reads groups from role_keys and needs a list, as on
     # ol-starrocks-cli above.
@@ -1424,8 +1426,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
     # Store the Kerberos short username (e.g. "tmacey") as the "saml_uid" user
-    # attribute, so that protocol mappers on StarRocks clients can expose it as
-    # the "starrocks_username" claim (StarRocks 4.x rejects "@" in usernames).
+    # attribute. It was the "starrocks_username" claim until that moved to the
+    # user id, because only Touchstone logins write it and passkey logins don't.
     #
     # Touchstone does not release a "uid" attribute by default, and an importer
     # keyed on one left saml_uid unset for every user. It does send

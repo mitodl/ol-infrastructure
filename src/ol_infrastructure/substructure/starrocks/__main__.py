@@ -1155,8 +1155,7 @@ if oidc_enabled:
     # starrocks-auth PKCE script) and sends it over the MySQL wire using
     # the authentication_openid_connect_client plugin (MySQL 9.2+).
     # StarRocks verifies the id_token signature against the JWKS and maps
-    # starrocks_username (the local part of preferred_username, without @domain)
-    # to the StarRocks identity.
+    # starrocks_username (the Keycloak user id) to the StarRocks identity.
     #
     # This coexists with keycloak_oauth2 so that:
     #   - JDBC users:      keycloak_oauth2 (the driver opens a browser for the
@@ -1280,8 +1279,9 @@ if oidc_enabled:
     # role and writes the result to a Kubernetes ConfigMap mounted in the FE pods.
     # StarRocks' file group provider reads that file; combined with
     # GRANT role TO EXTERNAL GROUP, any OAuth2-authenticated user whose
-    # starrocks_username (saml_uid) appears in the file receives the corresponding
-    # StarRocks role automatically — no starrocks:oidc_users entry needed.
+    # starrocks_username (Keycloak user id) appears in the file receives the
+    # corresponding StarRocks role automatically — no starrocks:oidc_users entry
+    # needed.
     #
     # Upstream feature request for a native JWT-claims group provider that
     # would eliminate the sync entirely:
@@ -1443,9 +1443,8 @@ if oidc_enabled:
     # account becomes visible to SHOW GRANTS and to per-user GRANT statements.
     #
     # Each entry must supply:
-    #   username    - the starrocks_username claim value (local part of the Keycloak
-    #                 preferred_username, without @domain); whitespace is stripped,
-    #                 empty strings are rejected
+    #   username    - the starrocks_username claim value (the user's Keycloak
+    #                 id); whitespace is stripped, empty strings are rejected
     #   keycloak_role - one of the governance role names in _GOVERNANCE_ROLES,
     #                   which comes from GOVERNANCE_ROLES in data_lake_access
     # The keycloak_role value matches the StarRocks role name exactly (1:1 mapping).
