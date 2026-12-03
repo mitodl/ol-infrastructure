@@ -703,11 +703,12 @@ _role_deps: list[pulumi.Resource] = [starrocks_db_connection, *catalog_setups]
 _GOVERNANCE_ROLES: frozenset[str] = frozenset(GOVERNANCE_ROLES)
 
 # Allowlist for OIDC usernames before they are interpolated into SQL string
-# literals.  Keycloak preferred_username values are emails or short login ids;
-# restricting to this character set prevents SQL-breaking / injection input
-# (quotes, backslashes, whitespace, control characters) from reaching the
-# generated CREATE USER / GRANT statements.
-_OIDC_USERNAME_RE = re.compile(r"^[A-Za-z0-9._%+@-]+$")
+# literals, so quotes, backslashes, whitespace and control characters never
+# reach the generated CREATE USER / GRANT statements. It is StarRocks 4.1's own
+# rule (FeNameFormat.checkUserName), which a Keycloak user id (a UUID) passes,
+# so a name StarRocks would refuse fails here rather than at the deploy's SQL.
+# Java's \w is ASCII-only, hence re.ASCII.
+_OIDC_USERNAME_RE = re.compile(r"^\w{1,64}/?[.\w-]{0,63}$", re.ASCII)
 
 # No delete step. Dropping a StarRocks role revokes it from every user that
 # holds it, and nothing re-grants roles to Vault-issued users that already
@@ -1464,8 +1465,9 @@ if oidc_enabled:
         if not _OIDC_USERNAME_RE.match(_username):
             msg = (
                 f"starrocks:oidc_users entry has an invalid username '{_username}'."
-                " Usernames may only contain letters, digits, and the characters"
-                " . _ % + @ - (no quotes, whitespace, or control characters)."
+                " StarRocks accepts up to 64 letters, digits and underscores,"
+                " optionally followed by '/' and up to 63 of those, '.' or '-'"
+                " (a Keycloak user id fits)."
             )
             raise ValueError(msg)
         if _role not in _GOVERNANCE_ROLES:
