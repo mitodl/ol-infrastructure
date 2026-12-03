@@ -180,7 +180,10 @@ cluster = qdrant_cloud.AccountsCluster(
     opts=ResourceOptions(
         provider=provider,
         # package_id is looked up dynamically from the booking catalogue; ignore
-        # it so catalogue refreshes don't trigger cluster updates.
+        # it so catalogue refreshes don't trigger cluster updates. Because of this,
+        # changing desired_package_name does not change the package, but it does
+        # change the base disk that desired_disk_gib is computed against: keep it
+        # naming the live package.
         #
         # database_configuration is also Optional (not Computed) in the schema,
         # so the provider treats our unset value as [] and diffs it against the
@@ -191,7 +194,7 @@ cluster = qdrant_cloud.AccountsCluster(
         #
         # annotations is Optional (not Computed) too, and Qdrant Cloud writes its own
         # (restartedAt, update-path) when it restarts or upgrades a cluster, so
-        # without this every preview plans an update that would clear them.
+        # without this a preview plans an update that would clear them.
         ignore_changes=[
             "configuration.nodeConfiguration.packageId",
             "configuration.databaseConfiguration",
