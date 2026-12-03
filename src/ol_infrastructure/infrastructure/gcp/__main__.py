@@ -35,6 +35,7 @@ from ol_infrastructure.components.gcp.project import (
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
+    OLGCPProjectIAMMemberConfig,
     OLGCPRecaptchaKeyConfig,
     OLGCPServiceAccountConfig,
     OLGCPWorkloadIdentityPoolConfig,
@@ -106,6 +107,10 @@ for project in managed_projects:
         service_accounts=[
             OLGCPServiceAccountConfig(**account)
             for account in project.get("service_accounts") or []
+        ],
+        project_iam_members=[
+            OLGCPProjectIAMMemberConfig(**grant)
+            for grant in project.get("project_iam_members") or []
         ],
         api_keys=[
             OLGCPAPIKeyConfig(**api_key) for api_key in project.get("api_keys") or []

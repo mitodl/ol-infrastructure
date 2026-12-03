@@ -18,6 +18,14 @@ config:
     - generativelanguage.googleapis.com
     - googleads.googleapis.com
     - youtube.googleapis.com
+      # The GA4 (MIT Learn) and Search Console bulk exports write to BigQuery
+      # datasets in this project, and data_loading reads them through the
+      # Storage Read API. Search Console's setup requires both APIs.
+    - bigquery.googleapis.com
+    - bigquerystorage.googleapis.com
+      # The Search Analytics API, for the one-time backfill of the 16 months
+      # Search Console keeps from before the bulk export started.
+    - searchconsole.googleapis.com
       # These are what the PROVIDER needs in order to read the resource types
       # this stack manages, not what an application consumes. They must
       # already be enabled before the first apply can succeed -- a stack
@@ -30,8 +38,9 @@ config:
       # Every Service resource above lists the project's enabled services
       # through this API, billed to mitol01.
     - serviceusage.googleapis.com
-      # Project-level IAM grants (service_accounts[].project_roles) read and
-      # write the project IAM policy through this API, billed to mitol01.
+      # Project-level IAM grants (service_accounts[].project_roles and
+      # project_iam_members) read and write the project IAM policy through
+      # this API, billed to mitol01.
     - cloudresourcemanager.googleapis.com
       # Workload Identity Federation: sts exchanges the external token,
       # iamcredentials impersonates the service account (generateAccessToken).
@@ -78,8 +87,8 @@ config:
       # cluster; the "<provider>::" prefix comes from the pool's subject
       # mapping (components/gcp/project.py). Every Dagster code location runs
       # as dagster-user-code, so any of them can project that token and become
-      # this account; only ml is wired to. Same scope as Dagster's Bedrock
-      # grant. Narrowing it needs a separate Kubernetes SA for ml.
+      # this account. Same scope as Dagster's Bedrock grant. Narrowing it needs
+      # a separate Kubernetes SA per code location.
     - account_id: dagster-ml-production
       display_name: Dagster ml Production
       project_roles:
@@ -101,6 +110,39 @@ config:
       iam_members:
       - role: roles/iam.workloadIdentityUser
         member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-ci::system:serviceaccount:dagster:dagster-user-code
+      # The Dagster data_loading code location's dlt sources that read the GA4
+      # and Search Console exports in this project's BigQuery, and the Search
+      # Analytics API. Same federation and the same dagster-user-code scope as
+      # dagster-ml above, so ml can become this account and data_loading can
+      # become dagster-ml once both mount a token. QA reads the same production exports, because there
+      # is no other copy. dataViewer is project-wide because the datasets are
+      # created by the GA4 link and the Search Console export, not by this
+      # stack. The Search Analytics API needs no GCP role: a property owner
+      # adds the account as a user in Search Console (README.md).
+    - account_id: dagster-loading-production
+      display_name: Dagster data_loading Production
+      project_roles:
+      - roles/bigquery.dataViewer
+      - roles/bigquery.readSessionUser
+      iam_members:
+      - role: roles/iam.workloadIdentityUser
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-user-code
+    - account_id: dagster-loading-qa
+      display_name: Dagster data_loading QA
+      project_roles:
+      - roles/bigquery.dataViewer
+      - roles/bigquery.readSessionUser
+      iam_members:
+      - role: roles/iam.workloadIdentityUser
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-user-code
+    project_iam_members:
+      # Search Console's bulk export writes as this Google-managed account,
+      # with the two roles its setup page names. The GA4 link grants its own
+      # identity when the link is created, so it is not listed here.
+    - role: roles/bigquery.jobUser
+      member: serviceAccount:search-console-data-export@system.gserviceaccount.com
+    - role: roles/bigquery.dataEditor
+      member: serviceAccount:search-console-data-export@system.gserviceaccount.com
     workload_identity_pools:
       # Kubernetes workloads on our EKS clusters. Each provider trusts one
       # cluster's service-account token issuer, read from its EKS stack.
