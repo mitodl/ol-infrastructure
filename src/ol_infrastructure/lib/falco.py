@@ -68,6 +68,7 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 SUITES = {
     "edxapp": "ol_infrastructure.applications.edxapp.vcl",
     "fastly_redirector": "ol_infrastructure.applications.fastly_redirector.vcl",
+    "mitxonline": "ol_infrastructure.applications.mitxonline.vcl",
     "ocw_site": "ol_infrastructure.applications.ocw_site.vcl",
 }
 
