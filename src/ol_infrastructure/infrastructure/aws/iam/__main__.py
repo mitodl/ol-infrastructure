@@ -9,6 +9,7 @@ from ol_infrastructure.lib.aws.iam_helper import (
     ADMINISTRATOR_ACCESS_POLICY_ARN,
     BEDROCK_PARLIAMENT_CONFIG,
     CONSOLE_GROUP_PATH,
+    CONSOLE_REQUIRE_MFA_POLICY_NAME,
     CONSOLE_USERNAMES,
     EKS_ADMIN_USERNAMES,
     EKS_DEVELOPER_USERNAMES,
@@ -238,7 +239,7 @@ lint_iam_policy(
 )
 require_mfa_policy = iam.Policy(
     "console-require-mfa-policy",
-    name="console-require-mfa",
+    name=CONSOLE_REQUIRE_MFA_POLICY_NAME,
     path=CONSOLE_GROUP_PATH,
     description="Deny console sessions without MFA everything except MFA setup.",
     policy=json.dumps(require_mfa_policy_document),
