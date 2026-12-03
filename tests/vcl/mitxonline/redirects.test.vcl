@@ -29,6 +29,15 @@ sub test_course_page {
 }
 
 // @scope: recv
+// @suite: a course page with a query string still matches on its path
+sub test_course_page_with_query {
+  set req.url = "/courses/course-v1:MITxT+18.01.1x/?utm_source=x";
+  testing.call_subroutine("vcl_recv");
+  assert.error(603);
+  assert.equal(req.http.x-redir-location, "https://learn.mit.edu/courses/course-v1:MITxT+18.01.1x");
+}
+
+// @scope: recv
 // @suite: a program page goes 1:1 to MIT Learn
 sub test_program_page {
   set req.url = "/programs/program-v1:MITx+DEDP";
