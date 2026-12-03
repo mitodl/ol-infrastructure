@@ -1035,8 +1035,10 @@ if starrocks_config.get_bool("audit_loader_enabled"):
                 f"DROP USER IF EXISTS '{audit_loader.LOADER_USER}'@'%';"
             ),
         },
-        # The md5 covers the password, which is in the zip's plugin.conf.
-        triggers=[_audit_loader_output.apply(lambda loader: loader["zip_md5"])],
+        # No triggers: a new password changes STARROCKS_SQL, which runs the
+        # update. pulumi-command replaces on a changed trigger even with an
+        # update command, and the create-before-delete replacement would run
+        # the old resource's DROP USER after the new one set the password.
         opts=ResourceOptions(depends_on=[_audit_setup_cmd]),
     )
     # A failed UNINSTALL (the plugin not installed) is expected on the first run;
