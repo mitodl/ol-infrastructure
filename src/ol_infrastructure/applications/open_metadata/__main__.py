@@ -742,6 +742,13 @@ open_metadata_bedrock_iam_policy = iam.Policy(
 # The server's AWS region (AWS_DEFAULT_REGION and AWS_REGION in extraEnvs).
 OPEN_METADATA_AWS_REGION = "us-east-1"
 OPEN_METADATA_LLM_PROFILE = "us.anthropic.claude-haiku-5-5"
+# The model's reasoning counts toward this cap, so at OpenMetadata's default of
+# 4096 it spent the whole budget reasoning on a 35 KB article and returned no
+# text, and extraction failed. With room to finish, that article took 7,714
+# tokens in 28s. The server also gives each call 60s (bedrock timeoutSeconds,
+# not settable by env in 2.1), and this model produced ~280 tokens/s, so a
+# larger cap would only turn a truncated reply into a timeout.
+OPEN_METADATA_LLM_MAX_OUTPUT_TOKENS = 16384
 open_metadata_llm_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": bedrock_invoke_statements(
@@ -1193,6 +1200,10 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 {
                     "name": "LLM_BEDROCK_MODEL_ID",
                     "value": OPEN_METADATA_LLM_PROFILE,
+                },
+                {
+                    "name": "LLM_BEDROCK_MAX_TOKENS",
+                    "value": str(OPEN_METADATA_LLM_MAX_OUTPUT_TOKENS),
                 },
                 {
                     "name": "LOG_FORMAT",
