@@ -513,13 +513,19 @@ def _make_cronjob(  # noqa: PLR0913
 service_name_trino = om_config.get("service_name_trino") or "Starburst Galaxy"
 service_name_airbyte = om_config.get("service_name_airbyte") or "Airbyte"
 service_name_superset = om_config.get("service_name_superset") or "Superset"
+# The service that held the Glue job's tables before "Data Lake". Only the
+# glue-trino-lineage job still reads it; it goes with the Trino jobs.
 service_name_glue = om_config.get("service_name_glue") or "Glue"
 service_name_starrocks = om_config.get("service_name_starrocks") or "StarRocks"
-# dbt enrichment targets the Trino (Starburst Galaxy) service — dbt writes
-# via Trino so the manifest database/schema values map directly to the Trino
-# OM entity FQNs (Starburst Galaxy.<catalog>.<schema>.<table>).
-# Can be overridden per-stack.
-service_name_dbt = om_config.get("service_name_dbt") or service_name_trino
+# The lake's tables, catalogued from Glue so their FQNs don't depend on the
+# query engine: "Data Lake".ol_data_lake_<env>.<schema>.<table>.  The database
+# is named after the lake, which is also the Trino catalog's and the StarRocks
+# external catalog's name, so a dbt-trino manifest's database matches it, and a
+# dbt-starrocks manifest's (empty) one matches through the dbt workflow's
+# database wildcard.  OpenMetadata can't rename a service, so this name stays.
+service_name_lake = om_config.get("service_name_lake") or "Data Lake"
+lake_database_name = f"ol_data_lake_{stack_info.env_suffix}"
+service_name_dbt = om_config.get("service_name_dbt") or service_name_lake
 # Dagster pipeline service name in OM.
 service_name_dagster = om_config.get("service_name_dagster") or "OL Orchestration"
 
@@ -606,6 +612,13 @@ _make_cronjob(
         _plain_env("OM_SERVER_URL", OM_SERVER_URL),
         _plain_env("OM_SERVICE_NAME", service_name_superset),
         _plain_env("OM_SUPERSET_URL", superset_url),
+        # Without prefixes the connector links a dataset to every database
+        # service holding a table of that schema and name, i.e. to Starburst
+        # Galaxy, Glue and Data Lake at once.
+        _plain_env(
+            "OM_DB_SERVICE_PREFIXES",
+            json.dumps([service_name_lake, service_name_starrocks]),
+        ),
         _secret_env("om-connector-superset", "OM_SUPERSET_OIDC_REALM_URL"),
         _secret_env("om-connector-superset", "OM_SUPERSET_OIDC_CLIENT_ID"),
         _secret_env("om-connector-superset", "OM_SUPERSET_OIDC_CLIENT_SECRET"),
@@ -666,6 +679,8 @@ if om_config.require_bool("enable_trino_lineage"):
 # metadata files from S3, providing resilience to stale __dbt_tmp Glue
 # entries and additionally capturing locationPath, fileFormat, table-type
 # classification, and external-table → S3 container lineage.
+#
+# It writes the "Data Lake" service, under one database named after the lake.
 
 _make_cronjob(
     name="glue",
@@ -673,7 +688,8 @@ _make_cronjob(
     python_script=(Path(__file__).parent / "scripts" / "glue_metadata.py").read_text(),
     extra_env=[
         _plain_env("OM_SERVER_URL", OM_SERVER_URL),
-        _plain_env("OM_SERVICE_NAME", service_name_glue),
+        _plain_env("OM_SERVICE_NAME", service_name_lake),
+        _plain_env("OM_DATABASE_NAME", lake_database_name),
         _plain_env("OM_AWS_REGION", aws_region),
     ],
 )
@@ -681,7 +697,7 @@ _make_cronjob(
 # ---------------------------------------------------------------------------
 # dbt metadata enrichment
 # ---------------------------------------------------------------------------
-# Runs after Glue metadata (2 AM) so that the Glue service tables already
+# Runs after Glue metadata (2 AM) so that the Data Lake service tables already
 # exist in OM before dbt descriptions, tags, and test results are applied.
 #
 # Downloads manifest.json, catalog.json, and run_results.json from the
@@ -689,9 +705,7 @@ _make_cronjob(
 # DbtS3ArtifactsResource after each full dbt build in the lakehouse code
 # location.  IRSA provides ambient S3 credentials — no secret needed.
 #
-# The serviceName must match the Trino service so that dbt model FQNs
-# (Starburst Galaxy.<catalog>.<schema>.<table>) resolve to the correct
-# table entities already ingested by the Trino connector.
+# It enriches the tables the Glue job catalogues in the "Data Lake" service.
 
 # Bucket where DbtS3ArtifactsResource uploads artifacts; can be overridden
 # per-stack via the open_metadata:dbt_artifacts_bucket config key.
@@ -704,7 +718,7 @@ dbt_artifacts_prefix = "openmetadata/dbt-artifacts"
 # from resolving dev-namespace model names that don't exist in OM; the domains
 # job assigns tables in the same schemas.
 LAKE_DBT_SCHEMA_INCLUDES = [
-    r"ol_warehouse_[a-z]+_(dimensional|external|integrations|intermediate|irx|mart|migration|raw|reporting|staging)$",
+    r"ol_warehouse_[a-z]+_(dimensional|external|history|integrations|intermediate|irx|mart|migration|raw|reporting|staging)$",
     r"ol_data_lake_[a-z]+",
 ]
 
@@ -729,7 +743,7 @@ _make_cronjob(
 # one applies the same rules (ol-data-platform src/ol_dbt/openmetadata_domains.yml,
 # uploaded beside the manifest) to the lake tables dbt does not declare, and
 # derives each Superset dataset's and dashboard's domain from the tables it
-# reads.  Glue tables, pipelines and charts are left without domains; the
+# reads.  Pipelines and charts are left without domains; the
 # script's docstring says why.
 #
 # Runs after the dbt job (03:00), which sets the table domains the datasets
@@ -770,8 +784,8 @@ if om_config.require_bool("enable_domain_assignment"):
 # ---------------------------------------------------------------------------
 # Covers what StarRocks stores itself, i.e. the databases of default_catalog
 # that the tag:starrocks dbt models build into.  The Iceberg tables it reads
-# through its external catalogs are the lake tables the Trino and Glue
-# services already hold, and are not ingested a second time.
+# through its external catalogs are the lake tables the Data Lake service
+# already holds, and are not ingested a second time.
 #
 # open_metadata:starrocks_host_port unset (a stack with no StarRocks cluster)
 # creates none of the three jobs.  Credentials come from the
@@ -828,7 +842,7 @@ if starrocks_host_port:
 # AuditLoader plugin is installed, so open_metadata:enable_starrocks_usage turns
 # this on per stack. Most queries read lake tables through StarRocks' external
 # catalogs; the script attributes those to the services in
-# open_metadata:starrocks_usage_lake_services, the Glue service by default (see
+# open_metadata:starrocks_usage_lake_services, the Data Lake service by default (see
 # starrocks_usage.py). Each daily run reads the previous UTC day.
 if starrocks_host_port and om_config.get_bool("enable_starrocks_usage"):
     _make_cronjob(
@@ -846,7 +860,7 @@ if starrocks_host_port and om_config.get_bool("enable_starrocks_usage"):
                 "OM_USAGE_LAKE_SERVICE_NAMES",
                 json.dumps(
                     om_config.get_object("starrocks_usage_lake_services")
-                    or [service_name_glue]
+                    or [service_name_lake]
                 ),
             ),
             _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
@@ -891,7 +905,7 @@ if starrocks_host_port and om_config.require_bool("enable_starrocks_dbt"):
             _plain_env("OM_SERVER_URL", OM_SERVER_URL),
             _plain_env("OM_STARROCKS_SERVICE_NAME", service_name_starrocks),
             _plain_env("OM_STARROCKS_DATABASE_NAME", STARROCKS_OM_DATABASE_NAME),
-            _plain_env("OM_LAKE_SERVICE_NAME", service_name_trino),
+            _plain_env("OM_LAKE_SERVICE_NAME", service_name_lake),
             _plain_env("OM_AWS_REGION", aws_region),
             _plain_env("OM_DBT_BUCKET", dbt_artifacts_bucket),
             _plain_env("OM_DBT_PREFIX", starrocks_dbt_artifacts_prefix),
@@ -950,9 +964,9 @@ _make_cronjob(
 
 # Glue ↔ Trino table lineage — creates bidirectional lineage edges between
 # Glue and Trino (Starburst Galaxy) entities that represent the same underlying
-# Iceberg tables.  Runs daily at 02:30 UTC, after both metadata jobs (02:00)
-# and before the dbt enrichment job (03:00) so dbt lineage resolution sees
-# complete table lineage.
+# Iceberg tables.  Runs daily at 02:30 UTC, after both metadata jobs (02:00).
+# It reads the old Glue service, which the Glue job no longer refreshes, and
+# goes when the Trino jobs are removed at the Galaxy cutover.
 _make_cronjob(
     name="glue-trino-lineage",
     schedule="30 2 * * *",
@@ -1001,34 +1015,9 @@ _make_cronjob(
     long_running=True,
 )
 
-# Trino PII auto-classifier — uses OM's built-in AutoClassificationWorkflow,
-# which combines column-name regex (ColumnNameScanner) and Presidio NLP on
-# sampled rows (NERScanner) to suggest PII.Sensitive / PII.NonSensitive tags.
-# OpenMetadata does not carry tags along lineage; ol-data-platform's
-# `ol-dbt pii sync` does that for declared tags, in Production only (the
-# ol-data-pii-sync pipeline). So only Production stops scanning the schemas
-# whose PII is declared instead (classifier_excluded_schemas, regexes).
-# Runs weekly (Sunday 08:00 UTC, after the profiler).
-_make_cronjob(
-    name="trino-classifier",
-    schedule="0 8 * * 0",
-    python_script=(
-        Path(__file__).parent / "scripts" / "trino_classifier.py"
-    ).read_text(),
-    extra_env=[
-        _plain_env("OM_SERVER_URL", OM_SERVER_URL),
-        _plain_env("OM_SERVICE_NAME", service_name_trino),
-        _plain_env(
-            "OM_CLASSIFIER_EXCLUDED_SCHEMAS",
-            json.dumps(om_config.require_object("classifier_excluded_schemas")),
-        ),
-        _secret_env("om-connector-trino", "OM_TRINO_HOST_PORT"),
-        _secret_env("om-connector-trino", "OM_TRINO_USERNAME"),
-        _secret_env("om-connector-trino", "OM_TRINO_PASSWORD"),
-        _secret_env("om-connector-trino", "OM_TRINO_CATALOG"),
-    ],
-    bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
-)
+# There is no PII auto-classifier. ol-data-platform's `ol-dbt pii sync` declares
+# PII on the lake tables, and the classifier's suggestions were mostly false
+# positives.
 
 # ---------------------------------------------------------------------------
 # Access control: policies, roles and teams

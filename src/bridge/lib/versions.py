@@ -95,7 +95,7 @@ LABEL_STUDIO_CHART_VERSION = "2.0.14"
 # renovate: datasource=helm depName=meilisearch packageName=meilisearch registryUrl=https://meilisearch.github.io/meilisearch-kubernetes
 MEILISEARCH_CHART_VERSION = "0.42.0"
 # renovate: datasource=helm depName=opik packageName=opik registryUrl=https://comet-ml.github.io/opik
-OPIK_CHART_VERSION = "2.2.154"
+OPIK_CHART_VERSION = "2.4.4"
 # renovate: datasource=helm depName=operator packageName=operator registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
 STARROCKS_OPERATOR_CHART_VERSION = "1.11.8"
 # renovate: datasource=helm depName=operator packageName=starrocks registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
@@ -152,7 +152,7 @@ MARIMO_RUNTIME_VERSION = "2026.11.24.5.1"
 # The JupyterHub service that publishes notebooks as MarimoNotebooks, from
 # ol-data-platform's build_notebook_publisher workflow, tagged the same way.
 # renovate: datasource=docker depName=notebook-publisher packageName=ghcr.io/mitodl/notebook-publisher
-NOTEBOOK_PUBLISHER_VERSION = "2026.11.28.4.1"
+NOTEBOOK_PUBLISHER_VERSION = "2026.12.02.139.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
 GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.2"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts

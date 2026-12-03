@@ -50,6 +50,7 @@ import pytest  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from bridge.lib.constants import (  # noqa: E402
+    GATEWAY_IDENTITY_HEADER_ALIASES,
     GATEWAY_IDENTITY_HEADERS,
     LearnSession,
     apisix_oidc_session_cookie_name,
@@ -1261,6 +1262,27 @@ def test_identity_strip_plugin_leaves_the_tika_shared_secret_alone():
 
     assert "X-Access-Token" not in headers
     assert "Authorization" not in headers
+
+
+def test_identity_strip_plugin_clears_the_access_token_aliases_by_default():
+    """openid-connect clears only the dash spelling of a client's
+    X-Access-Token, so ``X_Access_Token`` reaches an app that reads the
+    gateway's access token unless this clears it.  The dash spelling stays for
+    Tika, which is why it is an alias entry and not a ``headers`` one.
+    """
+    conf = gateway_global_pre_function_plugin().config["identity_header_strip"]
+
+    assert conf["alias_headers"] == list(GATEWAY_IDENTITY_HEADER_ALIASES)
+    assert conf["alias_headers"] == ["X-Access-Token"]
+
+
+def test_identity_strip_plugin_honours_a_custom_alias_list():
+    conf = gateway_global_pre_function_plugin(
+        alias_header_names=["X-Custom-Token"],
+    ).config["identity_header_strip"]
+
+    assert conf["alias_headers"] == ["X-Custom-Token"]
+    assert conf["headers"] == list(GATEWAY_IDENTITY_HEADERS)
 
 
 def test_identity_strip_plugin_honours_a_custom_header_list():

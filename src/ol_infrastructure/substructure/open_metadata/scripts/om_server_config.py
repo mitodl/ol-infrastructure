@@ -12,10 +12,10 @@ AutoClassificationWorkflow scanning, set ``autoClassificationEnabled: True``.
 Currently managed tags
 ──────────────────────
 PII.Sensitive / PII.NonSensitive
-  Both ship with ``autoClassificationEnabled=False``.  The
-  AutoClassificationWorkflow (trino-classifier CronOMJob) queries the server
-  for tags where this flag is True before it starts scanning; if none are
-  found it processes ~2,700 tables but writes 0 tags.
+  ``autoClassificationEnabled=False``, so no AutoClassificationWorkflow applies
+  them.  ol-data-platform's ``ol-dbt pii sync`` declares PII on the lake
+  tables instead; the classifier that ran here suggested mostly false
+  positives and was retired.
 
 PersonalData.Personal / PersonalData.SpecialCategory
   GDPR personal-data categories.  These ship with *zero recognizers*, so
@@ -70,14 +70,14 @@ _PATCH_HEADER = {**_AUTH_HEADER, "Content-Type": "application/json-patch+json"}
 TAG_CONFIG: dict[str, dict[str, Any]] = {
     # ── PII classification ────────────────────────────────────────────────
     # Ships with 45 content + column-name recognizers (email, SSN, credit
-    # card, phone, person-name, spaCy NER, …).  Flag defaults False.
+    # card, phone, person-name, spaCy NER, …).  Off: pii sync declares PII.
     "PII.Sensitive": {
-        "autoClassificationEnabled": True,
+        "autoClassificationEnabled": False,
         "autoClassificationPriority": 50,
     },
     # Ships with 8 recognizers (date, phone, URL, location, spaCy NRP, …).
     "PII.NonSensitive": {
-        "autoClassificationEnabled": True,
+        "autoClassificationEnabled": False,
         "autoClassificationPriority": 40,  # lower priority than Sensitive
     },
     # ── PersonalData classification (GDPR) ───────────────────────────────

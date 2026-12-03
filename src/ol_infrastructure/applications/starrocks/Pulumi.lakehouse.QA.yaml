@@ -92,3 +92,6 @@ config:
   starrocks:ssl_force_secure_transport: "false"
   starrocks:ssl_keystore_password:
     secure: v1:ObOchaUnbrDzV49w:xL8OLPChtrzxDJEVtMny+XZIz2gBna7r6tEstsZcD7xyxl7Pd6o1nYV8GK6NG+gGQdePlz2PPO0=
+  starrocks:audit_loader_password:
+    secure: v1:bLbGuvcYaq4F31sl:7EItOm8hrJ4Np4oMiXN2JfaFY5Oea9RA3bfHPc6J0to0BoD3M6GtCgohmw/G17J/4eVjFstkZPIQVVI=
+  starrocks:audit_loader_enabled: "true"

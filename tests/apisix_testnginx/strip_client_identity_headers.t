@@ -469,3 +469,64 @@ GET /t
 --- response_body
 mixed id: nil
 mixed raw: nil
+
+
+
+=== TEST 15: an alias header keeps its own spelling and loses every other
+--- config
+    underscores_in_headers on;
+    location /t {
+        rewrite_by_lua_block {
+            local strip = require("apisix.plugins.ol.strip_client_identity_headers")
+            strip({identity_header_strip = {
+                      headers = {"X-Userinfo", "X-ID-Token", "X-Raw-ID-Token", "X-Refresh-Token"},
+                      alias_headers = {"X-Access-Token"}}},
+                  {var = {host = "tika.example.org", uri = "/t"}})
+        }
+        content_by_lua_block {
+            -- raw: a normal get_headers() table maps "_" to "-" on lookup, so
+            -- h["X_Access_Token"] would read the surviving dash header back
+            local names = {}
+            for name, value in pairs(ngx.req.get_headers(0, true)) do
+                if name:lower():find("access", 1, true)
+                        or name:lower():find("userinfo", 1, true) then
+                    table.insert(names, name .. ": " .. value)
+                end
+            end
+            table.sort(names)
+            ngx.say(table.concat(names, "\n"))
+        }
+    }
+--- more_headers
+X-Access-Token: tika-shared-secret
+X_Access_Token: forged-access-token
+X-Access_Token: forged-access-token
+X-Userinfo: eyJzdWIiOiAiZm9yZ2VkIn0=
+--- request
+GET /t
+--- response_body
+X-Access-Token: tika-shared-secret
+
+
+
+=== TEST 16: an alias on its own is removed, without the forgery log line
+--- config
+    underscores_in_headers on;
+    location /t {
+        rewrite_by_lua_block {
+            local strip = require("apisix.plugins.ol.strip_client_identity_headers")
+            strip({identity_header_strip = {alias_headers = {"X-Access-Token"}}},
+                  {var = {host = "analytics.example.org", uri = "/t"}})
+        }
+        content_by_lua_block {
+            ngx.say("underscored: ", tostring(ngx.req.get_headers(0, true)["X_Access_Token"]))
+        }
+    }
+--- more_headers
+X_Access_Token: forged-access-token
+--- request
+GET /t
+--- response_body
+underscored: nil
+--- no_error_log
+stripped client-supplied identity header

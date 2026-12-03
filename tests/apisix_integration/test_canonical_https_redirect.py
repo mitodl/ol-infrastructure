@@ -123,3 +123,26 @@ def test_global_rule_still_strips_identity_headers_after_the_redirect_check(apis
 
     assert response.status == 200
     assert response.data.decode().strip() == "nil"
+
+
+def test_global_rule_strips_access_token_aliases_but_keeps_the_dash_spelling(
+    apisix,
+):
+    """openid-connect clears only the dash X-Access-Token, so the global rule
+    clears the other spellings.  The dash one stays for Tika's shared secret.
+    """
+    response = urllib3.PoolManager(retries=False).request(
+        "GET",
+        f"{apisix}/global-strip-alias-echo/",
+        headers={
+            "Host": "pipelines.odl.mit.edu",
+            "X-Access-Token": "tika-shared-secret",
+            "X_Access_Token": "forged",
+            "X-Access_Token": "forged",
+        },
+        redirect=False,
+        timeout=10.0,
+    )
+
+    assert response.status == 200
+    assert response.data.decode().strip() == "X-Access-Token=tika-shared-secret"

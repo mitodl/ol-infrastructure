@@ -67,6 +67,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 # Suite name -> module exposing ``vcl_suite() -> VclSuite``.
 SUITES = {
     "jupyterhub": "ol_infrastructure.applications.jupyterhub.vcl",
+    "edxapp": "ol_infrastructure.applications.edxapp.vcl",
+    "fastly_redirector": "ol_infrastructure.applications.fastly_redirector.vcl",
     "ocw_site": "ol_infrastructure.applications.ocw_site.vcl",
 }
 

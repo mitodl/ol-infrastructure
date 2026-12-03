@@ -1,11 +1,13 @@
 import hashlib
-import json
-from pathlib import Path
 
 import pulumi
 import pulumi_fastly as fastly
 from pulumi import Config
 
+from ol_infrastructure.applications.fastly_redirector.vcl import (
+    SNIPPETS,
+    ovs_redirect_dictionary,
+)
 from ol_infrastructure.components.services.fastly import (
     OLFastlyDNSRecordConfig,
     OLFastlyTLS,
@@ -15,7 +17,7 @@ from ol_infrastructure.lib.aws.route53_helper import (
     is_root_domain,
     lookup_zone_id_from_domain,
 )
-from ol_infrastructure.lib.fastly import get_fastly_provider
+from ol_infrastructure.lib.fastly import get_fastly_provider, vcl_snippet
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 
 stack_info = parse_stack()
@@ -87,20 +89,13 @@ ol_redirect_service = fastly.ServiceVcl(
         }
     ],
     snippets=[
-        {
-            "content": Path(__file__)
-            .parent.joinpath("snippets/recv_redirects.vcl")
-            .read_text(),
-            "name": "recvRedirects",
-            "type": "recv",
-        },
-        {
-            "content": Path(__file__)
-            .parent.joinpath("snippets/route_redirects.vcl")
-            .read_text(),
-            "name": "routeRedirects",
-            "type": "error",
-        },
+        vcl_snippet(
+            name=snippet.name,
+            type=snippet.type,
+            content=snippet.content,
+            priority=snippet.priority,
+        )
+        for snippet in SNIPPETS
     ],
     # fastly_provider is already a ResourceOptions wrapper; add protect flag
     opts=fastly_opts.merge(pulumi.ResourceOptions(protect=True)),
@@ -116,9 +111,7 @@ if stack_info.env_suffix == "production":
     ol_redirect_service_redirects_dictionary = fastly.ServiceDictionaryItems(
         "ol-redirect-service-redirects-dictionary",
         dictionary_id=redirects_dict_id,
-        items=json.loads(
-            Path(__file__).parent.joinpath("ovs_redirect_dict.json").read_text()
-        ),
+        items=ovs_redirect_dictionary(),
         service_id=ol_redirect_service.id,
         manage_items=True,
         opts=fastly_opts,

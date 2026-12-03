@@ -14,6 +14,9 @@ from ol_infrastructure.substructure.keycloak.client_policies import (
     PKCE_REQUIRED_CLIENT_ARGS,
     create_client_policies,
 )
+from ol_infrastructure.substructure.keycloak.client_scopes import (
+    create_identity_provider_claim_mapper,
+)
 from ol_infrastructure.substructure.keycloak.learner_records import (
     create_learner_records_clients,
     parse_learner_records_clients,
@@ -450,6 +453,10 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         name="fullname-mapper",
         user_attribute="fullName",
         claim_name="name",
+    )
+    create_identity_provider_claim_mapper(
+        realm_id=ol_apps_realm.id,
+        client_scope_id=ol_apps_profile_client_scope.id,
     )
 
     # Learn AI [START]

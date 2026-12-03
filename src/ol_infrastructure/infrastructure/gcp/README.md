@@ -511,6 +511,41 @@ months unused, or when the channel's owner revokes it at
 <https://myaccount.google.com/permissions>; the source then logs that token as
 refused and goes on with the others.
 
+## GA4 and Search Console exports for the data platform
+
+Marketing wants MIT Learn's raw GA4 events and its Search Console performance
+data in the lake. Both products export to BigQuery, so both exports write into
+`mitol01`, and the data platform's dlt sources (`ga4_events`, `search_console`
+and `search_console_api` in ol-data-platform's `src/ol_dlt/ol_dlt/sources/`)
+copy them into the lake. This stack enables the BigQuery, BigQuery Storage and
+Search Console APIs, creates `dagster-loading-production` and
+`dagster-loading-qa` (federated from the data clusters' `dagster-user-code`
+service account, like `dagster-ml-*`), and grants Search Console's export
+account the roles its setup asks for. The links themselves are made by hand,
+after this stack is deployed, by people who hold the Google-side roles:
+
+1. GA4 link. Someone with Editor on GA4 property 540859532 (MIT Learn) and
+   Owner on `mitol01`: GA4 Admin > Product links > BigQuery links > Link,
+   project `mitol01`, data location `US`, the `learn.mit.edu` web stream, and
+   _Daily_ export. GA4 creates the dataset `analytics_540859532` and grants its
+   own identity on the project. A standard property's daily export is limited
+   to 1M events a day and is paused when it goes over, so decide before
+   linking whether to add _Streaming_ (billed per GB) or filter the bot
+   traffic first. While in Admin, raise Data retention >
+   Event data retention to 14 months.
+2. Search Console bulk export. A property owner: Settings > Bulk data export,
+   project `mitol01`, dataset `searchconsole`, location `US`. Google says the
+   location can't easily be changed once exports begin. The first export lands
+   up to 48 hours after setup.
+3. Search Analytics API backfill. The API authorizes a Google account that is
+   a user on the property, not a GCP IAM role. A property owner adds
+   `dagster-loading-production@mitol01.iam.gserviceaccount.com` as a
+   _Restricted_ user in Search Console > Settings > Users and permissions.
+   Google does not document adding a service account there; if Search Console
+   refuses the address, run the backfill locally as a person who is a user on
+   the property (`src/ol_dlt/ol_dlt/sources/search_console_api` in
+   ol-data-platform says how).
+
 ## reCAPTCHA keys
 
 Every OL property that uses reCAPTCHA renders the v2 checkbox through the

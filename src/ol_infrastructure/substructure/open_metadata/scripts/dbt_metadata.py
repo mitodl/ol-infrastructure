@@ -3,7 +3,7 @@
 Downloads manifest.json, catalog.json, and the recent run_results.json files
 from the Dagster S3 bucket (uploaded by DbtS3ArtifactsResource from the
 lakehouse code location) and enriches the existing tables of one database
-service in OpenMetadata (Trino, or StarRocks for the StarRocks manifest) with:
+service in OpenMetadata (Data Lake, or StarRocks for the StarRocks manifest) with:
   - Model and column descriptions from dbt YAML docs
   - dbt model tags (stored under the "dbtTags" classification)
   - Test results (dbt test outcomes surfaced as OM test cases)
@@ -160,8 +160,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
         "source": {
             "type": "dbt",
             # OM must match the service name the tables were ingested under.
-            # For the lake that is Trino (Starburst Galaxy), the engine dbt
-            # writes the Iceberg tables with; Glue catalogs the same tables.
+            # For the lake that is the Data Lake service, which the Glue job
+            # fills from the Glue catalog.
             "serviceName": os.environ["OM_SERVICE_NAME"],
             "sourceConfig": {
                 "config": {

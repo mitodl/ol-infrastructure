@@ -379,10 +379,11 @@ opik_helm_release = kubernetes.helm.v3.Release(
                     # Liveness deliberately probes `type=ready`, not the chart's
                     # `type=alive`. The ClickHouse checks are all `type=ready`, and
                     # the backend's client-v2 connection pool can leak every one of
-                    # its 10 slots (opik never calls setMaxConnections /
-                    # setConnectionTTL, so connection_ttl=-1 and nothing evicts a
-                    # leaked lease). A pod in that state is unrecoverable without a
-                    # restart -- config.yml says so outright -- yet stays Running
+                    # its 10 slots (ANALYTICS_DB_CLIENT_MAX_OPEN_CONNECTIONS; opik
+                    # never calls setConnectionTTL, so connection_ttl=-1 and
+                    # nothing evicts a leaked lease). A pod in that state is
+                    # unrecoverable without a restart -- config.yml says so
+                    # outright -- yet stays Running
                     # forever at 0 restarts, which is how opik-backend sat out of
                     # rotation for ~12h on 2026-09-23.
                     #
@@ -460,23 +461,19 @@ opik_helm_release = kubernetes.helm.v3.Release(
                         "ANALYTICS_DB_DATABASE_NAME": CLICKHOUSE_DATABASE,
                         "ANALYTICS_DB_USERNAME": CLICKHOUSE_USER,
                         "ANALYTICS_DB_MIGRATIONS_USER": CLICKHOUSE_USER,
-                        # Pinned to opik's own application default rather than
-                        # the chart's. This is the SSRF guard on the token URL
-                        # of an admin-configured custom LLM provider: "strict"
-                        # requires https and refuses loopback, link-local
-                        # (including 169.254.169.254), RFC 1918, IPv6
-                        # unique-local and multicast destinations, while
-                        # "relaxed" is a no-op. The backend defaults to strict
-                        # (config.yml destinationGuard), which is what we run
-                        # today because chart 2.2.35 sets nothing -- but 2.2.43
-                        # starts shipping "relaxed" in component.backend.env, and that
-                        # ConfigMap reaches us through the envFrom below. Upstream
-                        # relaxes it because a self-hosted auth service may sit on
-                        # a private range. Setting it here keeps the chart bump
-                        # from silently weakening a guard we already run with; if
-                        # a custom provider ever does need an internal token URL,
-                        # this is the knob, and flipping it is then a deliberate
-                        # decision rather than a side effect of a version bump.
+                        # The SSRF guard on the token URL of an admin-configured
+                        # custom LLM provider: "strict" requires https and
+                        # refuses loopback, link-local (including
+                        # 169.254.169.254), RFC 1918, IPv6 unique-local and
+                        # multicast destinations, while "relaxed" is a no-op.
+                        # Charts 2.2.43 through 2.3.x shipped "relaxed" in
+                        # component.backend.env, which reaches us through the
+                        # envFrom below; 2.4.0 ships all four destination
+                        # guards "strict" (comet-ml/opik#9891), so this pin
+                        # matches the chart today. It stays so a later chart
+                        # can't relax a guard we run with as a side effect of a
+                        # version bump. If a custom provider ever needs an
+                        # internal token URL, this is the knob.
                         "LLM_PROVIDER_TOKEN_AUTH_DESTINATION_GUARD": "strict",
                     },
                     # Layer the VSO-synced credentials Secret on top of the

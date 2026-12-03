@@ -17,6 +17,7 @@ from ol_infrastructure.components.gcp.project import (
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
+    OLGCPProjectIAMMemberConfig,
     OLGCPRecaptchaKeyConfig,
     OLGCPServiceAccountConfig,
     OLGCPWorkloadIdentityPoolConfig,
@@ -278,6 +279,41 @@ class TestOLGCPProject:
         depends_on = opts.depends_on
         assert component.services["youtube.googleapis.com"] in depends_on
         assert component.services["drive.googleapis.com"] not in depends_on
+
+    @pulumi.runtime.test
+    def test_project_iam_member_granted_as_declared(self):
+        member = "serviceAccount:search-console-data-export@system.gserviceaccount.com"
+        component = OLGCPProject(
+            "test-gcp-project-grants",
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                project_iam_members=[
+                    OLGCPProjectIAMMemberConfig(
+                        role="roles/bigquery.jobUser", member=member
+                    ),
+                    OLGCPProjectIAMMemberConfig(
+                        role="roles/bigquery.dataEditor", member=member
+                    ),
+                ],
+            ),
+        )
+        roles = ["roles/bigquery.jobUser", "roles/bigquery.dataEditor"]
+        assert set(component.project_iam_members) == {(member, role) for role in roles}
+
+        def check(values):
+            assert values == [
+                value for role in roles for value in ("test-project", role, member)
+            ]
+
+        return pulumi.Output.all(
+            *[
+                output
+                for role in roles
+                for grant in [component.project_iam_members[member, role]]
+                for output in (grant.project, grant.role, grant.member)
+            ]
+        ).apply(check)
 
 
 class TestAdoption:

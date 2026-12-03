@@ -32,6 +32,9 @@ config = {
             "config": {
                 "type": "Glue",
                 "awsConfig": {"awsRegion": os.environ["OM_AWS_REGION"]},
+                # Names the one database every Glue database is filed under;
+                # left out, it is the AWS account id.
+                "databaseName": os.environ["OM_DATABASE_NAME"],
             }
         },
         "sourceConfig": {
@@ -44,7 +47,7 @@ config = {
                 # the dbt model directory names from ol-data-platform.
                 "schemaFilterPattern": {
                     "includes": [
-                        "ol_warehouse_[a-z]+_(dimensional|external|integrations|intermediate|mart|migration|reporting|staging)$",
+                        "ol_warehouse_[a-z]+_(dimensional|external|history|integrations|intermediate|mart|migration|raw|reporting|staging)$",
                         "ol_data_lake_[a-z]+",
                     ],
                 },

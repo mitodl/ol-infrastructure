@@ -64,6 +64,8 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
     bot_credentials: str,
     download_manifest: bool = True,
     download_catalog: bool = False,
+    daily_start: str = "05:00",
+    daily_stop: str = "06:00",
 ) -> Pipeline:
     """Build a pipeline that runs `sync_command` when `watched_dir` changes and
     daily after the manifest upload.
@@ -83,6 +85,8 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
         sync that resolves dbt bindings.
     :param download_catalog: Whether to also download the manifest's
         catalog.json to /tmp/catalog.json.
+    :param daily_start: The start of the daily run's UTC window.
+    :param daily_stop: The end of the daily run's UTC window.
     :returns: The pipeline.
     :rtype: Pipeline
     """
@@ -117,7 +121,7 @@ def ol_dbt_openmetadata_sync_pipeline(  # noqa: PLR0913
     # manifest upload, so a file that failed because its model was new succeeds
     # once the model is in both.
     daily_sync = schedule(
-        Identifier("daily-after-manifest"), start="05:00", stop="06:00"
+        Identifier("daily-after-manifest"), start=daily_start, stop=daily_stop
     )
 
     return Pipeline(

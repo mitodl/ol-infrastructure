@@ -13,6 +13,7 @@ This deployment uses:
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -235,9 +236,11 @@ azure_openai_stack = (
     if dagster_config.get_bool("enable_azure_openai")
     else None
 )
-# The ml code location calls Gemini through Vertex AI in mitol01, authenticating
-# by Workload Identity Federation from the data cluster (see the GCP stack's
-# README). The GCP stack only federates the CI/QA/Production data clusters.
+# The ml code location calls Gemini through Vertex AI in mitol01, and
+# data_loading reads the GA4 and Search Console exports there, both
+# authenticating by Workload Identity Federation from the data cluster (see the
+# GCP stack's README and GCP_CODE_LOCATION_ACCOUNTS below). The GCP stack only
+# federates the CI/QA/Production data clusters.
 gcp_stack = (
     make_stack_reference(projects.GCP, "Production")
     if stack_info.env_suffix in ("ci", "qa", "production")
@@ -2429,8 +2432,7 @@ sql_exporter_deployment = kubernetes.apps.v1.Deployment(
                             ),
                             # $(VAR) is expanded by Kubernetes from the two secret
                             # vars declared above it, so the credential never lands
-                            # in the ConfigMap or in this repo. Same mechanism as
-                            # GCLOUD_FM_COLLECTOR_ID in substructure/aws/eks/grafana.
+                            # in the ConfigMap or in this repo.
                             #
                             # This is a URL, so the password has to be URL-safe.
                             # Vault's default database password generator emits
@@ -2637,36 +2639,58 @@ aws_profile_configmap = kubernetes.core.v1.ConfigMap(
     },
 )
 
-# Workload Identity Federation for the ml code location. The pod projects a
-# Kubernetes token for the eks-workloads pool provider of this tier's data
-# cluster and exchanges it for a token as dagster-ml-<tier>@mitol01, so no
-# Google key material exists anywhere. The credential document below is not a
-# secret: it only says where the token file is and which account to become.
-VERTEX_PROJECT = "mitol01"
+# Workload Identity Federation for the code locations that call Google APIs in
+# mitol01. The pod projects a Kubernetes token for the eks-workloads pool
+# provider of this tier's data cluster and exchanges it for a token as
+# <account>-<tier>@mitol01, so no Google key material exists anywhere. The
+# credential document below is not a secret: it only says where the token file
+# is and which account to become.
+GCP_PROJECT = "mitol01"
 GCP_TOKEN_DIR = "/var/run/secrets/gcp"  # noqa: S105 -- a mount path, not a secret
 GCP_CREDENTIALS_DIR = "/etc/gcp"
-ml_gcp_env: list[dict[str, Any]] = []
-ml_gcp_volumes: list[dict[str, Any]] = []
-ml_gcp_volume_mounts: list[dict[str, Any]] = []
-ml_gcp_configmaps: list[kubernetes.core.v1.ConfigMap] = []
-if gcp_stack is not None:
-    wif_provider_name = gcp_stack.require_output("workload_identity_providers")[
-        VERTEX_PROJECT
-    ][f"eks-workloads/data-{stack_info.env_suffix}"]
-    ml_gcp_service_account = gcp_stack.require_output("service_account_emails")[
-        VERTEX_PROJECT
-    ][f"dagster-ml-{stack_info.env_suffix}"]
-    ml_gcp_credentials = kubernetes.core.v1.ConfigMap(
-        f"dagster-ml-gcp-credentials-{stack_info.env_suffix}",
+# Code location -> the mitol01 account it federates to (less the tier suffix) and
+# the tiers the GCP stack declares that account for. ml calls Gemini through
+# Vertex AI. data_loading reads the GA4 and Search Console exports in BigQuery
+# and the Search Analytics API; the GCP stack declares no CI account for it.
+GCP_CODE_LOCATION_ACCOUNTS: dict[str, tuple[str, frozenset[str]]] = {
+    "ml": ("dagster-ml", frozenset({"ci", "qa", "production"})),
+    "data_loading": ("dagster-loading", frozenset({"qa", "production"})),
+}
+
+
+@dataclass
+class GCPWorkloadCredential:
+    """What a code location's deployment mounts to call Google as its account."""
+
+    configmap: kubernetes.core.v1.ConfigMap
+    env: list[dict[str, Any]]
+    volumes: list[dict[str, Any]]
+    volume_mounts: list[dict[str, Any]]
+
+
+def gcp_workload_credential(
+    location: str, wif_provider_name: Output[str], service_account: Output[str]
+) -> GCPWorkloadCredential:
+    """Build the federated credential a code location exchanges for a Google token.
+
+    :param location: The code location name, e.g. ``data_loading``.
+    :param wif_provider_name: This tier's eks-workloads pool provider resource name.
+    :param service_account: The email of the mitol01 account to impersonate.
+
+    :returns: The ConfigMap holding the credential document, and the env,
+        volumes and mounts that point Google's client libraries at it.
+    :rtype: GCPWorkloadCredential
+    """
+    configmap_name = f"dagster-{location.replace('_', '-')}-gcp-credentials"
+    configmap = kubernetes.core.v1.ConfigMap(
+        f"{configmap_name}-{stack_info.env_suffix}",
         metadata=kubernetes.meta.v1.ObjectMetaArgs(
-            name="dagster-ml-gcp-credentials",
+            name=configmap_name,
             namespace=dagster_namespace,
             labels=k8s_global_labels.model_dump(),
         ),
         data={
-            "credentials.json": Output.all(
-                wif_provider_name, ml_gcp_service_account
-            ).apply(
+            "credentials.json": Output.all(wif_provider_name, service_account).apply(
                 lambda args: json.dumps(
                     {
                         "type": "external_account",
@@ -2683,45 +2707,63 @@ if gcp_stack is not None:
             ),
         },
     )
-    ml_gcp_configmaps.append(ml_gcp_credentials)
-    ml_gcp_volumes = [
-        {
-            "name": "gcp-wif-token",
-            "projected": {
-                "sources": [
-                    {
-                        "serviceAccountToken": {
-                            # The pool provider's default accepted audience.
-                            "audience": wif_provider_name.apply(
-                                lambda name: f"https://iam.googleapis.com/{name}"
-                            ),
-                            "expirationSeconds": 3600,
-                            "path": "token",
-                        }
-                    }
-                ]
+    return GCPWorkloadCredential(
+        configmap=configmap,
+        env=[
+            {
+                "name": "GOOGLE_APPLICATION_CREDENTIALS",
+                "value": f"{GCP_CREDENTIALS_DIR}/credentials.json",
             },
-        },
-        {
-            "name": "gcp-credentials",
-            "configMap": {"name": "dagster-ml-gcp-credentials"},
-        },
+        ],
+        volumes=[
+            {
+                "name": "gcp-wif-token",
+                "projected": {
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                # The pool provider's default accepted audience.
+                                "audience": wif_provider_name.apply(
+                                    lambda name: f"https://iam.googleapis.com/{name}"
+                                ),
+                                "expirationSeconds": 3600,
+                                "path": "token",
+                            }
+                        }
+                    ]
+                },
+            },
+            {
+                "name": "gcp-credentials",
+                "configMap": {"name": configmap_name},
+            },
+        ],
+        volume_mounts=[
+            {"name": "gcp-wif-token", "mountPath": GCP_TOKEN_DIR, "readOnly": True},
+            {
+                "name": "gcp-credentials",
+                "mountPath": GCP_CREDENTIALS_DIR,
+                "readOnly": True,
+            },
+        ],
+    )
+
+
+gcp_credentials: dict[str, GCPWorkloadCredential] = {}
+if gcp_stack is not None:
+    wif_provider_name = gcp_stack.require_output("workload_identity_providers")[
+        GCP_PROJECT
+    ][f"eks-workloads/data-{stack_info.env_suffix}"]
+    gcp_service_accounts = gcp_stack.require_output("service_account_emails")[
+        GCP_PROJECT
     ]
-    ml_gcp_volume_mounts = [
-        {"name": "gcp-wif-token", "mountPath": GCP_TOKEN_DIR, "readOnly": True},
-        {"name": "gcp-credentials", "mountPath": GCP_CREDENTIALS_DIR, "readOnly": True},
-    ]
-    # google-genai reads the last three to construct a Vertex AI client from a
-    # bare genai.Client(), with application default credentials.
-    ml_gcp_env = [
-        {
-            "name": "GOOGLE_APPLICATION_CREDENTIALS",
-            "value": f"{GCP_CREDENTIALS_DIR}/credentials.json",
-        },
-        {"name": "GOOGLE_GENAI_USE_VERTEXAI", "value": "true"},
-        {"name": "GOOGLE_CLOUD_PROJECT", "value": VERTEX_PROJECT},
-        {"name": "GOOGLE_CLOUD_LOCATION", "value": "global"},
-    ]
+    for gcp_location, (gcp_account, gcp_tiers) in GCP_CODE_LOCATION_ACCOUNTS.items():
+        if stack_info.env_suffix in gcp_tiers:
+            gcp_credentials[gcp_location] = gcp_workload_credential(
+                gcp_location,
+                wif_provider_name,
+                gcp_service_accounts[f"{gcp_account}-{stack_info.env_suffix}"],
+            )
 
 # Create Vault secret for edxorg GCP credentials used by legacy_openedx pipelines
 edxorg_gcp_secret = OLVaultK8SSecret(
@@ -3158,14 +3200,24 @@ for location in code_locations:
     # No OPIK_API_KEY -- the Keycloak auth hook owns the
     # Authorization header (see the opik stack's OPIK_SDK_KEYCLOAK_AUTH.md).
     # The chart copies a code location's env, volumes and volumeMounts into the
-    # run pods it launches (includeConfigInLaunchedRuns), so ml's run workers
-    # get the same federated credential as its code server.
-    if name == "ml" and gcp_stack is not None:
-        deployment["env"].extend(ml_gcp_env)
+    # run pods it launches (includeConfigInLaunchedRuns), so a location's run
+    # workers get the same federated credential as its code server.
+    if gcp_credential := gcp_credentials.get(name):
+        deployment["env"].extend(gcp_credential.env)
         # Appended, not assigned: the Azure OpenAI block below mounts its own
         # token into the same ml deployment.
-        deployment.setdefault("volumes", []).extend(ml_gcp_volumes)
-        deployment.setdefault("volumeMounts", []).extend(ml_gcp_volume_mounts)
+        deployment.setdefault("volumes", []).extend(gcp_credential.volumes)
+        deployment.setdefault("volumeMounts", []).extend(gcp_credential.volume_mounts)
+    # google-genai reads these to construct a Vertex AI client from a bare
+    # genai.Client(), with application default credentials.
+    if name == "ml" and "ml" in gcp_credentials:
+        deployment["env"].extend(
+            [
+                {"name": "GOOGLE_GENAI_USE_VERTEXAI", "value": "true"},
+                {"name": "GOOGLE_CLOUD_PROJECT", "value": GCP_PROJECT},
+                {"name": "GOOGLE_CLOUD_LOCATION", "value": "global"},
+            ]
+        )
 
     if name == "ml" and opik_enabled:
         deployment["env"].extend(
@@ -3185,9 +3237,10 @@ for location in code_locations:
         )
 
     # The chart copies volumes, volumeMounts, and env into the container context
-    # K8sRunLauncher applies to run workers, so ml's runs get the token as well as its
-    # code server. No other code location mounts it, which is what keeps this identity
-    # to ml while every location shares the dagster-user-code ServiceAccount.
+    # K8sRunLauncher applies to run workers, so ml's runs get the Azure token as well as
+    # its code server. No other code location mounts the Azure token, which is what
+    # keeps this identity to ml while every location shares the dagster-user-code
+    # ServiceAccount.
     #
     # LLM_AZURE_ENDPOINT is the name ml's definitions.py reads. Its azure_openai client
     # authenticates with an Entra token from DefaultAzureCredential, and only when
@@ -3901,7 +3954,7 @@ dagster_user_code_release = kubernetes.helm.v3.Release(
             dagster_helm_release,
             aws_profile_configmap,
             edxorg_gcp_secret,
-            *ml_gcp_configmaps,
+            *(credential.configmap for credential in gcp_credentials.values()),
         ]
     ),
 )

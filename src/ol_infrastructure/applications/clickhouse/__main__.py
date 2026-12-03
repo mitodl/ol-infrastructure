@@ -1262,8 +1262,28 @@ reconcile_task_id = clickhouse_config.get("reconcile_task_id")
 # credentials" below). QA first. Turning it on adds vault_admin's password
 # env var to the pod template, so the operator restarts every replica once.
 vault_database_enabled = clickhouse_config.require_bool("vault_database_enabled")
+
+
+def _require_dsn_safe(password: str) -> str:
+    """Refuse a vault_admin password that would break Vault's connection URL.
+
+    It is substituted into a Go MySQL DSN, where @, / and : end the field, and
+    verify_connection is off, so a bad value would otherwise surface only as
+    failed credential issuance.
+
+    :param password: The configured vault_admin password.
+    :returns: The password, unchanged.
+    :rtype: str
+    :raises ValueError: If the password is not ASCII letters and digits.
+    """
+    if not (password.isascii() and password.isalnum()):
+        msg = "clickhouse:vault_admin_password must be ASCII letters and digits only."
+        raise ValueError(msg)
+    return password
+
+
 vault_admin_password = (
-    clickhouse_config.require_secret("vault_admin_password")
+    clickhouse_config.require_secret("vault_admin_password").apply(_require_dsn_safe)
     if vault_database_enabled
     else None
 )
