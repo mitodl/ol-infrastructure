@@ -253,11 +253,35 @@ __base_fastly_log_format_string = """{
 """
 
 
+# What a format with redacted query strings logs instead. No backslashes: the
+# format string keeps them as written.
+_LOGGED_URL = ("json.escape(req.url)", "json.escape(req.url.path)")
+_LOGGED_REFERER = (
+    "json.escape(req.http.referer)",
+    'json.escape(regsub(req.http.referer, "[?].*", ""))',
+)
+
+
 # A fastly logformat string isn't actually json and we can't treat it as such in code
 # but we do need it to *produce* valid and minimized json at the end of the day once
 # it is installed into the fastly log configurations.
-def build_fastly_log_format_string(additional_static_fields: dict[str, str]) -> str:
-    split_format_string = __base_fastly_log_format_string.split("\n")
+def build_fastly_log_format_string(
+    additional_static_fields: dict[str, str],
+    *,
+    redact_query_strings: bool = False,
+) -> str:
+    """Build the log format every Fastly service uses.
+
+    :param additional_static_fields: Fields with a fixed value, added at the start.
+    :param redact_query_strings: Log the request path and the Referer without
+        their query strings, for a service whose URLs carry credentials.
+    :returns: The format string.
+    :rtype: str
+    """
+    format_string = __base_fastly_log_format_string
+    if redact_query_strings:
+        format_string = format_string.replace(*_LOGGED_URL).replace(*_LOGGED_REFERER)
+    split_format_string = format_string.split("\n")
     for key, value in additional_static_fields.items():
         split_format_string.insert(1, f'"{key}":"{value}",')
     return "".join(split_format_string)

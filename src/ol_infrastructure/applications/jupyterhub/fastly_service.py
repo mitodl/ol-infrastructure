@@ -180,6 +180,9 @@ def provision_jupyterhub_fastly(
             application=Application.jupyterhub,
             environment=env,
             s3_path=f"/{Application.jupyterhub}/{env}/",
+            # OIDC callbacks carry the authorization code, and Jupyter accepts
+            # ?token= on any URL.
+            redact_query_strings=True,
         ),
         opts=fastly_provider,
     )
