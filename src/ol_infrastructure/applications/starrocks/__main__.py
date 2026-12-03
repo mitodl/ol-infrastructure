@@ -1063,8 +1063,8 @@ _FE_CONFIG_BASE = (
     # The claim a login name is compared with. These FE-level values are what a
     # user created with an explicit auth plugin is checked against (it skips the
     # security integrations), so they have to name the same claim the
-    # integrations do. StarRocks user names are the short starrocks_username
-    # (saml_uid); with preferred_username here, which is an email address in
+    # integrations do. StarRocks user names are the starrocks_username claim
+    # (the Keycloak user id); with preferred_username here, which is an email address in
     # this realm, `CREATE USER 'tmacey' IDENTIFIED WITH authentication_jwt` was
     # refused with "Login name tmacey is not matched to user tmacey@mit.edu".
     "oauth2_principal_field = starrocks_username\n"

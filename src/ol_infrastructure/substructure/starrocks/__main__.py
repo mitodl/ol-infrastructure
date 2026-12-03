@@ -703,11 +703,12 @@ _role_deps: list[pulumi.Resource] = [starrocks_db_connection, *catalog_setups]
 _GOVERNANCE_ROLES: frozenset[str] = frozenset(GOVERNANCE_ROLES)
 
 # Allowlist for OIDC usernames before they are interpolated into SQL string
-# literals.  Keycloak preferred_username values are emails or short login ids;
-# restricting to this character set prevents SQL-breaking / injection input
-# (quotes, backslashes, whitespace, control characters) from reaching the
-# generated CREATE USER / GRANT statements.
-_OIDC_USERNAME_RE = re.compile(r"^[A-Za-z0-9._%+@-]+$")
+# literals, so quotes, backslashes, whitespace and control characters never
+# reach the generated CREATE USER / GRANT statements. It is StarRocks 4.1's own
+# rule (FeNameFormat.checkUserName), which a Keycloak user id (a UUID) passes,
+# so a name StarRocks would refuse fails here rather than at the deploy's SQL.
+# Java's \w is ASCII-only, hence re.ASCII.
+_OIDC_USERNAME_RE = re.compile(r"^\w{1,64}/?[.\w-]{0,63}$", re.ASCII)
 
 # No delete step. Dropping a StarRocks role revokes it from every user that
 # holds it, and nothing re-grants roles to Vault-issued users that already
@@ -1155,8 +1156,7 @@ if oidc_enabled:
     # starrocks-auth PKCE script) and sends it over the MySQL wire using
     # the authentication_openid_connect_client plugin (MySQL 9.2+).
     # StarRocks verifies the id_token signature against the JWKS and maps
-    # starrocks_username (the local part of preferred_username, without @domain)
-    # to the StarRocks identity.
+    # starrocks_username (the Keycloak user id) to the StarRocks identity.
     #
     # This coexists with keycloak_oauth2 so that:
     #   - JDBC users:      keycloak_oauth2 (the driver opens a browser for the
@@ -1280,8 +1280,9 @@ if oidc_enabled:
     # role and writes the result to a Kubernetes ConfigMap mounted in the FE pods.
     # StarRocks' file group provider reads that file; combined with
     # GRANT role TO EXTERNAL GROUP, any OAuth2-authenticated user whose
-    # starrocks_username (saml_uid) appears in the file receives the corresponding
-    # StarRocks role automatically — no starrocks:oidc_users entry needed.
+    # starrocks_username (Keycloak user id) appears in the file receives the
+    # corresponding StarRocks role automatically — no starrocks:oidc_users entry
+    # needed.
     #
     # Upstream feature request for a native JWT-claims group provider that
     # would eliminate the sync entirely:
@@ -1443,9 +1444,8 @@ if oidc_enabled:
     # account becomes visible to SHOW GRANTS and to per-user GRANT statements.
     #
     # Each entry must supply:
-    #   username    - the starrocks_username claim value (local part of the Keycloak
-    #                 preferred_username, without @domain); whitespace is stripped,
-    #                 empty strings are rejected
+    #   username    - the starrocks_username claim value (the user's Keycloak
+    #                 id); whitespace is stripped, empty strings are rejected
     #   keycloak_role - one of the governance role names in _GOVERNANCE_ROLES,
     #                   which comes from GOVERNANCE_ROLES in data_lake_access
     # The keycloak_role value matches the StarRocks role name exactly (1:1 mapping).
@@ -1465,8 +1465,9 @@ if oidc_enabled:
         if not _OIDC_USERNAME_RE.match(_username):
             msg = (
                 f"starrocks:oidc_users entry has an invalid username '{_username}'."
-                " Usernames may only contain letters, digits, and the characters"
-                " . _ % + @ - (no quotes, whitespace, or control characters)."
+                " StarRocks accepts up to 64 letters, digits and underscores,"
+                " optionally followed by '/' and up to 63 of those, '.' or '-'"
+                " (a Keycloak user id fits)."
             )
             raise ValueError(msg)
         if _role not in _GOVERNANCE_ROLES:
