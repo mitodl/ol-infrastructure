@@ -157,7 +157,12 @@ export("eks_cluster_creator_role_arn", eks_cluster_creator_role.arn)
 # the same way a console session without MFA is.
 # aws:ViaAWSService excludes requests a service makes on the user's behalf
 # (e.g. Athena reading S3), which AWS documents as carrying a false MFA flag
-# even when the original call used an access key.
+# even when the original call used an access key. AWS documents that key as
+# always present; BoolIfExists keeps the deny in force if a request lacks it.
+WITHOUT_MFA_CONDITION = {
+    "Bool": {"aws:MultiFactorAuthPresent": "false"},
+    "BoolIfExists": {"aws:ViaAWSService": "false"},
+}
 CONSOLE_MFA_SELF_SERVICE_ACTIONS = [
     "iam:ChangePassword",
     "iam:CreateVirtualMFADevice",
@@ -202,12 +207,7 @@ require_mfa_policy_document = {
             "Effect": "Deny",
             "NotAction": [*CONSOLE_MFA_SELF_SERVICE_ACTIONS, "sts:GetSessionToken"],
             "Resource": "*",
-            "Condition": {
-                "Bool": {
-                    "aws:MultiFactorAuthPresent": "false",
-                    "aws:ViaAWSService": "false",
-                }
-            },
+            "Condition": WITHOUT_MFA_CONDITION,
         },
         {
             # The deny above exempts these on every user, so without this an
@@ -216,12 +216,7 @@ require_mfa_policy_document = {
             "Effect": "Deny",
             "Action": ["iam:EnableMFADevice", "iam:ResyncMFADevice"],
             "NotResource": f"arn:aws:iam::{account_id}:user/${{aws:username}}",
-            "Condition": {
-                "Bool": {
-                    "aws:MultiFactorAuthPresent": "false",
-                    "aws:ViaAWSService": "false",
-                }
-            },
+            "Condition": WITHOUT_MFA_CONDITION,
         },
     ],
 }
