@@ -90,6 +90,9 @@ codejail_deployment = kubernetes.apps.v1.Deployment(
                 labels=workload_labels,
             ),
             spec=kubernetes.core.v1.PodSpecArgs(
+                # Jailed code runs in this pod, and a mounted token is readable
+                # by every user in it. codejail never calls the Kubernetes API.
+                automount_service_account_token=False,
                 containers=[
                     kubernetes.core.v1.ContainerArgs(
                         name="codejail",
@@ -123,6 +126,39 @@ codejail_deployment = kubernetes.apps.v1.Deployment(
                 ],
             ),
         ),
+    ),
+)
+
+# The service only answers code-exec requests from edxapp in its own namespace
+# and never opens connections of its own, so the pod gets no egress. Jailed code
+# shares the pod's network, so this also keeps it off the network. Enforced only
+# on clusters with eks:enable_network_policy.
+codejail_network_policy = kubernetes.networking.v1.NetworkPolicy(
+    f"codejail-network-policy-{env_name}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="codejail",
+        labels=app_labels,
+        namespace=namespace,
+    ),
+    spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=app_labels),
+        policy_types=["Ingress", "Egress"],
+        ingress=[
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(),
+                    )
+                ],
+                ports=[
+                    kubernetes.networking.v1.NetworkPolicyPortArgs(
+                        port=CODEJAIL_SERVICE_PORT,
+                        protocol="TCP",
+                    )
+                ],
+            )
+        ],
+        egress=[],
     ),
 )
 
