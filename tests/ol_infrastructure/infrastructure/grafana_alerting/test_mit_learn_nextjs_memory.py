@@ -10,6 +10,9 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
     base,
     mit_learn_nextjs_memory,
 )
+from tests.ol_infrastructure.infrastructure.grafana_alerting.panel_layout import (
+    assert_panels_do_not_overlap,
+)
 
 
 def _dashboard() -> dict[str, Any]:
@@ -78,13 +81,5 @@ def test_all_pods_matches_before_the_runtime_metrics_exist() -> None:
 
 
 def test_panels_do_not_overlap() -> None:
-    occupied: set[tuple[int, int]] = set()
-    for panel in _dashboard()["panels"]:
-        pos = panel["gridPos"]
-        cells = {
-            (x, y)
-            for x in range(pos["x"], pos["x"] + pos["w"])
-            for y in range(pos["y"], pos["y"] + pos["h"])
-        }
-        assert not occupied & cells, panel["title"]
-        occupied |= cells
+    """Grafana repacks overlapping panels on load rather than rejecting them."""
+    assert_panels_do_not_overlap(_dashboard()["panels"])
