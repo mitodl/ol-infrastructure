@@ -865,6 +865,12 @@ for k, v in mimetypes.types_map.items():
     ):
         gzip_settings["extensions"].add(k.strip("."))
         gzip_settings["content_types"].add(v)
+# Next.js serves its RSC payloads (client-side navigations) as
+# text/x-component, a type no file extension maps to. Fastly narrows a
+# brotli-capable client's Accept-Encoding to "br" before it reaches the origin,
+# and Next only compresses with gzip, so the origin sends these uncompressed
+# and this policy is the only thing that compresses them.
+gzip_settings["content_types"].add("text/x-component")
 fastly_shielding_enabled = mitlearn_config.get_bool("enable_fastly_shielding") or False
 fastly_image_optimization_enabled = (
     mitlearn_config.get_bool("enable_fastly_image_optimization") or False
