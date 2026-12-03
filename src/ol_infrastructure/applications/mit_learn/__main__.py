@@ -966,6 +966,7 @@ CACHE_KEY_QUERY_PARAM_WHITELIST = [
     "module",
     "modules",
     "needs_attention",
+    "show",
     "view",
     # LearningResourceDrawer params (not in mit-learn's registry).
     "syllabus",
