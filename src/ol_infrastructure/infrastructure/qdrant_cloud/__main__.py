@@ -188,9 +188,14 @@ cluster = qdrant_cloud.AccountsCluster(
         # wired up by AccountsDatabaseApiKeyV2, etc.). Sending DatabaseConfiguration=nil
         # in the resulting update causes a 500 from the Qdrant Cloud API.
         # We ignore it here so Pulumi preserves the current API state on updates.
+        #
+        # annotations is Optional (not Computed) too, and Qdrant Cloud writes its own
+        # (restartedAt, update-path) when it restarts or upgrades a cluster, so
+        # without this every preview plans an update that would clear them.
         ignore_changes=[
             "configuration.nodeConfiguration.packageId",
             "configuration.databaseConfiguration",
+            "configuration.annotations",
         ],
     ),
 )
