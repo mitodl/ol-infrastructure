@@ -1,9 +1,7 @@
-# ruff: noqa: E501
 """Learn AI application infrastructure deployment (Pulumi)."""
 
 import json
 import mimetypes
-import textwrap
 from pathlib import Path
 from typing import Literal
 
@@ -34,6 +32,7 @@ from ol_infrastructure.applications.learn_ai.vault_secrets import (
     undescribed_static_keys,
     vault_secrets,
 )
+from ol_infrastructure.applications.learn_ai.vcl import learn_ai_snippets
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
@@ -460,29 +459,14 @@ learn_ai_fastly_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
-        vcl_snippet(
-            name="Add frontend to path",
-            content=Path("files/frontend_path_prefix.vcl").read_text(),
-            type="recv",
-        ),
-        vcl_snippet(
-            name="Return custom 404 page",
-            content=Path("files/custom_404.vcl").read_text(),
-            type="deliver",
-        ),
-        vcl_snippet(
-            name="Redirect for to correct domain",
-            content=textwrap.dedent(
-                rf"""
-                # redirect to the correct host/domain
-                if (obj.status == 618 && obj.response == "redirect-host") {{
-                  set obj.status = 302;
-                  set obj.http.Location = "https://" + "{learn_ai_config.require("frontend_domain")}" + req.url.path + if (std.strlen(req.url.qs) > 0, "?" req.url.qs, "");
-                  return (deliver);
-                }}
-                """
-            ),
-            type="error",
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in learn_ai_snippets(learn_ai_frontend_domain)
         ),
         *learn_ai_s3_auth_snippets,
     ],
