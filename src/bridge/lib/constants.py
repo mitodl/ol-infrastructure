@@ -89,8 +89,9 @@ GATEWAY_IDENTITY_HEADERS = (
 # separator spellings (``X_Access_Token``) it may not.  openid-connect clears an
 # inbound X-Access-Token before it sets its own, but only that spelling.  A
 # client's ``X_Access_Token`` gets through, next to the gateway's own on a route
-# that opts in to the access token (ol_analytics_api, marimo_data), and a server
-# that folds it onto ``HTTP_X_ACCESS_TOKEN`` hands the app the client's value.
+# that opts in to the access token (learn_ai, ol_analytics_api, marimo_data),
+# and a server that folds it onto ``HTTP_X_ACCESS_TOKEN`` hands the app the
+# client's value.
 # Tika's dash-spelled shared secret is unaffected: its check reads the header
 # by its dash name, which an underscore spelling does not match.
 GATEWAY_IDENTITY_HEADER_ALIASES = ("X-Access-Token",)
