@@ -1005,9 +1005,17 @@ cluster_snapshot_cmd = command.local.Command(
 # audit_loader_enabled on there first and off here first. A changed zip (a new
 # password or plugin.conf) rolls the FEs, and each FE extracts it again as it
 # starts, so the plugin is installed once and only the password is reset here;
-# loads fail authentication between the two stacks' applies. The install
-# uninstalls first because INSTALL PLUGIN refuses a plugin that is already
-# installed (QA's was installed by hand from another path).
+# loads fail authentication between the two stacks' applies.
+#
+# The install does not uninstall first. The app stack's Helm release skips
+# await, so on a first apply the FEs may not have the zip mounted yet, and an
+# UNINSTALL there would remove a working plugin ahead of an INSTALL that fails.
+# INSTALL PLUGIN refuses a plugin that is already installed. The create skips it
+# when SHOW PLUGINS lists the plugin from this zip's path (restore Path 2 keeps
+# the install and resets this Command's state). A plugin installed by hand from
+# another path (QA's) still fails it, and is removed with
+# `UNINSTALL PLUGIN AuditLoader;` once the FEs have rolled, right before the
+# first substructure apply.
 if starrocks_config.get_bool("audit_loader_enabled"):
     _audit_loader_output = applications_stack.require_output("audit_loader")
     _audit_setup_sql = audit_loader.setup_sql()
@@ -1041,26 +1049,32 @@ if starrocks_config.get_bool("audit_loader_enabled"):
         # the old resource's DROP USER after the new one set the password.
         opts=ResourceOptions(depends_on=[_audit_setup_cmd]),
     )
-    # A failed UNINSTALL (the plugin not installed) is expected on the first run;
-    # anything worse shows in the output and the INSTALL then fails.
-    _exec_reinstall_sql = (
+    # SHOW PLUGINS' Sources column is the path INSTALL was given.
+    _exec_install_unless_present = (
         f"{_mysql_opts_setup}"
-        f" && {{ printf '%s' \"$STARROCKS_DELETE_SQL\" | {_mysql_client} || true; }}"
-        f" && printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}"
+        f" && if printf 'SHOW PLUGINS;' | {_mysql_client}"
+        ' | grep -qF "$PLUGIN_ZIP_PATH"; then'
+        ' echo "AuditLoader is already installed from $PLUGIN_ZIP_PATH";'
+        f" else printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}; fi"
         f"; {_mysql_opts_cleanup}"
     )
     command.local.Command(
         f"starrocks-{stack_info.env_suffix}-audit-loader-plugin",
-        create=_exec_reinstall_sql,
-        update=_exec_reinstall_sql,
+        create=_exec_install_unless_present,
+        # A no-op: an environment change (the admin password) leaves the
+        # install as it is.
+        update="true",
         delete=_exec_delete_sql,
         environment={
             **_mysql_env,
             "STARROCKS_SQL": audit_loader.INSTALL_SQL,
             "STARROCKS_DELETE_SQL": audit_loader.UNINSTALL_SQL,
+            "PLUGIN_ZIP_PATH": audit_loader.PLUGIN_ZIP_PATH,
         },
+        # A new path replaces the Command, and the old plugin has to be
+        # uninstalled before the new INSTALL.
         triggers=[audit_loader.INSTALL_SQL],
-        opts=ResourceOptions(depends_on=[_audit_user_cmd]),
+        opts=ResourceOptions(delete_before_replace=True, depends_on=[_audit_user_cmd]),
     )
 
 # --- OIDC / OAuth2 authentication via Keycloak ------------------------------
