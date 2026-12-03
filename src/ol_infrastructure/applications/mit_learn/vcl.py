@@ -142,7 +142,8 @@ def mit_learn_snippets(
     :param frontend_domain: The domain the service serves MIT Learn on.
     :param legacy_frontend_domain: The old domain, redirected to frontend_domain.
     :param image_optimization: Whether Fastly Image Optimization is enabled.
-    :returns: The snippets, in the order the service declares them.
+    :returns: The snippets. ``__main__`` deploys them with the security.txt
+        snippets and the four S3 snippets that test req.backend.
     :rtype: list[VclSnippet]
     """
     snippets = [
