@@ -42,12 +42,13 @@ path "secret-openmetadata/data/profiler-bot" {
   capabilities = ["read"]
 }
 # Read-only StarRocks credentials for the StarRocks ingestion jobs. Only QA
-# and Production create the secret that reads this path. batch_readonly holds
-# readonly's grants and puts the jobs' queries in the batch resource group.
-path "database-starrocks/creds/batch_readonly" {
+# and Production create the secret that reads this path. The openmetadata role
+# holds batch_readonly (readonly's grants, and the batch resource group) and
+# audit_reader (the AuditLoader query log the usage job reads).
+path "database-starrocks/creds/openmetadata" {
   capabilities = ["read"]
 }
-path "database-starrocks/creds/batch_readonly/*" {
+path "database-starrocks/creds/openmetadata/*" {
   capabilities = ["read"]
 }
 # vault-secrets-operator is a little more particular about
@@ -57,12 +58,12 @@ path "database-starrocks/creds/batch_readonly/*" {
 path "sys/leases/renew" {
   capabilities = ["update"]
   allowed_parameters = {
-    lease_id = ["postgres-open-metadata/creds/app/*", "database-starrocks/creds/batch_readonly/*"]
+    lease_id = ["postgres-open-metadata/creds/app/*", "database-starrocks/creds/openmetadata/*"]
   }
 }
 path "sys/leases/revoke" {
   capabilities = ["update"]
   allowed_parameters = {
-    lease_id = ["postgres-open-metadata/creds/app/*", "database-starrocks/creds/batch_readonly/*"]
+    lease_id = ["postgres-open-metadata/creds/app/*", "database-starrocks/creds/openmetadata/*"]
   }
 }

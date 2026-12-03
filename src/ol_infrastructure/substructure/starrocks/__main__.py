@@ -40,6 +40,7 @@ from pulumi_vault.generic.get_secret import get_secret_output as vault_get_secre
 from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
 from bridge.lib.versions import VAULT_PLUGIN_STARROCKS_SHA256
 from ol_infrastructure.lib import pulumi_projects
+from ol_infrastructure.lib import starrocks_audit_loader as audit_loader
 from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.aws.iam_helper import query_engine_lake_access
 from ol_infrastructure.lib.data_lake_access import GOVERNANCE_ROLES
@@ -117,10 +118,10 @@ db_admin_username = starrocks_config.require("db_admin_username")
 # role (admin, batch_readonly), set as user properties when Vault creates the user.
 # Only a new user gets them: Vault renews a lease in place, under the same user.
 # Dagster's dbt build asks Vault for a new admin user on every build, so it picks
-# a change up on its next build. The batch_readonly users OpenMetadata and the
-# mit-learn pull hold through VaultDynamicSecrets are renewed until the role's
-# max TTL (6 months), so they keep the old values until their leases are revoked
-# and reissued.
+# a change up on its next build. The openmetadata and batch_readonly users
+# OpenMetadata and the mit-learn pull hold through VaultDynamicSecrets are
+# renewed until the role's max TTL (6 months), so they keep the old values until
+# their leases are revoked and reissued.
 #   enable_spill: lets aggregations, joins and sorts spill to the CN's disk
 #     instead of failing at the process memory limit. QA's dim_course_content
 #     asked for 8 GiB on top of 7.9 GB against a 10.4 GB process limit on
@@ -167,6 +168,22 @@ starrocks_role_statements: dict[str, dict[str, list[str]]] = {
             "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
             "GRANT batch_readonly TO USER '{{name}}'@'%';",
             "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly;",
+            _SET_BATCH_SESSION_PROPERTIES,
+        ],
+        "revoke": ["DROP USER '{{name}}'@'%';"],
+        "renew": [],
+        "rollback": [],
+    },
+    # OpenMetadata's ingestion jobs: batch_readonly plus audit_reader, which
+    # reads the AuditLoader view (lib/starrocks_audit_loader.py). The batch
+    # classifier still matches: it checks the session's active roles, and both
+    # are active.
+    "openmetadata": {
+        "create": [
+            "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
+            "GRANT batch_readonly TO USER '{{name}}'@'%';",
+            "GRANT audit_reader TO USER '{{name}}'@'%';",
+            "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly, audit_reader;",
             _SET_BATCH_SESSION_PROPERTIES,
         ],
         "revoke": ["DROP USER '{{name}}'@'%';"],
@@ -577,6 +594,10 @@ CREATE ROLE IF NOT EXISTS admin;
 -- included. It exists only to classify its users into the batch resource group.
 CREATE ROLE IF NOT EXISTS batch_readonly;
 GRANT readonly TO ROLE batch_readonly;
+-- audit_reader: SELECT on the AuditLoader view (every user's query text), held
+-- only by OpenMetadata's Vault users. Created on every stack because the
+-- openmetadata Vault role grants it whether or not the AuditLoader is enabled.
+CREATE ROLE IF NOT EXISTS audit_reader;
 -- group_provider_admin: held only by the group sync CronJob's Vault user, to run
 -- ALTER GROUP PROVIDER (group_sync_job.py).
 CREATE ROLE IF NOT EXISTS group_provider_admin;
@@ -860,8 +881,8 @@ if gravitino_catalog_enabled:
 #   admin           Dagster: the lakehouse dbt build. Its REFRESH MATERIALIZED
 #                   VIEW does not land here: an MV task run sets its session
 #                   resource_group to the MV's property, else default_mv_wg.
-#   batch_readonly  OpenMetadata's ingestion jobs and the mit-learn warehouse
-#                   pull
+#   batch_readonly  OpenMetadata's ingestion jobs (with audit_reader, which no
+#                   classifier names) and the mit-learn warehouse pull
 #   governance      OIDC-authenticated people, from the file group provider
 #
 # Interactive takes only SELECTs, so a write from any of those principals falls
@@ -998,6 +1019,84 @@ cluster_snapshot_cmd = command.local.Command(
     },
     opts=ResourceOptions(depends_on=[starrocks_db_connection]),
 )
+
+# --- AuditLoader: the query log OpenMetadata reads -------------------------
+# See lib/starrocks_audit_loader.py. applications/starrocks mounts the zip on
+# every FE and exports the loader password and the zip's md5, so turn
+# audit_loader_enabled on there first and off here first. A changed zip (a new
+# password or plugin.conf) rolls the FEs, and each FE extracts it again as it
+# starts, so the plugin is installed once and only the password is reset here;
+# loads fail authentication between the two stacks' applies.
+#
+# The install does not uninstall first. The app stack's Helm release skips
+# await, so on a first apply the FEs may not have the zip mounted yet, and an
+# UNINSTALL there would remove a working plugin ahead of an INSTALL that fails.
+# INSTALL PLUGIN refuses a plugin that is already installed. The create skips it
+# when SHOW PLUGINS lists the plugin from this zip's path (restore Path 2 keeps
+# the install and resets this Command's state). A plugin installed by hand from
+# another path (QA's) still fails it, and is removed with
+# `UNINSTALL PLUGIN AuditLoader;` once the FEs have rolled, right before the
+# first substructure apply.
+if starrocks_config.get_bool("audit_loader_enabled"):
+    _audit_loader_output = applications_stack.require_output("audit_loader")
+    _audit_setup_sql = audit_loader.setup_sql()
+    # No delete step: dropping the database would lose the retained query log.
+    _audit_setup_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-setup",
+        create=_exec_sql,
+        update=_exec_sql,
+        environment={**_mysql_env, "STARROCKS_SQL": _audit_setup_sql},
+        triggers=[hashlib.sha256(_audit_setup_sql.encode()).hexdigest()],
+        opts=ResourceOptions(depends_on=[roles_setup_cmd]),
+    )
+    _audit_user_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-user",
+        create=_exec_sql_then_revokes,
+        update=_exec_sql_then_revokes,
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": _audit_loader_output.apply(
+                lambda loader: audit_loader.loader_user_sql(loader["password"])
+            ),
+            "STARROCKS_REVOKE_SQL": audit_loader.LOADER_REVOKE_SQL,
+            "STARROCKS_DELETE_SQL": (
+                f"DROP USER IF EXISTS '{audit_loader.LOADER_USER}'@'%';"
+            ),
+        },
+        # No triggers: a new password changes STARROCKS_SQL, which runs the
+        # update. pulumi-command replaces on a changed trigger even with an
+        # update command, and the create-before-delete replacement would run
+        # the old resource's DROP USER after the new one set the password.
+        opts=ResourceOptions(depends_on=[_audit_setup_cmd]),
+    )
+    # SHOW PLUGINS' Sources column is the path INSTALL was given.
+    _exec_install_unless_present = (
+        f"{_mysql_opts_setup}"
+        f" && if printf 'SHOW PLUGINS;' | {_mysql_client}"
+        ' | grep -qF "$PLUGIN_ZIP_PATH"; then'
+        ' echo "AuditLoader is already installed from $PLUGIN_ZIP_PATH";'
+        f" else printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}; fi"
+        f"; {_mysql_opts_cleanup}"
+    )
+    command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-plugin",
+        create=_exec_install_unless_present,
+        # A no-op: an environment change (the admin password) leaves the
+        # install as it is.
+        update="true",
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": audit_loader.INSTALL_SQL,
+            "STARROCKS_DELETE_SQL": audit_loader.UNINSTALL_SQL,
+            "PLUGIN_ZIP_PATH": audit_loader.PLUGIN_ZIP_PATH,
+        },
+        # A new path replaces the Command, and the old plugin has to be
+        # uninstalled before the new INSTALL.
+        triggers=[audit_loader.INSTALL_SQL],
+        opts=ResourceOptions(delete_before_replace=True, depends_on=[_audit_user_cmd]),
+    )
 
 # --- OIDC / OAuth2 authentication via Keycloak ------------------------------
 # StarRocks v3.5+ uses a "security integration" (SQL object) to hold OAuth2

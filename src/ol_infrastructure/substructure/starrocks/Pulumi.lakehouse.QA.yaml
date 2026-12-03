@@ -54,3 +54,4 @@ config:
       # Queries past this wait in the FE queue. Sized for one dbt build (4
       # threads, ol_dbt profiles.yml).
       concurrency_limit: 4
+  starrocks:audit_loader_enabled: "true"
