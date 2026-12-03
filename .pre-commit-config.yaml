@@ -54,6 +54,7 @@ repos:
         \.vcl$|
         ^src/ol_infrastructure/applications/[^/]+/(vcl\.py|redirect_dict\.json)$|
         ^src/ol_infrastructure/lib/falco\.py$|
+        ^src/ol_infrastructure/lib/security_txt\.py$|
         ^bin/falco-vcl$
       )
     pass_filenames: false

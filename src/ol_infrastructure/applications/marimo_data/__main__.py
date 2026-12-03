@@ -26,12 +26,13 @@ refresh token once it is within ``oidc_access_token_expires_leeway`` of expiry.
 marimo gives notebook code the headers of the request behind each kernel command
 through ``mo.app_meta().request``: the WebSocket upgrade when the page loads, then
 the POST behind each UI interaction.  Notebook code logs in to StarRocks with
-that token (``authentication_openid_connect_client`` to the
-``fe_mysql_internal_host`` output of ``applications/starrocks``, port 9030), and
-StarRocks forwards it to Gravitino for the governed lake catalog.  The client
-plugin refuses to send a token without TLS, which the CI FE doesn't have, and
-the FE certificate is for the ``fe_tls_server_name`` output, not the Service
-name.
+that token (``authentication_openid_connect_client``, port 9030), and StarRocks
+forwards it to Gravitino for the governed lake catalog.  The client plugin
+refuses to send a token without TLS, which the CI FE doesn't have, and the FE
+certificate is for the ``fe_tls_server_name`` output of ``applications/starrocks``,
+not the Service name.  So the publisher gives every app ``STARROCKS_HOST`` set to
+that name and a hostAliases entry pointing it at the FE Service, as
+``applications.jupyterhub_data`` does for single-user servers.
 
 So a per-notebook route has to leave ``X-Access-Token`` in place while it strips
 the other identity headers and ``Cookie``.  Notebook code should read the token
@@ -57,7 +58,7 @@ from typing import Any
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
-from pulumi import Config, ResourceOptions
+from pulumi import Config, Input, Output, ResourceOptions
 
 from bridge.lib.versions import MARIMO_RUNTIME_VERSION, NOTEBOOK_PUBLISHER_VERSION
 from ol_infrastructure.components.services.apisix import (
@@ -89,6 +90,7 @@ from ol_infrastructure.lib.pulumi_helper import (
     parse_stack,
     require_stack_output_value,
 )
+from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import setup_vault_provider
 
 stack_info = parse_stack()
@@ -98,6 +100,9 @@ marimo_data_config = Config("marimo_data")
 vault_config = Config("vault")
 
 cluster_stack = make_stack_reference(projects.EKS, f"data.{stack_info.name}")
+starrocks_stack = make_stack_reference(
+    projects.STARROCKS_APP, f"lakehouse.{stack_info.name}"
+)
 
 setup_k8s_provider(kubeconfig=require_stack_output_value(cluster_stack, "kube_config"))
 
@@ -343,6 +348,20 @@ jupyterhub_namespace = "jupyter-data"
 notebook_publisher_username = (
     f"system:serviceaccount:{jupyterhub_namespace}:{notebook_publisher_name}"
 )
+# What every published app gets so ol_notebook.warehouse can reach the FE: plain
+# env on the marimo container, and the FE certificate's name in /etc/hosts.
+starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
+    starrocks_stack, f"marimo-starrocks-fe-service-{stack_info.env_suffix}"
+)
+published_app_env = starrocks_tls_server_name.apply(
+    lambda host: {
+        "STARROCKS_HOST": host,
+        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+    }
+)
+published_app_host_aliases = Output.all(
+    starrocks_tls_server_name, starrocks_fe_ip
+).apply(lambda host_ip: {host_ip[0]: host_ip[1]})
 
 notebook_publisher_service_account = kubernetes.core.v1.ServiceAccount(
     f"notebook-publisher-service-account-{stack_info.env_suffix}",
@@ -501,7 +520,15 @@ kubernetes.apps.v1.Deployment(
                             kubernetes.core.v1.EnvVarArgs(
                                 name="NOTEBOOK_PUBLISHER_SHARED_PLUGIN_CONFIG_NAME",
                                 value=marimo_shared_plugins.resource_name,
-                            )
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="NOTEBOOK_PUBLISHER_APP_ENV",
+                                value=published_app_env.apply(json.dumps),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="NOTEBOOK_PUBLISHER_APP_HOST_ALIASES",
+                                value=published_app_host_aliases.apply(json.dumps),
+                            ),
                         ],
                         readiness_probe=kubernetes.core.v1.ProbeArgs(
                             http_get=kubernetes.core.v1.HTTPGetActionArgs(
@@ -628,7 +655,7 @@ def _admission_policy(  # noqa: PLR0913
     name: str,
     resource_group: str,
     resource: str,
-    validations: list[tuple[str, str]],
+    validations: list[tuple[Input[str], str]],
     *,
     variables: dict[str, str] | None = None,
     requested_by: str | None = None,
@@ -741,10 +768,35 @@ _admission_policy(
         ),
         (
             "variables.overrides.all(k, k in ['serviceAccountName',"
-            " 'automountServiceAccountToken', 'securityContext', 'initContainers',"
-            " 'containers'])",
-            "podOverrides can only set the ServiceAccount, security contexts and "
-            "marimo's args.",
+            " 'automountServiceAccountToken', 'securityContext', 'hostAliases',"
+            " 'initContainers', 'containers'])",
+            "podOverrides can only set the ServiceAccount, security contexts, host "
+            "aliases and marimo's args and env.",
+        ),
+        (
+            # The IP isn't pinned, so an update survives a re-created FE
+            # Service. A wrong address can't take a viewer's token, because
+            # ol_notebook verifies the FE certificate for this name.
+            starrocks_tls_server_name.apply(
+                lambda host: (
+                    "variables.overrides.?hostAliases.orValue([]).all(h,"
+                    " h.all(k, k in ['ip', 'hostnames'])"
+                    f" && h.hostnames == [{json.dumps(host)}])"
+                )
+            ),
+            "podOverrides can only alias the StarRocks FE's certificate name.",
+        ),
+        (
+            published_app_env.apply(
+                lambda env: (
+                    "variables.overrides.containers.all(c,"
+                    " c.?env.orValue([]).all(e, e.all(k, k in ['name', 'value'])"
+                    f" && e.name in {json.dumps(env)}"
+                    f" && {json.dumps(env)}[e.name] == e.value))"
+                )
+            ),
+            "marimo's env can only hold the StarRocks host and catalog, as plain "
+            "values.",
         ),
         (
             "variables.overrides.serviceAccountName == 'marimo-published'"
@@ -753,7 +805,7 @@ _admission_policy(
         ),
         (
             "variables.overrides.containers.all(c, c.name == 'marimo'"
-            " && c.all(k, k in ['name', 'args', 'securityContext'])"
+            " && c.all(k, k in ['name', 'args', 'env', 'securityContext'])"
             f" && c.args == [{_marimo_args},"
             " '--base-url=/' + object.metadata.name,"
             " '--sandbox', '/home/marimo/notebooks/notebook.py'])",

@@ -1165,9 +1165,10 @@ tokens only. Exchange is not the only way to get such a token: an app's own logi
 the optional audience scope, and the service cannot tell the two apart. Both take the app
 client's secret, and neither reaches past the token's own learner.
 
-Which client each app exchanges as. APISIX 3.19.0 forwards the session access token upstream as
-`X-Access-Token` by default and strips a client-supplied one, and ol-infrastructure does not
-override that. Both of learn-ai's OIDC resources log learners in through `ol-mitlearn-client`
+Which client each app exchanges as. APISIX 3.19.0's OIDC plugin can forward the session access
+token upstream as `X-Access-Token`, replacing a client-supplied one. ol-infrastructure's
+`OLApisixOIDCConfig` turns that off unless a route opts in with `set_access_token_header`, as
+learn-ai's routes do. Both of learn-ai's OIDC resources log learners in through `ol-mitlearn-client`
 (Vault `secret-operations/sso/mitlearn`); the `/ai/*` routes also share mit-learn's session
 cookie, while the legacy host keeps its own. Every token either app receives therefore has `azp`
 `ol-mitlearn-client`, and `azp` cannot tell them apart. That client cannot be a memory identity
@@ -1177,9 +1178,11 @@ any of them could write as mit-learn. Each app exchanges with a client only it h
 - learn-ai as `ol-learn-ai-client` (Vault `secret-operations/sso/learn-ai`, already in
   learn-ai's policy).
 - mit-learn as `ol-mitlearn-memory-client`, which has no login flow and only exchanges (Vault
-  `secret-operations/sso/mitlearn-memory`, granted in mit-learn's policy by
-  ol-infrastructure#6934). Once its profile notes are removed (§5.1), mit-learn writes nothing
-  until a use case in §5.3 gives it something to write.
+  `secret-operations/sso/mitlearn-memory`). Its profile notes are removed (§5.1), so mit-learn
+  writes nothing until a use case in §5.3 gives it something to write. The client stays, but
+  the mit-learn stack no longer delivers its secret, the `OL_LLM_MEMORY_*` settings or the
+  forwarded `X-Access-Token`, and mit-learn's Vault policy no longer grants the path; a use
+  case that writes restores them.
 
 `ol-mitlearn-client`'s default scopes name both clients as audiences of its tokens, which is what
 lets them exchange. The Canvas bot routes use key-auth and carry no learner token, so they cannot

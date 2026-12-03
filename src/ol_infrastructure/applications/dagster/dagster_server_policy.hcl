@@ -85,6 +85,14 @@ path "postgres-keycloak/creds/readonly/*" {
 path "postgres-keycloak/creds/readonly" {
   capabilities = ["read"]
 }
+# Superset metadata database (usage log, assets, users), ingested by the
+# data_loading superset_app dlt pipeline for usage monitoring.
+path "postgres-superset/creds/readonly/*" {
+  capabilities = ["read"]
+}
+path "postgres-superset/creds/readonly" {
+  capabilities = ["read"]
+}
 # MITx Online application database, ingested by the data_loading dlt pipeline
 # (RFC 12711 step 8). Distinct from mariadb-mitxonline above, which is the
 # Open edX MySQL database for the same deployment.

@@ -7,9 +7,11 @@ import pytest
 from ol_infrastructure.lib.fastly import (
     fastly_backend_identifier,
     s3_sigv4_signing_vcl,
+    security_txt_snippets,
     validate_vcl_snippet_name,
     vcl_snippet,
 )
+from ol_infrastructure.lib.security_txt import CONTACT, EXPIRES_VCL, POLICY
 
 SRC_ROOT = Path(__file__).parents[3] / "src"
 HELPER_MODULE = SRC_ROOT / "ol_infrastructure" / "lib" / "fastly.py"
@@ -172,3 +174,27 @@ def test_sigv4_vcl_percent_signs_are_valid_vcl_escapes():
     for quoted in re.findall(r'"([^"]*)"', vcl):
         for match in re.finditer(r"%(.{0,2})", quoted):
             assert re.fullmatch(r"[0-9A-Fa-f]{2}", match.group(1)), quoted
+
+
+def test_security_txt_snippets_raise_and_answer_the_same_code():
+    recv, error = security_txt_snippets()
+    assert recv.type == "recv"
+    assert error.type == "error"
+    match = re.search(r"error (\d{3}) ", recv.content)
+    assert match
+    code = match.group(1)
+    assert f"obj.status == {code}" in error.content
+    # RFC 9116 fields; Expires is computed by Fastly, a year ahead of each request.
+    assert f'Contact: {CONTACT}\nExpires: "}} {EXPIRES_VCL}' in error.content
+    assert f"Policy: {POLICY}" in error.content
+    assert "time.add(now, 365d)" in EXPIRES_VCL
+
+
+@pytest.mark.parametrize(
+    "app", ["edxapp", "mit_learn", "mitxonline", "ocw_site", "xpro"]
+)
+def test_public_sites_serve_security_txt(app):
+    source = (
+        SRC_ROOT / "ol_infrastructure" / "applications" / app / "__main__.py"
+    ).read_text()
+    assert "security_txt_snippets()" in source

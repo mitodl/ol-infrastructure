@@ -43,6 +43,7 @@ STARROCKS_SHARED_REALM_ROLES = frozenset(
         "ol_data_analyst",
         "ol_business_analyst",
         "ol_commerce_operations",
+        "ol_learner_support",
     }
 )
 # The OpenMetadata role each realm role grants. Each value is a client role on
@@ -657,6 +658,13 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "ol_commerce_operations",
             "Customer service and finance: order and payment lookups. Reads the "
             "orders tables only; held alongside a general role for anything else",
+        ),
+        (
+            "ol-learner-support",
+            "ol-learner-support",
+            "ol_learner_support",
+            "Support staff: learner lookups by email or name. Reads the learner "
+            "lookup table only; held alongside a general role for anything else",
         ),
     ):
         keycloak.Role(

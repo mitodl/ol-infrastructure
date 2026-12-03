@@ -84,6 +84,7 @@ from ol_infrastructure.lib.aws.route53_helper import (
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
     s3_sigv4_signing_vcl,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -1059,6 +1060,7 @@ mitxonline_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
+        *security_txt_snippets(),
         vcl_snippet(
             content=uai_b2c_redirect_vcl,
             name="Redirect UAI B2C paths to MIT Learn",

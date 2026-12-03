@@ -38,6 +38,7 @@ GOVERNANCE_ROLES: tuple[str, ...] = (
     "ol_researcher",
     "ol_instructor",
     "ol_commerce_operations",
+    "ol_learner_support",
 )
 
 # Roles taken out of GOVERNANCE_ROLES. The Gravitino reconciler only converges
@@ -80,6 +81,7 @@ GOVERNANCE_LAYER_ACCESS: dict[str, dict[str, LakeAccess]] = {
     "ol_researcher": {},
     "ol_instructor": {},
     "ol_commerce_operations": {},
+    "ol_learner_support": {},
 }
 
 # dbt model names. Table names are interpolated into StarRocks SQL unquoted.
@@ -91,10 +93,16 @@ TABLE_NAME_PATTERN = re.compile(r"[a-z0-9_]+")
 # ol_commerce_operations is customer service and finance looking up orders and
 # payments: these tables carry payer name, email, IP address, authorization
 # code and card last-4, which the roles that read mart whole should not need.
+# ol_learner_support is support staff looking learners up by email or name: one
+# table with identity, enrollments, deferrals and certificates, and no payment,
+# income, address or demographic columns.
 GOVERNANCE_TABLE_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
     "ol_commerce_operations": {
         "mart": ("marts__combined__orders", "marts__combined_discounts"),
         "reporting": ("orders_with_product_report",),
+    },
+    "ol_learner_support": {
+        "reporting": ("learner_support_lookup_report",),
     },
 }
 

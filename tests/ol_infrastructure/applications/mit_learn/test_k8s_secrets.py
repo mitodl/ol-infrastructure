@@ -4,7 +4,8 @@
 k8s_secrets.py as it stood on main at 35dc2e385, before the variables were
 described as data. It proves the description reproduces that file for each
 stack's shape; a difference here is a change to what deployed stacks get, so
-regenerate the fixture only on purpose.
+regenerate the fixture only on purpose. QA's ``secret-ops-sso-mitlearn-memory``
+entry was removed on purpose when mit-learn stopped writing learner memory.
 """
 
 import json
@@ -23,12 +24,11 @@ from tests.ol_infrastructure.applications.vso_capture import (
 
 FIXTURE = Path(__file__).parent / "fixtures" / "vso_secrets_main.json"
 DEPLOYMENTS = ["mitlearn-app", "mitlearn-celery-beat"]
-# Each stack's shape: whether it reads StarRocks (STARROCKS_HOST set) and runs
-# the memory service (mitlearn:enable_memory).
+# Each stack's shape: whether it reads StarRocks (STARROCKS_HOST set).
 STACKS = {
-    "CI": {"starrocks": False, "memory": False},
-    "QA": {"starrocks": True, "memory": True},
-    "Production": {"starrocks": True, "memory": False},
+    "CI": {"starrocks": False},
+    "QA": {"starrocks": True},
+    "Production": {"starrocks": True},
 }
 MOUNTS = {
     "db": MountSpec("postgres-mitlearn", "database", "<database mount>"),
@@ -67,7 +67,6 @@ def capture(module: ModuleType, stack: str) -> dict[str, Any]:
             starrocks_vault_mount_path="database-starrocks"
             if shape["starrocks"]
             else None,
-            memory_enabled=shape["memory"],
         ),
     )
 

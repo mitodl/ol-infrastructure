@@ -50,6 +50,7 @@ _GOVERNANCE_ROLES: tuple[str, ...] = (
     "ol_data_analyst",
     "ol_data_engineer",
     "ol_instructor",
+    "ol_learner_support",
     "ol_platform_admin",
     "ol_researcher",
 )

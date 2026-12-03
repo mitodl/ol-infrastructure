@@ -4,25 +4,34 @@ How to get a lakehouse StarRocks cluster (`applications/starrocks` and
 `substructure/starrocks`, stacks `lakehouse.{CI,QA,Production}`) back after its FE
 metadata or its shared-data bucket is lost or damaged.
 
-## Status: both paths run in CI on 2026-11-24
+## Status: both paths run in CI on 2026-11-24 and on QA on 2026-12-02
 
 Both paths were run against `lakehouse.CI` (StarRocks 4.1.8, one FE, one CN) on
-2026-11-24.
+2026-11-24, then every step of both against `lakehouse.QA` (4.1.8, three FEs, one
+CN) on 2026-12-02. The steps below include what the QA run changed.
 
-- Path 2, steps 1, 2, 4-7 and the CN half of step 9 as written: a hand-made
-  table came back from the 18:07Z snapshot with its one pre-snapshot row, and a
-  second row and a second table added after the snapshot were gone. The CN, resource groups, both
-  Iceberg catalogs and all 91 Vault users came back, and the restored FE went on
-  taking snapshots.
-- Path 1, steps 1-5 and 8 as written: FE 0 started on empty volumes under a new
-  service id, root needed its password set, and the Concourse substructure
-  deploy recreated all 11 Commands. A new Vault `readonly` lease then logged in
-  and read the CI catalog.
+- CI, Path 2 steps 1, 2, 4-7 and the CN half of step 9: a hand-made table came
+  back from the 18:07Z snapshot with its one pre-snapshot row, and a second row
+  and a second table added after the snapshot were gone.
+- CI, Path 1 steps 1-5 and 8: FE 0 started on empty volumes under a new service
+  id, root needed its password set, and the Concourse deploy recreated all 11
+  Commands.
+- QA, Path 2 including step 3: a canary table was dropped and another created
+  after the 16:50:49Z snapshot, and the 17:00:49Z snapshot then purged it.
+  Restoring the old image directory (9 files) and the 705 files deleted after
+  16:50:49Z brought the canary back with its row and without the later table.
+  FE 0 finished restoring 29 s after its container started. Role grants,
+  databases, catalogs, resource groups and b2b row counts matched the
+  pre-rehearsal state. The two followers rejoined through `--helper`.
+- QA, Path 1: the replica-count `pulumi up` made the operator re-render the FE
+  StatefulSet (step 3) and add the followers (step 7). Step 10 rebuilt every b2b
+  table and MV with the pre-rehearsal row counts in under 6 minutes. Only a
+  hand-made `b2b_analytics.smoke_test` table was lost. Superset's and MIT
+  Learn's new users read the b2b MVs from inside their pods, and
+  ol-analytics-api's readiness check, which pings its StarRocks pool, passed.
 
-Not run: the follower steps (CI has one FE), Path 2 step 3 (restoring purged
-versions), Path 2 step 8's Command reset and Vault-user cleanup, Path 2 step 10's
-MV row counts and Path 1 steps 9-11 (CI has no StarRocks VaultDynamicSecret and
-its b2b databases were empty), and Path 1 step 6's old-prefix cleanup.
+Not run: restoring into a different bucket or cluster, and opening MIT Learn's B2B
+dashboards in a browser (step 11 checked Learn's user from its pod instead).
 
 ## What lives where
 
@@ -72,10 +81,15 @@ enough: a running FE keeps taking snapshots, vacuuming and compacting the same
 service-id prefix, and the operator recreates any pod or StatefulSet you delete.
 All commands are in namespace `starrocks`, on the environment's data cluster.
 
-1. Pause the `lakehouse` dbt schedules and sensors in Dagster.
-2. Stop the operator, so nothing reconciles while you work:
+1. Pause the `lakehouse` dbt schedules and sensors in Dagster. Note which were
+   running, so the last step of either path restarts only those.
+2. Where the stack sets `cn_config.keda` (QA), pause the CN ScaledObject, which
+   otherwise keeps writing the CN replica count:
+   `kubectl -n starrocks annotate scaledobject lakehouse-starrocks-cn autoscaling.keda.sh/paused=true`.
+   Unpause it with `autoscaling.keda.sh/paused-` when the schedules restart.
+3. Stop the operator, so nothing reconciles while you work:
    `kubectl -n starrocks scale deploy/starrocks-operator-operator --replicas=0`.
-3. Scale both StatefulSets to zero and wait for every pod to go:
+4. Scale both StatefulSets to zero and wait for every pod to go:
    `kubectl -n starrocks scale sts/lakehouse-starrocks-fe sts/lakehouse-starrocks-cn --replicas=0`,
    then `kubectl -n starrocks get pods` until no FE or CN pod is left. The CN
    HPA scales the `StarRocksCluster` resource, not the StatefulSet, so with the
@@ -84,9 +98,12 @@ All commands are in namespace `starrocks`, on the environment's data cluster.
 Starting the operator again (`--replicas=1`) does not bring the pods back on its
 own. In CI on 2026-11-24, with the `StarRocksCluster` resource unchanged, a
 restarted operator left both StatefulSets at zero and kept a hand patch on the FE
-StatefulSet. A `pulumi up` that changes the resource (e.g. the FE replica count)
-is expected to make it re-render them, but no run has shown that yet. Otherwise
-scale each StatefulSet back by hand, to the count the step you are on calls for.
+StatefulSet, and on QA on 2026-12-02 it left them as scaled by hand for minutes.
+A `pulumi up` that changes the resource does make it re-render: on QA, changing
+the FE replica count brought the FE StatefulSet to that count about 35 s after
+the operator started, while the CN StatefulSet, whose spec hadn't changed, stayed
+at zero. Otherwise scale each StatefulSet back by hand, to the count the step you
+are on calls for.
 
 ## Setting root's password on an empty FE
 
@@ -126,7 +143,9 @@ If the Secret did not change, there is nothing to do.
 Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
 `default_catalog` needs to survive. Nothing in Iceberg is touched.
 
-1. [Stop the cluster](#stopping-the-cluster).
+1. While an FE is still up, record the service id the cluster writes under:
+   `SELECT storage_path FROM information_schema.cluster_snapshots`. Then
+   [stop the cluster](#stopping-the-cluster).
 2. Delete every FE PVC (`lakehouse-fe-storage-meta-*` and
    `lakehouse-fe-storage-log-*`) and wait until `kubectl get pvc` no longer lists
    them. A follower that keeps its old meta skips the entrypoint's `--helper`
@@ -135,10 +154,12 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    owns the shared-data bucket.
 3. Set `starrocks:fe_config.replicas` to 1 in the applications stack config,
    `pulumi up` on `applications/starrocks`, then start the operator again
-   (`--replicas=1`). The changed replica count should make the operator
-   re-render the StatefulSets (unverified: CI was already at 1). If FE 0 does
-   not appear, or the count was already 1, scale the FE StatefulSet to 1 by hand.
-   The StatefulSet creates the volumes.
+   (`--replicas=1`). The changed replica count makes the operator re-render the
+   FE StatefulSet (on QA, FE 0 was scheduled about 35 s later). If the count was
+   already 1, scale the FE StatefulSet to 1 by hand. The StatefulSet creates the
+   volumes. A local `pulumi up` works for this stack; the diff should be the
+   replica count, the FE PodDisruptionBudget (removed at one replica, back at
+   step 7) and the k8s provider's kubeconfig.
 4. [Set root's password](#setting-roots-password-on-an-empty-fe). Before it, root
    with `MYSQL_PWD` gets `ERROR 1045` and root with no password gets in; after
    it, the reverse.
@@ -146,9 +167,17 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    otherwise delete the CN pods. A CN registers with the FE only when its
    container starts (`cn_entrypoint.sh`), and one that started before step 4
    could not log in. `SHOW COMPUTE NODES` should list them all as alive.
-6. A new FE writes under a new service id in the same bucket, as QA's bucket
-   already shows (two prefixes). Leave the old prefix until the rebuild is
-   verified, then delete it.
+6. A new FE writes under a new service id in the same bucket. `fe.log` names it
+   (`get serviceId: <id> by bootstrapService`). The bucket can hold prefixes of
+   older clusters too (QA has one from 2026-06), so delete only the id you
+   recorded in step 1, never one found by elimination. If step 1 recorded no
+   id, skip this step: the newest snapshot in the bucket need not belong to
+   the failed cluster, step 2 deleted its `fe.log`, and a prefix left behind
+   costs only storage. Otherwise check that the recorded id differs from
+   `fe.log`'s new one, and leave the old prefix until the rebuild is verified.
+   Then delete it, with the trailing slash so no sibling prefix matches:
+   `aws s3 rm --recursive s3://ol-starrocks-lakehouse-<env>/<old_service_id>/`.
+   Versioning keeps it recoverable for 14 days.
 7. Set the FE replicas back to the stack's configured count (CI runs one) and
    `pulumi up` on `applications/starrocks`. The followers start on empty volumes
    and join through `--helper`.
@@ -172,9 +201,11 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    `--target-dependents` also drops non-Command resources downstream of them
    from state: the keycloak group sync's `OLVaultK8SSecret` and CronJob
    (`group_sync_job.py`), which depend on the group-provider Command. They keep
-   running in the cluster. If the next `up` fails on them with AlreadyExists,
-   delete those objects in namespace `starrocks` and run `up` again; it
-   recreates them.
+   running in the cluster, and the next `up` fails on them with AlreadyExists
+   after creating the Commands (QA, 2026-12-02). So delete them before the
+   deploy, which recreates them:
+   `kubectl -n starrocks delete vaultdynamicsecret starrocks-group-sync-starrocks`
+   and `kubectl -n starrocks delete cronjob starrocks-group-sync`.
 
    Then trigger the stack's Concourse deploy job (team `infrastructure`), not a
    laptop `up`: CI is `pulumi-starrocks-substructure-ci` /
@@ -185,13 +216,39 @@ Use this when the FE metadata is gone or untrustworthy and nothing hand-made in
    Pulumi runs, against the FE's internal NLB, which admits the Concourse
    workers but not a laptop. A local `up` fails each Command with `ERROR 2002
    Can't connect` after about nine minutes.
-9. Revoke and reissue the VaultDynamicSecrets in the consumers' namespaces
-   (Superset, ol-analytics-api, OpenMetadata, mit-learn) so they get users that
-   exist in the new FE.
-10. Materialize the `b2b_analytics` and `b2b_learner_records` assets in the
-    `lakehouse` code location, then the `starrocks_mv_refresh` asset.
-11. Unpause the schedules. Confirm Superset's StarRocks database connects and
-    the B2B dashboards in MIT Learn load.
+9. Give every consumer a user that exists in the new FE.
+   1. Revoke the old leases with `vault lease revoke -prefix
+      database-starrocks/creds/`. After a rebuild none of their users exist, so
+      each one fails to revoke; force them as in Path 2 step 8.3.
+   2. Issue new credentials. VSO renews a lease only at `renewalPercent` (67) of
+      its 90 days, so it would not notice the revoke for about 60 days. Recreate
+      each VaultDynamicSecret from its own object instead: `kubectl get
+      vaultdynamicsecret <name> -o json`, keep `apiVersion`, `kind`,
+      `metadata.name`, `namespace`, `labels`, `annotations` and `spec`, delete
+      it and `kubectl create` the copy. VSO issues a new lease for it at once.
+      The copy can lose empty lists from the spec, and the owning stack's next
+      preview then shows them added back (on QA, `transformation.includes: []` on
+      the group sync's), which changes nothing.
+   3. Make each consumer use them:
+
+      | Consumer | VaultDynamicSecret (namespace, cluster) | Picks up the new user |
+      |---|---|---|
+      | Superset | `superset-starrocks-creds` (`superset`, data) | `kubectl rollout restart` of `superset`, `superset-worker`, `superset-celerybeat` and `superset-mcp`; `DB_CONNECTION_MUTATOR` reads `STARROCKS_USER`/`STARROCKS_PASS` from the environment |
+      | MIT Learn | `starrocks-secrets-dynamic-secret` (`mitlearn`, applications) | its `rolloutRestartTargets` restart Learn's Deployments (on QA, as soon as the copy was created) |
+      | MITx Online, Production only (where `mitxonline:vars` sets `STARROCKS_HOST`) | `starrocks-mitxonline-dynamic-secret` (`mitxonline`, applications) | its `rolloutRestartTargets` |
+      | OpenMetadata | `openmetadata-connector-starrocks` (`open-metadata`, data) | the next CronOMJob run |
+      | Keycloak group sync | `starrocks-group-sync-starrocks` (`starrocks`, data) | the next CronJob run |
+      | ol-analytics-api | none: it reads `creds/app` with hvac at startup | `kubectl -n ol-analytics rollout restart deploy/ol-analytics-api-app` |
+      | Dagster | none: it requests credentials per run | nothing |
+
+10. Launch `b2b_analytics_starrocks_job` in the `lakehouse` code location, the
+    job the `b2b_analytics_starrocks_nightly` schedule runs: the `tag:starrocks`
+    dbt models and everything downstream, including `starrocks_mv_refresh`. On
+    QA it took under 6 minutes.
+11. Restart the schedules and sensors paused in
+    [Stopping the cluster](#stopping-the-cluster) and unpause the CN
+    ScaledObject. Confirm Superset's StarRocks database connects and the B2B
+    dashboards in MIT Learn load.
 
 ## Path 2: restore from the cluster snapshot
 
@@ -205,10 +262,20 @@ restores the cluster as of the last snapshot, at most one hour old.
 2. [Stop the cluster](#stopping-the-cluster). Nothing may touch the bucket
    between here and step 6.
 3. If the snapshot you need was already purged (the mistake was snapshotted
-   over), list `aws s3api list-object-versions --prefix <service_id>/` and
-   restore as current versions the older image directory and every tablet file
-   deleted after that image's timestamp. The FE picks the newest image directory
-   that has a `snapshot_meta.json`, so remove newer image directories too.
+   over), page through `aws s3api list-object-versions --prefix <service_id>/`
+   and make the older snapshot current again, all by delete markers:
+   - remove the delete markers on its image directory
+     (`meta/image/automated_cluster_snapshot_<ms>/`, which has to include
+     `snapshot_meta.json`);
+   - remove every other delete marker outside `meta/image/` dated at or after
+     the snapshot's time (`<ms>` in its name), i.e. the tablet, log and metadata
+     files vacuumed since;
+   - delete every object in newer image directories. The FE picks the newest
+     image directory that has a `snapshot_meta.json`.
+
+   On QA that was 9 image files, 705 other files and one newer image directory,
+   out of about 410,000 delete markers under the prefix. Each change is undone
+   by deleting or restoring a delete marker.
 4. Delete the meta and log PVCs of every FE except `lakehouse-starrocks-fe-0`
    and wait until they are gone. FE 0's can stay: the restore deletes its local
    image and BDB directories before it downloads the snapshot.
@@ -271,9 +338,10 @@ restores the cluster as of the last snapshot, at most one hour old.
    restart restores again. Applying the `remove` patch rolls FE 0, which then
    starts from the restored metadata. Start the operator; the CN StatefulSet
    stays at zero as long as the `StarRocksCluster` resource doesn't change, so
-   run no `pulumi up` on `applications/starrocks` until step 9. The CN HPA also
-   writes to that resource, so check `kubectl get sts lakehouse-starrocks-cn`
-   before and after step 8 and scale it back to zero if it has come up. If the
+   run no `pulumi up` on `applications/starrocks` until step 9. The CN HPA, where
+   there is one instead of a paused ScaledObject, also writes to that resource,
+   so check `kubectl get sts lakehouse-starrocks-cn` before and after step 8 and
+   scale it back to zero if it has come up. If the
    Secret changed after the snapshot,
    [set root's password](#setting-roots-password-on-an-empty-fe) with the
    snapshot-era one.
@@ -297,7 +365,8 @@ restores the cluster as of the last snapshot, at most one hour old.
       fails to revoke; confirm the user is absent (`SHOW USERS`), then revoke
       that lease with `vault lease revoke -force -prefix <lease-id>` (`-force`
       requires `-prefix`). Drop any `v-` user still listed afterwards.
-   4. Do Path 1 step 9, which issues every consumer a new user.
+   4. Do Path 1 step 9 from its second sub-step (the leases are already
+      revoked), which issues every consumer a new user.
 
    Writers stay paused until step 10.
 9. Scale the CN StatefulSet back to the `StarRocksCluster`'s CN replicas; the
@@ -308,8 +377,9 @@ restores the cluster as of the last snapshot, at most one hour old.
    start with empty PVCs (step 4), so they join through the entrypoint's
    `--helper` path.
 10. Check `SHOW DATABASES`, the b2b MVs' row counts and `SHOW RESOURCE GROUPS`,
-    then unpause the schedules. Restoring into a different bucket or cluster
-    needs every file under the old storage path copied first, plus a
+    then restart the schedules and sensors and unpause the CN ScaledObject.
+    Restoring into a different bucket or cluster needs every file under the
+    old storage path copied first, plus a
     `compute_nodes` section from StarRocks' `conf/cluster_snapshot.yaml`
     template.
 
@@ -322,6 +392,13 @@ restores the cluster as of the last snapshot, at most one hour old.
   a snapshot back after an OFF.
 - Ad-hoc native tables created between the last snapshot and the failure are
   lost on either path.
+- QA's AuditLoader plugin (`starrocks_audit_db__`, user `ol_audit_loader`) is
+  installed by hand while it is evaluated, so Path 1 loses it. Path 2 keeps the
+  install record, but each FE loads the plugin zip from its own meta PVC
+  (`/opt/starrocks/fe/meta/ol-plugins/auditloader.zip`). A follower restored
+  onto a new PVC lists the plugin as `ERROR: ... zip file does not exist` and
+  doesn't audit the queries it receives, until the zip is copied to it and it
+  restarts.
 - A snapshot is a point-in-time copy of the shared-data bucket's own view. It is
   not a backup against losing the bucket. Versioning covers deleted objects for
   14 days. Deleting the bucket itself is blocked only by its non-empty state.
