@@ -46,8 +46,12 @@ sub test_directory_gets_prefix_only {
   assert.equal(req.url, "/frontend/about/");
 }
 
+// With a query string, an already-prefixed path gets the query appended
+// twice. That and the HEAD routing below are current behaviour, not intended:
+// tracked in witan task tk-fix-learn-ai-s-fastly-frontend-vcl-duplicated-qu-8c30cf.
+
 // @scope: recv
-// @suite: an already-prefixed path is not prefixed twice
+// @suite: an already-prefixed path without a query is not prefixed twice
 sub test_prefixed_path_unchanged {
   set req.url = "/frontend/404.html";
   testing.call_subroutine("vcl_recv");
@@ -55,7 +59,7 @@ sub test_prefixed_path_unchanged {
 }
 
 // @scope: recv
-// @suite: only GET requests are moved under /frontend
+// @suite: a HEAD request gets .html but not the /frontend prefix (current behaviour)
 sub test_non_get_is_not_prefixed {
   set req.method = "HEAD";
   set req.url = "/chat";
