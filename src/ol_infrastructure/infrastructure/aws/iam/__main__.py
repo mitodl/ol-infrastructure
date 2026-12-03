@@ -148,6 +148,112 @@ eks_cluster_creator_role = iam.Role(
 
 export("eks_cluster_creator_role_arn", eks_cluster_creator_role.arn)
 
+# Console users can't do anything but set up an MFA device and change their
+# password until they sign in with MFA. The deny uses Bool rather than the
+# BoolIfExists AWS recommends: aws:MultiFactorAuthPresent is absent from
+# requests signed with long-term access keys, and BoolIfExists would deny all of
+# those, breaking CLI and Pulumi use by console users who also hold keys.
+# Temporary credentials from sts:GetSessionToken without an MFA code are denied
+# the same way a console session without MFA is.
+# aws:ViaAWSService excludes requests a service makes on the user's behalf
+# (e.g. Athena reading S3), which AWS documents as carrying a false MFA flag
+# even when the original call used an access key.
+CONSOLE_MFA_SELF_SERVICE_ACTIONS = [
+    "iam:ChangePassword",
+    "iam:CreateVirtualMFADevice",
+    "iam:EnableMFADevice",
+    "iam:GetAccountPasswordPolicy",
+    "iam:GetMFADevice",
+    "iam:GetUser",
+    "iam:ListMFADevices",
+    "iam:ListVirtualMFADevices",
+    "iam:ResyncMFADevice",
+]
+require_mfa_policy_document = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": [
+        {
+            "Sid": "CreateVirtualMFADevice",
+            "Effect": "Allow",
+            "Action": ["iam:CreateVirtualMFADevice"],
+            "Resource": f"arn:aws:iam::{account_id}:mfa/*",
+        },
+        {
+            "Sid": "EnrollOwnMFADeviceAndChangeOwnPassword",
+            "Effect": "Allow",
+            "Action": [
+                "iam:ChangePassword",
+                "iam:EnableMFADevice",
+                "iam:GetMFADevice",
+                "iam:GetUser",
+                "iam:ListMFADevices",
+                "iam:ResyncMFADevice",
+            ],
+            "Resource": f"arn:aws:iam::{account_id}:user/${{aws:username}}",
+        },
+        {
+            "Sid": "ReadPasswordPolicyAndVirtualMFADevices",
+            "Effect": "Allow",
+            "Action": ["iam:GetAccountPasswordPolicy", "iam:ListVirtualMFADevices"],
+            "Resource": "*",
+        },
+        {
+            "Sid": "DenyConsoleSessionsWithoutMFA",
+            "Effect": "Deny",
+            "NotAction": [*CONSOLE_MFA_SELF_SERVICE_ACTIONS, "sts:GetSessionToken"],
+            "Resource": "*",
+            "Condition": {
+                "Bool": {
+                    "aws:MultiFactorAuthPresent": "false",
+                    "aws:ViaAWSService": "false",
+                }
+            },
+        },
+        {
+            # The deny above exempts these on every user, so without this an
+            # admin's session without MFA could set up MFA on someone else.
+            "Sid": "DenyOtherUsersMFAWithoutMFA",
+            "Effect": "Deny",
+            "Action": ["iam:EnableMFADevice", "iam:ResyncMFADevice"],
+            "NotResource": f"arn:aws:iam::{account_id}:user/${{aws:username}}",
+            "Condition": {
+                "Bool": {
+                    "aws:MultiFactorAuthPresent": "false",
+                    "aws:ViaAWSService": "false",
+                }
+            },
+        },
+    ],
+}
+lint_iam_policy(
+    require_mfa_policy_document,
+    parliament_config={
+        # The self-service grants are limited to the caller's own user.
+        "PERMISSIONS_MANAGEMENT_ACTIONS": {
+            "ignore_locations": [
+                {"actions": [action.lower()]}
+                for action in CONSOLE_MFA_SELF_SERVICE_ACTIONS
+            ]
+        },
+        # Bool instead of BoolIfExists is deliberate, see above.
+        "BAD_PATTERN_FOR_MFA": {},
+        # aws:ViaAWSService is missing from Parliament's list of global keys.
+        "UNKNOWN_CONDITION_FOR_ACTION": {},
+    },
+)
+require_mfa_policy = iam.Policy(
+    "console-require-mfa-policy",
+    name="console-require-mfa",
+    path=CONSOLE_GROUP_PATH,
+    description="Deny console sessions without MFA everything except MFA setup.",
+    policy=json.dumps(require_mfa_policy_document),
+)
+iam.GroupPolicyAttachment(
+    "read-only-iam-group-require-mfa",
+    group=read_only_iam_group.name,
+    policy_arn=require_mfa_policy.arn,
+)
+
 # GitHub Actions jobs exchange their OIDC token for credentials of a role that
 # trusts this provider. AWS validates token.actions.githubusercontent.com
 # against its own trusted CAs, so no thumbprint is configured.
