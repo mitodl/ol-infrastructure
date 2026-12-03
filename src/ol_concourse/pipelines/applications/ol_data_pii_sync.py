@@ -20,11 +20,13 @@ from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 # Their build compiles only the views and uploads no catalog, and the views
 # read the dimensional tables the Trino build makes, so it takes the Trino
 # manifest and catalog as upstream. It runs even when the Trino sync fails,
-# and the build fails if either does. Its manifest is uploaded around 01:00
-# UTC, the Trino one around 23:00 UTC, so both are fresh by 05:00.
+# and the build fails if either does. The StarRocks build runs at 06:00 UTC and
+# uploaded its manifest by 06:11 every day from 2026-11-21 to 2026-12-03 (the
+# Trino one by 04:05), so this runs 07:00-08:00 rather than the factory's
+# 05:00-06:00, which would read the previous day's StarRocks manifest.
 #
 # The job's only trigger is the daily time resource, which has no version until
-# its first 05:00-06:00 UTC window, so the first build runs in the first window
+# its first 07:00-08:00 UTC window, so the first build runs in the first window
 # after the pipeline is unpaused, not when it is set, and writes to production.
 #
 # The bot credentials are written to Vault by the open_metadata substructure
@@ -54,6 +56,8 @@ exit "$failed"
 """,
     bot_credentials="openmetadata_pii_bot",
     download_catalog=True,
+    daily_start="07:00",
+    daily_stop="08:00",
 )
 
 if __name__ == "__main__":
