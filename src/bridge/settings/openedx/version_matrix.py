@@ -235,6 +235,7 @@ ReleaseMap: dict[
                 application="learning",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
                 translation_overrides=[
                     "export ATLAS_OPTIONS='-r mitodl/mitxonline-translations -n main'",
                     "make pull_translations",
@@ -306,6 +307,7 @@ ReleaseMap: dict[
                 application="learning",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="notes-api",
@@ -372,6 +374,7 @@ ReleaseMap: dict[
                 application="learning",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="learner-dashboard",
