@@ -195,6 +195,27 @@ def apisix_routes() -> dict[str, Any]:
                     }
                 },
             },
+            # Answers with every access-token header the route sees, under its
+            # raw name: a normal get_headers() lookup maps "_" to "-" and would
+            # read the dash header back for an underscore name.
+            {
+                "id": "global-strip-alias-echo",
+                "uri": "/global-strip-alias-echo/*",
+                "upstream": dead_upstream,
+                "plugins": {
+                    "serverless-pre-function": {
+                        "phase": "rewrite",
+                        "functions": [
+                            "return function() local seen = {} "
+                            "for name, value in pairs(ngx.req.get_headers(0, true)) do "
+                            "if name:lower():find('access', 1, true) then "
+                            "seen[#seen + 1] = name .. '=' .. value end end "
+                            "table.sort(seen) ngx.say(table.concat(seen, ',')) "
+                            "ngx.exit(200) end"
+                        ],
+                    }
+                },
+            },
             {
                 "id": "login-prefix",
                 "uri": "/login/*",
