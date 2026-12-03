@@ -367,23 +367,24 @@ Five open questions closed by the project owner. These narrow the scope substant
    2026-04). Redirecting new-credential creation to managed projects should not wait for the
    migration design, or the scope keeps growing under it.
 
-## Projects that can be deleted (re-checked 2026-10-20)
+## Deleted projects (deleted 2026-12-03)
 
 The 2026-07-21 triage listed seven "zero-resource" projects. Two of them are not empty, and
-`open-learning-analytics` belongs on the list instead. These six hold nothing that needs to
-move. `bin/gcp-credential-usage report --days 30` shows zero calls for every one, which
-matches the 42-day zero from 2026-08-10. None of them has a bucket, a BigQuery dataset or an
-App Engine app, and the only service accounts (in `open-learning-analytics`) have never
-authenticated. Deletion is held for now
-(`gcloud projects delete` keeps a 30-day recovery window).
+`open-learning-analytics` belongs on the list instead. These six held nothing that needed to
+move. `bin/gcp-credential-usage report --days 30` showed zero calls for every one on
+2026-10-20 and again on 2026-12-03. None of them had a bucket, a BigQuery dataset or an App
+Engine app, and the only service accounts (in `open-learning-analytics`) had never
+authenticated. All six were deleted with `gcloud projects delete` on 2026-12-03 and show
+`DELETE_REQUESTED`. Google purges them after 30 days; until then
+`gcloud projects undelete <id>` restores one.
 
-| Project | What is in it | Note |
+| Project | What was in it | Note |
 |---|---|---|
-| `mit-odl-open-discussions-ci` | `youtube.googleapis.com` and one YouTube-restricted key (2019-11-27) | `open_discussions` still deploys and reads `secret-mit-open/{env}/youtube-developer-key`. Zero traffic says that isn't this key, or the fetch never runs. The Vault value was not hash-compared. |
+| `mit-odl-open-discussions-ci` | `youtube.googleapis.com` and one YouTube-restricted key (2019-11-27) | `open_discussions` reads `secret-mit-open/{env}/youtube-developer-key`. On 2026-12-03 its value in the QA and Production stack state, and `youtube_developer_key` in the mitlearn CI/QA/Production SOPS files, were one key whose SHA-256 matched neither project's key. |
 | `mit-odl-open-discussions-rc` | same as `-ci`, plus `telemetry` | same as `-ci` |
 | `ol-engineers` | BigQuery, Dataform, Dataplex and storage APIs enabled, created 2025-04-04 | 0 datasets, 0 buckets, 0 SAs, 0 keys, one Owner |
 | `ovs-youtube-prod` | `youtube.googleapis.com`, default quota, no keys | OVS YouTube sync needs no preservation (owner answer 5) |
-| `ovs-youtube-qa` | quota 0; its idle key "API key 1" was deleted 2026-11-16 (see below) | `ocw_studio/Pulumi.CI.yaml` sets `YT_PROJECT_ID: ovs-youtube-qa`, so OCW Studio CI's YouTube OAuth client probably lives here. With quota 0 it can't call YouTube today. Give CI a mitol01 client if CI publishing is ever wanted. |
+| `ovs-youtube-qa` | quota 0; its idle key "API key 1" was deleted 2026-11-16 (see below) | `ocw_studio/Pulumi.CI.yaml` sets `YT_PROJECT_ID: ovs-youtube-qa`, so OCW Studio CI's YouTube OAuth client probably lived here. With quota 0 it could not call YouTube, so the deletion changed nothing for CI. That setting now names a deleted project. Give CI a mitol01 client if CI publishing is ever wanted. |
 | `open-learning-analytics` | `analytics`, `policyanalyzer`, `telemetry`; two SAs that never authenticated | Universal Analytics only, which is retired (owner answer 4) |
 
 Not deletable, despite the 2026-07-21 list:
