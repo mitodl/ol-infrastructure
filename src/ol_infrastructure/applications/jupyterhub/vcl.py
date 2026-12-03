@@ -64,6 +64,10 @@ if (req.backend == {bucket}) {{
 if (!req.http.Fastly-SSL) {{
   error 801 "Force SSL";
 }}
+if (req.method == "FASTLYPURGE") {{
+  # A purge of a bucket key evicts it for every learner.
+  set req.http.Fastly-Purge-Requires-Auth = "1";
+}}
 if (req.http.Upgrade) {{
   set req.backend = {apisix};
   # falco does not know the WebSockets handoff.

@@ -159,3 +159,20 @@ sub test_plain_http_is_refused {
   testing.call_subroutine("vcl_recv");
   assert.error(801);
 }
+
+// @scope: recv
+// @suite: a purge has to carry a Fastly API token
+sub test_purge_requires_auth {
+  set req.http.Fastly-SSL = "1";
+  set req.method = "FASTLYPURGE";
+  set req.url = "/user/u1/static/lab/4105.5144c29f0bbce103fec4.js";
+  testing.call_subroutine("vcl_recv");
+  assert.equal(req.http.Fastly-Purge-Requires-Auth, "1");
+  assert.equal(req.url, "/static/lab/4105.5144c29f0bbce103fec4.js");
+
+  unset req.http.Fastly-Purge-Requires-Auth;
+  set req.method = "GET";
+  set req.url = "/user/u1/static/lab/4105.5144c29f0bbce103fec4.js";
+  testing.call_subroutine("vcl_recv");
+  assert.is_notset(req.http.Fastly-Purge-Requires-Auth);
+}
