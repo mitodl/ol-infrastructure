@@ -20,7 +20,8 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
     """Build the snippets for one MITx Online Fastly service.
 
     :param learn_frontend_domain: The MIT Learn domain pages redirect to.
-    :returns: The snippets, in the order the service declares them.
+    :returns: The snippets. ``__main__`` deploys them with the security.txt
+        snippets and the S3 snippets that test req.backend.
     :rtype: list[VclSnippet]
     """
 
