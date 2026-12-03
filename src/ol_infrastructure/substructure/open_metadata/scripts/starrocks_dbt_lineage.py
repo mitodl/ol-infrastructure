@@ -2,7 +2,7 @@
 
 The dbt models built on StarRocks read the lake's Iceberg tables through an
 external catalog and declare them as dbt sources.  OpenMetadata holds those
-tables under the Trino service and the models under the StarRocks service, so
+tables under the Data Lake service and the models under the StarRocks service, so
 an edge between them crosses services.
 
 OM's dbt workflow can resolve a source in another service
@@ -32,7 +32,7 @@ OM_SERVER_URL                OpenMetadata API base URL.
 OM_BOT_JWT_TOKEN             JWT for the lineage bot (om-lineage-bot secret).
 OM_STARROCKS_SERVICE_NAME    OM service holding the StarRocks models.
 OM_STARROCKS_DATABASE_NAME   Service-level database name in that service.
-OM_LAKE_SERVICE_NAME         OM service holding the lake tables (Trino).
+OM_LAKE_SERVICE_NAME         OM service holding the lake tables.
 OM_AWS_REGION                AWS region for the S3 client.
 OM_DBT_BUCKET                S3 bucket written by DbtS3ArtifactsResource.
 OM_DBT_PREFIX                Key prefix of the StarRocks dbt artifacts.
