@@ -1,6 +1,7 @@
 from ol_infrastructure.lib.aws.iam_helper import (
     ADMINISTRATOR_ACCESS_POLICY_ARN,
     CONSOLE_GROUP_PATH,
+    CONSOLE_REQUIRE_MFA_POLICY_NAME,
     EKS_DEVELOPER_USERNAMES,
     IAM_POLICY_VERSION,
     READ_ONLY_ACCESS_POLICY_ARN,
@@ -586,7 +587,15 @@ policy_definition = {
             "Effect": "Allow",
             "Action": ["iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
             "Resource": f"arn:aws:iam::*:group{CONSOLE_GROUP_PATH}ReadOnly",
-            "Condition": {"ArnEquals": {"iam:PolicyARN": READ_ONLY_ACCESS_POLICY_ARN}},
+            "Condition": {
+                "ArnLike": {
+                    "iam:PolicyARN": [
+                        READ_ONLY_ACCESS_POLICY_ARN,
+                        f"arn:aws:iam::*:policy{CONSOLE_GROUP_PATH}"
+                        f"{CONSOLE_REQUIRE_MFA_POLICY_NAME}",
+                    ]
+                }
+            },
         },
         {
             # Refresh reads every group policy attachment in the stack.
