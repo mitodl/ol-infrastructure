@@ -301,7 +301,10 @@ def mit_learn_snippets(
 
 
 def vcl_suite() -> VclSuite:
-    """Build the falco suite for the Production service's VCL.
+    """Build the falco suite for the QA service's VCL.
+
+    QA rather than Production because Production doesn't enable Fastly Image
+    Optimization yet, and QA is the service that deploys every snippet.
 
     :returns: The suite ``tests/vcl/mit_learn/`` runs against.
     :rtype: VclSuite
@@ -311,8 +314,8 @@ def vcl_suite() -> VclSuite:
         # __main__.py deploys these alongside mit_learn_snippets().
         snippets=SECURITY_TXT_SNIPPETS
         + mit_learn_snippets(
-            frontend_domain="learn.mit.edu",
-            legacy_frontend_domain="mitopen.odl.mit.edu",
+            frontend_domain="rc.learn.mit.edu",
+            legacy_frontend_domain="mitopen-rc.odl.mit.edu",
             image_optimization=True,
         ),
         dictionaries={
