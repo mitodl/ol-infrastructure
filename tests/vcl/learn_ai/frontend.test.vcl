@@ -59,6 +59,14 @@ sub test_prefixed_path_unchanged {
 }
 
 // @scope: recv
+// @suite: an already-prefixed path with a query gets the query twice (current behaviour)
+sub test_prefixed_path_query_is_doubled {
+  set req.url = "/frontend/404.html?x=1";
+  testing.call_subroutine("vcl_recv");
+  assert.equal(req.url, "/frontend/404.html?x=1?x=1");
+}
+
+// @scope: recv
 // @suite: a HEAD request gets .html but not the /frontend prefix (current behaviour)
 sub test_non_get_is_not_prefixed {
   set req.method = "HEAD";
