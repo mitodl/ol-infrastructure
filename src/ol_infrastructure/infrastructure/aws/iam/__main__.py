@@ -212,10 +212,18 @@ require_mfa_policy_document = {
         },
         {
             # The deny above exempts these on every user, so without this an
-            # admin's session without MFA could set up MFA on someone else.
+            # admin's session without MFA could set up MFA on someone else, and
+            # ReadOnlyAccess's iam:Get*/List* would let any session without MFA
+            # read other users and their MFA devices.
             "Sid": "DenyOtherUsersMFAWithoutMFA",
             "Effect": "Deny",
-            "Action": ["iam:EnableMFADevice", "iam:ResyncMFADevice"],
+            "Action": [
+                "iam:EnableMFADevice",
+                "iam:GetMFADevice",
+                "iam:GetUser",
+                "iam:ListMFADevices",
+                "iam:ResyncMFADevice",
+            ],
             "NotResource": f"arn:aws:iam::{account_id}:user/${{aws:username}}",
             "Condition": WITHOUT_MFA_CONDITION,
         },
