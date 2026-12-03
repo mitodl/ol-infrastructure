@@ -118,10 +118,10 @@ db_admin_username = starrocks_config.require("db_admin_username")
 # role (admin, batch_readonly), set as user properties when Vault creates the user.
 # Only a new user gets them: Vault renews a lease in place, under the same user.
 # Dagster's dbt build asks Vault for a new admin user on every build, so it picks
-# a change up on its next build. The batch_readonly users OpenMetadata and the
-# mit-learn pull hold through VaultDynamicSecrets are renewed until the role's
-# max TTL (6 months), so they keep the old values until their leases are revoked
-# and reissued.
+# a change up on its next build. The openmetadata and batch_readonly users
+# OpenMetadata and the mit-learn pull hold through VaultDynamicSecrets are
+# renewed until the role's max TTL (6 months), so they keep the old values until
+# their leases are revoked and reissued.
 #   enable_spill: lets aggregations, joins and sorts spill to the CN's disk
 #     instead of failing at the process memory limit. QA's dim_course_content
 #     asked for 8 GiB on top of 7.9 GB against a 10.4 GB process limit on
@@ -168,6 +168,22 @@ starrocks_role_statements: dict[str, dict[str, list[str]]] = {
             "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
             "GRANT batch_readonly TO USER '{{name}}'@'%';",
             "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly;",
+            _SET_BATCH_SESSION_PROPERTIES,
+        ],
+        "revoke": ["DROP USER '{{name}}'@'%';"],
+        "renew": [],
+        "rollback": [],
+    },
+    # OpenMetadata's ingestion jobs: batch_readonly plus audit_reader, which
+    # reads the AuditLoader view (lib/starrocks_audit_loader.py). The batch
+    # classifier still matches: it checks the session's active roles, and both
+    # are active.
+    "openmetadata": {
+        "create": [
+            "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
+            "GRANT batch_readonly TO USER '{{name}}'@'%';",
+            "GRANT audit_reader TO USER '{{name}}'@'%';",
+            "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly, audit_reader;",
             _SET_BATCH_SESSION_PROPERTIES,
         ],
         "revoke": ["DROP USER '{{name}}'@'%';"],
@@ -578,6 +594,10 @@ CREATE ROLE IF NOT EXISTS admin;
 -- included. It exists only to classify its users into the batch resource group.
 CREATE ROLE IF NOT EXISTS batch_readonly;
 GRANT readonly TO ROLE batch_readonly;
+-- audit_reader: SELECT on the AuditLoader view (every user's query text), held
+-- only by OpenMetadata's Vault users. Created on every stack because the
+-- openmetadata Vault role grants it whether or not the AuditLoader is enabled.
+CREATE ROLE IF NOT EXISTS audit_reader;
 -- group_provider_admin: held only by the group sync CronJob's Vault user, to run
 -- ALTER GROUP PROVIDER (group_sync_job.py).
 CREATE ROLE IF NOT EXISTS group_provider_admin;
@@ -860,8 +880,8 @@ if gravitino_catalog_enabled:
 #   admin           Dagster: the lakehouse dbt build. Its REFRESH MATERIALIZED
 #                   VIEW does not land here: an MV task run sets its session
 #                   resource_group to the MV's property, else default_mv_wg.
-#   batch_readonly  OpenMetadata's ingestion jobs and the mit-learn warehouse
-#                   pull
+#   batch_readonly  OpenMetadata's ingestion jobs (with audit_reader, which no
+#                   classifier names) and the mit-learn warehouse pull
 #   governance      OIDC-authenticated people, from the file group provider
 #
 # Interactive takes only SELECTs, so a write from any of those principals falls

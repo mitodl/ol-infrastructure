@@ -96,18 +96,19 @@ def test_loader_user_can_only_insert():
     )
 
 
-def test_setup_sql_exposes_only_the_view_to_batch_readonly():
+def test_setup_sql_exposes_only_the_view_to_audit_reader():
     sql = audit_loader.setup_sql()
 
     assert "CREATE TABLE IF NOT EXISTS starrocks_audit_db__.audit_log_raw" in sql
     assert '"partition_live_number" = "30"' in sql
-    assert (
+    grant = (
         "GRANT SELECT ON VIEW starrocks_audit_db__.starrocks_audit_tbl__"
-        " TO ROLE batch_readonly;"
-    ) in sql
-    assert "TO ROLE batch_readonly" not in sql.replace(
-        "ON VIEW starrocks_audit_db__.starrocks_audit_tbl__ TO ROLE batch_readonly", ""
+        " TO ROLE audit_reader;"
     )
+    assert grant in sql
+    assert "GRANT" not in sql.replace(grant, "")
+    # mit-learn's warehouse pull also holds batch_readonly.
+    assert "batch_readonly" not in sql
 
 
 def test_install_sql_names_the_mounted_zip():

@@ -27,6 +27,9 @@ RAW_TABLE = "audit_log_raw"
 # OpenMetadata reads this name; it is not configurable there.
 OPENMETADATA_VIEW = "starrocks_audit_tbl__"
 LOADER_USER = "ol_audit_loader"
+# Reads the view. Only OpenMetadata's Vault role grants it: batch_readonly is
+# also mit-learn's, and the view holds every user's query text.
+AUDIT_READER_ROLE = "audit_reader"
 PLUGIN_NAME = "AuditLoader"
 PLUGIN_MOUNT_DIR = "/opt/starrocks/fe/ol-plugins"
 PLUGIN_ZIP_NAME = "auditloader.zip"
@@ -153,7 +156,7 @@ SELECT `queryId`, `timestamp`, `queryType`, `clientIp`, `user`, `authorizedUser`
        THEN '<catalog DDL redacted>' ELSE `stmt` END AS `stmt`,
   `digest`, `QueriedRelations`, `warehouse`
 FROM {AUDIT_DATABASE}.{RAW_TABLE};
-GRANT SELECT ON VIEW {AUDIT_DATABASE}.{OPENMETADATA_VIEW} TO ROLE batch_readonly;
+GRANT SELECT ON VIEW {AUDIT_DATABASE}.{OPENMETADATA_VIEW} TO ROLE {AUDIT_READER_ROLE};
 """  # noqa: S608
 
 
