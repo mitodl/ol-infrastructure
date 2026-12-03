@@ -69,6 +69,7 @@ SUITES = {
     "jupyterhub": "ol_infrastructure.applications.jupyterhub.vcl",
     "edxapp": "ol_infrastructure.applications.edxapp.vcl",
     "fastly_redirector": "ol_infrastructure.applications.fastly_redirector.vcl",
+    "mit_learn": "ol_infrastructure.applications.mit_learn.vcl",
     "mitxonline": "ol_infrastructure.applications.mitxonline.vcl",
     "ocw_site": "ol_infrastructure.applications.ocw_site.vcl",
 }
