@@ -6,10 +6,14 @@ from pulumi_aws import get_caller_identity, iam
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.iam_helper import (
     ADMIN_USERNAMES,
+    ADMINISTRATOR_ACCESS_POLICY_ARN,
     BEDROCK_PARLIAMENT_CONFIG,
+    CONSOLE_GROUP_PATH,
+    CONSOLE_USERNAMES,
     EKS_ADMIN_USERNAMES,
     EKS_DEVELOPER_USERNAMES,
     IAM_POLICY_VERSION,
+    READ_ONLY_ACCESS_POLICY_ARN,
     bedrock_invoke_statements,
     lint_iam_policy,
 )
@@ -24,6 +28,13 @@ administrator_iam_group_membership = iam.GroupMembership(
     "administrators-iam-group-membership",
     group=administrator_iam_group.name,
     users=ADMIN_USERNAMES,
+)
+# Replaces the group's two inline policies, which were created by hand in 2013
+# and never managed here. Delete those once this attachment is applied.
+iam.GroupPolicyAttachment(
+    "administrators-iam-group-administrator-access",
+    group=administrator_iam_group.name,
+    policy_arn=ADMINISTRATOR_ACCESS_POLICY_ARN,
 )
 administrator_export_dict = {
     "arn": administrator_iam_group.arn,
@@ -63,6 +74,28 @@ eks_developers_export_dict = {
     "name": eks_developers_iam_group.name,
 }
 export("eks_developers", eks_developers_export_dict)
+
+# Baseline for every console user. Anything beyond read access comes from
+# another group.
+read_only_iam_group = iam.Group(
+    "read-only-iam-group",
+    name="ReadOnly",
+    path=CONSOLE_GROUP_PATH,
+)
+read_only_iam_group_membership = iam.GroupMembership(
+    "read-only-iam-group-membership",
+    group=read_only_iam_group.name,
+    users=CONSOLE_USERNAMES,
+)
+iam.GroupPolicyAttachment(
+    "read-only-iam-group-read-only-access",
+    group=read_only_iam_group.name,
+    policy_arn=READ_ONLY_ACCESS_POLICY_ARN,
+)
+export(
+    "read_only",
+    {"arn": read_only_iam_group.arn, "name": read_only_iam_group.name},
+)
 
 # In the case of developers, we're actually going to create and manage them with pulumi
 # so we can ensure they have the tags they need for EKS access

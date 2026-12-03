@@ -1,6 +1,9 @@
 from ol_infrastructure.lib.aws.iam_helper import (
+    ADMINISTRATOR_ACCESS_POLICY_ARN,
+    CONSOLE_GROUP_PATH,
     EKS_DEVELOPER_USERNAMES,
     IAM_POLICY_VERSION,
+    READ_ONLY_ACCESS_POLICY_ARN,
 )
 
 # IAM groups that infrastructure/aws/iam/__main__.py provisions at the
@@ -565,6 +568,41 @@ policy_definition = {
                 # its content. Moving it under a scoped path would force a
                 # replacement, which needs DeletePolicy on "/" anyway.
                 "arn:aws:iam::*:policy/KarpenterControllerPolicy-*",
+            ],
+        },
+        {
+            # infrastructure/aws/iam/__main__.py gives the console user groups
+            # their permissions with managed policy attachments. The conditions
+            # keep AdministratorAccess to Admins and other AWS-managed policies
+            # off these groups. They don't limit the worker itself, which can
+            # write its own policies under /ol-infrastructure/console/.
+            "Effect": "Allow",
+            "Action": ["iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
+            "Resource": "arn:aws:iam::*:group/Admins",
+            "Condition": {
+                "ArnEquals": {"iam:PolicyARN": ADMINISTRATOR_ACCESS_POLICY_ARN}
+            },
+        },
+        {
+            "Effect": "Allow",
+            "Action": ["iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
+            "Resource": f"arn:aws:iam::*:group{CONSOLE_GROUP_PATH}*",
+            "Condition": {
+                "ArnLike": {
+                    "iam:PolicyARN": [
+                        READ_ONLY_ACCESS_POLICY_ARN,
+                        f"arn:aws:iam::*:policy{CONSOLE_GROUP_PATH}*",
+                    ]
+                }
+            },
+        },
+        {
+            # Refresh reads every group policy attachment in the stack.
+            "Effect": "Allow",
+            "Action": ["iam:ListAttachedGroupPolicies"],
+            "Resource": [
+                "arn:aws:iam::*:group/Admins",
+                f"arn:aws:iam::*:group{CONSOLE_GROUP_PATH}*",
             ],
         },
         {
