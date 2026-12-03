@@ -30,11 +30,14 @@ administrator_iam_group_membership = iam.GroupMembership(
     users=ADMIN_USERNAMES,
 )
 # Replaces the group's two inline policies, which were created by hand in 2013
-# and never managed here. Delete those once this attachment is applied.
+# and never managed here. Delete those once this attachment is applied. Once
+# they're gone, this is the only thing giving Admins admin access, so a revert
+# that deleted it would lock every admin out in the same update.
 iam.GroupPolicyAttachment(
     "administrators-iam-group-administrator-access",
     group=administrator_iam_group.name,
     policy_arn=ADMINISTRATOR_ACCESS_POLICY_ARN,
+    opts=ResourceOptions(protect=True),
 )
 administrator_export_dict = {
     "arn": administrator_iam_group.arn,
