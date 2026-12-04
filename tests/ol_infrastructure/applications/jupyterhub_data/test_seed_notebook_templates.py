@@ -1,5 +1,6 @@
 """The postStart script that keeps notebook templates current in a user's home."""
 
+import errno
 import importlib.util
 import json
 import os
@@ -389,4 +390,56 @@ def test_file_saved_after_the_move_is_not_overwritten(
     seeder.seed(templates, notebooks, SECOND_START.replace(hour=10))
     backup = _backup(notebooks, SECOND_START.replace(hour=10)) / "getting_started.py"
     assert backup.read_text() == "saved after the move\n"
+    assert not [p for p in notebooks.iterdir() if p.name.startswith(".getting")]
+
+
+def test_filesystem_without_hard_links_still_gets_the_template(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_hard_links(_self: Path, _target: Path) -> None:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(Path, "hardlink_to", no_hard_links)
+    seeder.seed(templates, notebooks, FIRST_START)
+    (templates / "getting_started.py").write_text("a fixed template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    assert (notebooks / "getting_started.py").read_text() == "a fixed template\n"
+    assert not [p for p in notebooks.iterdir() if p.name.startswith(".getting")]
+
+
+def test_failed_backup_cleanup_still_replaces_the_copy(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+
+    def refuse(_self: Path) -> None:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(Path, "rmdir", refuse)
+    (templates / "getting_started.py").write_text("a fixed template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    assert (notebooks / "getting_started.py").read_text() == "a fixed template\n"
+
+
+def test_failed_staging_leaves_no_temporary_file(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+    (templates / "getting_started.py").write_text("a fixed template\n")
+
+    def disk_full(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(seeder.shutil, "copyfileobj", disk_full)
+    seeder.seed(templates, notebooks, SECOND_START)
+    assert (notebooks / "getting_started.py").read_text() == CURRENT_TEMPLATE
     assert not [p for p in notebooks.iterdir() if p.name.startswith(".getting")]

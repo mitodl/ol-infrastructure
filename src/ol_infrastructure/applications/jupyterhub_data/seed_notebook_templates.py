@@ -84,10 +84,12 @@ class Backups:
         if sha256(backup) != digest:
             return
         backup.unlink()
+        # Tidying up empty backup directories; failing to is harmless and must
+        # not stop the new copy being put in place.
         if self.directory is not None and not any(self.directory.iterdir()):
-            self.directory.rmdir()
-            self.directory = None
-            if not any(self.root.iterdir()):
+            with contextlib.suppress(OSError):
+                self.directory.rmdir()
+                self.directory = None
                 self.root.rmdir()
 
     def _create(self) -> Path:
@@ -225,14 +227,41 @@ def seed_one(
     try:
         if copy.exists():
             backups.keep_if_edited(backups.move(copy), recorded[copy.name])
-        # A link, unlike a rename, never replaces a file saved at this path
-        # since the move. Such a file is left in place, and because it won't
-        # match the template hash recorded below, the next start backs it up.
-        with contextlib.suppress(FileExistsError):
-            copy.hardlink_to(staged)
+        publish(staged, copy)
     finally:
-        staged.unlink()
+        staged.unlink(missing_ok=True)
     return sha256(template)
+
+
+def publish(staged: Path, copy: Path) -> None:
+    """Put ``staged`` at ``copy`` unless a file has appeared there.
+
+    A file saved at ``copy`` since the old one was moved aside is left in
+    place; it won't match the template hash recorded for it, so the next start
+    backs it up.
+
+    :param staged: The new copy, written in full.
+    :type staged: Path
+
+    :param copy: Where it goes in the user's notebook directory.
+    :type copy: Path
+    """
+    try:
+        # A link, unlike a rename, never replaces an existing file, and the
+        # copy appears with all of its content at once.
+        copy.hardlink_to(staged)
+    except FileExistsError:
+        return
+    except OSError:
+        # A filesystem without hard links: an exclusive create keeps the
+        # never-replace guarantee, at the cost of a partly written copy
+        # being visible while it is written.
+        with (
+            contextlib.suppress(FileExistsError),
+            staged.open("rb") as source,
+            copy.open("xb") as target,
+        ):
+            shutil.copyfileobj(source, target)
 
 
 def stage(template: Path, directory: Path) -> Path:
@@ -247,18 +276,21 @@ def stage(template: Path, directory: Path) -> Path:
     :returns: The temporary file, which the caller removes.
     :rtype: Path
     """
-    with (
-        template.open("rb") as source,
-        tempfile.NamedTemporaryFile(
-            dir=directory, prefix=f".{template.name}.", delete=False
-        ) as handle,
-    ):
-        staged = Path(handle.name)
-        try:
+    staged: Path | None = None
+    try:
+        with (
+            template.open("rb") as source,
+            tempfile.NamedTemporaryFile(
+                dir=directory, prefix=f".{template.name}.", delete=False
+            ) as handle,
+        ):
+            staged = Path(handle.name)
             shutil.copyfileobj(source, handle)
-        except OSError:
-            staged.unlink()
-            raise
+    except OSError:
+        # Including an error on close, which is when NFS reports a failed write.
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+        raise
     return staged
 
 
