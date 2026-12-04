@@ -26,6 +26,7 @@ import importlib.util
 import sys
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -287,12 +288,8 @@ class TestRateLimitIsNotSwallowed:
     """
 
     def _run(self, monkeypatch: pytest.MonkeyPatch, stderr: str, code: int) -> Any:
-        class Result:
-            returncode = code
-            stdout = ""
-
-        Result.stderr = stderr  # type: ignore[attr-defined]
-        monkeypatch.setattr(tool.subprocess, "run", lambda *_a, **_k: Result())
+        result = SimpleNamespace(returncode=code, stdout="", stderr=stderr)
+        monkeypatch.setattr(tool.subprocess, "run", lambda *_a, **_k: result)
         return tool._gh("api", "anything")
 
     def test_rate_limit_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:

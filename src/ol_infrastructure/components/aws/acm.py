@@ -47,7 +47,8 @@ class ACMCertificate(ComponentResource):
         self.arn = acm_cert.arn
         self.domain_name = acm_cert.domain_name
 
-        if not cert_config.certificate_zone_id:
+        zone_id = cert_config.certificate_zone_id
+        if not zone_id:
             zone_id = require_zone_id_from_domain(cert_config.certificate_domain)
             cert_config.certificate_zone_id = zone_id
 
@@ -55,7 +56,7 @@ class ACMCertificate(ComponentResource):
             partial(
                 acm_certificate_validation_records,
                 cert_name=name,
-                zone_id=cert_config.certificate_zone_id,
+                zone_id=zone_id,
                 opts=cert_opts,
             )
         )

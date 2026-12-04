@@ -12,6 +12,7 @@ import threading
 import time
 from http.client import HTTPException
 from ssl import CERT_OPTIONAL
+from typing import TYPE_CHECKING
 
 from celery.schedules import crontab
 from flask import Flask, g
@@ -22,6 +23,9 @@ from jwt import InvalidTokenError, PyJWKClient, PyJWTError
 from sqlalchemy.engine import URL
 from superset.security import SupersetSecurityManager
 from superset.utils.encrypt import SQLAlchemyUtilsAdapter
+
+if TYPE_CHECKING:
+    from flask_appbuilder.security.sqla.models import User
 
 # Kubernetes: secrets are provided via env by Vault Secrets Operator
 SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -325,7 +329,7 @@ class CustomSsoSecurityManager(SupersetSecurityManager):
 
         return roles
 
-    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> object | None:
+    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> "User | None":
         """Create new Superset user from JWT claims (dynamic provisioning).
 
         This method is called when a valid JWT is received but the user does not

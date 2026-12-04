@@ -13,6 +13,7 @@ This includes:
 
 import json
 from enum import StrEnum
+from typing import cast
 
 import pulumi
 from pulumi_aws import iam, rds
@@ -76,7 +77,7 @@ class OLDBConfig(AWSBase):
     engine_full_version: str | None = None
     engine_major_version: str | int | None = None
     backup_days: conint(ge=0, le=MAX_BACKUP_DAYS, strict=True) = 30  # type: ignore  # noqa: PGH003
-    db_name: str | None = None  # The name of the database schema to create
+    db_name: str  # The name of the database schema to create
     instance_name: str  # The name of the RDS instance
     instance_size: str = DBInstanceTypes.general_purpose_large.value
     # Set to allow for storage autoscaling. Default to 1 TB
@@ -90,7 +91,7 @@ class OLDBConfig(AWSBase):
     public_access: bool = False
     read_replica: OLReplicaDBConfig | None = None
     security_groups: list[SecurityGroup]
-    storage: PositiveInt = PositiveInt(50)
+    storage: PositiveInt = 50
     storage_type: StorageType = StorageType.ssd
     # Provisioned IOPS for gp3 (3,000-16,000) or io1 (1,000-256,000).
     # gp3 baseline is 3,000 IOPS at no extra cost; provisioning above that
@@ -102,7 +103,7 @@ class OLDBConfig(AWSBase):
     subnet_group_name: str | pulumi.Output[str]
     take_final_snapshot: bool = True
     use_blue_green: bool = False
-    blue_green_timeout_minutes: PositiveInt = PositiveInt(60 * 12)
+    blue_green_timeout_minutes: PositiveInt = 60 * 12
     username: str = "oldevops"  # The name of the admin user for the instance
     enable_iam_auth: bool = True
     # Enhanced Monitoring: OS-level metrics via an agent installed on the DB host.
@@ -199,9 +200,10 @@ class OLDBConfig(AWSBase):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def engine_version(self) -> str:
+        # engine_version_is_set guarantees a major version when no full version is set
+        major_version = cast("str | int", self.engine_major_version)
         return self.is_valid_version(
-            self.engine_full_version
-            or max_minor_version(self.engine, self.engine_major_version)
+            self.engine_full_version or max_minor_version(self.engine, major_version)
         )
 
 
@@ -209,8 +211,8 @@ class OLPostgresDBConfig(OLDBConfig):
     """Configuration container to specify settings specific to Postgres."""
 
     engine: str = "postgres"
-    engine_major_version: str | int = "18"
-    port: PositiveInt = PositiveInt(5432)
+    engine_major_version: str | int = "18"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    port: PositiveInt = 5432
     parameter_overrides: list[dict[str, str | bool | int | float]] = [  # noqa: RUF012
         {"name": "autovacuum", "value": 1},
         {"name": "client_encoding", "value": "UTF-8"},
@@ -245,8 +247,8 @@ class OLMariaDBConfig(OLDBConfig):
     """Configuration container to specify settings specific to MariaDB."""
 
     engine: str = "mariadb"
-    engine_major_version: str | int = "11.8"
-    port: PositiveInt = PositiveInt(3306)
+    engine_major_version: str | int = "11.8"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    port: PositiveInt = 3306
     parameter_overrides: list[dict[str, str | bool | int | float]] = [  # noqa: RUF012
         {"name": "character_set_client", "value": "utf8mb4"},
         {"name": "character_set_connection", "value": "utf8mb4"},
@@ -429,7 +431,7 @@ class OLAmazonDB(pulumi.ComponentResource):
                 )
             )
         ):
-            db_instance_identifier = current_db_state.get("DBInstanceIdentifier")
+            db_instance_identifier = current_db_state["DBInstanceIdentifier"]
             turn_off_deletion_protection(
                 db_instance_identifier,
                 currently_protected=bool(current_db_state.get("DeletionProtection")),

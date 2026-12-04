@@ -113,6 +113,7 @@ def test_await_policy_skips_deployments_and_keeps_other_annotations():
             {"annotations": {"keep": "me"}},
         )
     )
+    assert result is not None
     assert result.props["metadata"]["annotations"] == {
         "keep": "me",
         "pulumi.com/skipAwait": "true",
@@ -124,6 +125,7 @@ def test_await_policy_makes_the_pre_deploy_job_fail_fast_and_stamps_it():
     args.props["spec"] = {"template": {}}
 
     result = await_policy(args, job_annotations={"ol.mit.edu/config-hash": "h"})
+    assert result is not None
 
     # The hash goes on the pod template, where a change replaces the Job and runs
     # it again; on the Job's own metadata it would only be patched in place.
@@ -163,6 +165,7 @@ def test_start_after_live_update_holds_the_commands_tilt_copies_under():
         LIVE_UPDATE,
     )
 
+    assert result is not None
     pod = result.props["spec"]["template"]["spec"]
     assert pod["containers"] == [{**app, "command": [*WAIT, "granian"]}, stub]
     assert pod["initContainers"] == [init]

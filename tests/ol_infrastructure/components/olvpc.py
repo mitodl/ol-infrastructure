@@ -1,9 +1,11 @@
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
 from ol_infrastructure.components.aws.olvpc import OLVPCConfig
 
-VALID_CONFIG = {
+VALID_CONFIG: dict[str, Any] = {
     "tags": {"OU": "operations", "Environment": "test"},
     "vpc_name": "test",
     "cidr_block": "192.168.0.0/16",

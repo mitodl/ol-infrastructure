@@ -79,6 +79,17 @@ class VaultSecret(BaseModel):
         return self
 
     @property
+    def static_mount_type(self) -> Literal["kv-v1", "kv-v2"]:
+        """Return the KV engine version of a static secret.
+
+        :raises ValueError: If the secret is dynamic, which has none.
+        """
+        if self.mount_type is None:
+            msg = f"{self.name}: a dynamic secret has no mount_type"
+            raise ValueError(msg)
+        return self.mount_type
+
+    @property
     def secret_name(self) -> str:
         return f"{self.name}-{self.kind}-secret"
 

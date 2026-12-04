@@ -5,12 +5,12 @@ from pydantic import BaseModel
 
 
 class EnumInvertedLookupMeta(EnumMeta):
-    def __getitem__(cls, item: str):
+    def __getitem__(cls, name: str):
         inverse_map = {v.value: v for k, v in cls._member_map_.items()}
         try:
-            return cls._member_map_[item]
+            return cls._member_map_[name]
         except KeyError:
-            return inverse_map[item]
+            return inverse_map[name]
 
 
 class OpenEdxApplication(StrEnum):

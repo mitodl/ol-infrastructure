@@ -64,7 +64,7 @@ def uses_persisted_lock(internal_schema_version: int | None) -> bool:
 
 
 def validate_graph_removal_allowlist(
-    allowlist: list[str], declared_graph_ids: list[str]
+    allowlist: object, declared_graph_ids: list[str]
 ) -> list[str]:
     """Return ``allowlist``, refusing an entry that names a graph still declared.
 
@@ -81,8 +81,8 @@ def validate_graph_removal_allowlist(
     :raises ValueError: when an entry is a declared graph, or the value is
         not a list of graph ids.
     """
-    require_graph_id_list(allowlist, "graph_removal_allowlist")
-    still_declared = sorted(set(allowlist) & set(declared_graph_ids))
+    graph_ids = require_graph_id_list(allowlist, "graph_removal_allowlist")
+    still_declared = sorted(set(graph_ids) & set(declared_graph_ids))
     if still_declared:
         msg = (
             f"omnigraph:graph_removal_allowlist names {still_declared}, which "
@@ -92,7 +92,7 @@ def validate_graph_removal_allowlist(
             "graphs."
         )
         raise ValueError(msg)
-    return allowlist
+    return graph_ids
 
 
 def pod_selector_env(pod_selector: dict[str, str]) -> str:

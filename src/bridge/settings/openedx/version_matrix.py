@@ -61,7 +61,7 @@ class OpenLearningOpenEdxDeployment(Enum):
 
 
 ReleaseMap: dict[
-    OpenEdxSupportedRelease,
+    str,
     dict[OpenEdxDeploymentName, list[OpenEdxApplicationVersion]],
 ] = {
     "ulmo": {
