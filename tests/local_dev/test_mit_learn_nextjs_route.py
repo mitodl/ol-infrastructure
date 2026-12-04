@@ -1,23 +1,42 @@
-"""Pin that local-dev's learn.mit.test route passes Next.js headers through.
+"""Pin that local-dev's APISIX passes Next.js headers through on learn.mit.test.
 
 In production, learn.mit.edu reaches Next.js through Fastly and a Traefik
 gateway, not APISIX. The gateway adds only ``X-Robots-Tag``, which Fastly strips
-on delivery, so the browser gets the headers Next.js sends. Local-dev puts
-APISIX in front of Next.js instead, and a header-setting plugin on that route
-would overwrite what Next.js sends, so local testing would no longer match
-production.
+on delivery, and Fastly sets ``Strict-Transport-Security``, which local-dev
+leaves out on purpose (see the note at the end of local-dev's ingress.py).
+Every other header the browser gets is the one Next.js sent. Local-dev puts
+APISIX in front of Next.js instead, so a plugin there that adds or overwrites a
+response header would make local testing disagree with production.
+
+Both checks are allowlists, so a newly added plugin fails until someone
+confirms it leaves response headers alone and adds it here.
 """
 
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from tests.local_dev.test_ingress import _render
+
 REPO = Path(__file__).parents[2]
 ROUTES = REPO / "local-dev/apps/mit-learn-nextjs/apisix-routes.yaml"
+HOST = "learn.mit.test"
 
-# APISIX plugins that add or overwrite response headers.
-HEADER_SETTING_PLUGINS = {"response-rewrite", "cors"}
+# Plugins the learn.mit.test route may carry. redirect only answers plain HTTP
+# with a redirect to HTTPS; it never touches a proxied response.
+ROUTE_PLUGINS = {"redirect"}
+
+# Plugins local-dev's global rules may carry. identity-header-strip's
+# serverless-pre-function strips inbound identity headers and redirects OIDC
+# hosts to https; it sets no header on a proxied response.
+GLOBAL_RULE_PLUGINS = {"serverless-pre-function"}
+
+
+def _serves_host(rule: dict[str, Any]) -> bool:
+    hosts = rule.get("match", {}).get("hosts")
+    return not hosts or any(fnmatch(HOST, host) for host in hosts)
 
 
 def _frontend_rules() -> list[dict[str, Any]]:
@@ -27,22 +46,37 @@ def _frontend_rules() -> list[dict[str, Any]]:
         for doc in docs
         if doc and doc.get("kind") == "ApisixRoute"
         for rule in doc["spec"]["http"]
-        if "learn.mit.test" in rule["match"].get("hosts", [])
+        if _serves_host(rule)
     ]
 
 
-def test_the_frontend_route_sets_no_response_headers():
-    """No learn.mit.test rule carries a plugin that sets response headers."""
+def test_the_frontend_route_carries_only_allowed_plugins():
+    """Every rule serving learn.mit.test lists only allowlisted plugins inline."""
     rules = _frontend_rules()
-    assert rules, f"no learn.mit.test rule found in {ROUTES}"
+    assert rules, f"no rule serving {HOST} found in {ROUTES}"
     for rule in rules:
-        # A shared ApisixPluginConfig can carry a response-rewrite this test
-        # cannot see, so the rule must list its plugins inline.
+        # A shared ApisixPluginConfig can carry plugins this test cannot see,
+        # so the rule must list its plugins inline.
         assert "plugin_config_name" not in rule, (
             f"{rule['name']} references plugin config {rule['plugin_config_name']}"
         )
         plugins = {plugin["name"] for plugin in rule.get("plugins", [])}
-        assert not plugins & HEADER_SETTING_PLUGINS, (
-            f"{rule['name']} sets response headers with "
-            f"{sorted(plugins & HEADER_SETTING_PLUGINS)}"
+        assert plugins <= ROUTE_PLUGINS, (
+            f"{rule['name']} carries {sorted(plugins - ROUTE_PLUGINS)}"
+        )
+
+
+def test_global_rules_carry_only_allowed_plugins(monkeypatch):
+    """Global rules apply to learn.mit.test too, so they get the same check."""
+    rules = [
+        inputs
+        for (typ, _), inputs in _render(monkeypatch).items()
+        if typ == "kubernetes:apisix.apache.org/v2:ApisixGlobalRule"
+    ]
+    assert rules, "local-dev rendered no ApisixGlobalRule"
+    for rule in rules:
+        plugins = {plugin["name"] for plugin in rule["spec"]["plugins"]}
+        assert plugins <= GLOBAL_RULE_PLUGINS, (
+            f"{rule['metadata']['name']} carries "
+            f"{sorted(plugins - GLOBAL_RULE_PLUGINS)}"
         )
