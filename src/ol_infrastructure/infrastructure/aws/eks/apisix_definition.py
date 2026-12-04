@@ -50,6 +50,29 @@ APISIX_HTTP2_MIN_CHART_VERSION = Version("3.1.0")
 DEFAULT_CPU_REQUEST = "100m"
 DEFAULT_MEMORY_REQUEST = "400Mi"
 
+# APISIX 3.21's prometheus exporter renders every series into one string, stores
+# it in the `prometheus-cache` shared dict, and serves /apisix/prometheus/metrics
+# only from there. Once the string outgrows the dict the write fails ("no
+# memory" from exporter.lua), the cached copy ages out, and every scrape gets a
+# 500. Series never expire by default, and the `node` label is the upstream pod
+# IP, so each upstream rollout or scale event adds series for the life of the
+# APISIX pod. On applications-production in November 2026 the long-lived pods
+# reached up to 366 `node` values and a 22 MB rendering against the 10m
+# default, and every one of them stopped being scraped. The expiry is an idle timeout
+# (nginx-lua-prometheus-api7 renews it on each update), so it only drops series
+# nobody has hit for a day. A day rather than an hour because a host's 5xx
+# series can sit idle for hours between errors, and a series that expires and
+# reappears starts at 1, which rate() cannot see.
+APISIX_PROMETHEUS_IDLE_SERIES_EXPIRE_SECONDS = 86400
+APISIX_PROMETHEUS_EXPIRING_METRICS = (
+    "http_status",
+    "http_latency",
+    "bandwidth",
+    "upstream_status",
+)
+# Headroom over APISIX's 10m default for legitimate growth in routes and hosts.
+APISIX_PROMETHEUS_CACHE_SIZE = "32m"
+
 _ERROR_PAGES_DIR = Path(__file__).resolve().parent / "error_pages"
 
 # TLS 1.2 cipher suites the gateway offers (TLS 1.3 suites are not affected by
@@ -617,6 +640,10 @@ def _nginx_values(env_suffix: str) -> dict[str, Any]:
                 "size": OIDC_RECOVERY_SHARED_DICT_SIZE,
             },
         ],
+        # A meta-level dict in APISIX 3.21; APISIX merges this over its defaults.
+        "metaLuaSharedDicts": [
+            {"name": "prometheus-cache", "size": APISIX_PROMETHEUS_CACHE_SIZE},
+        ],
         "logs": {
             "enableAccessLog": True,
             "accessLog": "/dev/stdout",
@@ -918,6 +945,14 @@ def apisix_helm_values(config: ApisixGatewayConfig) -> dict[str, Any]:
                 # Redirect http requests to port 443, not APISIX's
                 # internal TLS port 9443 (hq#10999)
                 "redirect": {"https_port": DEFAULT_HTTPS_PORT},
+                # The chart deep-merges this over the export_addr/export_uri it
+                # derives from ``apisix.prometheus`` below.
+                "prometheus": {
+                    "metrics": {
+                        metric: {"expire": APISIX_PROMETHEUS_IDLE_SERIES_EXPIRE_SECONDS}
+                        for metric in APISIX_PROMETHEUS_EXPIRING_METRICS
+                    },
+                },
                 **(
                     {"opentelemetry": otel_plugin_metadata}
                     if config.otel_tracing_enabled

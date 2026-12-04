@@ -91,6 +91,24 @@ def test_http_redirects_go_to_443_everywhere():
         assert values["apisix"]["pluginAttrs"]["redirect"] == {"https_port": 443}
 
 
+def test_prometheus_series_expire_and_cache_has_headroom():
+    # Without an expiry, upstream pod churn grows the exporter's rendering until
+    # it no longer fits prometheus-cache and every scrape returns 500.
+    for config in (_single_pod(), _fleet()):
+        values = apisix_helm_values(config)
+        metrics = values["apisix"]["pluginAttrs"]["prometheus"]["metrics"]
+        assert set(metrics) == {
+            "http_status",
+            "http_latency",
+            "bandwidth",
+            "upstream_status",
+        }
+        assert all(metric["expire"] > 0 for metric in metrics.values())
+        assert {"name": "prometheus-cache", "size": "32m"} in values["apisix"]["nginx"][
+            "metaLuaSharedDicts"
+        ]
+
+
 def test_http2_follows_config():
     for enabled in (True, False):
         values = apisix_helm_values(_single_pod(http2_enabled=enabled))
