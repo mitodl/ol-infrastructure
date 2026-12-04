@@ -5,11 +5,10 @@ config:
   jupyterhub:deployments:
   - name: jupyterhub
     domain: nb.rc.learn.mit.edu
-    # The Fastly service exists and answers for the domain, but DNS still points
-    # at APISIX until fastly_cutover is true. Before that flip, take the domain
-    # out of eks:apisix_domains or external-dns puts the record back.
+    # DNS for the domain points at Fastly. The domain stays out of
+    # eks:apisix_domains, or external-dns puts the APISIX record back.
     fastly_enabled: true
-    fastly_cutover: false
+    fastly_cutover: true
     origin_domain: origin-nb.rc.learn.mit.edu
     namespace: jupyter
     db_name: jupyterhub

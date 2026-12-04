@@ -32,7 +32,6 @@ config:
   - meilisearch-rc.xpro.mit.edu
   - meilisearch.courses.rc.learn.mit.edu
   - micromasters-rc-backend.odl.mit.edu
-  - nb.rc.learn.mit.edu
   - ocw-studio-rc.odl.mit.edu
   - origin-nb.rc.learn.mit.edu
   - paypal-adapter-qa.ol.mit.edu
