@@ -197,7 +197,7 @@ class OLDBConfig(AWSBase):
             raise ValueError(msg)
         return monitoring_profile_name
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def engine_version(self) -> str:
         # engine_version_is_set guarantees a major version when no full version is set

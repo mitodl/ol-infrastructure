@@ -345,12 +345,10 @@ def oidc_gateway_pre_function_plugin(  # noqa: PLR0913
     :rtype: OLApisixPluginConfig
     """
     # Checked rather than left to the annotation: the `Literal` above documents
-    # the contract but nothing enforces it at the call sites, since this repo's
-    # mypy hook runs without the project installed and resolves a cross-module
-    # import to Any.  APISIX will not catch it either -- the block this travels
-    # in is not part of serverless-pre-function's schema -- so an unchecked bad
-    # value would first surface as a 500 on live traffic.  Raising here moves
-    # that to `pulumi preview`.
+    # the contract but nothing enforces it at runtime.  APISIX will not catch it
+    # either -- the block this travels in is not part of serverless-pre-function's
+    # schema -- so an unchecked bad value would first surface as a 500 on live
+    # traffic.  Raising here moves that to `pulumi preview`.
     if canonical_redirect_status not in NGX_REDIRECT_STATUSES:
         msg = (
             f"canonical_redirect_status must be one of {NGX_REDIRECT_STATUSES}, "
