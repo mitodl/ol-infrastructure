@@ -44,6 +44,7 @@ ok "Cluster '${CLUSTER_NAME}' found."
 # k3d records the server's fixed IP (`subnet:` in k3d-config.yaml) as a label
 # on its container. A cluster created before that setting has none, and a
 # stop/start or a Docker VM restart can leave its API down.
+# Migration shim, added 2026-11-30: remove this check after 2027-01-29.
 if [[ -z "$(docker inspect -f '{{index .Config.Labels "k3d.node.staticIP"}}' "k3d-${CLUSTER_NAME}-server-0" 2>/dev/null)" ]]; then
 	warn "This cluster's server has no fixed IP: it predates 'subnet: auto' in k3d-config.yaml."
 	warn "Recreate it when convenient. See \"k3s exits with 'failed to find interface with specified node ip'\" in local-dev/README.md."
