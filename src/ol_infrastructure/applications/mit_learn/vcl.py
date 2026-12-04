@@ -280,6 +280,7 @@ def mit_learn_snippets(
             content="unset resp.http.X-Robots-Tag;",
             type="deliver",
         ),
+        PERMANENT_REDIRECT_NO_STORE,
     ]
     if image_optimization:
         snippets.extend(
@@ -319,8 +320,7 @@ def vcl_suite() -> VclSuite:
             frontend_domain="rc.learn.mit.edu",
             legacy_frontend_domain="mitopen-rc.odl.mit.edu",
             image_optimization=True,
-        )
-        + [PERMANENT_REDIRECT_NO_STORE],
+        ),
         dictionaries={
             "path_redirects": PATH_REDIRECTS,
             "prefix_redirects": PREFIX_REDIRECTS,

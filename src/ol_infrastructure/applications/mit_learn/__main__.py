@@ -107,7 +107,6 @@ from ol_infrastructure.lib.azure_workload_identity import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
-    permanent_redirect_no_store_snippet,
     security_txt_snippets,
     vcl_snippet,
 )
@@ -1209,7 +1208,6 @@ mitlearn_fastly_service = fastly.ServiceVcl(
             name="Strip auth headers for OCW S3 pass requests",
             type="pass",
         ),
-        permanent_redirect_no_store_snippet(),
     ],
     **fastly_logging_args(
         name=f"fastly-mit_learn-{stack_info.env_suffix}",

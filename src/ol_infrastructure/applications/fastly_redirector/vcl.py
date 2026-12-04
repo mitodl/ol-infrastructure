@@ -26,6 +26,7 @@ SNIPPETS = [
         type="error",
         content=SNIPPETS_DIR.joinpath("route_redirects.vcl").read_text(),
     ),
+    PERMANENT_REDIRECT_NO_STORE,
 ]
 
 
@@ -50,7 +51,7 @@ def vcl_suite() -> VclSuite:
     """
     return VclSuite(
         name="fastly_redirector",
-        snippets=[*SNIPPETS, PERMANENT_REDIRECT_NO_STORE],
+        snippets=SNIPPETS,
         dictionaries={
             "redirects": ovs_redirect_dictionary(),
             "domain_redirects": {

@@ -253,6 +253,7 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             priority=200,
             type="recv",
         ),
+        PERMANENT_REDIRECT_NO_STORE,
     ]
 
 
@@ -265,7 +266,5 @@ def vcl_suite() -> VclSuite:
     return VclSuite(
         name="mitxonline",
         # __main__.py deploys these alongside mitxonline_snippets().
-        snippets=SECURITY_TXT_SNIPPETS
-        + mitxonline_snippets("learn.mit.edu")
-        + [PERMANENT_REDIRECT_NO_STORE],
+        snippets=SECURITY_TXT_SNIPPETS + mitxonline_snippets("learn.mit.edu"),
     )

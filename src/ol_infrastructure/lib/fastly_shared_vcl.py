@@ -2,8 +2,9 @@
 
 Standard library only, like :mod:`ol_infrastructure.lib.falco`, so a service's falco
 suite can include them and the falco prek hook can still import it without the
-project installed. Stacks add them with the helpers in
-:mod:`ol_infrastructure.lib.fastly`.
+project installed. A service with a ``vcl.py`` lists them in its own snippets,
+so one declaration both deploys and tests them; one without a falco suite adds
+them through the helpers in :mod:`ol_infrastructure.lib.fastly`.
 """
 
 from pathlib import Path

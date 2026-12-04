@@ -85,7 +85,6 @@ from ol_infrastructure.lib.aws.route53_helper import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
-    permanent_redirect_no_store_snippet,
     s3_sigv4_signing_vcl,
     security_txt_snippets,
     vcl_snippet,
@@ -1003,7 +1002,6 @@ mitxonline_service = fastly.ServiceVcl(
             name="Strip auth headers in S3 pass requests",
             type="pass",
         ),
-        permanent_redirect_no_store_snippet(),
     ],
     **fastly_logging_args(
         name=f"fastly-mitxonline-{stack_info.env_suffix}",

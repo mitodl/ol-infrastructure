@@ -54,8 +54,11 @@ def permanent_redirect_no_store_snippet() -> fastly.ServiceVclSnippetArgs:
     """Snippet that sends 301s and 308s without Cache-Control as no-store.
 
     Browsers keep a permanent redirect with no Cache-Control for a long time
-    (Chrome for good), so it could never be changed or removed. Each service that
-    can answer with a 301 or 308 adds this to its ``snippets``.
+    (Chrome for good), so it could never be changed or removed.
+
+    For services with no falco suite, which is xPRO alone. The rest list
+    :data:`PERMANENT_REDIRECT_NO_STORE` in the ``vcl.py`` their stack already
+    deploys from, so the suite renders exactly what ships.
     """
     snippet = PERMANENT_REDIRECT_NO_STORE
     return vcl_snippet(
