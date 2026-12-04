@@ -29,14 +29,15 @@ from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 # downstream and their parents on CI StarRocks with `ol-dbt ci build`, into
 # ol_data_lake_ci.ol_warehouse_ci_pr_<n>_*, and drops those schemas afterwards.
 # What it selects is in ol-data-platform's ol_dbt_cli/lib/ci_plan.py. Set on
-# cicd-ci only: the credentials are CI StarRocks admin from vault-ci.
+# cicd-ci only, in the dbt-ci team: the credentials are CI StarRocks admin from
+# vault-ci.
 #
 # The build runs the PR's dbt project as CI StarRocks admin, so:
 # - PRs from forks are not built (disable_forks);
-# - its steps run only on the dbt-ci worker pool, whose instance profile has
-#   base IAM only and whose Vault role, concourse-dbt-ci, reads nothing but CI
-#   StarRocks admin credentials (dbt_ci_vault_policy.hcl in
-#   applications/concourse);
+# - its steps run only on the dbt-ci worker pool, which registers for the dbt-ci
+#   team alone. Its Vault role, concourse-dbt-ci, reads the CI StarRocks admin
+#   credentials and the pool's own worker key, nothing else (see
+#   dbt_ci_vault_policy.hcl), and its IAM can't touch other pools' workers;
 # - ol-dbt itself and dbt run from main's checkout, so a PR can't change what
 #   logs in to Vault or skip revoking the token. ol-dbt revokes it at the end,
 #   which drops the StarRocks user Vault issued, and the token's 3 hour TTL
@@ -71,7 +72,8 @@ pull_request = Resource(
     tags=DBT_CI_TAGS,
     source={
         "repository": "mitodl/ol-data-platform",
-        # Sets the commit status and posts the summary comment.
+        # Sets the commit status and posts the summary comment. The dbt-ci
+        # team's own secret, secret-concourse/dbt-ci/github.
         "access_token": "((github.public_repo_access_token))",
         "base_branch": "main",
         "disable_forks": True,
@@ -236,7 +238,7 @@ if __name__ == "__main__":
                 "on CI StarRocks with `ol-dbt ci build` and reports a `dbt-ci` "
                 "commit status."
             ),
-            "team": "infrastructure",
+            "team": "dbt-ci",
             "category": "data-platform",
         },
     )
@@ -244,6 +246,5 @@ if __name__ == "__main__":
         definition.write(output)
     sys.stdout.write(output)
     sys.stdout.write(
-        "\nfly -t cicd-ci -n infrastructure set-pipeline -p ol-dbt-ci "
-        "-c definition.json\n"
+        "\nfly -t cicd-ci -n dbt-ci set-pipeline -p ol-dbt-ci -c definition.json\n"
     )

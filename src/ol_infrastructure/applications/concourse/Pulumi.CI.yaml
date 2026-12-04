@@ -88,8 +88,9 @@ config:
       on_demand_base_capacity: 1
   # Runs ol-data-platform's pull request dbt builds (the dbt-ci pipeline in
   # src/ol_concourse/pipelines/applications/ol_dbt_ci.py), which run PR code
-  # with CI StarRocks admin credentials. Base IAM only, and the Vault role
-  # concourse-dbt-ci reads nothing but those credentials. Only steps tagged
+  # with CI StarRocks admin credentials. isolated_base IAM only, and the Vault
+  # role concourse-dbt-ci reads nothing but those credentials and this pool's
+  # TSA key, which registers it for the dbt-ci team alone. Only steps tagged
   # dbt-ci land here.
   - auto_scale:
       desired: 1
@@ -100,10 +101,10 @@ config:
       OU: data
     concourse_tags:
     - dbt-ci
-    concourse_team: infrastructure
+    concourse_team: dbt-ci
     disk_size_gb: 100
     iam_policies:
-    - base
+    - isolated_base
     # dbt parse of the whole project needs more than a t3a.medium's 4 GiB.
     instance_type: t3a.large
     name: dbt-ci

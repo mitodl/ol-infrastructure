@@ -15,6 +15,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+import pulumi_tls as tls
 import pulumi_vault as vault
 import yaml
 from pulumi import Config, Output, export
@@ -148,7 +149,10 @@ archive_alloy_files = [telemetry_archive.ec2_alloy_module_file()] if archive els
 
 
 def build_worker_user_data(
-    concourse_team: str, concourse_tags: list[str], consul_dc: str
+    concourse_team: str,
+    concourse_tags: list[str],
+    vault_identity: dict[str, str],
+    consul_dc: str,
 ) -> str:
     yaml_contents: dict[str, Any] = {
         "write_files": [
@@ -194,6 +198,17 @@ def build_worker_user_data(
                     f"""\
                      CONCOURSE_TEAM={concourse_team}
                      """
+                ),
+                "owner": "root:root",
+            }
+        )
+    if vault_identity:
+        # Read by concourse-worker-vault-identity in the concourse image.
+        yaml_contents["write_files"].append(
+            {
+                "path": "/etc/default/concourse-vault",
+                "content": "".join(
+                    f"{name}={value}\n" for name, value in vault_identity.items()
                 ),
                 "owner": "root:root",
             }
@@ -358,29 +373,62 @@ concourse_instance_profile = iam.InstanceProfile(
 )
 
 # Mount Vault secrets backend and populate secrets
+CONCOURSE_KV_MOUNT = "secret-concourse"
 concourse_secrets_mount = vault.Mount(
     "concourse-app-secrets",
     description="Generic secrets storage for Concourse application deployment",
-    path="secret-concourse",
+    path=CONCOURSE_KV_MOUNT,
     type="kv-v2",
 )
+concourse_operations_secrets = read_yaml_secrets(
+    Path(f"concourse/operations.{stack_info.env_suffix}.yaml")
+)
+
+# A pool with a vault_policy_file registers with a TSA key of its own, which the
+# TSA accepts only for that pool's concourse_team, so a build that reads the key
+# can register a worker for that team and no other. The image's
+# concourse-worker-vault-identity points the pool's Vault agent at the key.
+team_worker_keys = {
+    worker_def["name"]: (
+        worker_def["concourse_team"],
+        tls.PrivateKey(
+            f"concourse-worker-{worker_def['name']}-tsa-key",
+            algorithm="RSA",
+            rsa_bits=4096,
+        ),
+    )
+    for worker_def in concourse_config.get_object("workers") or []
+    if worker_def.get("vault_policy_file")
+}
+team_authorized_keys = Output.all(
+    *[
+        worker_key.public_key_openssh.apply(
+            lambda public_key, team=team: {
+                "team": team,
+                "ssh_keys": [public_key.strip()],
+            }
+        )
+        for team, worker_key in team_worker_keys.values()
+    ]
+).apply(json.dumps)
+
 vault.generic.Secret(
     "concourse-web-secret-values",
     path=concourse_secrets_mount.path.apply(lambda mount_path: f"{mount_path}/web"),
-    data_json=Output.secret(
-        read_yaml_secrets(Path(f"concourse/operations.{stack_info.env_suffix}.yaml"))[
-            "web"
-        ]
-    ).apply(json.dumps),
+    # team_authorized_keys is the web image's CONCOURSE_TSA_TEAM_AUTHORIZED_KEYS_FILE.
+    data_json=Output.secret(team_authorized_keys).apply(
+        lambda team_keys: json.dumps(
+            {
+                **concourse_operations_secrets["web"],
+                "team_authorized_keys": team_keys,
+            }
+        )
+    ),
 )
 vault.generic.Secret(
     "concourse-worker-secret-values",
     path=concourse_secrets_mount.path.apply(lambda mount_path: f"{mount_path}/worker"),
-    data_json=Output.secret(
-        read_yaml_secrets(Path(f"concourse/operations.{stack_info.env_suffix}.yaml"))[
-            "worker"
-        ]
-    ).apply(json.dumps),
+    data_json=Output.secret(concourse_operations_secrets["worker"]).apply(json.dumps),
 )
 for pipeline_var_path, secret_data in read_yaml_secrets(
     Path(f"concourse/operations.{stack_info.env_suffix}.yaml")
@@ -923,18 +971,62 @@ for worker_def in concourse_config.get_object("workers") or []:
         path="/ol-applications/concourse/profile/",
     )
 
-    concourse_worker_instance_profiles.append(concourse_worker_instance_profile)
-
-    # A pool with a vault_policy_file gets an AWS auth role of its own,
-    # concourse-<pool>, for its builds, and is left out of
-    # concourse-vault-resource, so its builds hold that policy and no broader
-    # one.
+    # A pool with a vault_policy_file is isolated from the other pools: its
+    # Vault agent and its builds log in as an AWS auth role of its own,
+    # concourse-<pool>, which reads that policy and the pool's own TSA key
+    # (team_worker_keys) and nothing else. Its profile is bound to neither
+    # concourse-worker nor concourse-vault-resource.
+    vault_identity: dict[str, str] = {}
     if vault_policy_file := worker_def.get("vault_policy_file"):
+        if "isolated_base" not in worker_def["iam_policies"] or (
+            "base" in worker_def["iam_policies"]
+        ):
+            msg = (
+                f"Worker pool {worker_class_name} has a vault_policy_file, so its"
+                " iam_policies take isolated_base, not base."
+            )
+            raise ValueError(msg)
+        pool_worker_key_path = f"{CONCOURSE_KV_MOUNT}/worker-{worker_class_name}"
+        vault.generic.Secret(
+            f"concourse-worker-{worker_class_name}-secret-values",
+            path=concourse_secrets_mount.path.apply(
+                lambda mount_path, pool=worker_class_name: f"{mount_path}/worker-{pool}"
+            ),
+            data_json=Output.secret(
+                team_worker_keys[worker_class_name][1].private_key_pem
+            ).apply(
+                lambda private_key: json.dumps(
+                    {
+                        "worker_private_key": private_key,
+                        "tsa_public_key": concourse_operations_secrets["worker"][
+                            "tsa_public_key"
+                        ],
+                    }
+                )
+            ),
+        )
         worker_pool_vault_policy = vault.Policy(
             f"concourse-worker-{worker_class_name}-vault-policy",
             name=f"concourse-{worker_class_name}",
             policy=Path(__file__).parent.joinpath(vault_policy_file).read_text(),
         )
+        worker_pool_tsa_key_vault_policy = vault.Policy(
+            f"concourse-worker-{worker_class_name}-tsa-key-vault-policy",
+            name=f"concourse-{worker_class_name}-tsa-key",
+            policy=json.dumps(
+                {
+                    "path": {
+                        f"{CONCOURSE_KV_MOUNT}/data/worker-{worker_class_name}": {
+                            "capabilities": ["read"]
+                        }
+                    }
+                }
+            ),
+        )
+        vault_identity = {
+            "CONCOURSE_VAULT_ROLE": f"concourse-{worker_class_name}",
+            "CONCOURSE_WORKER_KEY_SECRET": pool_worker_key_path,
+        }
         vault.aws.AuthBackendRole(
             f"concourse-worker-{worker_class_name}-ec2-vault-auth",
             backend="aws",
@@ -942,11 +1034,14 @@ for worker_def in concourse_config.get_object("workers") or []:
             inferred_entity_type="ec2_instance",
             inferred_aws_region=aws_config.region,
             bound_iam_instance_profile_arns=[concourse_worker_instance_profile.arn],
-            role=f"concourse-{worker_class_name}",
+            role=vault_identity["CONCOURSE_VAULT_ROLE"],
             bound_ami_ids=[concourse_worker_ami.id],
             bound_account_ids=[aws_account.account_id],
             bound_vpc_ids=[ops_vpc_id],
-            token_policies=[worker_pool_vault_policy.name],
+            token_policies=[
+                worker_pool_vault_policy.name,
+                worker_pool_tsa_key_vault_policy.name,
+            ],
             # Service tokens, which a build can revoke when it finishes (batch
             # tokens can't revoke themselves). The TTL caps how long anything
             # leased under the token outlives a build that was killed first.
@@ -955,6 +1050,7 @@ for worker_def in concourse_config.get_object("workers") or []:
             token_max_ttl=THREE_HOURS_SECONDS,
         )
     else:
+        concourse_worker_instance_profiles.append(concourse_worker_instance_profile)
         vault_resource_instance_profiles.append(concourse_worker_instance_profile)
 
     # Create EC2 resources
@@ -962,6 +1058,7 @@ for worker_def in concourse_config.get_object("workers") or []:
         build_worker_user_data,
         worker_def.get("concourse_team"),
         worker_def.get("concourse_tags", []),
+        vault_identity,
     )
 
     worker_instance_type_name = worker_def.get(
@@ -1102,6 +1199,28 @@ for worker_def in concourse_config.get_object("workers") or []:
         lifecycle_transition="autoscaling:EC2_INSTANCE_TERMINATING",
         name=f"concourse-worker-{worker_class_name}-{stack_info.env_suffix}-drain",
     )
+
+    if vault_identity:
+        iam.RolePolicy(
+            f"concourse-worker-{worker_class_name}-own-asg-lifecycle-{stack_info.env_suffix}",
+            role=concourse_worker_instance_role.id,
+            policy=ol_worker_as_setup.auto_scale_group.arn.apply(
+                lambda asg_arn: json.dumps(
+                    {
+                        "Version": IAM_POLICY_VERSION,
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Action": iam_policy_modules[
+                                    "isolated_base"
+                                ].WORKER_LIFECYCLE_ACTIONS,
+                                "Resource": asg_arn,
+                            }
+                        ],
+                    }
+                )
+            ),
+        )
 
 
 # The worker's Vault agent renders only its TSA key pair
