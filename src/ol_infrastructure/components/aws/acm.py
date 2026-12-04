@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ol_infrastructure.lib.aws.route53_helper import (
     acm_certificate_validation_records,
-    lookup_zone_id_from_domain,
+    require_zone_id_from_domain,
 )
 
 
@@ -48,7 +48,7 @@ class ACMCertificate(ComponentResource):
         self.domain_name = acm_cert.domain_name
 
         if not cert_config.certificate_zone_id:
-            zone_id = lookup_zone_id_from_domain(cert_config.certificate_domain)
+            zone_id = require_zone_id_from_domain(cert_config.certificate_domain)
             cert_config.certificate_zone_id = zone_id
 
         acm_cert_validation_records = acm_cert.domain_validation_options.apply(

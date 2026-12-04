@@ -50,7 +50,7 @@ class SiteMocks(pulumi.runtime.Mocks):
 def site_mocks(monkeypatch):
     """Install mocks, and stub ACMCertificate's real boto3 Route53 zone lookup."""
     monkeypatch.setattr(
-        acm_component, "lookup_zone_id_from_domain", lambda _domain: "Z123"
+        acm_component, "require_zone_id_from_domain", lambda _domain: "Z123"
     )
     pulumi.runtime.set_mocks(SiteMocks())
 
