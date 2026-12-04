@@ -48,7 +48,7 @@ sync_pipeline = ol_dbt_openmetadata_sync_pipeline(
     task_name="ol-dbt-metrics-sync",
     sync_command=f"""\
 uv run --frozen --package ol-dbt-cli ol-dbt metrics sync \\
-    --service "Starburst Galaxy" \\
+    --service "Data Lake" \\
     --manifest /tmp/manifest.json \\
     --metrics-dir {watched_checkout("metrics")}
 """,

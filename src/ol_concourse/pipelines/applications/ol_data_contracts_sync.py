@@ -24,7 +24,7 @@ sync_pipeline = ol_dbt_openmetadata_sync_pipeline(
     task_name="ol-dbt-contracts-sync",
     sync_command=f"""\
 uv run --frozen --package ol-dbt-cli ol-dbt contracts sync \\
-    --service "Starburst Galaxy" \\
+    --service "Data Lake" \\
     --manifest /tmp/manifest.json \\
     --contracts-dir {watched_checkout("contracts")}
 """,
