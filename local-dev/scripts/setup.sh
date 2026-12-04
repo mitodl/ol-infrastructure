@@ -525,9 +525,14 @@ mkdir -p "${REPO_ROOT}/local-dev/infra/.pulumi"
 # provider — avoids interactive prompts in local dev.
 export PULUMI_CONFIG_PASSPHRASE=""
 
-# Init the core stack if it doesn't exist yet.
+# Init the core stack if it doesn't exist yet. Its gitignored stack file comes
+# from the committed example first: `stack init` with no file writes one
+# holding only a fresh encryptionsalt, and the root Tiltfile, which also copies
+# the example for checkouts that skip this script, then finds a file present
+# and leaves the stack without its APISIX keys.
 (
     cd "${REPO_ROOT}/local-dev/infra/core"
+    [[ -f Pulumi.local-dev.core.Dev.yaml ]] || cp Pulumi.local-dev.core.Dev.yaml.example Pulumi.local-dev.core.Dev.yaml
     if ! pulumi stack ls --json 2>/dev/null \
         | python3 -c "import json,sys; stacks=[s['name'] for s in json.load(sys.stdin)]; sys.exit(0 if 'local-dev.core.Dev' in stacks else 1)" 2>/dev/null; then
         log "  Initialising core stack..."
