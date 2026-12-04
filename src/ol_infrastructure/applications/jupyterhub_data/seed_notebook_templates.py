@@ -1,93 +1,277 @@
-"""Seed the image's notebook templates into a user's home at server start.
+"""Keep the image's notebook templates current in a user's home at server start.
 
 Shipped into single-user pods and run from the postStart hook, not imported by
-the Pulumi program. Home is a persistent EFS volume, so a template already
-there is the user's and is never overwritten; a missing one is copied in.
+the Pulumi program. The templates in ~/notebooks are managed copies: on every
+start each one is made to match the template the image ships, so a template
+fix reaches everyone on their next server start, and a template the image no
+longer ships is taken away. A copy the user edited is first moved to
+``<notebooks>/template-backups/<UTC timestamp>/``, which the file browser
+shows, so nothing is lost.
 
-The one exception is a copy from the Starburst Galaxy era. The templates were
-rewritten for StarRocks, and an old copy still connects through Trino, which
-stops working when Galaxy is retired. A copy that mentions Trino while the
-shipped template doesn't is renamed to ``<name>.galaxy<suffix>`` (kept, so any
-edits survive) and the current template is copied in its place.
+``<notebooks>/.managed-templates.json`` records each name this script placed
+and the SHA-256 of what it wrote there. Only those names are managed, so a new
+template whose name matches a different notebook the user already has leaves
+that notebook alone, and a copy still matching its recorded hash is replaced
+without a backup. Where the record is missing or unreadable, the templates
+every home got before it existed stand in, with unknown hashes, so any copy of
+them that differs is backed up.
+
+The copies stay at ``~/notebooks/<name>``, the paths the image builds the
+templates' uv environments at (images/marimo-jupyterlab in ol-data-platform).
 """
 
+import filecmp
+import hashlib
+import json
 import shutil
 import sys
+import tempfile
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
-GALAXY_MARKER = "trino"
+BACKUP_DIR_NAME = "template-backups"
+MANIFEST_NAME = ".managed-templates.json"
+# Seeded into every home before the manifest existed: the managed names for a
+# home with no readable manifest.
+PRE_MANIFEST_TEMPLATES: tuple[str, ...] = ("README.md", "demo.py", "getting_started.py")
+
+# Name -> SHA-256 of the file this script placed, or None when not known.
+Manifest = dict[str, str | None]
 
 
-def mentions_galaxy(path: Path) -> bool:
-    """Return whether ``path`` is a template written against Galaxy.
+class Backups:
+    """The backup directory for one start, created on first use.
 
-    :param path: A template file.
-    :type path: Path
-
-    :returns: True if the file mentions Trino.
-
-    :rtype: bool
+    Its name is the start time; a second start in the same second gets a
+    ``-<n>`` suffix rather than sharing the directory, where a rename could
+    replace the first start's backup.
     """
-    return GALAXY_MARKER in path.read_text(errors="replace").lower()
+
+    def __init__(self, root: Path, now: datetime) -> None:
+        """Name the backup directory for a start at ``now`` under ``root``."""
+        self.root = root
+        self.stamp = now.strftime("%Y%m%dT%H%M%SZ")
+        self.directory: Path | None = None
+
+    def move(self, copy: Path) -> None:
+        """Move ``copy`` into this start's backup directory.
+
+        :param copy: A file in the user's notebook directory.
+        :type copy: Path
+        """
+        if self.directory is None:
+            self.directory = self._create()
+        copy.rename(self.directory / copy.name)
+
+    def _create(self) -> Path:
+        if self.root.is_symlink():
+            msg = f"{self.root} is a symlink; not writing backups through it"
+            raise OSError(msg)
+        self.root.mkdir(exist_ok=True)
+        candidate = self.root / self.stamp
+        counter = 2
+        while True:
+            try:
+                candidate.mkdir()
+            except FileExistsError:
+                candidate = self.root / f"{self.stamp}-{counter}"
+                counter += 1
+            else:
+                return candidate
 
 
-def free_galaxy_name(path: Path) -> Path:
-    """Return an unused ``<name>.galaxy[-N]<suffix>`` path next to ``path``.
-
-    :param path: The file being moved aside.
-    :type path: Path
-
-    :returns: A path that does not exist yet.
-
-    :rtype: Path
-    """
-    candidate = path.with_name(f"{path.stem}.galaxy{path.suffix}")
-    counter = 2
-    # exists() is False for a dangling symlink, and rename() would replace it.
-    while candidate.exists() or candidate.is_symlink():
-        candidate = path.with_name(f"{path.stem}.galaxy-{counter}{path.suffix}")
-        counter += 1
-    return candidate
-
-
-def seed(templates: Path, notebooks: Path) -> None:
-    """Copy each template in ``templates`` into ``notebooks``.
+def seed(templates: Path, notebooks: Path, now: datetime | None = None) -> None:
+    """Make the managed copies in ``notebooks`` match ``templates``.
 
     :param templates: The image's template directory.
     :type templates: Path
 
     :param notebooks: The user's notebook directory.
     :type notebooks: Path
+
+    :param now: The time that names this start's backup directory.
+    :type now: datetime | None
     """
+    shipped = {t.name: t for t in sorted(templates.iterdir()) if t.is_file()}
+    # An image without templates is a broken build, not a retirement of all of
+    # them; acting on it would move every user's copies aside.
+    if not shipped:
+        sys.stderr.write(f"Not seeding templates: {templates} has none\n")
+        return
+    if notebooks.is_symlink():
+        sys.stderr.write(f"Not seeding templates: {notebooks} is a symlink\n")
+        return
     notebooks.mkdir(parents=True, exist_ok=True)
-    for template in sorted(templates.iterdir()):
-        if not template.is_file():
-            continue
+    backups = Backups(notebooks / BACKUP_DIR_NAME, now or datetime.now(tz=UTC))
+    manifest = notebooks / MANIFEST_NAME
+    recorded = read_manifest(manifest)
+    if recorded is None:
+        recorded = dict.fromkeys(PRE_MANIFEST_TEMPLATES)
+    placed: Manifest = {}
+    for name, template in shipped.items():
         try:
-            seed_one(template, notebooks / template.name)
+            digest = seed_one(template, notebooks / name, backups, recorded)
         except OSError as error:
-            sys.stderr.write(f"Not seeding {template.name}: {error}\n")
+            sys.stderr.write(f"Not seeding {name}: {error}\n")
+            # Still managed, so the next start tries again.
+            if name in recorded:
+                placed[name] = recorded[name]
+        else:
+            if digest is not None:
+                placed[name] = digest
+    placed |= retire_all(notebooks, backups, recorded, shipped.keys())
+    write_manifest(manifest, placed)
 
 
-def seed_one(template: Path, copy: Path) -> None:
-    """Copy ``template`` to ``copy`` unless the user already has one.
+def retire_all(
+    notebooks: Path, backups: Backups, recorded: Manifest, shipped: Iterable[str]
+) -> Manifest:
+    """Take away the managed copies of templates the image no longer ships.
 
-    A symlink at ``copy``, even a dangling one, counts as the user's: writing
-    through it could create a file on the shared volume.
+    :param notebooks: The user's notebook directory.
+    :type notebooks: Path
+
+    :param backups: Where this start moves edited copies.
+    :type backups: Backups
+
+    :param recorded: The names placed on earlier starts and their hashes.
+    :type recorded: Manifest
+
+    :param shipped: The names of the image's templates.
+    :type shipped: Iterable[str]
+
+    :returns: The retired names still managed because taking them away failed.
+    :rtype: Manifest
+    """
+    kept: Manifest = {}
+    for name in sorted(recorded.keys() - set(shipped)):
+        try:
+            retire(notebooks / name, backups, recorded[name])
+        except OSError as error:
+            sys.stderr.write(f"Not removing retired template {name}: {error}\n")
+            kept[name] = recorded[name]
+    return kept
+
+
+def seed_one(
+    template: Path, copy: Path, backups: Backups, recorded: Manifest
+) -> str | None:
+    """Make ``copy`` match ``template``, backing up a copy the user edited.
+
+    A symlink at ``copy``, even a dangling one, and anything that isn't a
+    regular file are left alone: writing through a symlink could create a file
+    on the shared volume, and a directory there is the user's. So is a file
+    this script didn't place, unless it already matches the template.
 
     :param template: One file from the image's template directory.
     :type template: Path
 
     :param copy: Where it goes in the user's notebook directory.
     :type copy: Path
+
+    :param backups: Where this start moves edited copies.
+    :type backups: Backups
+
+    :param recorded: The names placed on earlier starts and their hashes.
+    :type recorded: Manifest
+
+    :returns: The SHA-256 of the managed copy now at ``copy``, or None when
+        ``copy`` isn't managed.
+    :rtype: str | None
     """
     if copy.is_symlink():
-        return
+        return None
     if copy.exists():
-        if not copy.is_file() or not mentions_galaxy(copy) or mentions_galaxy(template):
-            return
-        copy.rename(free_galaxy_name(copy))
+        if not copy.is_file():
+            return None
+        if filecmp.cmp(template, copy, shallow=False):
+            return sha256(copy)
+        if copy.name not in recorded:
+            return None
+        if sha256(copy) != recorded[copy.name]:
+            backups.move(copy)
     shutil.copyfile(template, copy)
+    return sha256(copy)
+
+
+def retire(copy: Path, backups: Backups, digest: str | None) -> None:
+    """Take away a managed copy of a template the image no longer ships.
+
+    :param copy: The copy in the user's notebook directory.
+    :type copy: Path
+
+    :param backups: Where this start moves edited copies.
+    :type backups: Backups
+
+    :param digest: The SHA-256 of what this script placed there, if known.
+    :type digest: str | None
+    """
+    if copy.is_symlink() or not copy.is_file():
+        return
+    if sha256(copy) == digest:
+        copy.unlink()
+    else:
+        backups.move(copy)
+
+
+def sha256(path: Path) -> str:
+    """Return the hex SHA-256 of the file at ``path``.
+
+    :param path: A regular file.
+    :type path: Path
+
+    :returns: Its digest.
+    :rtype: str
+    """
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def read_manifest(path: Path) -> Manifest | None:
+    """Return the template names and hashes recorded at ``path``.
+
+    :param path: The manifest file.
+    :type path: Path
+
+    :returns: The names this script placed on earlier starts, each with the
+        SHA-256 of what it wrote, or None when the manifest is missing or
+        unreadable.
+    :rtype: Manifest | None
+    """
+    try:
+        entries = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entries, dict):
+        return None
+    return {
+        name: digest if isinstance(digest, str) else None
+        for name, digest in entries.items()
+        if "/" not in name
+    }
+
+
+def write_manifest(path: Path, entries: Manifest) -> None:
+    """Record ``entries`` at ``path`` atomically, leaving a symlink there alone.
+
+    :param path: The manifest file.
+    :type path: Path
+
+    :param entries: The template names this start manages and their hashes.
+    :type entries: Manifest
+    """
+    if path.is_symlink():
+        sys.stderr.write(f"Not recording templates: {path} is a symlink\n")
+        return
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, prefix=f"{path.name}.", delete=False
+        ) as handle:
+            json.dump(entries, handle, sort_keys=True)
+        Path(handle.name).replace(path)
+    except OSError as error:
+        sys.stderr.write(f"Not recording templates: {error}\n")
 
 
 if __name__ == "__main__":

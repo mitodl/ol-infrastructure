@@ -8,8 +8,9 @@ Key differences from the existing jupyterhub/deployment.py:
 - Notebooks log in to StarRocks as their user with the Keycloak ID token the
   hub holds for them, read from the hub API per connection, never from the pod
   environment (see _AUTH_STATE_SCOPE and _REFRESH_EXPIRING_TOKENS_HOOK)
-- The singleuser postStart hook seeds every notebook template baked into the
-  image into each user's persistent home directory, without clobbering edits
+- The singleuser postStart hook keeps the notebook templates baked into the
+  image current in each user's persistent home directory, backing up any copy
+  it replaces
 - Uses EFS dynamic storage (efs-sc) for per-user home directories
 - Mounts one RWX EFS volume at ~/shared_nb in every user pod so notebooks can
   be shared by link (see _SHARED_NOTEBOOKS_MOUNT_PATH)
@@ -905,18 +906,18 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "defaultUrl": "/lab/tree/notebooks/getting_started.py",
                     "startTimeout": 300,
                     "networkPolicy": {"enabled": False},
-                    # Seed the notebook templates into the user's home on first
-                    # login: getting_started.py (minimal starting point), demo.py
-                    # (full tour) and README.md. Copying the whole directory means
-                    # a new template ships with the image rather than needing a
+                    # Keep the notebook templates current in the user's home:
+                    # getting_started.py (minimal starting point), demo.py (full
+                    # tour) and README.md. Copying the whole directory means a
+                    # new template ships with the image rather than needing a
                     # matching change here.
                     #
-                    # Home is a persistent EFS volume, so the script never
-                    # overwrites a copy the user may have edited, and template
-                    # fixes don't reach users who already have one. The
-                    # exception is a Galaxy-era copy, which it renames (e.g.
-                    # getting_started.galaxy.py) before seeding the StarRocks
-                    # template (see seed_notebook_templates.py).
+                    # The copies are managed: on every start each is made to
+                    # match the image's template, so template fixes reach
+                    # everyone. A copy that differs is moved to
+                    # ~/notebooks/template-backups/<timestamp>/ first, and a
+                    # notebook the script didn't place is never replaced (see
+                    # seed_notebook_templates.py).
                     #
                     # `|| true` guards the container: a postStart hook that exits
                     # non-zero kills it.
