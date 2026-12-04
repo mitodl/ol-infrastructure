@@ -36,8 +36,10 @@ from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 # - PRs from forks are not built (disable_forks);
 # - its steps run only on the dbt-ci worker pool, which registers for the dbt-ci
 #   team alone. Its Vault role, concourse-dbt-ci, reads the CI StarRocks admin
-#   credentials and the pool's own worker key, nothing else (see
-#   dbt_ci_vault_policy.hcl), and its IAM can't touch other pools' workers;
+#   credentials (dbt_ci_vault_policy.hcl) and the pool's own worker key (the
+#   concourse-dbt-ci-tsa-key policy in the concourse stack), nothing else. Its
+#   IAM can't touch other pools' workers, and its security group can't reach
+#   them;
 # - ol-dbt itself and dbt run from main's checkout, so a PR can't change what
 #   logs in to Vault or skip revoking the token. ol-dbt revokes it at the end,
 #   which drops the StarRocks user Vault issued, and the token's 3 hour TTL

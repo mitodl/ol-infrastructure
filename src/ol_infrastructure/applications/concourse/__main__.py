@@ -24,6 +24,7 @@ from pulumi_aws.autoscaling import LifecycleHook
 from pulumi_consul import Node, Service, ServiceCheckArgs
 
 from bridge.lib.magic_numbers import (
+    CONCOURSE_WEB_HOST_COMMUNICATION_PORT,
     CONCOURSE_WORKER_HEALTHCHECK_PORT,
     DEFAULT_HTTPS_PORT,
     DEFAULT_POSTGRES_PORT,
@@ -388,6 +389,11 @@ concourse_operations_secrets = read_yaml_secrets(
 # TSA accepts only for that pool's concourse_team, so a build that reads the key
 # can register a worker for that team and no other. The image's
 # concourse-worker-vault-identity points the pool's Vault agent at the key.
+isolated_worker_defs = [
+    worker_def
+    for worker_def in concourse_config.get_object("workers") or []
+    if worker_def.get("vault_policy_file")
+]
 team_worker_keys = {
     worker_def["name"]: (
         worker_def["concourse_team"],
@@ -397,8 +403,7 @@ team_worker_keys = {
             rsa_bits=4096,
         ),
     )
-    for worker_def in concourse_config.get_object("workers") or []
-    if worker_def.get("vault_policy_file")
+    for worker_def in isolated_worker_defs
 }
 team_authorized_keys = Output.all(
     *[
@@ -479,6 +484,33 @@ concourse_worker_security_group = ec2.SecurityGroup(
 )
 export("worker_security_group", concourse_worker_security_group.id)
 
+# A pool with a vault_policy_file runs builds that must not reach the other
+# pools, so it gets a security group of its own instead of
+# concourse_worker_security_group, whose peer rule opens every worker port
+# (Garden and Baggageclaim included) to every other worker. It reaches the web
+# nodes on the TSA port only, and needs no worker peers because volumes stream
+# through the web nodes (enable_p2p_volume_streaming is off in the image).
+isolated_worker_security_groups = {
+    worker_def["name"]: ec2.SecurityGroup(
+        f"concourse-worker-{worker_def['name']}-security-group-{stack_info.env_suffix}",
+        name=f"concourse-worker-{worker_def['name']}-operations-{stack_info.env_suffix}",
+        description=(
+            f"Access control for the isolated Concourse {worker_def['name']}"
+            " worker pool"
+        ),
+        egress=default_egress_args,
+        vpc_id=ops_vpc_id,
+    )
+    for worker_def in isolated_worker_defs
+}
+export(
+    "isolated_worker_security_groups",
+    {
+        pool_name: security_group.id
+        for pool_name, security_group in isolated_worker_security_groups.items()
+    },
+)
+
 # Create web node security group
 concourse_web_security_group = ec2.SecurityGroup(
     f"concourse-web-security-group-{stack_info.env_suffix}",
@@ -492,11 +524,53 @@ concourse_web_security_group = ec2.SecurityGroup(
             to_port=MAXIMUM_PORT_NUMBER,
             protocol="tcp",
             description="Allow Concourse workers to connect to Concourse web nodes",
-        )
+        ),
+        *(
+            [
+                ec2.SecurityGroupIngressArgs(
+                    security_groups=[
+                        security_group.id
+                        for security_group in isolated_worker_security_groups.values()
+                    ],
+                    from_port=CONCOURSE_WEB_HOST_COMMUNICATION_PORT,
+                    to_port=CONCOURSE_WEB_HOST_COMMUNICATION_PORT,
+                    protocol="tcp",
+                    description=(
+                        "Allow isolated Concourse worker pools to register"
+                        " through the TSA"
+                    ),
+                )
+            ]
+            if isolated_worker_security_groups
+            else []
+        ),
     ],
     egress=default_egress_args,
     vpc_id=ops_vpc_id,
 )
+
+for pool_name, pool_security_group in isolated_worker_security_groups.items():
+    ec2.SecurityGroupRule(
+        f"concourse-worker-{pool_name}-access-from-concourse-web",
+        security_group_id=pool_security_group.id,
+        source_security_group_id=concourse_web_security_group.id,
+        protocol="tcp",
+        from_port=0,
+        to_port=MAXIMUM_PORT_NUMBER,
+        description="Allow all traffic from Concourse web nodes to workers",
+        type="ingress",
+    )
+    # The pool's health check load balancer shares this security group.
+    ec2.SecurityGroupRule(
+        f"concourse-worker-{pool_name}-health-check-ingress",
+        security_group_id=pool_security_group.id,
+        type="ingress",
+        protocol="tcp",
+        self=True,
+        from_port=CONCOURSE_WORKER_HEALTHCHECK_PORT,
+        to_port=CONCOURSE_WORKER_HEALTHCHECK_PORT,
+        description="Allow the pool load balancer to run worker health checks",
+    )
 
 ec2.SecurityGroupRule(
     "concourse-worker-access-from-concourse-web",
@@ -1054,6 +1128,9 @@ for worker_def in concourse_config.get_object("workers") or []:
         vault_resource_instance_profiles.append(concourse_worker_instance_profile)
 
     # Create EC2 resources
+    worker_security_group = isolated_worker_security_groups.get(
+        worker_class_name, concourse_worker_security_group
+    )
     build_worker_user_data_partial = partial(
         build_worker_user_data,
         worker_def.get("concourse_team"),
@@ -1100,7 +1177,7 @@ for worker_def in concourse_config.get_object("workers") or []:
         instance_type=worker_instance_type,
         instance_profile_arn=concourse_worker_instance_profile.arn,
         security_groups=[
-            concourse_worker_security_group.id,
+            worker_security_group.id,
             consul_security_groups["consul_agent"],
         ],
         tags=aws_config.merged_tags({"Name": worker_name_tag}, worker_def["aws_tags"]),
@@ -1133,7 +1210,7 @@ for worker_def in concourse_config.get_object("workers") or []:
     ol_worker_lb_config = OLLoadBalancerConfig(
         internal=True,
         subnets=target_vpc["subnet_ids"],
-        security_groups=[concourse_worker_security_group.id],
+        security_groups=[worker_security_group.id],
         tags=aws_config.merged_tags({"Name": worker_name_tag}, worker_def["aws_tags"]),
     )
     ol_worker_target_group_config = OLTargetGroupConfig(
