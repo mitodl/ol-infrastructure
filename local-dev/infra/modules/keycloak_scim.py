@@ -48,8 +48,7 @@ MITXONLINE_SCIM_BASE_URL = (
 # does. Every flag is declared, off ones included, because loading the default
 # configuration resets undeclared ones to RFC defaults. Production's mitxonline
 # provider sends bulk requests on Learn's limits but no sort parameters, and
-# maps neither fullName nor emailOptIn, so a Keycloak name change does not
-# reach mitxonline's name here either; add fullName to its list to test that.
+# maps fullName but not emailOptIn.
 COMMON_CAPABILITIES: dict[str, Any] = {
     # Keep failed pushes queued, so a target that was down while Tilt rebuilt
     # it still receives them. Without an interval the plugin's retry task
@@ -89,7 +88,11 @@ MITXONLINE_PROVIDER: dict[str, Any] = {
     "bulk_supported": True,
     "bulk_max_operations": 100,
     "bulk_max_payload_size": 1048576,
-    "user_attributes": [],
+    "user_attributes": [
+        ScimUserAttribute(
+            name="fullName", type="string", custom_attribute_name="fullName"
+        ),
+    ],
 }
 
 

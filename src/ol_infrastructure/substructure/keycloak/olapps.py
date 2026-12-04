@@ -251,9 +251,11 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 name="fullName",
                 display_name="${fullName}",
                 validators=[
+                    # SCIM sends fullName to mitxonline's User.name, which
+                    # holds 255 characters; a longer name fails the update.
                     keycloak.RealmUserProfileAttributeValidatorArgs(
                         name="length",
-                        config={"max": "512"},
+                        config={"max": "255"},
                     ),
                     keycloak.RealmUserProfileAttributeValidatorArgs(
                         name="person-name-prohibited-characters", config={}
@@ -371,9 +373,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             #                 control its format. Matches the 255-char
             #                 bound already used for email/username above.
             #   customerName: string, <=512 chars, human-readable (e.g.
-            #                 "Springfield High School"). Matches the
-            #                 512-char bound already used for fullName
-            #                 above.
+            #                 "Springfield High School").
             # Per Apply7 (the current source of both claims): "customer"
             # means one of *their* downstream customers -- a school or
             # institution using Apply7's platform -- not Apply7 itself and

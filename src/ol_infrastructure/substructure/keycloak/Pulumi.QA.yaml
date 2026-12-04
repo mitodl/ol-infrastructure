@@ -182,9 +182,8 @@ config:
     replay_on_failure: false
     # The same capability flags and custom User-schema mappings as
     # Production's mitxonline provider: bulk requests on Learn's limits, no
-    # sort parameters, no custom mappings. The live provider mapped fullName
-    # (read 2026-11-23); apply deletes it, so RC stops sending mitxonline
-    # names, as Production does.
+    # sort parameters, fullName mapped. The live provider mapped fullName
+    # (read 2026-11-23) until the declaration of no mappings removed it.
     filter_supported: true
     filter_max_results: 50
     sort_supported: false
@@ -194,7 +193,10 @@ config:
     bulk_max_payload_size: 1048576
     etag_supported: false
     change_password_supported: false
-    user_attributes: []
+    user_attributes:
+    - name: fullName
+      type: string
+      custom_attribute_name: fullName
     authentication_list:
     - authentication_type: BEARER
       authentication_token:
