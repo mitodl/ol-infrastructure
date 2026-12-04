@@ -20,6 +20,7 @@ The copies stay at ``~/notebooks/<name>``, the paths the image builds the
 templates' uv environments at (images/marimo-jupyterlab in ol-data-platform).
 """
 
+import contextlib
 import filecmp
 import hashlib
 import json
@@ -54,15 +55,40 @@ class Backups:
         self.stamp = now.strftime("%Y%m%dT%H%M%SZ")
         self.directory: Path | None = None
 
-    def move(self, copy: Path) -> None:
+    def move(self, copy: Path) -> Path:
         """Move ``copy`` into this start's backup directory.
 
         :param copy: A file in the user's notebook directory.
         :type copy: Path
+
+        :returns: Where the file now is.
+        :rtype: Path
         """
         if self.directory is None:
             self.directory = self._create()
-        copy.rename(self.directory / copy.name)
+        return copy.rename(self.directory / copy.name)
+
+    def keep_if_edited(self, backup: Path, digest: str | None) -> None:
+        """Delete ``backup`` if it is what this script placed, else keep it.
+
+        The copy is hashed after it has been moved here, not before: an edit
+        saved between a hash of the copy in place and its move would otherwise
+        be judged untouched and deleted.
+
+        :param backup: A file this start moved into its backup directory.
+        :type backup: Path
+
+        :param digest: The SHA-256 of what this script placed, if known.
+        :type digest: str | None
+        """
+        if sha256(backup) != digest:
+            return
+        backup.unlink()
+        if self.directory is not None and not any(self.directory.iterdir()):
+            self.directory.rmdir()
+            self.directory = None
+            if not any(self.root.iterdir()):
+                self.root.rmdir()
 
     def _create(self) -> Path:
         if self.root.is_symlink():
@@ -161,8 +187,8 @@ def seed_one(
 
     A symlink at ``copy``, even a dangling one, and anything that isn't a
     regular file are left alone: writing through a symlink could create a file
-    on the shared volume, and a directory there is the user's. So is a file
-    this script didn't place, unless it already matches the template.
+    on the shared volume, and a directory there is the user's. So is any file
+    this script didn't place, even one that matches the template.
 
     :param template: One file from the image's template directory.
     :type template: Path
@@ -182,20 +208,58 @@ def seed_one(
     """
     if copy.is_symlink():
         return None
+    managed = copy.name in recorded
     if copy.exists():
-        if not copy.is_file():
+        # A file this script didn't place is the user's, even one identical to
+        # the template: managing it would let a later retirement delete it.
+        if not copy.is_file() or not managed:
             return None
         # Record the template's hash, not one read back from the copy: an
         # edit saved while this runs would otherwise be recorded as untouched
         # and replaced without a backup on a later start.
         if filecmp.cmp(template, copy, shallow=False):
             return sha256(template)
-        if copy.name not in recorded:
-            return None
-        if sha256(copy) != recorded[copy.name]:
-            backups.move(copy)
-    shutil.copyfile(template, copy)
+    # Staged before the copy is moved aside, so a template that can't be read
+    # leaves the user's copy where it is.
+    staged = stage(template, copy.parent)
+    try:
+        if copy.exists():
+            backups.keep_if_edited(backups.move(copy), recorded[copy.name])
+        # A link, unlike a rename, never replaces a file saved at this path
+        # since the move. Such a file is left in place, and because it won't
+        # match the template hash recorded below, the next start backs it up.
+        with contextlib.suppress(FileExistsError):
+            copy.hardlink_to(staged)
+    finally:
+        staged.unlink()
     return sha256(template)
+
+
+def stage(template: Path, directory: Path) -> Path:
+    """Copy ``template`` to a hidden temporary file in ``directory``.
+
+    :param template: One file from the image's template directory.
+    :type template: Path
+
+    :param directory: The user's notebook directory.
+    :type directory: Path
+
+    :returns: The temporary file, which the caller removes.
+    :rtype: Path
+    """
+    with (
+        template.open("rb") as source,
+        tempfile.NamedTemporaryFile(
+            dir=directory, prefix=f".{template.name}.", delete=False
+        ) as handle,
+    ):
+        staged = Path(handle.name)
+        try:
+            shutil.copyfileobj(source, handle)
+        except OSError:
+            staged.unlink()
+            raise
+    return staged
 
 
 def retire(copy: Path, backups: Backups, digest: str | None) -> None:
@@ -212,10 +276,7 @@ def retire(copy: Path, backups: Backups, digest: str | None) -> None:
     """
     if copy.is_symlink() or not copy.is_file():
         return
-    if sha256(copy) == digest:
-        copy.unlink()
-    else:
-        backups.move(copy)
+    backups.keep_if_edited(backups.move(copy), digest)
 
 
 def sha256(path: Path) -> str:

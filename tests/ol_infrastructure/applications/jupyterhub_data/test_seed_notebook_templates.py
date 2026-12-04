@@ -6,6 +6,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -155,6 +156,19 @@ def test_new_template_leaves_a_users_notebook_of_that_name_alone(
     assert "queries.py" not in _manifest(notebooks)
 
 
+def test_new_template_does_not_take_over_an_identical_notebook(
+    seeder: ModuleType, templates: Path, notebooks: Path
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+    (notebooks / "queries.py").write_text("a new template\n")
+    (templates / "queries.py").write_text("a new template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    (templates / "queries.py").unlink()
+    seeder.seed(templates, notebooks, SECOND_START.replace(hour=10))
+    assert (notebooks / "queries.py").read_text() == "a new template\n"
+    assert "queries.py" not in _manifest(notebooks)
+
+
 def test_new_template_is_seeded_and_then_managed(
     seeder: ModuleType, templates: Path, notebooks: Path
 ) -> None:
@@ -286,14 +300,14 @@ def test_edit_saved_while_seeding_is_backed_up_on_a_later_start(
     notebooks: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    copyfile = seeder.shutil.copyfile
+    hardlink_to = Path.hardlink_to
 
-    def copy_then_user_saves(source: Path, destination: Path) -> None:
-        copyfile(source, destination)
-        if destination.name == "getting_started.py":
-            destination.write_text("saved from a stale tab\n")
+    def link_then_user_saves(self: Path, target: Path) -> None:
+        hardlink_to(self, target)
+        if self.name == "getting_started.py":
+            self.write_text("saved from a stale tab\n")
 
-    monkeypatch.setattr(seeder.shutil, "copyfile", copy_then_user_saves)
+    monkeypatch.setattr(Path, "hardlink_to", link_then_user_saves)
     seeder.seed(templates, notebooks, FIRST_START)
     monkeypatch.undo()
     (templates / "getting_started.py").write_text("a fixed template\n")
@@ -312,3 +326,67 @@ def test_failed_manifest_write_leaves_no_temporary_file(
         "README.md",
         "getting_started.py",
     ]
+
+
+def test_edit_saved_while_an_untouched_copy_is_replaced_is_backed_up(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+    move = seeder.Backups.move
+
+    def user_saves_then_move(self: Any, copy: Path) -> Path:
+        copy.write_text("saved as the server started\n")
+        return move(self, copy)
+
+    monkeypatch.setattr(seeder.Backups, "move", user_saves_then_move)
+    (templates / "getting_started.py").write_text("a fixed template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    backup = _backup(notebooks, SECOND_START) / "getting_started.py"
+    assert backup.read_text() == "saved as the server started\n"
+    assert (notebooks / "getting_started.py").read_text() == "a fixed template\n"
+
+
+def test_unreadable_template_leaves_the_users_copy_in_place(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+    (notebooks / "getting_started.py").write_text("my own analysis\n")
+    (templates / "getting_started.py").write_text("a fixed template\n")
+
+    def unreadable(template: Path, _directory: Path) -> Path:
+        raise PermissionError(template)
+
+    monkeypatch.setattr(seeder, "stage", unreadable)
+    seeder.seed(templates, notebooks, SECOND_START)
+    assert (notebooks / "getting_started.py").read_text() == "my own analysis\n"
+    assert not _backups(notebooks).exists()
+
+
+def test_file_saved_after_the_move_is_not_overwritten(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeder.seed(templates, notebooks, FIRST_START)
+    keep_if_edited = seeder.Backups.keep_if_edited
+
+    def keep_then_user_saves(self: Any, backup: Path, digest: str | None) -> None:
+        keep_if_edited(self, backup, digest)
+        (notebooks / "getting_started.py").write_text("saved after the move\n")
+
+    monkeypatch.setattr(seeder.Backups, "keep_if_edited", keep_then_user_saves)
+    (templates / "getting_started.py").write_text("a fixed template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    monkeypatch.undo()
+    assert (notebooks / "getting_started.py").read_text() == "saved after the move\n"
+    seeder.seed(templates, notebooks, SECOND_START.replace(hour=10))
+    backup = _backup(notebooks, SECOND_START.replace(hour=10)) / "getting_started.py"
+    assert backup.read_text() == "saved after the move\n"
+    assert not [p for p in notebooks.iterdir() if p.name.startswith(".getting")]
