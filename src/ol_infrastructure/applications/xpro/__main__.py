@@ -874,6 +874,16 @@ xpro_service = fastly.ServiceVcl(
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
+            name="navair emergency response condition",
+            statement='req.url == "/checkout/?product=76" && resp.status == 301',
+            type="RESPONSE",
+        ),
+        fastly.ServiceVclConditionArgs(
+            name="navair product 76",
+            statement='req.url ~ "^/checkout/\\?product=76"',
+            type="REQUEST",
+        ),
+        fastly.ServiceVclConditionArgs(
             name="path is LASERx",
             statement='req.url.path == "/programs/program-v1:xPRO+LASERx+R1/"',
             type="REQUEST",
@@ -985,6 +995,15 @@ xpro_service = fastly.ServiceVcl(
         ),
         fastly.ServiceVclHeaderArgs(
             action="set",
+            destination="http.Location",
+            name="location for navair emergency redirect",
+            priority=10,
+            response_condition="navair emergency response condition",
+            source=f'"https://{frontend_domain}/checkout/?product=80"',
+            type="response",
+        ),
+        fastly.ServiceVclHeaderArgs(
+            action="set",
             cache_condition="path starts with /images cache condition",
             destination="http.Cache-Control",
             name="extend images max age",
@@ -1033,6 +1052,12 @@ xpro_service = fastly.ServiceVcl(
         fastly.ServiceVclResponseObjectArgs(
             name="Redirect to SysEngx product page",
             request_condition="path is SysEngx",
+            response="Moved Permanently",
+            status=301,
+        ),
+        fastly.ServiceVclResponseObjectArgs(
+            name="navair emergency",
+            request_condition="navair product 76",
             response="Moved Permanently",
             status=301,
         ),
