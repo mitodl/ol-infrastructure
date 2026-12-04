@@ -1,5 +1,6 @@
 import json
 
+import pulumi_github as github
 from pulumi import ResourceOptions, export
 from pulumi_aws import get_caller_identity, iam
 
@@ -13,6 +14,7 @@ from ol_infrastructure.lib.aws.iam_helper import (
     bedrock_invoke_statements,
     lint_iam_policy,
 )
+from ol_infrastructure.lib.github_helper import get_github_provider
 from ol_infrastructure.lib.ol_types import AWSBase, BusinessUnit, Environment
 from ol_infrastructure.lib.pulumi_helper import make_stack_reference
 
@@ -265,6 +267,14 @@ iam.RolePolicyAttachment(
     "ocw-hugo-themes-pr-previews-s3-policy-attachment",
     role=ocw_hugo_themes_pr_previews_role.name,
     policy_arn=ocw_hugo_themes_pr_previews_iam_policy.arn,
+)
+# ocw-hugo-themes' PR preview workflow reads the role ARN from this repo variable.
+github.ActionsVariable(
+    "ocw-hugo-themes-actions-variable-ocw_previews_aws_role_arn",
+    repository="ocw-hugo-themes",
+    variable_name="OCW_PREVIEWS_AWS_ROLE_ARN",
+    value=ocw_hugo_themes_pr_previews_role.arn,
+    opts=ResourceOptions(provider=get_github_provider("mitodl")),
 )
 export(
     "ocw_hugo_themes_pr_previews_role_arn",
