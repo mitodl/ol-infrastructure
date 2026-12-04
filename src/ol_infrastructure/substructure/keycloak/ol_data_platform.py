@@ -30,7 +30,6 @@ STARROCKS_TOKEN_LIFESPAN_SECONDS = 3600
 
 # eduPersonPrincipalName, e.g. "tmacey@mit.edu".
 TOUCHSTONE_EPPN_ATTRIBUTE = "urn:oid:1.3.6.1.4.1.5923.1.1.1.6"
-TOUCHSTONE_SCOPE = "mit.edu"
 # Shared realm roles whose holders also get the same client role on
 # ol-starrocks-client. ol_instructor and ol_researcher are left out.
 # ol_instructor: instructors read course data through Superset under instructor
@@ -99,10 +98,6 @@ def _starrocks_username_mapper(
     user name. ``preferred_username`` is an email address, which StarRocks
     refuses, and the old ``saml_uid`` attribute was written only by Touchstone
     logins.
-
-    The Keycloak name differs from the ``saml_uid`` mapper it replaces, which
-    Pulumi deletes after creating this one: two mappers of one name on a client
-    conflict.
     """
     return keycloak.openid.UserPropertyProtocolMapper(
         f"{resource_prefix}-user-id-mapper",
@@ -229,14 +224,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         events_listeners=["jboss-logging"],
     )
 
-    # saml_uid has to be a managed attribute. With no unmanagedAttributePolicy
-    # the admin API omits unmanaged attributes from user representations
-    # (DefaultAttributes.isAllowUnmanagedAttribute), while protocol mappers
-    # read the user model directly. Nothing reads it since the StarRocks and
-    # Gravitino principal moved to the user id (_starrocks_username_mapper); it
-    # stays until removing the attribute and its importer is its own change.
-    #
-    # RealmUserProfile replaces the whole profile, so the first four attributes
+    # RealmUserProfile replaces the whole profile, so the four attributes
     # and the group restate Keycloak's keycloak-default-user-profile.json.
     _user_and_admin = keycloak.RealmUserProfileAttributePermissionsArgs(
         views=["admin", "user"], edits=["admin", "user"]
@@ -291,19 +279,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     permissions=_user_and_admin,
                 )
                 for name in ("firstName", "lastName")
-            ),
-            keycloak.RealmUserProfileAttributeArgs(
-                name="saml_uid",
-                display_name="Touchstone uid",
-                group="user-metadata",
-                required_for_roles=[],
-                # Not editable by anyone: this value is the StarRocks principal,
-                # and only the Touchstone IdP mapper, which writes the user
-                # model directly, should set it. An editable attribute is also
-                # cleared by any admin API user update that omits it.
-                permissions=keycloak.RealmUserProfileAttributePermissionsArgs(
-                    views=["admin"], edits=[]
-                ),
             ),
         ],
         groups=[
@@ -1425,40 +1400,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         user_attribute="fullName",
         extra_config={
             "syncMode": "INHERIT",
-        },
-        opts=resource_options,
-    )
-    # Store the Kerberos short username (e.g. "tmacey") as the "saml_uid" user
-    # attribute. It was the "starrocks_username" claim until that moved to the
-    # user id, because only Touchstone logins write it and passkey logins don't.
-    #
-    # Touchstone does not release a "uid" attribute by default, and an importer
-    # keyed on one left saml_uid unset for every user. It does send
-    # eduPersonPrincipalName ("tmacey@mit.edu"), which is already this IdP's
-    # principal attribute. The XPath importer wraps a plain value in <root>, so
-    # the expression takes the part before the "@". An eppn in any other scope
-    # yields the empty string, which the mapper discards: two people who share
-    # a local part across scopes must not become one principal.
-    #
-    # FORCE, so that existing users get the attribute at their next login
-    # whatever sync mode the IdP itself carries.
-    #
-    # The old "uid" importer had to go rather than sit beside this one: on a
-    # login where "uid" is absent it sets saml_uid to an empty list.
-    keycloak.CustomIdentityProviderMapping(
-        "ol-data-platform-touchstone-saml-uid-from-eppn",
-        name="ol-data-platform-touchstone-saml-uid-from-eppn",
-        realm=ol_data_platform_realm.id,
-        identity_provider_alias=ol_data_platform_touchstone_saml_identity_provider.alias,
-        identity_provider_mapper="saml-xpath-attribute-idp-mapper",
-        extra_config={
-            "attribute.name": TOUCHSTONE_EPPN_ATTRIBUTE,
-            "attribute.xpath": (
-                f"substring-before(/root[substring-after(., '@') = "
-                f"'{TOUCHSTONE_SCOPE}'], '@')"
-            ),
-            "user.attribute": "saml_uid",
-            "syncMode": "FORCE",
         },
         opts=resource_options,
     )

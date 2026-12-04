@@ -47,8 +47,8 @@ def _user(name: str, saml_uid: str | None = None, *, enabled: bool = True) -> Us
 
 
 USERS = [
+    # A leftover saml_uid attribute from a Touchstone login is not a principal.
     _user("alice", "alice"),
-    # A saml_uid that would split a groups.txt line is left out; the id is kept.
     _user("bob", "bob,ol_platform_admin"),
     # Signs in with a passkey only, so has no saml_uid.
     _user("carol"),
@@ -93,15 +93,12 @@ def serve_users(
 def test_members_are_user_ids_of_effective_holders(
     serve_users: Callable[[list[User]], None],
 ) -> None:
-    """Composite-held roles are listed by user id, passkey-only users included.
-
-    A usable saml_uid is listed too while tokens may still carry it.
-    """
+    """Composite-held roles are listed by user id only, passkey-only users included."""
     serve_users(USERS)
     members = keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
 
-    assert members["ol_data_analyst"] == {ID["alice"], "alice", ID["carol"]}
-    assert members["ol_researcher"] == {ID["alice"], "alice"}
+    assert members["ol_data_analyst"] == {ID["alice"], ID["carol"]}
+    assert members["ol_researcher"] == {ID["alice"]}
     assert members["ol_data_engineer"] == {ID["bob"]}
     assert set(members) == set(keycloak_group_sync._GOVERNANCE_ROLES)
 
@@ -130,7 +127,7 @@ def test_format_breaking_id_is_skipped_not_written(
     members = keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
 
     written = {uid for uids in members.values() for uid in uids}
-    assert written == {ID["alice"], "alice", ID["bob"], ID["carol"]}
+    assert written == {ID["alice"], ID["bob"], ID["carol"]}
     assert "frank@mit.edu" in capsys.readouterr().err
 
 
@@ -148,7 +145,7 @@ def test_counts_are_reported_so_an_empty_file_can_be_explained(
     assert "Scanned 6 users (5 enabled)" in out
     assert "5 hold an ol-starrocks-client role" in out
     assert "4 hold a governance role (1 skipped)" in out
-    assert "ol_data_analyst=3" in out
+    assert "ol_data_analyst=2" in out
     assert "ol_platform_admin=0" in out
 
 
