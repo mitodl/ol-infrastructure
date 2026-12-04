@@ -270,6 +270,8 @@ class OLApplicationLoadBalancedFargateService(pulumi.ComponentResource):
 
         config = OLFargateServiceConfig(
             service_name=config.service_name,
+            cluster=config.cluster,
+            service_role=None,
             desired_count=config.desired_count,
             assign_public_ip=config.assign_public_ip,
             vpc_id=config.vpc_id,

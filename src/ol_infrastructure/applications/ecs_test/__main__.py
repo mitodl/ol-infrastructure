@@ -167,6 +167,7 @@ else:
     config = OLFargateServiceConfig(
         service_name="ecs-test",
         cluster=cluster,
+        service_role=None,
         desired_count=desired_task_count,
         assign_public_ip=assign_public_ip,
         vpc_id=vpc_id,
