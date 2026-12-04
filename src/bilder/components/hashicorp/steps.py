@@ -66,9 +66,7 @@ def install_hashicorp_products(hashicorp_products: list[HashicorpProduct]):
         )
         files.directory(
             name=f"Ensure configuration directory for {product.name}",
-            path=str(
-                product.configuration_directory or product.configuration_file.parent
-            ),
+            path=str(product.configuration_directory),
             present=True,
             user=product.name,
             group=product.name,

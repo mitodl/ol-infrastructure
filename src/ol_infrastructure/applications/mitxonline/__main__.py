@@ -10,7 +10,7 @@ import json
 import mimetypes
 import textwrap
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pulumi_fastly as fastly
 import pulumi_vault as vault
@@ -399,7 +399,7 @@ mitxonline_db_security_group = ec2.SecurityGroup(
     vpc_id=apps_vpc["id"],
 )
 
-db_defaults = {**defaults(stack_info)["rds"]}
+db_defaults: dict[str, Any] = {**defaults(stack_info)["rds"]}
 if stack_info.name == "Production":
     db_defaults["instance_size"] = DBInstanceTypes.general_purpose_xlarge
 

@@ -857,7 +857,7 @@ if memory_enabled:
                 dest_secret_name=memory_secret.name,
                 dest_secret_labels=k8s_global_labels,
                 mount=memory_secret.mount,
-                mount_type=memory_secret.mount_type,
+                mount_type=memory_secret.static_mount_type,
                 path=memory_secret.path,
                 restart_targets=env_secret_restart_targets,
                 templates=memory_secret.templates,

@@ -146,7 +146,7 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def log_message(self, *args):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
 

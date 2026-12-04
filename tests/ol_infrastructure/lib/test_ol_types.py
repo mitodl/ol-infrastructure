@@ -141,8 +141,12 @@ def test_environment_override_wins_over_the_stack_suffix(stack_info):
 
 def test_app_labels_still_require_the_stricter_contract(stack_info):
     with pytest.raises(ValidationError) as exc_info:
-        K8sAppLabels(
-            ou=BusinessUnit.mit_learn, service=Services.mit_learn, stack=stack_info
+        K8sAppLabels.model_validate(
+            {
+                "ou": BusinessUnit.mit_learn,
+                "service": Services.mit_learn,
+                "stack": stack_info,
+            }
         )
     assert sorted(error["loc"][0] for error in exc_info.value.errors()) == [
         "application",

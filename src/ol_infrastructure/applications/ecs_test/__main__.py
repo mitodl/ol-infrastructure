@@ -109,7 +109,6 @@ task_config = OLFargateTaskDefinitionConfig(
             ),
         )
     ],
-    tags=aws_config.tags,
 )
 
 sgs = [security_group]

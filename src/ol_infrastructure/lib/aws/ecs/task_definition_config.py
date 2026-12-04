@@ -23,9 +23,9 @@ class OLFargateTaskDefinitionConfig(BaseModel):
     # make calls to other AWS services
     task_execution_role_arn: Output[str] | None = None
     # CPU allotment for task definition
-    cpu: PositiveInt = PositiveInt(ONE_GIGAHERTZ / 4)
+    cpu: PositiveInt = ONE_GIGAHERTZ // 4
     # Memory allotment for task definition
-    memory_mib: PositiveInt = PositiveInt(HALF_GIGABYTE_MB)
+    memory_mib: PositiveInt = HALF_GIGABYTE_MB
     # List of container definitions that will be attached to task
     container_definition_configs: list[OLFargateContainerDefinitionConfig]
     model_config = ConfigDict(arbitrary_types_allowed=True)

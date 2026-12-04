@@ -94,7 +94,7 @@ def pkce_apisix(tmp_path_factory):
             ),
         ),
     )
-    openid_connect = {
+    openid_connect: dict[str, Any] = {
         **oidc.get_full_oidc_plugin_config(unauth_action="auth")["config"],
         # The values the ingress controller merges in from the secretRef.
         "client_id": "ol-integration-test",

@@ -81,13 +81,13 @@ class OLApplicationLoadBalancedFargateConfig(AWSBase):
     # ECS cluster that will be parent of ECS Service. Will be created if not provided
     cluster: Cluster | None = None
     # Desired count for number of tasks on ECS Service
-    desired_count: PositiveInt = PositiveInt(1)
+    desired_count: PositiveInt = 1
     # Domain name for the load balancer. Eg- api.some-service.com
     domain_name: str | None
     # Route 53 hosted zone. Eg- some-service.com
     zone_name: str | None = None
     # Seconds to ignore failing load balancer health checks on newly created tasks
-    health_check_grace_period_seconds: PositiveInt = PositiveInt(60)
+    health_check_grace_period_seconds: PositiveInt = 60
     # Port load balancer listener will be available on. HTTP defaults to 80, HTTPS
     # defaults to 443
     listener_port: PositiveInt | None
@@ -96,10 +96,10 @@ class OLApplicationLoadBalancedFargateConfig(AWSBase):
     # Name of load balancer
     load_balancer_name: str
     # Max amount, as percentage, of running tasks that can run during a deployment
-    deployment_max_percent: PositiveInt = PositiveInt(100)
+    deployment_max_percent: PositiveInt = 100
     # Minimum amount, as percentage, of running and healthy tasks required during a
     # deployment
-    deployment_min_percent: PositiveInt = PositiveInt(50)
+    deployment_min_percent: PositiveInt = 50
     # If true, load balancer will be internal; not public
     internal: bool = False
     # Whether or not listener will accept requests from all IP addresses
@@ -268,7 +268,7 @@ class OLApplicationLoadBalancedFargateService(pulumi.ComponentResource):
             config, target_group
         )
 
-        config = OLFargateServiceConfig(
+        service_config = OLFargateServiceConfig(
             service_name=config.service_name,
             cluster=config.cluster,
             service_role=None,
@@ -287,7 +287,7 @@ class OLApplicationLoadBalancedFargateService(pulumi.ComponentResource):
             opts=resource_options,
         )
 
-        self.service = OLFargateService(config)
+        self.service = OLFargateService(service_config)
 
         component_outputs = {
             "cluster": self.service.cluster,

@@ -360,8 +360,10 @@ class K8sAppLabels(K8sGlobalLabels):
     source_repository are required here.
     """
 
-    product: Product
-    application: Application
+    # Narrowing a mutable field breaks substitutability for writes, which ty
+    # reports; nothing assigns these after construction.
+    product: Product  # ty: ignore[incompatible-mutable-override]
+    application: Application  # ty: ignore[incompatible-mutable-override]
     source_repository: str
     pod_security_group: str | None = None
     commit_sha: str | None = None

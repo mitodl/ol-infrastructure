@@ -15,7 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -1027,6 +1027,9 @@ dagster_auth_binding = OLEKSAuthBinding(
     )
 )
 
+if dagster_auth_binding.iam_policy is None:
+    msg = "Dagster's auth binding must create an IAM policy for the Vault AWS role"
+    raise ValueError(msg)
 dagster_vault_iam_role = vault.aws.SecretBackendRole(
     f"ol-mitopen-iam-permissions-vault-policy-{stack_info.env_suffix}",
     name="dagster",
@@ -3019,9 +3022,17 @@ def grpc_health_check_command(port: int) -> list[str]:
     ]
 
 
+class CodeLocation(TypedDict):
+    """A Dagster user code location and the gRPC port it serves."""
+
+    name: str
+    module: str
+    port: int
+
+
 # Define the user code deployments before the main helm chart so they can be referenced
 # Define all code locations based on ol-data-platform structure
-code_locations: list[dict[str, str | int]] = [
+code_locations: list[CodeLocation] = [
     {"name": "data_loading", "module": "data_loading.definitions", "port": 4000},
     {"name": "edxorg", "module": "edxorg.definitions", "port": 4002},
     {"name": "lakehouse", "module": "lakehouse.definitions", "port": 4003},
@@ -3046,9 +3057,9 @@ multi_replica_locations = {"legacy_openedx", "lakehouse", "data_loading", "ml"}
 
 deployments = []
 for location in code_locations:
-    name: str = location["name"]  # type: ignore[assignment]
-    module: str = location["module"]  # type: ignore[assignment]
-    port: int = location["port"]  # type: ignore[assignment]
+    name = location["name"]
+    module = location["module"]
+    port = location["port"]
 
     # Get image tag from environment variable set by Concourse pipeline
     # The pipeline tags each image with the git short-ref of the commit
@@ -3063,7 +3074,7 @@ for location in code_locations:
         # Fallback to tag-based reference
         image_tag_or_digest = dagster_config.get("docker_image_tag") or "latest"
 
-    deployment = {
+    deployment: dict[str, Any] = {
         "name": name.replace("_", "-"),
         "image": {
             "repository": ecr_image_uri(f"mitodl/dagster-{name}"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pulumi
 
@@ -47,7 +48,7 @@ LOCAL_OIDC_SECRET = "ol-mitlearn-oidc"  # noqa: S105  # pragma: allowlist secret
 
 def _local_bindings(**overrides) -> definition.LearnAiBindings:
     """Return bindings shaped like the ones a k3d program would build."""
-    settings = {
+    settings: dict[str, Any] = {
         "env_suffix": "dev",
         "hostnames": definition.LearnAiHostnames(
             api="ai.learn.mit.test",
@@ -87,7 +88,7 @@ def _local_bindings(**overrides) -> definition.LearnAiBindings:
 
 def _deployed_bindings(**overrides) -> definition.LearnAiBindings:
     """Return bindings shaped like the ones the deployed program builds."""
-    settings = {
+    settings: dict[str, Any] = {
         "cluster": definition.ClusterCapabilities(
             security_group_id=pulumi.Output.from_input("sg-test"),
             security_group_name=pulumi.Output.from_input("learn-ai-app"),
@@ -184,6 +185,7 @@ def test_deployed_bindings_keep_the_eks_wiring():
     assert config.application_lb_service_app_protocol == KubernetesServiceAppProtocol.WS
     assert config.init_migrations
     assert config.init_collectstatic
+    assert config.granian_config is not None
     assert config.granian_config.interface == "asgi"
     assert config.granian_config.worker_startup_rss == 600
 
@@ -257,6 +259,7 @@ def test_sizing_defaults_are_the_deployed_values():
 
     assert config.resource_requests == {"cpu": "100m", "memory": "1000Mi"}
     assert config.resource_limits == {"memory": "2048Mi"}
+    assert config.celery_beat_config is not None
     assert config.celery_beat_config.resource_requests == {
         "cpu": "10m",
         "memory": "1000Mi",

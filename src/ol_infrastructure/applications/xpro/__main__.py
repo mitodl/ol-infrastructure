@@ -805,7 +805,8 @@ if k8s_deploy:
             target_name=_celery_name,
             controlled_resources=["cpu", "memory"],
             container_name="celery-worker",
-            **_worker_vpa_bounds,
+            min_allowed=_worker_vpa_bounds["min_allowed"],
+            max_allowed=_worker_vpa_bounds["max_allowed"],
             opts=ResourceOptions(depends_on=[xpro_k8s_app]),
         )
     if xpro_k8s_app.beat_deployment_name:
@@ -816,7 +817,8 @@ if k8s_deploy:
             target_name=xpro_k8s_app.beat_deployment_name,
             controlled_resources=["cpu", "memory"],
             container_name="celery-beat",
-            **_worker_vpa_bounds,
+            min_allowed=_worker_vpa_bounds["min_allowed"],
+            max_allowed=_worker_vpa_bounds["max_allowed"],
             opts=ResourceOptions(depends_on=[xpro_k8s_app]),
         )
 

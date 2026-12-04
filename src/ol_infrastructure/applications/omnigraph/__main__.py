@@ -1128,14 +1128,14 @@ actor_tokens_secret = OLVaultK8SSecret(
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
-        # Whichever of the two writers this environment uses has to have
-        # written the Vault path before the VSO is asked to render it —
-        # otherwise the Secret comes up empty and the Deployment that mounts it
-        # sits in ContainerCreating. Exactly one of these is ever non-None.
+        # The token-sync bootstrap Job has to have written the Vault path before
+        # the VSO is asked to render it — otherwise the Secret comes up empty
+        # and the Deployment that mounts it sits in ContainerCreating. The SOPS
+        # writer above never runs: an unset omnigraph:keycloak_url raises
+        # before it.
         depends_on=[
             omnigraph_auth_binding.vault_k8s_resources,
-            *([actor_tokens_vault_secret] if actor_tokens_vault_secret else []),
-            *([token_sync.bootstrap_job] if token_sync else []),
+            token_sync.bootstrap_job,
         ],
     ),
 )
