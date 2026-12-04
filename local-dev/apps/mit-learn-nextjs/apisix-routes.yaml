@@ -37,14 +37,12 @@ spec:
       servicePort: 3000
     # next dev HMR runs over a websocket; harmless for the production image.
     websocket: true
+    # No plugin here sets response headers. In production nothing between
+    # Fastly and Next.js changes the headers a browser receives, so a header
+    # set here would hide what Next.js itself sends. Pinned by
+    # tests/local_dev/test_mit_learn_nextjs_route.py.
     plugins:
     - name: redirect
       enable: true
       config:
         http_to_https: true
-    - name: response-rewrite
-      enable: true
-      config:
-        headers:
-          set:
-            Referrer-Policy: "origin"
