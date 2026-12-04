@@ -78,6 +78,8 @@ up)
     # and Pulumi adopts nothing. ApisixTls is not in the list, so hand-written
     # ones pass; objects Tilt applies beside the program on purpose (learn-ai's
     # sandbox) carry ol.mit.edu/yaml-by-design, which the selector excludes.
+    # Migration shim: needed while apps still move from Tilt YAML to a Pulumi
+    # program. Remove it 60 days after the last app moves.
     legacy="deploy,svc,secret,cm,apisixroute,apisixpluginconfig -l app.kubernetes.io/managed-by=tilt,!ol.mit.edu/yaml-by-design$app_selector"
     # shellcheck disable=SC2086
     if leftovers="$(kubectl_ get $legacy -o name)" && [ -n "$leftovers" ]; then

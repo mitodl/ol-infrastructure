@@ -228,6 +228,9 @@ kept_image_volumes() {
 # Every failure returns nonzero, so with `set -e` teardown stops before
 # `k3d cluster delete`. The cluster's own copy of its images is still there
 # for a retry, or for --drop-images.
+#
+# Migration shim, added 2026-10-28: after 2026-12-27, remove the copy and
+# keep only the stop. Every cluster created since mounts the named volumes.
 keep_node_images() {
     local node vol src nodes
     # No mapfile and no expanding a possibly empty array: macOS ships bash
