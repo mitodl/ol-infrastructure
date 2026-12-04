@@ -83,8 +83,8 @@ All commands are in namespace `starrocks`, on the environment's data cluster.
 
 1. Pause the `lakehouse` dbt schedules and sensors in Dagster. Note which were
    running, so the last step of either path restarts only those.
-2. Where the stack sets `cn_config.keda` (QA), pause the CN ScaledObject, which
-   otherwise keeps writing the CN replica count:
+2. Where the stack sets `cn_config.keda` (QA and Production), pause the CN
+   ScaledObject, which otherwise keeps writing the CN replica count:
    `kubectl -n starrocks annotate scaledobject lakehouse-starrocks-cn autoscaling.keda.sh/paused=true`.
    Unpause it with `autoscaling.keda.sh/paused-` when the schedules restart.
 3. Stop the operator, so nothing reconciles while you work:
