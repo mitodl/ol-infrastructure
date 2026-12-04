@@ -31,8 +31,60 @@ config.define_string_list("prebuilt_tags", usage="Published image tag to run for
 config.define_string_list("lake_host_ports", usage="Host ports for the data-platform lake forwards, e.g. rustfs=9100 gravitino=9101 (defaults: starrocks=9030 gravitino=9001 rustfs=9000). Move one that another process on your machine already holds.")
 config.define_string("disk_keep_tags", usage="Newest tilt-built image tags kept per repo by the disk janitor (default: 3). Overrides LOCAL_DEV_DISK_KEEP_TAGS env var.")
 config.define_string("disk_buildcache_max_gb", usage="Docker build-cache size cap in GB (default: 10% of total disk; 0 disables). Overrides LOCAL_DEV_BUILDCACHE_MAX_GB env var.")
-config.define_string("log_retention_period", usage="How long Grafana/Loki keeps local-dev logs, as a whole number of days, e.g. 72h or 3d (default: 168h). Overrides LOCAL_DEV_LOG_RETENTION env var.")
-config.define_string("keycloak_image", usage="Keycloak server image for the core stack (default: the published mitodl/keycloak digest). Set and cleared by local-dev/scripts/kc-theme-image.sh to test an unreleased ol-keycloakify theme. Overrides LOCAL_DEV_KEYCLOAK_IMAGE env var.")
+
+# The core stack's per-developer config lives in this gitignored file, which
+# setup.sh creates from the committed example. It is recreated here before the
+# moved-settings check below, whose fix is a `pulumi config set` on this file:
+# run against a missing file, that would write one holding only the new key,
+# without the example's encryptionsalt or APISIX keys.
+core_stack_file = config.main_dir + "/local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml"
+_core_config_set = "pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev"
+if not os.path.exists(core_stack_file):
+    local(["cp", core_stack_file + ".example", core_stack_file], quiet=True)
+    # Added 2026-12-08; delete this warning after 2027-02-06. Git deletes the
+    # file when you leave a commit that still tracked it, which happens once on
+    # the pull that gitignores it and again on every return from an older
+    # checkout. The second case silently discards the developer's settings.
+    warn(("Created local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml from its .example. "
+          + "This is expected once, on your first Tilt run since 2026-12-08. "
+          + "If you see it again, checking out an older commit deleted the file, and any log_retention_period "
+          + "or keycloak_image you set there is back to its default; set it again, from the repository root, with:\n"
+          + "  %s <key> <value>") % _core_config_set)
+
+# tilt_config.json settings (and the environment variables that stood in for
+# them) that moved elsewhere. Tilt refuses an unknown key with "specified
+# unknown setting name" and no hint of where it went, and an environment
+# variable nothing reads is silently ignored, so these fail here first with
+# the command that sets the value in its new home. Each entry may be deleted
+# 60 days after its date: until then it fires only for a developer who still
+# sets the old name.
+moved_settings = [
+    # (date added, tilt_config.json key, environment variable, command that sets it now)
+    ("2026-12-04", "log_retention_period", "LOCAL_DEV_LOG_RETENTION", _core_config_set + " log_retention_period"),
+    ("2026-12-04", "keycloak_image", "LOCAL_DEV_KEYCLOAK_IMAGE", _core_config_set + " keycloak_image"),
+]
+_tilt_config = read_json(config.main_dir + "/tilt_config.json", {})
+_moved_errors = []
+for _added, _key, _env, _set_cmd in moved_settings:
+    _json_value = _tilt_config.get(_key)
+    _env_value = os.environ.get(_env)
+    _sources = []
+    if _json_value != None:
+        _sources.append("tilt_config.json's " + _key)
+    if _env_value != None:
+        _sources.append("the " + _env + " environment variable")
+    if not _sources:
+        continue
+    _error = "%s moved to the core Pulumi stack's config. Remove %s" % (_key, " and ".join(_sources))
+    # The value that took effect: a non-empty tilt_config.json value won over
+    # the environment variable.
+    _value = _json_value or _env_value
+    if _value:
+        _error += ", then run, from the repository root:\n  %s '%s'" % (_set_cmd, _value)
+    _moved_errors.append(_error + "\n")
+if _moved_errors:
+    fail("".join(_moved_errors))
+
 cfg = config.parse()
 
 # ocw-studio is deliberately absent from this default. It brings a privileged
@@ -92,18 +144,6 @@ for _kv in cfg.get("prebuilt_tags", []):
     if not (_key and _tag) or "=" in _tag:
         fail('prebuilt_tags: expected "app=tag", got "%s"' % _kv)
     prebuilt_tags[_key] = _tag
-
-# How long Loki keeps logs. Empty means the Pulumi program's own default (168h).
-# Set it per-developer in the gitignored tilt_config.json — it is deliberately
-# not pinned in Pulumi.local-dev.core.Dev.yaml, since Pulumi config would win
-# over the environment and silently override this.
-log_retention_period = cfg.get("log_retention_period") or os.environ.get("LOCAL_DEV_LOG_RETENTION", "")
-
-# Keycloak server image. Empty means the Pulumi program's own default (the
-# published mitodl/keycloak digest). Set it to a locally built image to test an
-# unreleased ol-keycloakify theme -- see "Testing a local ol-keycloakify build"
-# in local-dev/README.md. Same not-pinned-in-Pulumi-config caveat as above.
-keycloak_image = cfg.get("keycloak_image") or os.environ.get("LOCAL_DEV_KEYCLOAK_IMAGE", "")
 
 # Workspace root: directory that contains ol-infrastructure and sibling app repos.
 # Override with MITOL_WORKSPACE_ROOT environment variable.
@@ -523,14 +563,8 @@ local_resource(
     # is currently locked". pulumi-clear-stale-lock.sh removes only locks
     # whose process is gone.
     cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; {plugins} local-dev.core.Dev pulumi_kubernetes && {clear} {locks} && pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'".format(plugins=pulumi_plugins, clear="{}/local-dev/scripts/pulumi-clear-stale-lock.sh".format(config.main_dir), locks="{}/local-dev/infra/.pulumi/.pulumi/locks/organization/ol-local-dev-core/local-dev.core.Dev".format(config.main_dir)),
-    # Passed as environment rather than interpolated into the command string:
-    # log_retention_period is developer-supplied, and a value containing shell
-    # metacharacters would otherwise be interpreted here instead of reaching
-    # validate_retention_period() in observability.py.
     env={
         "LOCAL_DEV_ROOT_DOMAIN": root_domain,
-        "LOCAL_DEV_LOG_RETENTION": log_retention_period,
-        "LOCAL_DEV_KEYCLOAK_IMAGE": keycloak_image,
         # Gates the per-app resources added since enabled_apps existed (the
         # ocw-studio namespace/databases, the RustFS object store and the
         # data-platform lake). The four original apps are still provisioned
@@ -544,6 +578,8 @@ local_resource(
     deps=[
         "./local-dev/infra/modules",
         "./local-dev/infra/core/__main__.py",
+        # A `pulumi config set` (kc-theme-image.sh's among them) re-applies.
+        core_stack_file,
         "./local-dev/scripts/pulumi-plugins.py",
         "./local-dev/scripts/pulumi-clear-stale-lock.sh",
         # APISIX's values, Gateway and global rule come from the deployed
