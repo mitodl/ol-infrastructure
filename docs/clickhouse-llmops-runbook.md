@@ -172,7 +172,7 @@ Turning it on:
    prints a non-empty value.
 4. `pulumi up`. The operator restarts every replica once.
 5. `vault write -f database-clickhouse/reset/clickhouse`, then issue and revoke
-   a test credential (step 5 of [Before the window](#before-the-window)).
+   a test credential (step 7 of [Before the window](#before-the-window)).
 
 Rotating `vault_admin`'s password, outside a cutover window, since Vault can
 neither issue nor revoke between steps 2 and 4:
@@ -240,7 +240,8 @@ The upstream policy attachment is the chart's `clickhouse-tiered-storage-ttl`
 Job (`clickhouse.tieredStorage.ttl.enabled`), not a Liquibase migration. It and
 the chart's cold-tier migration Job render only when `clickhouse.enabled` is
 true, i.e. when the chart runs ClickHouse itself. Our opik stack sets it false,
-so we run the equivalent statements ourselves (step 7).
+so we run the equivalent statements ourselves (step 7 of
+[The cutover, QA first](#the-cutover-qa-first)).
 
 ### Before the window
 
@@ -258,13 +259,43 @@ so we run the equivalent statements ourselves (step 7).
    maps it onto our deployment. Install a `clickhouse-client` matching the
    server major and port-forward `svc/clickhouse` 9000 in namespace
    `clickhouse`.
-4. Set these in `component.backend.env` in `applications/opik/__main__.py`,
-   apply the opik stack, then `kubectl -n opik rollout restart
-   deployment/opik-backend` (the chart does not roll pods on a ConfigMap
-   change) and confirm with `kubectl -n opik rollout status`:
-   - `ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED=true`
-   - `ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED=true`
-5. Issue the cutover user from Vault. The `opik-cutover` role on the
+4. Every backend flag the cutover flips goes in the opik stack's
+   `opik:backend_flags` (env var name to `true`/`false`), e.g.
+   ```yaml
+   opik:backend_flags:
+     UUID_VALIDATION_ENABLED: true
+   ```
+   Applying a change rolls only `opik-backend`: the flags also land in a
+   ConfigMap named `opik-backend-flags-<hash of the flags>` in the backend's
+   `envFrom`, so a new set changes the pod template, and the apply waits for
+   the rollout. Confirm it finished and that every pod belongs to the new
+   ReplicaSet:
+   ```bash
+   kubectl -n opik rollout status deployment/opik-backend
+   kubectl -n opik get pods -l component=opik-backend \
+     -o custom-columns=NAME:.metadata.name,HASH:.metadata.labels.pod-template-hash,START:.status.startTime
+   ```
+   The flags still need upstream's positive per-pod checks; the rollout only
+   shows the value reached the pods. The span weeks flags
+   (`ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_*`) have their own ordering in the
+   spans README: the span weeks backfill finishes before the spans cutover,
+   and `SPAN_WEEKS_READ_ENABLED` goes on only after the spans `EXCHANGE`, not
+   with the non-nullable flag.
+5. Turn on `UUID_VALIDATION_ENABLED` at least 24 hours before the backfill
+   (upstream prereq 1), so no new future-dated ids open partitions
+   mid-cutover. With the chart's 24h `uuidV7ValidationWindow` the backend then
+   rejects writes whose UUIDv7 id is more than 24 hours from now, in either
+   direction, with HTTP 400. `UUID_VALIDATION_AUDIT_ONLY: true` counts and
+   logs those writes instead (metric `opik.ingestion.uuid_v7.rejected`); run
+   it that way first where clients might send old ids, then turn it off and
+   wait 24 hours.
+6. Right before each backfill, turn on
+   `ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED` (traces) or
+   `ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED` (spans).
+   Keep it on through the soak, since a rollback's reverse replay reads the
+   deletion bridge, and remove it after that table's `finalize.sh`. Trace
+   capture should be off again before the spans cutover starts.
+7. Issue the cutover user from Vault. The `opik-cutover` role on the
    `database-clickhouse` mount holds the forward path of upstream's "Required
    privileges" (all four privileges on every `RENAME`/`EXCHANGE` name,
    `ALTER DELETE` plus column-scoped `ALTER UPDATE(_row_exists)` for the
@@ -293,9 +324,9 @@ so we run the equivalent statements ourselves (step 7).
    one. Then run
    `delta_replay.sh` once anchored at the current instant as the privilege
    smoke test.
-6. Freeze Opik chart upgrades (Renovate) from the backfill until `finalize.sh`.
+8. Freeze Opik chart upgrades (Renovate) from the backfill until `finalize.sh`.
    A Liquibase change to `traces` or `spans` mid-window races the swap.
-7. Take an on-demand SQL backup and don't start until it has finished:
+9. Take an on-demand SQL backup and don't start until it has finished:
    ```bash
    kubectl -n clickhouse create job --from=cronjob/clickhouse-backup clickhouse-backup-precutover
    kubectl -n clickhouse wait --for=condition=complete --timeout=1h job/clickhouse-backup-precutover
@@ -316,8 +347,9 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    `backfill_start` it prints.
 2. `delta_replay.sh --backfill-start '<backfill_start> UTC'`, then a full
    `verify.sh` (no sampling).
-3. Set `ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE=true` (or the
-   `SPAN_` one), roll the backend as in step 4 above, and check it positively:
+3. Set `ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE` (or the `SPAN_`
+   one) in `opik:backend_flags`, apply and confirm the roll as in step 4 of
+   "Before the window", and check it positively:
    an in-progress trace written through the API stores the epoch/NaN sentinel.
 4. Final `delta_replay.sh` (record `delta_start`), then immediately
    `exchange_and_wrap.sh --backfill-start '<backfill_start> UTC'
@@ -337,7 +369,8 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    reasoning applies. Work the upstream "When the cutover is done" checklist.
    Keep `traces_pre_cutover_backup` parked through the soak.
 6. After the soak, `finalize.sh` drops the parked backup. That is the point of
-   no return.
+   no return. Then remove that table's deletion capture flag from
+   `opik:backend_flags`.
 7. Tier both tables, only after `finalize.sh`. Upstream freezes DDL on these
    tables until then (prereq 11, "Point of no return"). If one is tiered
    mid-soak and then rolled back (stage B) and finalized, the recycled empty
@@ -371,8 +404,8 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    FROM system.parts WHERE database = 'opik_db' AND table IN ('traces', 'spans') AND active
    GROUP BY table, disk_name;
    ```
-   Then set `ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED=true` on the
-   backend. That check only counts rows in `system.disks` named `cold_s3`, so
+   Then set `ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED` in
+   `opik:backend_flags`. That check only counts rows in `system.disks` named `cold_s3`, so
    it fails readiness when the disk is missing from the server's config, not
    when S3 is unreachable. Reachability shows up as failed moves and reads in
    the ClickHouse logs and `system.part_log`.

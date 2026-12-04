@@ -5,3 +5,5 @@ config:
   opik:k8s_domain: opik-qa.ol.mit.edu
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa
+  opik:backend_flags:
+    UUID_VALIDATION_ENABLED: true

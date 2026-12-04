@@ -25,6 +25,8 @@ the main backend container (the chart only wires its ``secretRefs`` into the mai
 container, not the migration init container) and never lands in a ConfigMap.
 """
 
+import hashlib
+import json
 from pathlib import Path
 
 import pulumi_kubernetes as kubernetes
@@ -292,6 +294,72 @@ opik_backend_version_configmap = kubernetes.core.v1.ConfigMap(
     data={"OPIK_VERSION": OPIK_BACKEND_VERSION},
 )
 
+############################################################
+# Backend flags for the traces/spans v2 cutover
+#
+# The upstream cutover runbooks (apps/opik-backend/data-migrations/
+# {traces,spans}-local-v2-cutover/README.md) flip these one at a time, and
+# each must be live on every backend pod before the next step: deletion
+# capture before the backfill, the non-nullable columns flag before the
+# EXCHANGE. The chart renders them into the shared opik-backend ConfigMap,
+# which a running pod never rereads, and its only pod-annotation knob is
+# global, so it would roll the frontend and python-backend too.
+#
+# opik:backend_flags (env var name -> bool) sets them in component.backend.env
+# so the opik-backend ConfigMap shows the live value, and also in a ConfigMap
+# named for a hash of the set, listed in envFrom. Changing a flag renames that
+# ConfigMap, which changes the backend pod template, so the apply rolls the
+# backend and Helm waits for the rollout. With no flags set there is no
+# ConfigMap and the pod template is unchanged.
+############################################################
+OPIK_BACKEND_FLAG_NAMES = frozenset(
+    {
+        "UUID_VALIDATION_ENABLED",
+        "UUID_VALIDATION_AUDIT_ONLY",
+        "ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_COLUMNS_NON_NULLABLE",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_BACKFILL_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_READ_ENABLED",
+        "ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED",
+    }
+)
+
+
+def _backend_flags(configured: dict[str, object]) -> dict[str, str]:
+    unknown = sorted(set(configured) - OPIK_BACKEND_FLAG_NAMES)
+    if unknown:
+        msg = f"opik:backend_flags has unknown keys {unknown}"
+        raise ValueError(msg)
+    not_bool = sorted(
+        name for name, value in configured.items() if not isinstance(value, bool)
+    )
+    if not_bool:
+        msg = f"opik:backend_flags values must be true or false: {not_bool}"
+        raise ValueError(msg)
+    return {name: str(value).lower() for name, value in sorted(configured.items())}
+
+
+opik_backend_flags = _backend_flags(opik_config.get_object("backend_flags") or {})
+opik_backend_flags_envfrom = []
+if opik_backend_flags:
+    flags_digest = hashlib.sha256(
+        json.dumps(opik_backend_flags, sort_keys=True).encode()
+    ).hexdigest()[:10]
+    opik_backend_flags_configmap = kubernetes.core.v1.ConfigMap(
+        f"opik-backend-flags-{flags_digest}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"opik-backend-flags-{flags_digest}",
+            namespace=OPIK_NAMESPACE,
+            labels=k8s_global_labels,
+        ),
+        data=opik_backend_flags,
+    )
+    opik_backend_flags_envfrom.append(
+        {"configMapRef": {"name": opik_backend_flags_configmap.metadata.name}}
+    )
+
 ###################################
 #   Opik Helm Release (K8S)       #
 ###################################
@@ -475,6 +543,7 @@ opik_helm_release = kubernetes.helm.v3.Release(
                         # version bump. If a custom provider ever needs an
                         # internal token URL, this is the knob.
                         "LLM_PROVIDER_TOKEN_AUTH_DESTINATION_GUARD": "strict",
+                        **opik_backend_flags,
                     },
                     # Layer the VSO-synced credentials Secret on top of the
                     # ConfigMap. Listing the Secret last lets it override the
@@ -489,6 +558,7 @@ opik_helm_release = kubernetes.helm.v3.Release(
                                 "name": opik_backend_version_configmap.metadata.name
                             }
                         },
+                        *opik_backend_flags_envfrom,
                         {"secretRef": {"name": clickhouse_credentials_secret_name}},
                     ],
                 },
