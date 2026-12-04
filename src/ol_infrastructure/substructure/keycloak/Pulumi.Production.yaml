@@ -182,7 +182,8 @@ config:
     # it was meant to be on. mitxonline's /scim/v2/Bulk is the same mitol.scim
     # view Learn's provider uses, advertising 1000 operations and 1048576 bytes. Bulk takes Learn's
     # values. Sort stays off, as live: mitol.scim advertises it unsupported.
-    # mitxonline needs fullName to set its users' names.
+    # The live provider had no custom mappings (read 2026-11-23); fullName is
+    # added on apply, because mitxonline sets its users' names from it.
     filter_supported: true
     filter_max_results: 50
     sort_supported: false
