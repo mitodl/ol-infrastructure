@@ -34,6 +34,7 @@ from ol_infrastructure.applications.mitxonline import definition
 from ol_infrastructure.applications.mitxonline.k8s_secrets import (
     create_mitxonline_k8s_secrets,
 )
+from ol_infrastructure.applications.mitxonline.vcl import mitxonline_snippets
 from ol_infrastructure.components.aws.cache import (
     OLAmazonCache,
     OLAmazonRedisConfig,
@@ -61,6 +62,7 @@ from ol_infrastructure.components.services.fastly import (
 from ol_infrastructure.components.services.k8s import (
     OLApplicationK8s,
     OLApplicationK8sCeleryRedisConfig,
+    celery_worker_deployment_name,
 )
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
@@ -874,88 +876,6 @@ if bindings.openedx_login_gate is not None:
 
 ## Fastly Service
 
-# UAI B2C paths that should redirect to MIT Learn.
-uai_b2c_redirects: dict[str, str] = {
-    "/programs/program-v1:UAI+B2C/": f"https://{learn_frontend_domain}/programs/program-v1:UAI+B2C",
-    "/programs/program-v1:UAI+B2C.1/": f"https://{learn_frontend_domain}/courses/p/program-v1:UAI+B2C.1",
-    "/programs/program-v1:UAI+B2C.2/": f"https://{learn_frontend_domain}/courses/p/program-v1:UAI+B2C.2",
-    "/programs/program-v1:UAI+B2C.3/": f"https://{learn_frontend_domain}/courses/p/program-v1:UAI+B2C.3",
-    "/programs/program-v1:UAI+B2C.4/": f"https://{learn_frontend_domain}/courses/p/program-v1:UAI+B2C.4",
-    "/programs/program-v1:UAI+B2C.5/": f"https://{learn_frontend_domain}/courses/p/program-v1:UAI+B2C.5",
-    "/courses/course-v1:UAI_SOURCE+UAI.SE.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.SE.1",
-    "/courses/course-v1:UAI_SOURCE+UAI.MLTL.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.MLTL.1",
-    "/courses/course-v1:UAI_SOURCE+UAI.PM.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.PM.1",
-    "/courses/course-v1:UAI_SOURCE+UAI.ST.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.ST.1",
-    "/courses/course-v1:UAI_SOURCE+UAI.ENT.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.ENT.1",
-    "/courses/course-v1:UAI_SOURCE+UAI.HAIM.1/": f"https://{learn_frontend_domain}/courses/course-v1:UAI_SOURCE+UAI.HAIM.1/",
-}
-uai_b2c_redirect_vcl = "\n".join(
-    f'if (req.url.path == "{path}" || req.url.path == "{path_without_slash}") {{\n'
-    f'  set req.http.x-redir-location = "{target}";\n'
-    f"  error 602;\n"
-    f"}}"
-    for path, target in uai_b2c_redirects.items()
-    for path_without_slash in [path.removesuffix("/")]
-)
-
-# Course and program product pages redirect 1:1 to their MIT Learn counterparts.
-# Matches only the top-level /courses/{readable_id} and /programs/{readable_id}
-# routes. Reachable child pages do exist under some of these (e.g. flexible-
-# pricing request forms), but this rule intentionally matches only a single
-# path segment after the prefix, leaving those untouched - not because they're
-# unreachable, but because redirecting them isn't in scope yet. Uses a distinct
-# error code (603) from the UAI B2C redirects (602) above so this is fully
-# additive.
-course_program_redirect_vcl = "\n".join(
-    f'if (req.url.path ~ "^/{prefix}/([^/]+)/?$") {{\n'
-    f'  set req.http.x-redir-location = "https://{learn_frontend_domain}/{prefix}/" re.group.1;\n'
-    f"  error 603;\n"
-    f"}}"
-    for prefix in ("courses", "programs")
-)
-
-# Catalog pages redirect to MIT Learn's unit catalog view - no per-page mapping,
-# every /catalog/* path (and any sub-filter/department) goes to the same fixed
-# destination. Bare /courses/ and /programs/ (no ID) are included here too,
-# since they're the index/listing views for those sections - the per-ID
-# redirect above requires a non-empty path segment, so it never matches these.
-# Uses a distinct error code (604) from the course/program redirects (603) and
-# UAI B2C redirects (602) so this is fully additive.
-catalog_redirect_vcl = (
-    f'if (req.url.path ~ "^/catalog(/.*)?$" || req.url.path ~ "^/(courses|programs)/?$") {{\n'
-    f'  set req.http.x-redir-location = "https://{learn_frontend_domain}/c/unit/mitx";\n'
-    f"  error 604;\n"
-    f"}}"
-)
-
-# Home page redirects to MIT Learn's unit catalog view too - per hq#12506,
-# matches only the exact site root, not any deeper path, so /cms and
-# /staff-dashboard (and everything else) are unaffected by construction.
-# Applies to all requests regardless of login state - there's no distinct
-# logged-in experience at bare "/" today for this to disrupt. Uses a
-# distinct error code (605) from the catalog (604), course/program (603),
-# and UAI B2C (602) redirects above so this is fully additive.
-home_redirect_vcl = (
-    f'if (req.url.path == "/") {{\n'
-    f'  set req.http.x-redir-location = "https://{learn_frontend_domain}/c/unit/mitx";\n'
-    f"  error 605;\n"
-    f"}}"
-)
-
-# Legacy certificate links (shared on LinkedIn, CVs, emails) redirect to the
-# matching MIT Learn certificate page - per hq#14307. Both sites use the same
-# UUID, so no lookup is needed. Any single path segment is forwarded, not just
-# well-formed UUIDs: Learn 404s on unknown IDs, which beats the 500 MITx Online
-# serves for hex-but-not-UUID ones like /certificate/11/ (hq#14605). Uses a
-# distinct error code (606) from the redirects above.
-certificate_redirect_vcl = "\n".join(
-    f'if (req.url.path ~ "^/certificate/{legacy_prefix}([^/]+)/?$") {{\n'
-    f'  set req.http.x-redir-location = "https://{learn_frontend_domain}/certificate/{learn_type}/" re.group.1;\n'
-    f"  error 606;\n"
-    f"}}"
-    for legacy_prefix, learn_type in (("", "course"), ("program/", "program"))
-)
-
 gzip_settings: dict[str, set[str]] = {"extensions": set(), "content_types": set()}
 for k, v in mimetypes.types_map.items():
     if k in (
@@ -1061,149 +981,14 @@ mitxonline_service = fastly.ServiceVcl(
     ],
     snippets=[
         *security_txt_snippets(),
-        vcl_snippet(
-            content=uai_b2c_redirect_vcl,
-            name="Redirect UAI B2C paths to MIT Learn",
-            priority=100,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=course_program_redirect_vcl,
-            name="Redirect course and program pages to MIT Learn",
-            # Runs after the UAI B2C redirects (priority 100) so that their
-            # exact-match overrides (e.g. program-v1:UAI+B2C.1 -> /courses/p/...)
-            # take precedence over this generic 1:1 redirect.
-            priority=150,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=catalog_redirect_vcl,
-            name="Redirect catalog pages to MIT Learn",
-            # /catalog/* doesn't overlap with /courses/* or /programs/*, so
-            # ordering relative to the other recv snippets isn't load-bearing -
-            # placed after them for readability only.
-            priority=160,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=home_redirect_vcl,
-            name="Redirect home page to MIT Learn",
-            # Exact match on "/" only, so it can't shadow /cms, /staff-dashboard,
-            # or any other path - ordering relative to the other recv snippets
-            # isn't load-bearing, placed after them for readability only.
-            priority=170,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=certificate_redirect_vcl,
-            name="Redirect certificate pages to MIT Learn",
-            # /certificate/* doesn't overlap any other redirect, so ordering
-            # isn't load-bearing - placed after them for readability only.
-            priority=180,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent("""\
-            if (obj.status == 602) {
-              set obj.status = 301;
-              set obj.response = "Moved Permanently";
-              set obj.http.Location = req.http.x-redir-location;
-              if (req.url.qs != "") {
-                if (obj.http.Location !~ "\\?") {
-                  set obj.http.Location = obj.http.Location "?" req.url.qs;
-                } else {
-                  set obj.http.Location = obj.http.Location "&" req.url.qs;
-                }
-              }
-              return(deliver);
-            }"""),
-            name="Handle UAI B2C external redirects",
-            type="error",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent("""\
-            if (obj.status == 603) {
-              set obj.status = 301;
-              set obj.response = "Moved Permanently";
-              set obj.http.Location = req.http.x-redir-location;
-              set obj.http.Cache-Control = "no-store";
-              if (req.url.qs != "") {
-                if (obj.http.Location !~ "\\?") {
-                  set obj.http.Location = obj.http.Location "?" req.url.qs;
-                } else {
-                  set obj.http.Location = obj.http.Location "&" req.url.qs;
-                }
-              }
-              return(deliver);
-            }"""),
-            name="Handle course and program redirects to MIT Learn",
-            type="error",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent("""\
-            if (obj.status == 604) {
-              set obj.status = 301;
-              set obj.response = "Moved Permanently";
-              set obj.http.Location = req.http.x-redir-location;
-              set obj.http.Cache-Control = "no-store";
-              if (req.url.qs != "") {
-                if (obj.http.Location !~ "\\?") {
-                  set obj.http.Location = obj.http.Location "?" req.url.qs;
-                } else {
-                  set obj.http.Location = obj.http.Location "&" req.url.qs;
-                }
-              }
-              return(deliver);
-            }"""),
-            name="Handle catalog redirects to MIT Learn",
-            type="error",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent("""\
-            if (obj.status == 605) {
-              set obj.status = 301;
-              set obj.response = "Moved Permanently";
-              set obj.http.Location = req.http.x-redir-location;
-              set obj.http.Cache-Control = "no-store";
-              if (req.url.qs != "") {
-                # 605's Location is a fixed URL with no query string, so a
-                # plain "?" append is always correct here.
-                set obj.http.Location = obj.http.Location "?" req.url.qs;
-              }
-              return(deliver);
-            }"""),
-            name="Handle home page redirects to MIT Learn",
-            type="error",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent("""\
-            if (obj.status == 606) {
-              set obj.status = 301;
-              set obj.response = "Moved Permanently";
-              set obj.http.Location = req.http.x-redir-location;
-              set obj.http.Cache-Control = "no-store";
-              if (req.url.qs != "") {
-                # 606's Location never carries a query string, so a plain
-                # "?" append is always correct here.
-                set obj.http.Location = obj.http.Location "?" req.url.qs;
-              }
-              return(deliver);
-            }"""),
-            name="Handle certificate redirects to MIT Learn",
-            type="error",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent(r"""
-            declare local var.is_media_request BOOL;
-            set var.is_media_request = false;
-            if( req.url ~ "^/media" ) {
-              set var.is_media_request = true;
-              set req.url = regsub(req.url, "^/media/(.*)$", "/\1");
-              unset req.http.Cookie;
-            }"""),
-            name="Route media requests to S3",
-            priority=200,
-            type="recv",
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in mitxonline_snippets(learn_frontend_domain)
         ),
         # Kept under their old names (as on mit-learn) so piloting only changes
         # the content: the signing VCL also unsets the client's Authorization.
@@ -1253,6 +1038,23 @@ mitxonline_fastly_tls = OLFastlyTLS(
 # Celery workers and beat are scaled via KEDA (Redis queue depth), so CPU+memory VPA is safe.
 _worker_vpa_min_allowed = {"cpu": "25m", "memory": "128Mi"}
 _worker_vpa_max_allowed = {"cpu": "1000m", "memory": "3Gi"}
+# The worker that consumes the `celery` queue runs
+# courses.tasks.upgrade_eligible_program_enrollments daily at 01:00 UTC. It
+# materialises every audit ProgramEnrollment with its prefetches in one pool child,
+# adding 0.7-1.4GiB of anonymous RSS for 8-70 minutes on most days (production,
+# 2026-10-25..11-24). The VPA's percentile recommendation discounts a once-a-day
+# spike and, with InPlaceOrRecreate, lowers the limit of the running pod between
+# spikes (down to 1181MiB on 2026-10-31). On 2026-10-28 the run climbed for two hours
+# to 2168MiB and was OOMKilled at a 2176MiB limit, so the task's real peak is
+# unmeasured; the floor is therefore the 3Gi ceiling rather than a margin over 2168MiB.
+# It stays until the task stops loading the whole table. Declared request:limit is
+# 1:1, so this floor is also the lowest limit.
+_upgrade_task_worker_name = celery_worker_deployment_name(
+    "mitxonline", "celery" if mitxonline_celery_topology == "per-queue" else "all"
+)
+_upgrade_task_worker_min_memory = mitxonline_config.get(
+    "celery_worker_vpa_min_allowed_memory"
+)
 for _celery_name in mitxonline_k8s_app.celery_deployment_names:
     make_vpa(
         name=f"{_celery_name}-vpa",
@@ -1261,7 +1063,12 @@ for _celery_name in mitxonline_k8s_app.celery_deployment_names:
         target_name=_celery_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-worker",
-        min_allowed=_worker_vpa_min_allowed,
+        min_allowed=(
+            _worker_vpa_min_allowed | {"memory": _upgrade_task_worker_min_memory}
+            if _celery_name == _upgrade_task_worker_name
+            and _upgrade_task_worker_min_memory
+            else _worker_vpa_min_allowed
+        ),
         max_allowed=_worker_vpa_max_allowed,
         opts=ResourceOptions(depends_on=[mitxonline_k8s_app]),
     )

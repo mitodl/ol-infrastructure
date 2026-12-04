@@ -392,13 +392,14 @@ restores the cluster as of the last snapshot, at most one hour old.
   a snapshot back after an OFF.
 - Ad-hoc native tables created between the last snapshot and the failure are
   lost on either path.
-- QA's AuditLoader plugin (`starrocks_audit_db__`, user `ol_audit_loader`) is
-  installed by hand while it is evaluated, so Path 1 loses it. Path 2 keeps the
-  install record, but each FE loads the plugin zip from its own meta PVC
-  (`/opt/starrocks/fe/meta/ol-plugins/auditloader.zip`). A follower restored
-  onto a new PVC lists the plugin as `ERROR: ... zip file does not exist` and
-  doesn't audit the queries it receives, until the zip is copied to it and it
-  restarts.
+- The AuditLoader plugin (`starrocks_audit_db__`, user `ol_audit_loader`, where
+  `starrocks:audit_loader_enabled` is set) is installed by the substructure
+  stack from a zip that applications/starrocks mounts on every FE from a Secret
+  (`/opt/starrocks/fe/ol-plugins/auditloader.zip`). Path 1 loses the install
+  record and the loader user. Step 8 of Path 1 re-runs the substructure Commands
+  that depend on roles-setup, which includes the AuditLoader ones, and brings
+  both back. Path 2 keeps them, and a follower restored onto a new PVC still
+  finds the zip.
 - A snapshot is a point-in-time copy of the shared-data bucket's own view. It is
   not a backup against losing the bucket. Versioning covers deleted objects for
   14 days. Deleting the bucket itself is blocked only by its non-empty state.

@@ -1,5 +1,6 @@
 """Create the resources needed to run a codejail service.  # noqa: D200"""
 
+import json
 import os
 
 import pulumi_kubernetes as kubernetes
@@ -43,6 +44,31 @@ codejail_labels = K8sGlobalLabels(
     stack=stack_info,
 )
 k8s_global_labels = codejail_labels.model_dump()
+
+# Runs a trivial program through the service's own code-exec endpoint, the same
+# path edxapp uses, and fails unless it comes back with the right result. A pod
+# that can't run jailed code (e.g. leftover sandbox processes hold its whole
+# process quota) gets restarted instead of failing every request sent to it.
+LIVENESS_PROBE_PAYLOAD = json.dumps(
+    {
+        "code": "x = 1",
+        "globals_dict": {},
+        "python_path": [],
+        "limit_overrides_context": None,
+        "slug": "liveness-probe",
+        # Images built before codejailservice's unsafely key was made optional
+        # reject a request without it.
+        "unsafely": False,
+    }
+)
+LIVENESS_PROBE_SCRIPT = f"""\
+import json, urllib.parse, urllib.request
+body = urllib.parse.urlencode({{"payload": {LIVENESS_PROBE_PAYLOAD!r}}}).encode()
+result = json.load(urllib.request.urlopen(
+    "http://localhost:{CODEJAIL_SERVICE_PORT}/api/v0/code-exec", body, timeout=9
+))
+raise SystemExit(result["emsg"] is not None or result["globals_dict"].get("x") != 1)
+"""
 
 setup_k8s_provider(kubeconfig=cluster_stack.require_output("kube_config"))
 
@@ -90,6 +116,14 @@ codejail_deployment = kubernetes.apps.v1.Deployment(
                 labels=workload_labels,
             ),
             spec=kubernetes.core.v1.PodSpecArgs(
+                # Jailed code runs in this pod, and a mounted token is readable
+                # by every user in it. codejail never calls the Kubernetes API.
+                automount_service_account_token=False,
+                # A user namespace per pod gives its UIDs their own host range,
+                # so the per-UID process limit on jailed code (RLIMIT_NPROC)
+                # counts only this pod's processes, not every codejail pod's on
+                # the node.
+                host_users=False,
                 containers=[
                     kubernetes.core.v1.ContainerArgs(
                         name="codejail",
@@ -119,10 +153,54 @@ codejail_deployment = kubernetes.apps.v1.Deployment(
                                 name="http",
                             ),
                         ],
+                        liveness_probe=kubernetes.core.v1.ProbeArgs(
+                            exec_=kubernetes.core.v1.ExecActionArgs(
+                                command=["python", "-c", LIVENESS_PROBE_SCRIPT],
+                            ),
+                            initial_delay_seconds=30,
+                            period_seconds=30,
+                            # Both gunicorn workers may be busy with runs of up
+                            # to REALTIME (4 s) when the probe arrives.
+                            timeout_seconds=10,
+                            failure_threshold=3,
+                        ),
                     ),
                 ],
             ),
         ),
+    ),
+)
+
+# The service only answers code-exec requests from edxapp in its own namespace
+# and never opens connections of its own, so the pod gets no egress. Jailed code
+# shares the pod's network, so this also keeps it off the network. Enforced only
+# on clusters with eks:enable_network_policy.
+codejail_network_policy = kubernetes.networking.v1.NetworkPolicy(
+    f"codejail-network-policy-{env_name}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="codejail",
+        labels=app_labels,
+        namespace=namespace,
+    ),
+    spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=app_labels),
+        policy_types=["Ingress", "Egress"],
+        ingress=[
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(),
+                    )
+                ],
+                ports=[
+                    kubernetes.networking.v1.NetworkPolicyPortArgs(
+                        port=CODEJAIL_SERVICE_PORT,
+                        protocol="TCP",
+                    )
+                ],
+            )
+        ],
+        egress=[],
     ),
 )
 

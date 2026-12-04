@@ -20,6 +20,7 @@ from pydantic import (
 
 from bridge.lib.constants import (
     DEFAULT_OIDC_SESSION_COOKIE_NAME,
+    GATEWAY_IDENTITY_HEADER_ALIASES,
     GATEWAY_IDENTITY_HEADERS,
     OIDC_VAULT_FIELDS,
     LearnSession,
@@ -409,6 +410,7 @@ def oidc_gateway_pre_function_plugin(  # noqa: PLR0913
 
 def gateway_global_pre_function_plugin(
     header_names: Sequence[str] = GATEWAY_IDENTITY_HEADERS,
+    alias_header_names: Sequence[str] = GATEWAY_IDENTITY_HEADER_ALIASES,
 ) -> OLApisixPluginConfig:
     """Build the cluster's one global ``serverless-pre-function``.
 
@@ -472,9 +474,17 @@ def gateway_global_pre_function_plugin(
     spelling would leave the hole open under a different name -- as upstream's
     own clear in ``openid-connect.lua`` does.
 
-    :param header_names: Headers to clear.  Defaults to
-        ``GATEWAY_IDENTITY_HEADERS``, which deliberately omits X-Access-Token
-        and Authorization -- see the constant for why.
+    X-Access-Token gets only that second half.  Its dash spelling stays,
+    because Tika takes it from clients as a shared secret, but its other
+    spellings are cleared, because openid-connect clears only the dash one and
+    ``X_Access_Token`` would otherwise reach an app that reads the gateway's
+    access token.
+
+    :param header_names: Headers to clear in every separator spelling.
+        Defaults to ``GATEWAY_IDENTITY_HEADERS``, which deliberately omits
+        X-Access-Token and Authorization -- see the constant for why.
+    :param alias_header_names: Headers to clear in every separator spelling
+        but their own.  Defaults to ``GATEWAY_IDENTITY_HEADER_ALIASES``.
 
     :returns: A ``serverless-pre-function`` plugin config for a global rule.
     :rtype: OLApisixPluginConfig
@@ -497,7 +507,10 @@ def gateway_global_pre_function_plugin(
                 "status": 308,
                 "require_openid_connect": True,
             },
-            "identity_header_strip": {"headers": list(header_names)},
+            "identity_header_strip": {
+                "headers": list(header_names),
+                "alias_headers": list(alias_header_names),
+            },
         },
     )
 

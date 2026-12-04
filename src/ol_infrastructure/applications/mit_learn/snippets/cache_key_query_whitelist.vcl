@@ -13,7 +13,7 @@
  * client sent it (some redirect routes, e.g. `playlist`, depend on
  * seeing their original query string).
  *
- * The whitelist itself lives in __main__.py as
+ * The whitelist itself lives in vcl.py as
  * CACHE_KEY_QUERY_PARAM_WHITELIST (substituted into the whitelist_expr
  * placeholder below) rather than here, so it's a real Python list -- see
  * that constant's docstring for provenance and how it maps to mit-learn's

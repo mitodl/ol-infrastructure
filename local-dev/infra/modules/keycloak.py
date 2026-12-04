@@ -23,6 +23,9 @@ import pulumi_kubernetes as k8s
 from pulumi import InvokeOptions, Output, ResourceOptions
 
 from bridge.lib.constants import oidc_secret_data
+from ol_infrastructure.substructure.keycloak.client_scopes import (
+    create_identity_provider_claim_mapper,
+)
 from ol_infrastructure.substructure.keycloak.org_flows import (
     create_organization_browser_flows,
     create_organization_first_broker_login_flows,
@@ -397,6 +400,11 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         name="fullname-mapper",
         user_attribute="fullName",
         claim_name="name",
+        opts=kc_opts,
+    )
+    create_identity_provider_claim_mapper(
+        realm_id=realm.realm,
+        client_scope_id=ol_profile_scope.id,
         opts=kc_opts,
     )
 

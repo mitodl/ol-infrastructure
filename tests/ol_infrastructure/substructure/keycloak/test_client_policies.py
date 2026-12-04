@@ -13,6 +13,7 @@ from typing import Any
 
 import pulumi
 import pytest
+import yaml
 
 # Python 3.14+ compatibility: ensure event loop exists for set_mocks()
 try:
@@ -28,6 +29,7 @@ from ol_infrastructure.substructure.keycloak.client_policies import (
     PKCE_MARKER_ATTRIBUTE,
     PKCE_MARKER_VALUE,
     PKCE_REQUIRED_CLIENT_ARGS,
+    SECURE_REDIRECT_URIS_CONFIG,
     create_client_policies,
 )
 from tests.ol_infrastructure.recording_mocks import RecordingMocks
@@ -35,18 +37,30 @@ from tests.ol_infrastructure.recording_mocks import RecordingMocks
 PREFIX = "ol-data-platform"
 
 
-@pytest.fixture
-def resources() -> dict[str, pulumi.runtime.MockResourceArgs]:
-    """Register the policies and return their resources by Pulumi name."""
+def _register(*, enforce_redirect_uris: bool) -> dict[str, Any]:
     recording = RecordingMocks()
     pulumi.runtime.set_mocks(recording, preview=False)
 
     @pulumi.runtime.test
     def register():
-        create_client_policies("ol-data-platform", PREFIX)
+        create_client_policies(
+            "ol-data-platform", PREFIX, enforce_redirect_uris=enforce_redirect_uris
+        )
 
     register()
     return {args.name: args for args in recording.resources}
+
+
+@pytest.fixture
+def resources() -> dict[str, pulumi.runtime.MockResourceArgs]:
+    """Register the policies without the redirects profile, as in QA and Production."""
+    return _register(enforce_redirect_uris=False)
+
+
+@pytest.fixture
+def resources_with_redirects() -> dict[str, pulumi.runtime.MockResourceArgs]:
+    """Register the policies with the redirects profile."""
+    return _register(enforce_redirect_uris=True)
 
 
 def _condition_attributes(policy_inputs: dict[str, Any]) -> dict[str, str]:
@@ -95,6 +109,35 @@ def test_managed_policy_matches_the_managed_marker_only(resources):
     assert _condition_attributes(policy) == {
         MANAGED_MARKER_ATTRIBUTE: MANAGED_MARKER_VALUE
     }
+    assert f"{PREFIX}-redirects-client-profile" not in resources
+
+
+def test_redirects_profile_is_added_to_the_managed_policy(resources_with_redirects):
+    """The redirects profile joins the grants profile on the same marker."""
+    profile = resources_with_redirects[f"{PREFIX}-redirects-client-profile"].inputs
+    assert profile["name"] == "ol-redirects"
+    assert profile["executors"] == [
+        {
+            "name": "secure-redirect-uris-enforcer",
+            "configuration": SECURE_REDIRECT_URIS_CONFIG,
+        }
+    ]
+    policy = resources_with_redirects[f"{PREFIX}-managed-client-policy"].inputs
+    assert policy["profiles"] == ["ol-grants", "ol-redirects"]
+    assert _condition_attributes(policy) == {
+        MANAGED_MARKER_ATTRIBUTE: MANAGED_MARKER_VALUE
+    }
+
+
+@pytest.mark.parametrize(
+    "stack_file",
+    sorted(Path(client_policies.__file__).parent.glob("Pulumi.*.yaml")),
+    ids=lambda path: path.name,
+)
+def test_every_stack_sets_the_redirects_flag(stack_file):
+    """The flag is required, so a stack without it would fail its next preview."""
+    config = yaml.safe_load(stack_file.read_text())["config"]
+    assert config["keycloak_realm:enforce_secure_redirect_uris"] in {"true", "false"}
 
 
 @pytest.mark.parametrize(

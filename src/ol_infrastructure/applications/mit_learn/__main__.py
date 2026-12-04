@@ -42,6 +42,11 @@ from ol_infrastructure.applications.mit_learn.k8s_autoscaling import (
 from ol_infrastructure.applications.mit_learn.k8s_secrets import (
     create_mitlearn_k8s_secrets,
 )
+from ol_infrastructure.applications.mit_learn.vcl import (
+    PATH_REDIRECTS,
+    PREFIX_REDIRECTS,
+    mit_learn_snippets,
+)
 from ol_infrastructure.components.aws.cache import (
     OLAmazonCache,
     OLAmazonRedisConfig,
@@ -865,6 +870,12 @@ for k, v in mimetypes.types_map.items():
     ):
         gzip_settings["extensions"].add(k.strip("."))
         gzip_settings["content_types"].add(v)
+# Next.js serves its RSC payloads (client-side navigations) as
+# text/x-component, a type no file extension maps to. Fastly narrows a
+# brotli-capable client's Accept-Encoding to "br" before it reaches the origin,
+# and Next only compresses with gzip, so the origin sends these uncompressed
+# and this policy is the only thing that compresses them.
+gzip_settings["content_types"].add("text/x-component")
 fastly_shielding_enabled = mitlearn_config.get_bool("enable_fastly_shielding") or False
 fastly_image_optimization_enabled = (
     mitlearn_config.get_bool("enable_fastly_image_optimization") or False
@@ -883,89 +894,6 @@ ocw_courses_bucket_backend_name = "OCW S3 Courses"
 ocw_courses_bucket_fqdn = ocw_site_buckets["buckets"]["live"].apply(
     lambda name: f"{name}.s3.us-east-1.amazonaws.com"
 )
-
-# Query params that actually change what the Next.js origin renders, used to
-# narrow the Fastly cache key (see snippets/cache_key_query_whitelist.vcl).
-# See https://github.com/mitodl/hq/issues/12925 for the traffic analysis.
-#
-# The "search facet" and "application" groups mirror SERVER_KEYED_PARAMS in
-# mit-learn's frontends/main/src/common/searchParams.ts entry-for-entry (that
-# registry makes reading an unregistered param a frontend type error, so the
-# two lists are meant to move together) -- keep the param names and grouping
-# in the same order as that list so a diff between the two is easy to read.
-# The trailing "drawer" group is specific to this repo: LearningResourceDrawer
-# reads those params directly (exempt from mit-learn's registry) but they
-# still select distinct SSR HTML variants of the force-dynamic root layout,
-# so they need the same cache-key protection.
-CACHE_KEY_QUERY_PARAM_WHITELIST = [
-    # React Server Component marker. Its value is a per-navigation token, so
-    # the VCL snippet normalizes it to a constant instead of keying on it
-    # directly -- see the snippet for that logic.
-    "_rsc",
-    # Search facet params.
-    "aggregations",
-    "certification",
-    "certification_type",
-    "completeness_penalty",
-    "content_file_score_weight",
-    "course_feature",
-    "delivery",
-    "department",
-    "dev_mode",
-    "free",
-    "id",
-    "level",
-    "limit",
-    "max_incompleteness_penalty",
-    "min_score",
-    "ocw_topic",
-    "offered_by",
-    "offset",
-    "platform",
-    "professional",
-    "program_boost",
-    "q",
-    "resource_category",
-    "resource_type",
-    "resource_type_group",
-    "score_cutoff",
-    "search_mode",
-    "show_ocw_files",
-    "slop",
-    "sortby",
-    "staleness_horizon_years",
-    "staleness_penalty",
-    "topic",
-    "yearly_decay_percent",
-    # Application params.
-    "resource",
-    "page",
-    "vector_search",
-    "playlist",
-    "t",
-    "token",
-    "error_code",
-    "content_type",
-    "next",
-    "enrollment_status",
-    "error_type",
-    "enrollment_title",
-    "enrollment_org_id",
-    "order_status",
-    "order_id",
-    "account_action",
-    "account_action_status",
-    "is_new_user",
-    "status",
-    "module",
-    "modules",
-    "needs_attention",
-    "view",
-    # LearningResourceDrawer params (not in mit-learn's registry).
-    "syllabus",
-    "syllabus_only",
-    "recommender",
-]
 
 
 # The SHA256 hash of an empty string -- a fixed, public constant (not a
@@ -1237,95 +1165,18 @@ mitlearn_fastly_service = fastly.ServiceVcl(
     ],
     snippets=[
         *security_txt_snippets(),
-        vcl_snippet(
-            name="handle domain redirect",
-            content=textwrap.dedent(
-                rf"""
-                if (req.restarts == 0) {{
-                  set req.http.orig-req-url = req.url;
-                }}
-                unset req.http.Cookie;
-                # Only this service decides which requests use the image optimizer
-                unset req.http.X-Fastly-Imageopto-Api;
-
-                # If the request is for the old DNS name, redirect
-                if (req.http.host == "{mitlearn_config.require("legacy_frontend_domain")}") {{
-                  error 618 "redirect-host";
-                }}
-                """
-            ),
-            type="recv",
-            priority=10,
-        ),
-        vcl_snippet(
-            content=textwrap.dedent(
-                r"""
-            declare local var.is_media_request BOOL;
-            set var.is_media_request = false;
-            if( req.url ~ "^/media" ) {
-              set var.is_media_request = true;
-              unset req.http.Cookie;
-            }"""
-            ),
-            name="Route media requests to S3",
-            priority=200,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent(
-                r"""
-            declare local var.is_ocw_request BOOL;
-            set var.is_ocw_request = false;
-            if (req.url.path ~ "^/courses/o/") {
-              set req.url = regsub(
-                req.url, "^/courses/o/", "/ocw-course-v3/courses/"
-              );
-            }
-            if (req.url.path ~ "^/static_shared/") {
-              set var.is_ocw_request = true;
-            }
-            if (req.url.path ~ "^/ocw-course-v3/") {
-              set var.is_ocw_request = true;
-              # The image optimizer reads its parameters from the query string
-              if (!req.http.X-Fastly-Imageopto-Api) {
-                set req.url = querystring.remove(req.url);
-                if (req.url !~ "\.[^/]+$") {
-                  set req.url = regsub(req.url, "/?$", "/index.html");
-                }
-              }
-              unset req.http.Cookie;
-            }"""
-            ),
-            name="Route OCW courses to S3",
-            priority=200,
-            type="recv",
-        ),
-        vcl_snippet(
-            name="Build cache key from whitelisted query params",
-            content=Template(
-                Path(__file__)
-                .parent.joinpath("snippets/cache_key_query_whitelist.vcl")
-                .read_text()
-            ).substitute(
-                whitelist_expr=(" +\n    querystring.filtersep() +\n    ").join(
-                    f'"{param}"' for param in CACHE_KEY_QUERY_PARAM_WHITELIST
-                )
-            ),
-            type="recv",
-            # After the S3/media routing above, so it sees req.url post
-            # rewrite (e.g. the OCW snippet's querystring.remove), and well
-            # before the cache lookup that always follows vcl_recv.
-            priority=250,
-        ),
-        vcl_snippet(
-            content="unset bereq.http.X-Cache-Key-Url;",
-            name="Strip internal cache-key header before backend fetch on miss",
-            type="miss",
-        ),
-        vcl_snippet(
-            content="unset bereq.http.X-Cache-Key-Url;",
-            name="Strip internal cache-key header before backend fetch on pass",
-            type="pass",
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in mit_learn_snippets(
+                frontend_domain=learn_frontend_domain,
+                legacy_frontend_domain=legacy_learn_frontend_domain,
+                image_optimization=fastly_image_optimization_enabled,
+            )
         ),
         vcl_snippet(
             content=mitlearn_s3_backend_auth_vcl,
@@ -1357,89 +1208,6 @@ mitlearn_fastly_service = fastly.ServiceVcl(
             name="Strip auth headers for OCW S3 pass requests",
             type="pass",
         ),
-        vcl_snippet(
-            name="Redirect for to correct domain",
-            content=textwrap.dedent(
-                rf"""
-                # redirect to the correct host/domain
-                if (obj.status == 618 && obj.response == "redirect-host") {{
-                  set obj.status = 302;
-                  set obj.http.Location = "https://" + "{mitlearn_config.require("frontend_domain")}" + req.url.path + if (std.strlen(req.url.qs) > 0, "?" req.url.qs, "");
-                  return (deliver);
-                }}
-                """
-            ),
-            type="error",
-        ),
-        vcl_snippet(
-            name="handle route dictionary redirect",
-            content=Path(__file__)
-            .parent.joinpath("snippets/redirect_recv.vcl")
-            .read_text(),
-            type="recv",
-            priority=10,
-        ),
-        vcl_snippet(
-            name="Disable stale-while-revalidate when acting as a shield",
-            content=Path(__file__)
-            .parent.joinpath("snippets/shield_stale_while_revalidate_guard.vcl")
-            .read_text(),
-            type="recv",
-            # After the priority-10 redirect snippets, which exit via `error` and so
-            # never reach a cache lookup, and before the priority-200 S3 routing,
-            # which this is independent of. 100 is Fastly's default, so this only
-            # makes the existing order explicit.
-            priority=100,
-        ),
-        vcl_snippet(
-            name="deliver route dictionary redirect",
-            content=Path(__file__)
-            .parent.joinpath("snippets/redirect_deliver.vcl")
-            .read_text(),
-            type="error",
-        ),
-        vcl_snippet(
-            name="Set proper Content-Type for media files",
-            content=Path(__file__)
-            .parent.joinpath("snippets/set_media_content_type.vcl")
-            .read_text(),
-            type="fetch",
-        ),
-        vcl_snippet(
-            name="Serve Learn 404 page for OCW requests",
-            content=Path(__file__)
-            .parent.joinpath("snippets/ocw_404_deliver.vcl")
-            .read_text(),
-            type="deliver",
-        ),
-        vcl_snippet(
-            name="Strip noindex header from NextJS backend",
-            content="unset resp.http.X-Robots-Tag;",
-            type="deliver",
-        ),
-        *(
-            [
-                vcl_snippet(
-                    name="Send OCW course images through the image optimizer",
-                    content=Path(__file__)
-                    .parent.joinpath("snippets/ocw_image_optimization.vcl")
-                    .read_text(),
-                    type="recv",
-                    # After "handle domain redirect" drops a client's copy of the
-                    # header, and before "Route OCW courses to S3" reads it.
-                    priority=150,
-                ),
-                vcl_snippet(
-                    name="Let browsers cache optimized OCW images",
-                    content=Path(__file__)
-                    .parent.joinpath("snippets/ocw_image_cache_control.vcl")
-                    .read_text(),
-                    type="deliver",
-                ),
-            ]
-            if fastly_image_optimization_enabled
-            else []
-        ),
     ],
     **fastly_logging_args(
         name=f"fastly-mit_learn-{stack_info.env_suffix}",
@@ -1466,12 +1234,7 @@ path_redirects_dict_id = mitlearn_fastly_service.dictionaries.apply(
 mitlearn_redirects_dictionary = fastly.ServiceDictionaryItems(
     "mitlearn-redirects-dictionary",
     dictionary_id=path_redirects_dict_id,
-    items={
-        "/dashboard/organization/mit": "/dashboard/organization/mit-universal-ai",
-        "/universal-learning/ai": "/organizational-learning",
-        "/news/systems-thinking-examples-in-the-workplace-how-top-performers-solve-complex-problems": "/articles/systems-thinking-examples-in-the-workplace-how-top-performers-solve-complex-problems",
-        "/news/what-is-an-ai-governance-framework-a-leaders-guide": "/articles/what-is-an-ai-governance-framework-a-leaders-guide",
-    },
+    items=PATH_REDIRECTS,
     service_id=mitlearn_fastly_service.id,
     manage_items=True,
     opts=fastly_provider,
@@ -1485,7 +1248,7 @@ prefix_redirects_dict_id = mitlearn_fastly_service.dictionaries.apply(
 mitlearn_prefix_redirects_dictionary = fastly.ServiceDictionaryItems(
     "mitlearn-prefix-redirects-dictionary",
     dictionary_id=prefix_redirects_dict_id,
-    items={},
+    items=PREFIX_REDIRECTS,
     service_id=mitlearn_fastly_service.id,
     manage_items=True,
     opts=fastly_provider,
