@@ -8,6 +8,12 @@ from parliament.finding import Finding
 
 IAM_POLICY_VERSION = "2012-10-17"
 
+ADMINISTRATOR_ACCESS_POLICY_ARN = "arn:aws:iam::aws:policy/AdministratorAccess"
+READ_ONLY_ACCESS_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+# Groups and policies for console users that infrastructure/aws/iam creates.
+# Under /ol-infrastructure/ so the Concourse infra worker can manage them.
+CONSOLE_GROUP_PATH = "/ol-infrastructure/console/"
+
 # All users with admin access to AWS
 ADMIN_USERNAMES = [
     "cpatti",
@@ -47,6 +53,19 @@ EKS_DEVELOPER_USERNAMES = [
     "jkachel",
     "rlougee",
 ]
+
+# Every IAM user with an AWS console password. They all get the ReadOnly group
+# as their baseline, so add a user here when giving them a console password and
+# remove them when it's deleted.
+CONSOLE_USERNAMES = sorted(
+    {
+        *ADMIN_USERNAMES,
+        "abeglova",
+        "ambady",
+        "ptylkin",
+        "rlougee",
+    }
+)
 
 
 def _is_parliament_finding_filtered(
