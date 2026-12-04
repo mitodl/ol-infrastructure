@@ -413,6 +413,7 @@ if starrocks_config.get_bool("use_cn"):
             kms_key_id=s3_kms_key["arn"],
             bucket_key_enabled=True,
             versioning_enabled=False,
+            intelligent_tiering_enabled=False,
             abort_incomplete_mpu_days=SPILL_OBJECT_EXPIRATION_DAYS,
             lifecycle_rules=[
                 s3.BucketLifecycleConfigurationRuleArgs(
@@ -454,6 +455,7 @@ if starrocks_config.get_bool("use_cn"):
                                 "s3:GetObject",
                                 "s3:PutObject",
                                 "s3:DeleteObject",
+                                "s3:AbortMultipartUpload",
                             ],
                             "Resource": [
                                 f"arn:aws:s3:::{shared_data_bucket_name}/*",
