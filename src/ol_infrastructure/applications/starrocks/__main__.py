@@ -303,11 +303,10 @@ if starrocks_config.get_bool("oidc_enabled"):
 # corresponding S3 buckets.
 #
 # The role gets query-engine access to the same lakes the substructure stack
-# registers catalogs for (query_engine_lake_access): its own, read/write; QA's on
-# production, read/write, for the QA mirror; and QA's on CI, read-only, so slim
-# data CI can defer to QA relations. QA must not get production's policy: the
-# cross-environment denial below covers Glue only, so that policy left the QA role
-# with Get/Put/DeleteObject on production's data lake buckets.
+# registers catalogs for (query_engine_lake_access): its own, read/write, and
+# QA's on production, read/write, for the QA mirror. QA must not get production's
+# policy: the cross-environment denial below covers Glue only, so that policy left
+# the QA role with Get/Put/DeleteObject on production's data lake buckets.
 #
 # The Iceberg external catalogs are created and maintained by the substructure stack
 # (substructure/starrocks) using the pulumi-command local.Command resource.
