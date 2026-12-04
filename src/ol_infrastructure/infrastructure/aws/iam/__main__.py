@@ -1,5 +1,6 @@
 import json
 
+import pulumi_github as github
 from pulumi import ResourceOptions, export
 from pulumi_aws import get_caller_identity, iam
 
@@ -13,6 +14,7 @@ from ol_infrastructure.lib.aws.iam_helper import (
     bedrock_invoke_statements,
     lint_iam_policy,
 )
+from ol_infrastructure.lib.github_helper import get_github_provider
 from ol_infrastructure.lib.ol_types import AWSBase, BusinessUnit, Environment
 from ol_infrastructure.lib.pulumi_helper import make_stack_reference
 
@@ -194,4 +196,87 @@ iam.RolePolicyAttachment(
 export(
     "ol_data_platform_evaluation_gate_role_arn",
     ol_data_platform_evaluation_gate_role.arn,
+)
+
+# ocw-hugo-themes uploads a preview of each pull request to previews/pr-<number>/
+# in the QA test bucket with `aws s3 sync --delete`. Pull requests from forks get
+# no OIDC token, so they get no preview.
+OCW_PREVIEWS_BUCKET = "ocw-content-test-qa"
+OCW_PREVIEWS_PREFIX = "previews/"
+ocw_hugo_themes_pr_previews_token_conditions = {
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:aud": GITHUB_ACTIONS_OIDC_AUDIENCE,
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:sub": "repo:mitodl/ocw-hugo-themes:pull_request",
+}
+ocw_hugo_themes_pr_previews_tags = AWSBase(
+    tags={"OU": BusinessUnit.ocw, "Environment": "applications_qa"}
+).tags
+ocw_hugo_themes_pr_previews_role = iam.Role(
+    "ocw-hugo-themes-pr-previews-role",
+    name="ocw-hugo-themes-pr-previews",
+    path="/ol-infrastructure/github-actions/",
+    description="Uploads ocw-hugo-themes pull request previews to the OCW test bucket.",
+    assume_role_policy=github_actions_oidc_provider.arn.apply(
+        lambda provider_arn: json.dumps(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": "sts:AssumeRoleWithWebIdentity",
+                        "Principal": {"Federated": provider_arn},
+                        "Condition": {
+                            "StringEquals": ocw_hugo_themes_pr_previews_token_conditions
+                        },
+                    }
+                ],
+            }
+        )
+    ),
+    tags=ocw_hugo_themes_pr_previews_tags,
+)
+ocw_hugo_themes_pr_previews_s3_policy = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": [
+        {
+            # sync lists the pull request's folder to find what to upload and
+            # what to delete.
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": f"arn:aws:s3:::{OCW_PREVIEWS_BUCKET}",
+            "Condition": {"StringLike": {"s3:prefix": f"{OCW_PREVIEWS_PREFIX}*"}},
+        },
+        {
+            # PutObject also covers multipart uploads. The bucket's own lifecycle
+            # rule clears the parts of one that fails.
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:DeleteObject"],
+            "Resource": f"arn:aws:s3:::{OCW_PREVIEWS_BUCKET}/{OCW_PREVIEWS_PREFIX}*",
+        },
+    ],
+}
+lint_iam_policy(ocw_hugo_themes_pr_previews_s3_policy)
+ocw_hugo_themes_pr_previews_iam_policy = iam.Policy(
+    "ocw-hugo-themes-pr-previews-s3-policy",
+    name="ocw-hugo-themes-pr-previews-s3",
+    path="/ol-infrastructure/github-actions/",
+    description="Writes ocw-hugo-themes pull request previews to the OCW test bucket.",
+    policy=json.dumps(ocw_hugo_themes_pr_previews_s3_policy),
+    tags=ocw_hugo_themes_pr_previews_tags,
+)
+iam.RolePolicyAttachment(
+    "ocw-hugo-themes-pr-previews-s3-policy-attachment",
+    role=ocw_hugo_themes_pr_previews_role.name,
+    policy_arn=ocw_hugo_themes_pr_previews_iam_policy.arn,
+)
+# ocw-hugo-themes' PR preview workflow reads the role ARN from this repo variable.
+github.ActionsVariable(
+    "ocw-hugo-themes-actions-variable-ocw_previews_aws_role_arn",
+    repository="ocw-hugo-themes",
+    variable_name="OCW_PREVIEWS_AWS_ROLE_ARN",
+    value=ocw_hugo_themes_pr_previews_role.arn,
+    opts=ResourceOptions(provider=get_github_provider("mitodl")),
+)
+export(
+    "ocw_hugo_themes_pr_previews_role_arn",
+    ocw_hugo_themes_pr_previews_role.arn,
 )
