@@ -1,8 +1,8 @@
 // Cache-Control on permanent redirects, set by lib/snippets/permanent_redirect_no_store.vcl.
-// Learn, MITx Online, the redirect service and OCW all deploy the same snippet;
-// it is checked here because route_redirects.vcl makes this service a real
-// source of 301s with no Cache-Control, and the suite has no other deliver
-// snippet to interact with.
+// Learn, MITx Online, the redirect service, OCW and xPRO all deploy the same
+// snippet; it is checked here because route_redirects.vcl makes this service a
+// real source of 301s with no Cache-Control, and the suite has no other deliver
+// snippet to interact with. xPRO has no falco suite of its own.
 //
 // The snippet's `fastly.ff.visits_this_service == 0` guard, which leaves a
 // shield's response to the edge alone, has no test: falco reads the variable as
