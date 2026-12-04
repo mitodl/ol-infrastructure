@@ -294,7 +294,10 @@ class OLApisixHTTPRoute(ComponentResource):
 
         # Create WebSocket-enabled (<name>-ws) Services for routes with
         # websocket=True so APISIX upgrades the connection (appProtocol hint).
-        self._create_websocket_services(
+        # Kept, keyed by the backend Service they stand in for, so a caller
+        # attaching something to the Service the route really sends traffic to
+        # (e.g. a BackendTrafficPolicy) can reference and depend on it.
+        self.websocket_services = self._create_websocket_services(
             route_configs, k8s_namespace, k8s_labels, resource_options
         )
 
@@ -530,10 +533,10 @@ class OLApisixHTTPRoute(ComponentResource):
             if backend_name is None:
                 continue
 
-            ws_name = self._ws_service_name(backend_name)
             # De-dup when multiple routes share the same backend Service.
-            if ws_name in ws_services:
+            if backend_name in ws_services:
                 continue
+            ws_name = self._ws_service_name(backend_name)
 
             port = self._resolve_backend_port(route_config.backend_service_port)
             target_port: str | int = (
@@ -542,7 +545,7 @@ class OLApisixHTTPRoute(ComponentResource):
                 else port
             )
 
-            ws_services[ws_name] = kubernetes.core.v1.Service(
+            ws_services[backend_name] = kubernetes.core.v1.Service(
                 f"OLApisixHTTPRoute-ws-service-{ws_name}",
                 metadata=kubernetes.meta.v1.ObjectMetaArgs(
                     name=ws_name,

@@ -95,11 +95,8 @@ NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
 # APISIX otherwise cuts the request at nginx's 60s proxy_read_timeout and the
 # caller gets a 504 while the publish carries on.
 _HUB_READ_TIMEOUT = "420s"
-# z2jh's Service in front of the hub's proxy, and the sibling OLApisixHTTPRoute
-# creates for it with websocket=True (<backend_service_name>-ws), which is
-# what the route sends every request to.
+# z2jh's Service in front of the hub's proxy.
 _HUB_PROXY_SERVICE = "proxy-public"
-_HUB_PROXY_WS_SERVICE = f"{_HUB_PROXY_SERVICE}-ws"
 
 _UV_CACHE_DIR = "/var/cache/uv"
 _UV_CACHE_VOLUME = "uv-cache"
@@ -594,7 +591,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     # Port 80 is passed as a numeric value because proxy-public exposes port 80
     # named "http", and the port-name-to-number mapping in OLApisixHTTPRoute
     # defaults "http" to the nginx default (8071) which is wrong here.
-    OLApisixHTTPRoute(
+    hub_route = OLApisixHTTPRoute(
         name=f"ol-{base_name}-k8s-apisix-httproute-{stack_info.env_suffix}",
         route_configs=[
             OLApisixHTTPRouteConfig(
@@ -629,9 +626,10 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     # The ingress controller ignores HTTPRoute rules[].timeouts; a
     # BackendTrafficPolicy on the Service is how it takes an upstream timeout
     # (as in applications/witan). websocket=True above routes every request,
-    # not only WebSockets, to the component's proxy-public-ws Service, so the
-    # policy targets that one. It covers every request to the hub, since the
-    # publisher sits behind the hub's proxy on this route.
+    # not only WebSockets, to the component's WebSocket sibling of
+    # proxy-public, so the policy targets that one. It covers every request to
+    # the hub, since the publisher sits behind the hub's proxy on this route.
+    hub_ws_service = hub_route.websocket_services[_HUB_PROXY_SERVICE]
     kubernetes.apiextensions.CustomResource(
         f"{base_name}-proxy-public-traffic-policy-{stack_info.env_suffix}",
         api_version="apisix.apache.org/v1alpha1",
@@ -643,10 +641,15 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         ),
         spec={
             "targetRefs": [
-                {"group": "", "kind": "Service", "name": _HUB_PROXY_WS_SERVICE}
+                {
+                    "group": "",
+                    "kind": "Service",
+                    "name": hub_ws_service.metadata.name,
+                }
             ],
             "timeout": {"read": _HUB_READ_TIMEOUT},
         },
+        opts=ResourceOptions(depends_on=[hub_ws_service]),
     )
 
     shared_notebooks_pvc = kubernetes.core.v1.PersistentVolumeClaim(
