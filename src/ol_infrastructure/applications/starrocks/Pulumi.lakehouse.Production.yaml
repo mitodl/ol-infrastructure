@@ -45,9 +45,9 @@ config:
     # limit (no model passed 9 cores), and spill filled the shared root disk.
     dedicated_nodepool: true
     # 2 is the floor for interactive traffic and for losing a node. max is
-    # the node pool's 6-node limit. The CPU HPA rarely fires at a 14-core
-    # request, which is intended: adding CNs for the build window belongs to a
-    # scheduled scale-up, not to CPU load.
+    # the node pool's 6-node limit. CPU is a backstop trigger of the KEDA
+    # ScaledObject (keda below); the operator's CPU HPA it replaces reached 5
+    # CNs on the 2026-11-23 dev build and 3 on the 2026-12-03 one.
     min_replicas: 2
     max_replicas: 6
     cpu_target_utilization_percentage: 80
@@ -65,6 +65,29 @@ config:
     # mitxresidential tracking-log build.
     datacache_disk_size: 40%
     spill_max_dir_bytes_ratio: 0.4
+    # starrocks_fe_query_latency_ms p99.9 peaked at 752 s over the 14 days to
+    # 2026-12-04, during the 2026-12-03 full dev build (18:00-24:00Z); no
+    # other 6-hour window passed 132 s. 30 minutes leaves room
+    # for a full refresh's longer INSERTs.
+    graceful_exit_seconds: 1800
+    # A KEDA ScaledObject replaces the operator's CPU HPA (see __main__.py).
+    keda:
+      # No build_window: production's dbt build still runs on Trino. The one
+      # scheduled StarRocks build, b2b_analytics_starrocks_nightly at 06:00
+      # UTC, is light: the batch group was idle at almost every hourly sample
+      # over the 14 days to 2026-12-04, 06:00-07:00 included, apart from
+      # ad-hoc dev builds. Add a window once the parallel run shows a steady
+      # load at a particular hour. Trino's builds run at 00, 06, 12 and 18
+      # UTC, so that may take more than one window.
+      #
+      # About half of the batch group's ~79Gi per 108Gi CN, the same ratio as
+      # QA (taking the query pool as 0.729 of the pod limit, the fraction
+      # measured on QA's CN in substructure/starrocks). The 2026-12-03 full
+      # dev build peaked at 171 GB of batch memory across the CNs (68.8 GB on
+      # one), which asks for 4 CNs at this threshold.
+      batch_memory_per_cn_bytes: 42949672960
+      # An hour, so the CNs stay through a build's quiet stretches.
+      scale_down_stabilization_seconds: 3600
   starrocks:enable_data_lake_integration: "true"
   starrocks:gravitino_catalog_enabled: "true"
   starrocks:ssl_enabled: "true"

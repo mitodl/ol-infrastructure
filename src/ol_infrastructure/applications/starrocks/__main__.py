@@ -1374,7 +1374,9 @@ starrocks_release = kubernetes.helm.v3.Release(
 # 4 -> 1 mid-build on 2026-11-23, failing the run with "No alive backend or
 # compute node". The ScaledObject takes the replica count from the larger of:
 #   cron        a floor of build_window.replicas through the scheduled build
-#               window, started early enough for Karpenter to add nodes
+#               window, started early enough for Karpenter to add nodes. A
+#               stack with no recurring StarRocks build leaves build_window
+#               out and scales on the other two.
 #   prometheus  the batch resource group's memory across the CNs, per CN, for
 #               builds outside the window (dev builds, OpenMetadata, the
 #               mit-learn pull)
@@ -1401,7 +1403,22 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
         stack_info=stack_info,
         vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
     )
-    cn_build_window = cn_keda_config["build_window"]
+    cn_build_window = cn_keda_config.get("build_window")
+    cn_cron_triggers = (
+        [
+            {
+                "type": "cron",
+                "metadata": {
+                    "timezone": "Etc/UTC",
+                    "start": cn_build_window["start"],
+                    "end": cn_build_window["end"],
+                    "desiredReplicas": str(cn_build_window["replicas"]),
+                },
+            }
+        ]
+        if cn_build_window
+        else []
+    )
     # starrocks_be_resource_group_mem_inuse_bytes is per CN, so the sum is the
     # batch group's total. A Prometheus trigger's default AverageValue target
     # divides it by the replica count, which makes the threshold per CN. Batch
@@ -1456,15 +1473,7 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                 }
             },
             "triggers": [
-                {
-                    "type": "cron",
-                    "metadata": {
-                        "timezone": "Etc/UTC",
-                        "start": cn_build_window["start"],
-                        "end": cn_build_window["end"],
-                        "desiredReplicas": str(cn_build_window["replicas"]),
-                    },
-                },
+                *cn_cron_triggers,
                 {
                     "type": "prometheus",
                     "metadata": {
