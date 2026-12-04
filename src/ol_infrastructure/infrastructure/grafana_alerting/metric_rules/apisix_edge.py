@@ -161,6 +161,22 @@ Routed to Slack like the 5xx rules, for the same reason: it has no firing
 history yet. The opposite signal (a month with zero firings means the limit can
 be tightened) is only visible from this rule's state history, so check it there
 before changing the #4759 thresholds.
+
+The metric itself (APISIXMetricsScrapeFailing)
+----------------------------------------------
+Every rule above reads `apisix_http_status`, so an APISIX pod that stops being
+scraped drops its traffic out of them, and once every pod has, they read NoData
+and `no_data_state="OK"` makes that healthy. That happened on
+applications-production from 2026-11-27: each long-lived pod's exporter outgrew
+its `prometheus-cache` shared dict and answered every scrape with a 500, the
+pods dropped out one at a time, and by 2026-11-29 the cluster's edge rules (and
+the KEDA request triggers reading the same metric) saw nothing. The cause and fix are in infrastructure/aws/eks/apisix_definition.py
+(`APISIX_PROMETHEUS_IDLE_SERIES_EXPIRE_SECONDS`).
+
+`up` stays present while the target is discovered, so this reads the failing
+scrape directly. Fifteen minutes rides out a pod that is still starting. If the
+exporter fails again the APISIX log says why:
+  {cluster="<cluster>", container="apisix"} |= "prometheus-cache"
 """
 
 from collections.abc import Callable
@@ -210,6 +226,10 @@ _RATE_LIMITED_EXPR = (
     f"sum by (matched_host, route) (increase({_GATEWAY_429}[10m])) > 0"
     " or "
     f"count by (matched_host, route) ({_GATEWAY_429} unless {_GATEWAY_429} offset 10m)"
+)
+
+_SCRAPE_FAILING_EXPR = (
+    'max by (cluster, pod) (1 - up{job="apache-apisix-prometheus-metrics"}) > 0'
 )
 
 
@@ -285,6 +305,29 @@ def create(
                     "description": 'The APISIX gateway itself returned 429 to requests for {{ $labels.matched_host }} (route {{ $labels.route }}) over the last 10 minutes. The limit sits ~10x above the busiest browser seen over 30 days, so either one client is misbehaving or the limit is catching legitimate traffic. Find the client in the APISIX access log: gateway rejections have status=429 and upstream_status=-, e.g. {service_name="apache-apisix"} |= `status=429` | logfmt | status="429" | upstream_status="-" | host="{{ $labels.matched_host }}", then group by remote_addr.',
                 },
                 datas=rd(_RATE_LIMITED_EXPR),
+            ),
+        ],
+        opts=resource_opts,
+    )
+
+    alerting.RuleGroup(
+        "apisix-metrics-scrape",
+        name="apisix-metrics-scrape",
+        folder_uid=folder_uid,
+        interval_seconds=60,
+        rules=[
+            alerting.RuleGroupRuleArgs(
+                name="APISIXMetricsScrapeFailing",
+                condition="C",
+                for_="15m",
+                no_data_state="OK",
+                exec_err_state="OK",
+                labels={"severity": "warning", **routing},
+                annotations={
+                    "summary": "APISIX pod {{ $labels.pod }} on {{ $labels.cluster }} is not being scraped",
+                    "description": 'Prometheus has failed to scrape APISIX pod {{ $labels.pod }} on {{ $labels.cluster }} for 15 minutes. The APISIX edge alerts and the KEDA request triggers read healthy or zero for that pod\'s traffic until it recovers. A full prometheus-cache shared dict is the known cause: check {cluster="{{ $labels.cluster }}", container="apisix"} |= "prometheus-cache".',
+                },
+                datas=rd(_SCRAPE_FAILING_EXPR),
             ),
         ],
         opts=resource_opts,
