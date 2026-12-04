@@ -1,5 +1,4 @@
 # ruff: noqa: E501, PLR0913, FBT001
-# mypy: ignore-errors
 """Secret factory functions for edxapp Kubernetes secrets.
 
 This module provides factory functions and builders to eliminate boilerplate

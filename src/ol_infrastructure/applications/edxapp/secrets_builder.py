@@ -1,5 +1,4 @@
 # ruff: noqa: E501, S105
-# mypy: ignore-errors
 """Secret configuration builder for edxapp Kubernetes secrets.
 
 This module builds secret dictionaries and YAML templates for edxapp,

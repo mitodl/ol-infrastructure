@@ -271,7 +271,7 @@ After **all** projects are renamed, open a final cleanup PR:
 ```bash
 uv run ruff format src/
 uv run ruff check src/
-uv run mypy src/
+uv run prek run ty --all-files
 uv run pytest tests/
 ```
 
