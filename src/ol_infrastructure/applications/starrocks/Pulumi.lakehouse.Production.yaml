@@ -86,6 +86,12 @@ config:
       # dev build peaked at 171 GB of batch memory across the CNs (68.8 GB on
       # one), which asks for 4 CNs at this threshold.
       batch_memory_per_cn_bytes: 42949672960
+      # About 40% of an r6id/r8id CN's ~380 GB spill directory. In the
+      # 2026-12-03 full dev build two CNs spilled ~25 GB per 2 minutes each,
+      # to 364 and 368 GB, before three models failed on a full spill
+      # directory; this asks for a third CN once the sum passes 300 GB, and
+      # for 5 CNs at their 730 GB.
+      spill_bytes_per_cn: 150000000000
       # An hour, so the CNs stay through a build's quiet stretches.
       scale_down_stabilization_seconds: 3600
   starrocks:enable_data_lake_integration: "true"
