@@ -39,7 +39,7 @@ sync_pipeline = ol_dbt_openmetadata_sync_pipeline(
     sync_command=f"""\
 failed=0
 uv run --frozen --package ol-dbt-cli ol-dbt pii sync \\
-    --service "Starburst Galaxy" \\
+    --service "Data Lake" \\
     --manifest /tmp/manifest.json \\
     --catalog /tmp/catalog.json || failed=1
 mkdir -p /tmp/starrocks

@@ -38,7 +38,7 @@ if ! git merge-base --is-ancestor "$(git -C "$watched" rev-parse HEAD)" HEAD; th
     articles_dir=$watched
 fi
 uv run --frozen --package ol-dbt-cli ol-dbt articles sync \\
-    --service "Starburst Galaxy" \\
+    --service "Data Lake" \\
     --manifest /tmp/manifest.json \\
     --articles-dir "$articles_dir"
 """,
