@@ -743,6 +743,9 @@ ol_web_as_setup = OLAutoScaling(
 #     Worker Node IAM + EC2 Deployment     #
 ############################################
 concourse_worker_instance_profiles = []
+# Pools whose builds may use concourse-vault-resource; see vault_policy_file.
+vault_resource_instance_profiles = []
+THREE_HOURS_SECONDS = 3 * 60 * 60
 
 for worker_def in concourse_config.get_object("workers") or []:
     worker_class_name = worker_def["name"]
@@ -922,6 +925,38 @@ for worker_def in concourse_config.get_object("workers") or []:
 
     concourse_worker_instance_profiles.append(concourse_worker_instance_profile)
 
+    # A pool with a vault_policy_file gets an AWS auth role of its own,
+    # concourse-<pool>, for its builds, and is left out of
+    # concourse-vault-resource, so its builds hold that policy and no broader
+    # one.
+    if vault_policy_file := worker_def.get("vault_policy_file"):
+        worker_pool_vault_policy = vault.Policy(
+            f"concourse-worker-{worker_class_name}-vault-policy",
+            name=f"concourse-{worker_class_name}",
+            policy=Path(__file__).parent.joinpath(vault_policy_file).read_text(),
+        )
+        vault.aws.AuthBackendRole(
+            f"concourse-worker-{worker_class_name}-ec2-vault-auth",
+            backend="aws",
+            auth_type="iam",
+            inferred_entity_type="ec2_instance",
+            inferred_aws_region=aws_config.region,
+            bound_iam_instance_profile_arns=[concourse_worker_instance_profile.arn],
+            role=f"concourse-{worker_class_name}",
+            bound_ami_ids=[concourse_worker_ami.id],
+            bound_account_ids=[aws_account.account_id],
+            bound_vpc_ids=[ops_vpc_id],
+            token_policies=[worker_pool_vault_policy.name],
+            # Service tokens, which a build can revoke when it finishes (batch
+            # tokens can't revoke themselves). The TTL caps how long anything
+            # leased under the token outlives a build that was killed first.
+            token_type="service",  # noqa: S106
+            token_ttl=THREE_HOURS_SECONDS,
+            token_max_ttl=THREE_HOURS_SECONDS,
+        )
+    else:
+        vault_resource_instance_profiles.append(concourse_worker_instance_profile)
+
     # Create EC2 resources
     build_worker_user_data_partial = partial(
         build_worker_user_data,
@@ -1069,6 +1104,14 @@ for worker_def in concourse_config.get_object("workers") or []:
     )
 
 
+# The worker's Vault agent renders only its TSA key pair
+# (bilder/images/concourse/deploy.py), so the worker role reads only that, not
+# the web nodes' policy.
+concourse_worker_vault_policy = vault.Policy(
+    "concourse-worker-vault-policy",
+    name="concourse-worker",
+    policy=Path(__file__).parent.joinpath("concourse_worker_policy.hcl").read_text(),
+)
 vault.aws.AuthBackendRole(
     "concourse-worker-ami-ec2-vault-auth",
     backend="aws",
@@ -1083,7 +1126,7 @@ vault.aws.AuthBackendRole(
     bound_ami_ids=[concourse_worker_ami.id],
     bound_account_ids=[aws_account.account_id],
     bound_vpc_ids=[ops_vpc_id],
-    token_policies=[concourse_vault_policy.name],
+    token_policies=[concourse_worker_vault_policy.name],
 )
 
 # Vault policy definition
@@ -1100,7 +1143,7 @@ vault.aws.AuthBackendRole(
     inferred_aws_region=aws_config.region,
     bound_iam_instance_profile_arns=[
         iam_instance_profile.arn
-        for iam_instance_profile in concourse_worker_instance_profiles
+        for iam_instance_profile in vault_resource_instance_profiles
     ],
     role="concourse-vault-resource",
     bound_ami_ids=[concourse_worker_ami.id],
