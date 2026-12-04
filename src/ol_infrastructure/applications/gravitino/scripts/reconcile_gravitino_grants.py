@@ -204,9 +204,6 @@ def usable_principal(user: dict[str, Any]) -> tuple[str, str | None]:
     ``preferred_username`` for a token from a client without that mapper.
     Service accounts are never holders. Keycloak makes ids as UUIDs, but an
     imported user keeps the id it came with, so the form is still checked.
-    Users added under their saml_uid before the switch stay (this job never
-    removes a user), so a token issued under either name resolves while the
-    Keycloak mappers roll out.
     """
     principal = user["id"]
     if len(principal) > MAX_PRINCIPAL_LENGTH:

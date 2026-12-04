@@ -147,16 +147,8 @@ def effective_role_members(
             )
             skipped += 1
             continue
-        # Until every StarRocks client's starrocks_username mapper reads the user
-        # id, tokens still carry saml_uid, so a holder is listed under both names
-        # and a login works whichever one the token has. Drop saml_uid once the
-        # Keycloak stack's user-id mappers are live in every environment.
-        saml_uid = (user.get("attributes", {}).get("saml_uid") or [""])[0]
-        names = {user["id"]} | (
-            {saml_uid} if _PRINCIPAL_PATTERN.fullmatch(saml_uid) else set()
-        )
         for role in granted:
-            members[role] |= names
+            members[role].add(user["id"])
     # An empty file is a legitimate result (nobody holds a role yet), and it is also
     # what an admin API that returns no users looks like. The counts separate those.
     # They cannot separate "nobody was assigned a role" from "role mappings came back
