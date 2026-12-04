@@ -89,6 +89,14 @@ NOTEBOOK_PUBLISHER_SERVICE = "notebook-publisher"
 NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
     f"access:services!service={NOTEBOOK_PUBLISHER_SERVICE}"
 )
+# A publish or update answers only once the app serves: up to 60s of `marimo
+# check` and a 300s rollout (ol-data-platform services/notebook-publisher,
+# settings.py), plus a margin. The `ol-notebook publish` client waits as long.
+# APISIX otherwise cuts the request at nginx's 60s proxy_read_timeout and the
+# caller gets a 504 while the publish carries on.
+_HUB_READ_TIMEOUT = "420s"
+# z2jh's Service in front of the hub's proxy.
+_HUB_PROXY_SERVICE = "proxy-public"
 
 _UV_CACHE_DIR = "/var/cache/uv"
 _UV_CACHE_VOLUME = "uv-cache"
@@ -583,7 +591,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     # Port 80 is passed as a numeric value because proxy-public exposes port 80
     # named "http", and the port-name-to-number mapping in OLApisixHTTPRoute
     # defaults "http" to the nginx default (8071) which is wrong here.
-    OLApisixHTTPRoute(
+    hub_route = OLApisixHTTPRoute(
         name=f"ol-{base_name}-k8s-apisix-httproute-{stack_info.env_suffix}",
         route_configs=[
             OLApisixHTTPRouteConfig(
@@ -591,7 +599,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                 shared_plugins=shared_plugins,
                 hosts=[domain_name],
                 paths=["/*"],
-                backend_service_name="proxy-public",
+                backend_service_name=_HUB_PROXY_SERVICE,
                 backend_service_port=80,
                 # APISIX only upgrades WebSockets when the routed Service port
                 # advertises appProtocol: kubernetes.io/ws. z2jh's proxy-public
@@ -613,6 +621,35 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         k8s_namespace=namespace,
         k8s_labels=application_labels,
         opts=ResourceOptions(delete_before_replace=True),
+    )
+
+    # The ingress controller ignores HTTPRoute rules[].timeouts; a
+    # BackendTrafficPolicy on the Service is how it takes an upstream timeout
+    # (as in applications/witan). websocket=True above routes every request,
+    # not only WebSockets, to the component's WebSocket sibling of
+    # proxy-public, so the policy targets that one. It covers every request to
+    # the hub, since the publisher sits behind the hub's proxy on this route.
+    hub_ws_service = hub_route.websocket_services[_HUB_PROXY_SERVICE]
+    kubernetes.apiextensions.CustomResource(
+        f"{base_name}-proxy-public-traffic-policy-{stack_info.env_suffix}",
+        api_version="apisix.apache.org/v1alpha1",
+        kind="BackendTrafficPolicy",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name="proxy-public-timeouts",
+            namespace=namespace,
+            labels=application_labels,
+        ),
+        spec={
+            "targetRefs": [
+                {
+                    "group": "",
+                    "kind": "Service",
+                    "name": hub_ws_service.metadata.name,
+                }
+            ],
+            "timeout": {"read": _HUB_READ_TIMEOUT},
+        },
+        opts=ResourceOptions(depends_on=[hub_ws_service]),
     )
 
     shared_notebooks_pvc = kubernetes.core.v1.PersistentVolumeClaim(

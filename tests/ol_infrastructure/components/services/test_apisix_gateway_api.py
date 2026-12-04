@@ -275,3 +275,42 @@ def test_render_only_shared_plugins_still_reach_the_route():
         assert {"cors", "prometheus", "gzip", "request-id"} <= names, names
 
     return plugin_config.spec.apply(check)
+
+
+@pulumi.runtime.test
+def test_websocket_service_is_exposed_under_its_backend_name():
+    """A caller attaching a policy to the Service a websocket route really sends
+    traffic to looks it up by the backend it named, and reads the name that
+    reaches the cluster from the Service, not from the component's naming rule.
+    """
+    component = OLApisixHTTPRoute(
+        "websocket-exposed-httproute",
+        route_configs=[
+            route(
+                route_name="hub",
+                websocket=True,
+                websocket_backend_selector={"app": "myapp"},
+            ),
+            route(
+                route_name="hub-api",
+                websocket=True,
+                websocket_backend_selector={"app": "myapp"},
+            ),
+        ],
+        k8s_namespace="myapp-ns",
+        k8s_labels={"app": "myapp"},
+    )
+
+    assert list(component.websocket_services) == ["myapp"]
+
+    def check(args):
+        ws_name, spec = args
+        backends = {
+            ref["name"] for rule in spec["rules"] for ref in rule["backendRefs"]
+        }
+        assert backends == {ws_name}
+
+    return pulumi.Output.all(
+        component.websocket_services["myapp"].metadata.name,
+        component.http_route_resource.spec,
+    ).apply(check)
