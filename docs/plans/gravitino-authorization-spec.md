@@ -283,6 +283,11 @@ Properties that make this sync safe where `keycloak_group_sync.py` is not:
 Same guard as D4: a principal containing `@` means `saml_uid` was missing and the same person may now
 exist under two names. The reconciler refuses to add it and reports it.
 
+Changed 2026-12: `starrocks_username` is now filled from the Keycloak user id for every account,
+however it signs in (#7345), and the `saml_uid` attribute is gone (#7360). The reconciler adds each
+holder under its user id (`usable_principal` in `reconcile_gravitino_grants.py`), so the `saml_uid`
+rule and the `@` guard above describe the original design, not the current one.
+
 ## A9: ownership
 
 Tables created through the Iceberg REST service are owned by their creator
