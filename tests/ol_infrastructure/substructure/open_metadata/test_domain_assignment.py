@@ -16,7 +16,7 @@ from ol_infrastructure.substructure.open_metadata.scripts import (
     domain_assignment as job,
 )
 
-LAKE = "Starburst Galaxy.ol_data_lake_production"
+LAKE = "Data Lake.ol_data_lake_production"
 GLUE = "Glue.610119931565"
 RAW = "ol_warehouse_production_raw"
 DIMENSIONAL = "ol_warehouse_production_dimensional"
