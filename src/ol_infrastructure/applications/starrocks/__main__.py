@@ -392,8 +392,8 @@ SHARED_DATA_NONCURRENT_VERSION_DAYS = 14
 # and deletes them when the query ends. The bucket is separate from the
 # shared-data one because that one is versioned: every freed spill file would be
 # kept as a noncurrent version for SHARED_DATA_NONCURRENT_VERSION_DAYS. Files a
-# CN leaves behind when it dies mid-query expire after a day, longer than any
-# query runs.
+# CN leaves behind when it dies mid-query expire after a day, past the default
+# insert_timeout (4 hours) and query_timeout (300 s), which no stack overrides.
 SPILL_OBJECT_EXPIRATION_DAYS = 1
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
 shared_data_bucket: OLBucket | None = None
