@@ -185,14 +185,17 @@ def seed_one(
     if copy.exists():
         if not copy.is_file():
             return None
+        # Record the template's hash, not one read back from the copy: an
+        # edit saved while this runs would otherwise be recorded as untouched
+        # and replaced without a backup on a later start.
         if filecmp.cmp(template, copy, shallow=False):
-            return sha256(copy)
+            return sha256(template)
         if copy.name not in recorded:
             return None
         if sha256(copy) != recorded[copy.name]:
             backups.move(copy)
     shutil.copyfile(template, copy)
-    return sha256(copy)
+    return sha256(template)
 
 
 def retire(copy: Path, backups: Backups, digest: str | None) -> None:
@@ -264,14 +267,18 @@ def write_manifest(path: Path, entries: Manifest) -> None:
     if path.is_symlink():
         sys.stderr.write(f"Not recording templates: {path} is a symlink\n")
         return
+    written: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             "w", dir=path.parent, prefix=f"{path.name}.", delete=False
         ) as handle:
+            written = Path(handle.name)
             json.dump(entries, handle, sort_keys=True)
-        Path(handle.name).replace(path)
+        written.replace(path)
     except OSError as error:
         sys.stderr.write(f"Not recording templates: {error}\n")
+        if written is not None:
+            written.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

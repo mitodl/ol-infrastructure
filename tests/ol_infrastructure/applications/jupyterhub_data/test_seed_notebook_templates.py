@@ -278,3 +278,37 @@ def test_symlinked_notebook_directory_is_not_seeded(
     notebooks.symlink_to(elsewhere)
     seeder.seed(templates, notebooks, FIRST_START)
     assert list(elsewhere.iterdir()) == []
+
+
+def test_edit_saved_while_seeding_is_backed_up_on_a_later_start(
+    seeder: ModuleType,
+    templates: Path,
+    notebooks: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copyfile = seeder.shutil.copyfile
+
+    def copy_then_user_saves(source: Path, destination: Path) -> None:
+        copyfile(source, destination)
+        if destination.name == "getting_started.py":
+            destination.write_text("saved from a stale tab\n")
+
+    monkeypatch.setattr(seeder.shutil, "copyfile", copy_then_user_saves)
+    seeder.seed(templates, notebooks, FIRST_START)
+    monkeypatch.undo()
+    (templates / "getting_started.py").write_text("a fixed template\n")
+    seeder.seed(templates, notebooks, SECOND_START)
+    backup = _backup(notebooks, SECOND_START) / "getting_started.py"
+    assert backup.read_text() == "saved from a stale tab\n"
+
+
+def test_failed_manifest_write_leaves_no_temporary_file(
+    seeder: ModuleType, templates: Path, notebooks: Path
+) -> None:
+    (notebooks / ".managed-templates.json").mkdir()
+    seeder.seed(templates, notebooks, FIRST_START)
+    assert sorted(p.name for p in notebooks.iterdir()) == [
+        ".managed-templates.json",
+        "README.md",
+        "getting_started.py",
+    ]

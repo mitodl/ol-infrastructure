@@ -914,7 +914,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     #
                     # The copies are managed: on every start each is made to
                     # match the image's template, so template fixes reach
-                    # everyone. A copy that differs is moved to
+                    # everyone. A copy the user edited is moved to
                     # ~/notebooks/template-backups/<timestamp>/ first, and a
                     # notebook the script didn't place is never replaced (see
                     # seed_notebook_templates.py).
