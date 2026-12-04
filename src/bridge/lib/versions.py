@@ -144,7 +144,7 @@ MARIMO_OPERATOR_VERSION = "v0.3.0"
 # marker to sit on the line directly above the assignment, so any explanation
 # has to go above the marker.
 # renovate: datasource=docker depName=marimo-jupyterlab packageName=ghcr.io/mitodl/marimo-jupyterlab
-MARIMO_JUPYTERLAB_VERSION = "2026.12.01.390.1"
+MARIMO_JUPYTERLAB_VERSION = "2026.12.04.482.1"
 # The image published marimo apps run in (MarimoNotebook spec.image), from
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
