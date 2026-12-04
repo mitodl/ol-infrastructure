@@ -146,6 +146,7 @@ DATA_LOADING_DB_SOURCES = (
     ("LEARN_AI_APP_DB_HOST", projects.LEARN_AI, "learn_ai"),
     ("OCW_STUDIO_APP_DB_HOST", projects.OCW_STUDIO, "ocw_studio"),
     ("MICROMASTERS_APP_DB_HOST", projects.MICROMASTERS, "micromasters"),
+    ("OVS_APP_DB_HOST", projects.ODL_VIDEO_SERVICE, "odl_video_service"),
 )
 data_loading_db_stacks = (
     [
