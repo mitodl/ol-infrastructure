@@ -3,7 +3,7 @@
 Tilt runs each of those programs through ``local-dev/scripts/pulumi-app-apply.sh``
 to render an application's deployed definition for the k3d cluster. Nothing
 deployed imports this module. It lives in ``src/`` so the programs can import it
-without a ``sys.path`` insert and ``mypy src/`` type-checks it.
+without a ``sys.path`` insert and ty resolves the import.
 """
 
 import hashlib

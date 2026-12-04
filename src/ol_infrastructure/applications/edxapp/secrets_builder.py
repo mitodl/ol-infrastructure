@@ -184,7 +184,7 @@ def secrets_dict_to_yaml_template(secrets: dict[str, Any]) -> str:
     CustomDumper.add_representer(str, _str_representer)
 
     # Override ignore_aliases to disable YAML anchors/aliases
-    CustomDumper.ignore_aliases = lambda self, data: True  # type: ignore[method-assign]  # noqa: ARG005
+    CustomDumper.ignore_aliases = lambda self, data: True  # noqa: ARG005
 
     # Dump to YAML
     yaml_output = yaml.dump(

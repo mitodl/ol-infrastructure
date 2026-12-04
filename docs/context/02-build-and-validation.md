@@ -26,14 +26,18 @@ uv run ruff check --fix src/
 packer fmt -recursive src/bilder/
 ```
 
-## Type Checking (Slow: ~75 seconds)
+## Type Checking
 
 ```bash
-# Run mypy type checking (this is SLOW, budget 75+ seconds)
-uv run mypy src/
+# Run ty over the whole repository, in the same environment CI uses
+uv run prek run ty --all-files
 ```
 
-**Note:** Expect ~1316 type errors and ~809 ruff errors in the codebase. Your changes should not introduce NEW errors.
+The hook's environment has only pydantic and type stubs, so pulumi and other third-party
+imports are unresolved and treated as `Any` (see `[tool.ty]` in `pyproject.toml`). The
+hook passes clean, so fix every diagnostic it reports.
+
+**Note:** Expect ~809 ruff errors in the codebase. Your changes should not introduce NEW errors.
 
 ## Hooks (prek)
 
@@ -44,7 +48,7 @@ which `uv sync` installs from the `prek` dependency group.
 # Install the git hook (-f replaces a pre-commit hook installed earlier)
 uv run prek install -f
 
-# Run all hooks (includes ruff, mypy, shellcheck, yamllint, packer fmt, hadolint, etc.)
+# Run all hooks (includes ruff, ty, shellcheck, yamllint, packer fmt, hadolint, etc.)
 # packer_fmt needs packer on PATH; hadolint-docker needs Docker
 uv run prek run --all-files
 ```
@@ -76,7 +80,7 @@ Before submitting changes:
 1. ✅ `uv sync` — Ensure dependencies are installed
 2. ✅ `uv run ruff format src/` — Auto-format code
 3. ✅ `uv run ruff check src/` — Check for new linting errors
-4. ✅ `uv run mypy src/` — Verify no new type errors (75s runtime)
+4. ✅ `uv run prek run ty --all-files` — Type check
 5. ✅ `packer fmt -recursive src/bilder/` — Format Packer files (if modified)
 6. ✅ `pulumi preview` — Validate Pulumi changes (if applicable)
 7. ✅ `uv run pytest tests/` — Run tests (if applicable)
@@ -86,9 +90,6 @@ Before submitting changes:
 
 ## Common Build Issues
 
-### Issue: `mypy` reports 1316 errors
-**Solution:** Expected. Only fix new errors introduced by your changes. Many legacy type issues exist.
-
 ### Issue: `ruff check` reports 809 errors
 **Solution:** Expected. Focus on not introducing NEW errors. Consider using `--fix` for auto-fixable issues.
 
@@ -97,7 +98,6 @@ Before submitting changes:
 
 ### Issue: Timeout running commands
 **Solution:**
-- `mypy src/` takes 75+ seconds—increase timeout to 120s
 - `uv run pytest` may need 60s timeout depending on test scope
 
 ### Issue: `uv` warns about `~=3.12` in `requires-python`
