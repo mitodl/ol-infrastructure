@@ -821,6 +821,10 @@ if k8s_deploy:
         )
 
 
+# VCL expression for the legacy program redirects: the request's query string,
+# with its "?", or nothing when there is none.
+REDIRECT_QUERY_STRING = 'if(req.url.qs == "", "", "?" + req.url.qs)'
+
 xpro_service = fastly.ServiceVcl(
     "xpro-service",
     backends=[
@@ -851,17 +855,17 @@ xpro_service = fastly.ServiceVcl(
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for QCF redirect",
-            statement='req.url == "/programs/program-v1:xPRO+QCF+R5/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for QCR redirect",
-            statement='req.url == "/programs/program-v1:xPRO+QCR+R2/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for SysEngx redirect",
-            statement='req.url == "/programs/program-v1:xPRO+SysEngx+R7/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
@@ -886,17 +890,17 @@ xpro_service = fastly.ServiceVcl(
         ),
         fastly.ServiceVclConditionArgs(
             name="path is QCF",
-            statement='req.url == "/programs/program-v1:xPRO+QCF+R5/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
             name="path is QCR",
-            statement='req.url == "/programs/program-v1:xPRO+QCR+R2/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
             name="path is SysEngx",
-            statement='req.url == "/programs/program-v1:xPRO+SysEngx+R7/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
@@ -959,7 +963,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for LASERx redirect",
             priority=10,
             response_condition="Set location for LASERx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+LASERx/?" + req.url.qs',  # noqa: E501
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+LASERx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -968,7 +972,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for QCF redirect",
             priority=10,
             response_condition="Set location for QCF redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCF/"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCF/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -977,7 +981,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for SysEngx redirect",
             priority=10,
             response_condition="Set location for SysEngx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+SysEngx/"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+SysEngx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -986,7 +990,7 @@ xpro_service = fastly.ServiceVcl(
             name="location for QCR redirect",
             priority=10,
             response_condition="Set location for QCR redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCR/"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCR/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
