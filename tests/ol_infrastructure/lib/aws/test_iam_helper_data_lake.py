@@ -16,7 +16,7 @@ from ol_infrastructure.lib.aws.iam_helper import (
     [
         ("production", {"qa": "write", "production": "write"}),
         ("qa", {"qa": "write"}),
-        ("ci", {"ci": "write", "qa": "read"}),
+        ("ci", {"ci": "write"}),
     ],
 )
 def test_query_engine_lake_access(env_suffix, expected):

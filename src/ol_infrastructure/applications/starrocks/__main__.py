@@ -303,11 +303,10 @@ if starrocks_config.get_bool("oidc_enabled"):
 # corresponding S3 buckets.
 #
 # The role gets query-engine access to the same lakes the substructure stack
-# registers catalogs for (query_engine_lake_access): its own, read/write; QA's on
-# production, read/write, for the QA mirror; and QA's on CI, read-only, so slim
-# data CI can defer to QA relations. QA must not get production's policy: the
-# cross-environment denial below covers Glue only, so that policy left the QA role
-# with Get/Put/DeleteObject on production's data lake buckets.
+# registers catalogs for (query_engine_lake_access): its own, read/write, and
+# QA's on production, read/write, for the QA mirror. QA must not get production's
+# policy: the cross-environment denial below covers Glue only, so that policy left
+# the QA role with Get/Put/DeleteObject on production's data lake buckets.
 #
 # The Iceberg external catalogs are created and maintained by the substructure stack
 # (substructure/starrocks) using the pulumi-command local.Command resource.
@@ -1776,14 +1775,24 @@ fe_mysql_nlb_security_group = ec2.SecurityGroup(
     vpc_id=data_vpc["id"],
     ingress=[
         ec2.SecurityGroupIngressArgs(
-            security_groups=[
+            security_groups=Output.all(
                 vault_stack.require_output("vault_server")["security_group"],
                 mit_learn_stack.require_output("mit_learn")["app_security_group_id"],
                 applications_cluster_stack.require_output(
                     "node_group_security_group_ids"
                 )["worker-xlarge"],
                 concourse_stack.require_output("worker_security_group"),
-            ],
+                # Isolated worker pools (e.g. dbt-ci, which builds PRs on CI
+                # StarRocks) have security groups of their own. get_output:
+                # a concourse stack exports this from its first apply after
+                # https://github.com/mitodl/ol-infrastructure/pull/7358.
+                concourse_stack.get_output("isolated_worker_security_groups"),
+            ).apply(
+                lambda security_groups: [
+                    *security_groups[:-1],
+                    *(security_groups[-1] or {}).values(),
+                ]
+            ),
             protocol="tcp",
             from_port=FE_MYSQL_PORT,
             to_port=FE_MYSQL_PORT,

@@ -349,14 +349,13 @@ DataLakeAccess = Literal["read", "write"]
 
 # Lakes a query engine registers besides its own, and what it may do in them.
 # Production writes QA's because ol-data-platform's QA mirror runs on the
-# production cluster and writes into it. CI reads QA's so slim data CI can defer
-# unchanged upstream models to QA relations, and must not write there. Nothing
-# registers CI's lake but CI. An entry here must also survive
-# cross_environment_glue_denial for the engine's environment, or the catalog only
-# advertises access that fails at query time.
+# production cluster and writes into it. CI registers only its own: its dbt
+# builds don't defer to QA, and reading QA would test PRs against data QA is
+# still changing. Nothing registers CI's lake but CI. An entry here must also
+# survive cross_environment_glue_denial for the engine's environment, or the
+# catalog only advertises access that fails at query time.
 _FOREIGN_DATA_LAKE_ACCESS: dict[str, dict[str, DataLakeAccess]] = {
     "production": {"qa": "write"},
-    "ci": {"qa": "read"},
 }
 
 # The layer buckets each environment's lake keeps Iceberg tables in, as
