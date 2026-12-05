@@ -79,6 +79,19 @@ def test_no_deployed_only_value_leaks_into_the_local_env(tmp_path, monkeypatch):
     assert env["NODE_EXTRA_CA_CERTS"] == CA_BUNDLE_FILE
 
 
+def test_contact_us_is_on_only_while_learn_ai_runs(tmp_path, monkeypatch):
+    env = _env(_render(tmp_path / "off", monkeypatch))
+    assert "NEXT_PUBLIC_FEATURE_contact_us" not in env
+    env = _env(
+        _render(
+            tmp_path / "on",
+            monkeypatch,
+            environ={"LOCAL_DEV_LEARN_AI_ENABLED": "true"},
+        )
+    )
+    assert env["NEXT_PUBLIC_FEATURE_contact_us"] == "True"
+
+
 def test_the_analytics_api_is_wired_only_while_it_runs(tmp_path, monkeypatch):
     env = _env(_render(tmp_path / "off", monkeypatch))
     assert env["NEXT_PUBLIC_ANALYTICS_API_BASE_URL"] == ""
