@@ -1374,10 +1374,16 @@ starrocks_release = kubernetes.helm.v3.Release(
 # 4 -> 1 mid-build on 2026-11-23, failing the run with "No alive backend or
 # compute node". The ScaledObject takes the replica count from the larger of:
 #   cron        a floor of build_window.replicas through the scheduled build
-#               window, started early enough for Karpenter to add nodes
+#               window, started early enough for Karpenter to add nodes. A
+#               stack with no recurring StarRocks build leaves build_window
+#               out and scales on the other two.
 #   prometheus  the batch resource group's memory across the CNs, per CN, for
 #               builds outside the window (dev builds, OpenMetadata, the
 #               mit-learn pull)
+#   prometheus  optionally (spill_bytes_per_cn), the CNs' local spill in use,
+#               per CN. A new CN cannot take spill off a query already
+#               running, whose fragments were placed at plan time, but it
+#               spreads the queries that start after it
 #   cpu         the backstop the operator's HPA used to be
 # Scale-down waits out scale_down_stabilization_seconds of lower demand and
 # then sheds one CN per 5 minutes, so a lull between models does not drop
@@ -1401,7 +1407,22 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
         stack_info=stack_info,
         vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
     )
-    cn_build_window = cn_keda_config["build_window"]
+    cn_build_window = cn_keda_config.get("build_window")
+    cn_cron_triggers = (
+        [
+            {
+                "type": "cron",
+                "metadata": {
+                    "timezone": "Etc/UTC",
+                    "start": cn_build_window["start"],
+                    "end": cn_build_window["end"],
+                    "desiredReplicas": str(cn_build_window["replicas"]),
+                },
+            }
+        ]
+        if cn_build_window
+        else []
+    )
     # starrocks_be_resource_group_mem_inuse_bytes is per CN, so the sum is the
     # batch group's total. A Prometheus trigger's default AverageValue target
     # divides it by the replica count, which makes the threshold per CN. Batch
@@ -1413,6 +1434,31 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
         "max_over_time(sum(starrocks_be_resource_group_mem_inuse_bytes"
         f'{{cluster="{starrocks_env}",namespace="{namespace}",'
         'container="cn",name="batch"})[10m:1m])'
+    )
+    # Spill is freed when its query ends, so the sum is the spill of the
+    # queries running now. The same 10-minute max holds a peak past the
+    # scale-up stabilization. Only the CNs' local disks count: spill to object
+    # storage (storage_type="remote") takes no CN disk.
+    cn_spill_bytes_per_cn = cn_keda_config.get("spill_bytes_per_cn")
+    cn_spill_triggers = (
+        [
+            {
+                "type": "prometheus",
+                "metadata": {
+                    "serverAddress": PROMETHEUS_SERVER,
+                    "query": (
+                        "max_over_time(sum(starrocks_be_spill_disk_bytes_used"
+                        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+                        'container="cn",storage_type="local"})[10m:1m])'
+                    ),
+                    "threshold": str(cn_spill_bytes_per_cn),
+                    "authModes": "basic",
+                },
+                "authenticationRef": {"name": cn_trigger_auth_name},
+            }
+        ]
+        if cn_spill_bytes_per_cn
+        else []
     )
     kubernetes.apiextensions.CustomResource(
         f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-cn-scaledobject",
@@ -1456,15 +1502,7 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                 }
             },
             "triggers": [
-                {
-                    "type": "cron",
-                    "metadata": {
-                        "timezone": "Etc/UTC",
-                        "start": cn_build_window["start"],
-                        "end": cn_build_window["end"],
-                        "desiredReplicas": str(cn_build_window["replicas"]),
-                    },
-                },
+                *cn_cron_triggers,
                 {
                     "type": "prometheus",
                     "metadata": {
@@ -1475,6 +1513,7 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                     },
                     "authenticationRef": {"name": cn_trigger_auth_name},
                 },
+                *cn_spill_triggers,
                 {
                     "type": "cpu",
                     "metricType": "Utilization",
