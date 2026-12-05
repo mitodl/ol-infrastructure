@@ -53,7 +53,7 @@ repos:
       (?x)(
         \.vcl$|
         ^src/ol_infrastructure/applications/[^/]+/(vcl\.py|[^/]*redirect_dict\.json)$|
-        ^src/ol_infrastructure/lib/falco\.py$|
+        ^src/ol_infrastructure/lib/(falco|fastly_shared_vcl)\.py$|
         ^src/ol_infrastructure/lib/security_txt\.py$|
         ^bin/falco-vcl$
       )

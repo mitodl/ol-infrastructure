@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -139,6 +140,7 @@ def ocw_site_snippets(
                 "clean_response_headers_and_handle_404_on_delivery.vcl"
             ),
         ),
+        PERMANENT_REDIRECT_NO_STORE,
         VclSnippet(
             name="Reroute Redirects",
             type="error",

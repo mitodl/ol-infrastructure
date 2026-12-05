@@ -78,6 +78,7 @@ from ol_infrastructure.lib.aws.route53_helper import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    permanent_redirect_no_store_snippet,
     security_txt_snippets,
     vcl_snippet,
 )
@@ -1084,6 +1085,7 @@ set bereq.http.x-forwarded-host = "{frontend_domain}";""",  # noqa: E501
             name="Set x-forwarded-host - pass",
             type="pass",
         ),
+        permanent_redirect_no_store_snippet(),
     ],
     **fastly_logging_args(
         name=f"fastly-xpro-{stack_info.env_suffix}",

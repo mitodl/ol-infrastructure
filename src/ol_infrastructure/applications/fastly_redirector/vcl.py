@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SNIPPETS_DIR = PROJECT_DIR.joinpath("snippets")
@@ -25,6 +26,7 @@ SNIPPETS = [
         type="error",
         content=SNIPPETS_DIR.joinpath("route_redirects.vcl").read_text(),
     ),
+    PERMANENT_REDIRECT_NO_STORE,
 ]
 
 
