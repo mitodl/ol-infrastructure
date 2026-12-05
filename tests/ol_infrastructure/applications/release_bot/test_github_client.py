@@ -300,8 +300,11 @@ class _FakeRepo:
     def get_commits(self):
         return list(self._commits)
 
-    def get_issues(self, state=None, labels=None, **_kwargs):
+    def get_issues(
+        self, state: str | None = None, labels: list[str] | None = None, **_kwargs
+    ):
         assert state in {"open", "closed", "all"}
+        assert labels is not None
         # The issues API ANDs the labels it is given; every caller asks for one.
         (label,) = labels
         self.label_queries.append(label)

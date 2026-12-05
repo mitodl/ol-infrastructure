@@ -1,5 +1,6 @@
 """Helpers shared by the tests that build the edxapp pipeline from a lehrer manifest."""
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
@@ -20,7 +21,7 @@ VERSION = min(SUPPORTED_BUILD_MANIFEST_VERSIONS)
 
 
 def write_manifest(
-    directory: Path, cells: list[tuple[str, str]], **top_level: object
+    directory: Path, cells: Iterable[tuple[str, str]], **top_level: object
 ) -> Path:
     """Write a build_manifest.yaml with ``cells`` into ``directory``."""
     path = directory / "build_manifest.yaml"

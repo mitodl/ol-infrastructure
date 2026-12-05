@@ -629,7 +629,8 @@ def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
 
     holders = governance_role_holders(
         "https://sso.example/realms/ol-data-platform",
-        None,
+        # Never fetched: the fake get ignores the token.
+        KeycloakToken("https://sso.example/realms/ol-data-platform", "c", "s"),
         "ol-starrocks-client",
         {"ol_data_analyst", "ol_data_engineer"},
         get=get,

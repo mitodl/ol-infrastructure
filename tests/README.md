@@ -389,7 +389,7 @@ uv run ruff format src/ tests/
 uv run ruff check src/ tests/
 
 # 3. Run type checking
-uv run mypy src/
+uv run prek run ty --all-files
 
 # 4. (Optional) Run integration tests
 uv run pytest tests/integration/ -v

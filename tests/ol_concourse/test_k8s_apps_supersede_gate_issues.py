@@ -16,7 +16,7 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 import pytest
 
@@ -263,7 +263,8 @@ class _FakeGitHub(BaseHTTPRequestHandler):
     # Tags in the repository; any other tag is a 404.
     tags: ClassVar[set[str]] = set()
 
-    def log_message(self, *_args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def _reply(

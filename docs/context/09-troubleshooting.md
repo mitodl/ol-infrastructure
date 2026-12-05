@@ -24,17 +24,14 @@ uv sync --upgrade  # Update dependencies
 
 ## Linting & Type Checking
 
-### Issue: `mypy` reports 1316 errors
-**Solution:** Expected. Only fix new errors introduced by your changes. Many legacy type issues exist.
+### Issue: the `ty` hook reports a diagnostic you didn't expect
+**Solution:** The hook passes clean on `main`, so the diagnostic is new. Fix the annotation rather than
+suppressing it. Reserve `# ty: ignore[<rule>]` with a short reason for a real ty false positive.
 
-**To see only NEW errors in your changes:**
-```bash
-# Before making changes
-mypy src/ > baseline.txt
-
-# After making changes
-mypy src/ | diff - baseline.txt
-```
+### Issue: `ty` reports an attribute of `pulumi` (or another package) as missing
+**Solution:** The hook's environment has only pydantic and type stubs. A script in a directory named
+after the package it imports (e.g. `local-dev/apps/*/pulumi/`) resolves the import to that
+directory; add the path to the matching `[[tool.ty.overrides]]` block in `pyproject.toml`.
 
 ### Issue: `ruff check` reports 809 errors
 **Solution:** Expected. Focus on not introducing NEW errors. Consider using `--fix` for auto-fixable issues.
@@ -264,9 +261,6 @@ pulumi stack output --json
 **Solution:** Increase timeout limits depending on operation
 
 ```bash
-# mypy takes 75+ seconds
-uv run mypy src/  # Budget 120s
-
 # prek runs every hook; budget more on a cold cache
 uv run prek run --all-files  # Budget 180s
 
@@ -283,7 +277,7 @@ pulumi preview -v
 
 # Python debug logging
 export PYTHONVERBOSE=2
-uv run mypy src/
+uv run pytest tests/
 
 # Packer verbose output
 PACKER_LOG=1 packer build .

@@ -367,7 +367,7 @@ def canonical_oidc_config(bindings: OlAnalyticsApiBindings) -> OLApisixOIDCConfi
         # tenant reads its issuer and audience from.
         credentials=OLApisixOIDCVaultCredentials(
             mount=canonical_client.mount,
-            mount_type=canonical_client.mount_type,
+            mount_type=canonical_client.static_mount_type,
             path=canonical_client.path,
             vaultauth=vault_auth_name,
         ),

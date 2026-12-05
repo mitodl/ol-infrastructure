@@ -31,6 +31,7 @@ and Production, so the entries live in each environment's stack config.
 """
 
 import json
+from collections.abc import Mapping
 from datetime import date
 from functools import partial
 from typing import Annotated
@@ -98,7 +99,7 @@ _client_list_adapter = TypeAdapter(list[LearnerRecordsClient])
 
 
 def _credentials_document(
-    contract_fields: dict[str, object], credentials: dict[str, str]
+    contract_fields: Mapping[str, object], credentials: dict[str, str]
 ) -> str:
     return json.dumps({**credentials, **contract_fields})
 

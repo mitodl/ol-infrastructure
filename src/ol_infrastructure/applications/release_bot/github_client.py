@@ -148,7 +148,8 @@ def release_tag_sort_key(tag: str) -> tuple[int, int, int, int]:
     match = _RELEASE_TAG_RE.match(tag)
     if not match:
         return (0, 0, 0, 0)
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    year, month, day, build = (int(part) for part in match.groups())
+    return (year, month, day, build)
 
 
 def _semver_sort_key(tag: str) -> tuple[int, int, int]:
@@ -156,7 +157,8 @@ def _semver_sort_key(tag: str) -> tuple[int, int, int]:
     match = _SEMVER_TAG_RE.match(tag)
     if not match:
         return (0, 0, 0)
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    major, minor, patch = (int(part) for part in match.groups())
+    return (major, minor, patch)
 
 
 def _release_tags(repo: Any) -> tuple[list[str], list[str], list[str]]:

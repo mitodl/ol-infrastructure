@@ -2241,7 +2241,8 @@ for _celery_name in mitlearn_k8s_app.celery_deployment_names:
         target_name=_celery_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-worker",
-        **_vpa_bounds,
+        min_allowed=_vpa_bounds["min_allowed"],
+        max_allowed=_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 if mitlearn_k8s_app.beat_deployment_name:
@@ -2252,7 +2253,8 @@ if mitlearn_k8s_app.beat_deployment_name:
         target_name=mitlearn_k8s_app.beat_deployment_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-beat",
-        **_worker_vpa_bounds,
+        min_allowed=_worker_vpa_bounds["min_allowed"],
+        max_allowed=_worker_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 
