@@ -31,8 +31,43 @@ config.define_string_list("prebuilt_tags", usage="Published image tag to run for
 config.define_string_list("lake_host_ports", usage="Host ports for the data-platform lake forwards, e.g. rustfs=9100 gravitino=9101 (defaults: starrocks=9030 gravitino=9001 rustfs=9000). Move one that another process on your machine already holds.")
 config.define_string("disk_keep_tags", usage="Newest tilt-built image tags kept per repo by the disk janitor (default: 3). Overrides LOCAL_DEV_DISK_KEEP_TAGS env var.")
 config.define_string("disk_buildcache_max_gb", usage="Docker build-cache size cap in GB (default: 10% of total disk; 0 disables). Overrides LOCAL_DEV_BUILDCACHE_MAX_GB env var.")
-config.define_string("log_retention_period", usage="How long Grafana/Loki keeps local-dev logs, as a whole number of days, e.g. 72h or 3d (default: 168h). Overrides LOCAL_DEV_LOG_RETENTION env var.")
-config.define_string("keycloak_image", usage="Keycloak server image for the core stack (default: the published mitodl/keycloak digest). Set and cleared by local-dev/scripts/kc-theme-image.sh to test an unreleased ol-keycloakify theme. Overrides LOCAL_DEV_KEYCLOAK_IMAGE env var.")
+
+# The core stack's per-developer config lives in this gitignored file, created
+# from the committed example on the first run. It is created before the
+# moved-settings check below, whose fix is a `pulumi config set` on this file:
+# run against a missing file, that would write one holding only the new key,
+# without the example's encryptionsalt or APISIX keys.
+core_stack_file = config.main_dir + "/local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml"
+if not os.path.exists(core_stack_file):
+    local(["cp", core_stack_file + ".example", core_stack_file], quiet=True)
+
+# tilt_config.json settings (and the environment variables that stood in for
+# them) that moved elsewhere. Tilt refuses an unknown key with "specified
+# unknown setting name" and no hint of where it went, and an environment
+# variable nothing reads is silently ignored, so these fail here first with
+# the command that sets the value in its new home. Each entry may be deleted
+# 60 days after its date: until then it fires only for a developer who still
+# sets the old name.
+_core_config_set = "pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev"
+moved_settings = [
+    # (date added, tilt_config.json key, environment variable, command that sets it now)
+    ("2026-12-04", "log_retention_period", "LOCAL_DEV_LOG_RETENTION", _core_config_set + " log_retention_period"),
+    ("2026-12-04", "keycloak_image", "LOCAL_DEV_KEYCLOAK_IMAGE", _core_config_set + " keycloak_image"),
+]
+_tilt_config = read_json(config.main_dir + "/tilt_config.json", {})
+_moved_errors = []
+for _added, _key, _env, _set_cmd in moved_settings:
+    for _where, _value in [("tilt_config.json sets " + _key, _tilt_config.get(_key)),
+                           ("the environment sets " + _env, os.environ.get(_env))]:
+        if _value == None:
+            continue
+        _error = "%s, which moved to the core Pulumi stack's config. Remove it" % _where
+        if _value:
+            _error += " and run, from the repository root:\n  %s '%s'" % (_set_cmd, _value)
+        _moved_errors.append(_error + "\n")
+if _moved_errors:
+    fail("".join(_moved_errors))
+
 cfg = config.parse()
 
 # ocw-studio is deliberately absent from this default. It brings a privileged
@@ -92,18 +127,6 @@ for _kv in cfg.get("prebuilt_tags", []):
     if not (_key and _tag) or "=" in _tag:
         fail('prebuilt_tags: expected "app=tag", got "%s"' % _kv)
     prebuilt_tags[_key] = _tag
-
-# How long Loki keeps logs. Empty means the Pulumi program's own default (168h).
-# Set it per-developer in the gitignored tilt_config.json — it is deliberately
-# not pinned in Pulumi.local-dev.core.Dev.yaml, since Pulumi config would win
-# over the environment and silently override this.
-log_retention_period = cfg.get("log_retention_period") or os.environ.get("LOCAL_DEV_LOG_RETENTION", "")
-
-# Keycloak server image. Empty means the Pulumi program's own default (the
-# published mitodl/keycloak digest). Set it to a locally built image to test an
-# unreleased ol-keycloakify theme -- see "Testing a local ol-keycloakify build"
-# in local-dev/README.md. Same not-pinned-in-Pulumi-config caveat as above.
-keycloak_image = cfg.get("keycloak_image") or os.environ.get("LOCAL_DEV_KEYCLOAK_IMAGE", "")
 
 # Workspace root: directory that contains ol-infrastructure and sibling app repos.
 # Override with MITOL_WORKSPACE_ROOT environment variable.
@@ -488,14 +511,8 @@ local_resource(
     # even when piped, so the ANSI escapes break the parse ("TOML files cannot
     # contain control characters: '0x1b'"). Unset it for the Pulumi run.
     cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; {plugins} local-dev.core.Dev pulumi_kubernetes && pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'".format(plugins=pulumi_plugins),
-    # Passed as environment rather than interpolated into the command string:
-    # log_retention_period is developer-supplied, and a value containing shell
-    # metacharacters would otherwise be interpreted here instead of reaching
-    # validate_retention_period() in observability.py.
     env={
         "LOCAL_DEV_ROOT_DOMAIN": root_domain,
-        "LOCAL_DEV_LOG_RETENTION": log_retention_period,
-        "LOCAL_DEV_KEYCLOAK_IMAGE": keycloak_image,
         # Gates the per-app resources added since enabled_apps existed (the
         # ocw-studio namespace/databases, the RustFS object store and the
         # data-platform lake). The four original apps are still provisioned
@@ -509,6 +526,8 @@ local_resource(
     deps=[
         "./local-dev/infra/modules",
         "./local-dev/infra/core/__main__.py",
+        # A `pulumi config set` (kc-theme-image.sh's among them) re-applies.
+        core_stack_file,
         "./local-dev/scripts/pulumi-plugins.py",
         # APISIX's values, Gateway and global rule come from the deployed
         # definition and the shared APISIX component it builds on.
