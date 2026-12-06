@@ -122,7 +122,7 @@ CLICKHOUSE_OPERATOR_VERSION = "release-0.27.4"
 # renovate: datasource=docker depName=altinity/clickhouse-server packageName=altinity/clickhouse-server
 CLICKHOUSE_SERVER_VERSION = "26.3.64.10001.altinitystable"
 # renovate: datasource=docker depName=clickhouse/clickhouse-keeper packageName=clickhouse/clickhouse-keeper
-CLICKHOUSE_KEEPER_VERSION = "26.9-alpine"
+CLICKHOUSE_KEEPER_VERSION = "26.11-alpine"
 # renovate: datasource=helm depName=traefik packageName=traefik registryUrl=https://traefik.github.io/charts
 TRAEFIK_CHART_VERSION = "43.0.0"
 # renovate: datasource=helm depName=vantage-kubernetes-agent packageName=vantage-kubernetes-agent registryUrl=https://vantage-sh.github.io/helm-charts
