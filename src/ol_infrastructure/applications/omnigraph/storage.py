@@ -229,8 +229,9 @@ def validate_image_internal_schema(  # noqa: PLR0913
       reports neither. Without this a 0.18 image passes the range check
       against a fmt14 root and crashloops on its v2 ledger. Every root below 20
       that we have is a v2 ledger, so the format floor stands in for a ledger
-      check. An unset ``internal_schema_version`` is refused too: a root with
-      no ``fmt<N>`` prefix predates fmt14. An image without the label has no
+      check. An unset ``internal_schema_version`` is refused too: without a
+      ``fmt<N>`` prefix the served format is unknown, so the floor cannot be
+      shown to hold. An image without the label has no
       floor. The armed window needs no floor check: the target must equal the
       written format, which is above the floor.
 
@@ -287,14 +288,14 @@ def validate_image_internal_schema(  # noqa: PLR0913
             f"the deploying omnigraph image serves a cluster only at storage "
             f"format {image_min_cluster_internal_schema} or later "
             "(edu.mit.ol.omnigraph.min-cluster-internal-schema), but this "
-            f"cluster {served_root} (omnigraph:internal_schema_version). The "
-            "binary opens the older format in place, but the root's cluster "
-            "ledger is one it refuses, so the server would crashloop. Arm the "
-            "migration — set omnigraph:migrate_from_image and "
-            f"omnigraph:migrate_to_prefix to fmt{image_internal_schema} — see "
+            f"cluster {served_root} (omnigraph:internal_schema_version). A "
+            "root below that floor carries a cluster ledger this binary "
+            "refuses, so the server would crashloop. Arm the migration — set "
+            "omnigraph:migrate_from_image and omnigraph:migrate_to_prefix to "
+            f"fmt{image_internal_schema} — see "
             "docs/omnigraph-storage-format-upgrade-runbook.md. To roll back "
-            "instead, deploy an image without a cluster floor above "
-            f"{internal_schema_version}."
+            "instead, deploy the image that serves this root, which carries "
+            "no cluster floor above its format."
         )
         raise ValueError(msg)
     if internal_schema_version is None:

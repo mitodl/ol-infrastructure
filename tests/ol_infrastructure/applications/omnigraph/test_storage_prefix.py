@@ -231,7 +231,7 @@ def test_an_image_at_or_above_its_cluster_floor_passes() -> None:
 
 
 def test_a_cluster_floor_refuses_a_root_with_no_committed_format() -> None:
-    """A root without an fmt<N> prefix predates fmt14, so it is below any floor."""
+    """Without an fmt<N> prefix the served format is unknown, so it is refused."""
     with pytest.raises(ValueError, match="format is unknown"):
         validate_image_internal_schema(20, None, "", migration_armed=False, **_V018)
 
