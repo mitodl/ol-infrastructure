@@ -758,8 +758,13 @@ them do not need to be: `aws eks describe-addon-configuration` at the versions l
 `applications-production` lists a `podLabels` key for each.
 It is part of the addon's configuration, which these stacks send on every addon
 create and update, so a version bump carries it along instead of reconciling a patch
-away. That it lands on the pod template and not the selector is the addon's own
-chart behaviour and is not visible in a preview; check it on QA after apply.
+away. Where it lands is the addon's own chart behaviour and is not visible in a
+preview. The EBS and EFS charts build every selector from fixed keys. The public
+`aws-vpc-cni` chart copies `podLabels` into the DaemonSet selector unless
+`originalMatchLabels` is true; the live `aws-node` selector on all three QA clusters on
+2026-12-07 was `{k8s-app: aws-node}` alone, which is the `originalMatchLabels=true`
+branch, so the labels stay on the pod template. `kube-proxy` has no public chart: check
+its selector and pod labels on QA after apply.
 
 | Workload | How it is managed here | Key |
 |---|---|---|
@@ -772,8 +777,8 @@ chart behaviour and is not visible in a preview; check it on QA after apply.
 
 Tiers: `coredns` is `page`, because every pod in the cluster resolves through it (the
 same reasoning that made the load balancer controller `page` in `aws_utils.py`). The node DaemonSets (`aws-node`,
-`kube-proxy`, both CSI node plugins) are `agent`/`notify`: one pod per node, and a node
-that loses one goes NotReady and is replaced. The CSI controllers are
+`kube-proxy`, both CSI node plugins) are `agent`/`notify`: one pod per node, so a failure
+is confined to that node. The CSI controllers are
 `controller`/`notify`: losing them blocks new attaches, not mounted volumes.
 
 The GuardDuty agent is left out. GuardDuty owns that addon and updates it itself, so a

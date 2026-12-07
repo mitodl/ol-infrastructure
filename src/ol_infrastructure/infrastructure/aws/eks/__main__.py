@@ -400,7 +400,7 @@ vpc_cni_labels = cluster_addon_labels(
     stack_info=stack_info,
     service=Services.aws_vpc_cni,
     component=Component.agent,
-    # One pod per node; a node whose CNI is down goes NotReady and is replaced.
+    # One pod per node, so a failure takes out pod networking on that node only.
     alert_tier=AlertTier.notify,
 )
 kube_proxy_labels = cluster_addon_labels(
