@@ -49,8 +49,10 @@ class OLEKSGatewayListenerConfig(BaseModel):
         if self.protocol == "HTTPS" and (
             not self.certificate_secret_name or not self.certificate_secret_namespace
         ):
-            msg = "If protocol is HTTPS then certificate_secret_name, "
-            "certificate_secret_namespace, and tls_mode must be supplied."
+            msg = (
+                "If protocol is HTTPS then certificate_secret_name and "
+                "certificate_secret_namespace must be supplied."
+            )
             raise ValueError(msg)
         return self
 
