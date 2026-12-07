@@ -517,7 +517,12 @@ local_resource(
     # `uv export` and parses its stdout as TOML, and uv honours FORCE_COLOR
     # even when piped, so the ANSI escapes break the parse ("TOML files cannot
     # contain control characters: '0x1b'"). Unset it for the Pulumi run.
-    cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; {plugins} local-dev.core.Dev pulumi_kubernetes && pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'".format(plugins=pulumi_plugins),
+    #
+    # A run that dies mid-update (Tilt stopped or killed, a crash) leaves its
+    # lock file behind, and every later refresh and up fails with "the stack
+    # is currently locked". pulumi-clear-stale-lock.sh removes only locks
+    # whose process is gone.
+    cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; {plugins} local-dev.core.Dev pulumi_kubernetes && {clear} {locks} && pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'".format(plugins=pulumi_plugins, clear="{}/local-dev/scripts/pulumi-clear-stale-lock.sh".format(config.main_dir), locks="{}/local-dev/infra/.pulumi/.pulumi/locks/organization/ol-local-dev-core/local-dev.core.Dev".format(config.main_dir)),
     # Passed as environment rather than interpolated into the command string:
     # log_retention_period is developer-supplied, and a value containing shell
     # metacharacters would otherwise be interpreted here instead of reaching
@@ -540,6 +545,7 @@ local_resource(
         "./local-dev/infra/modules",
         "./local-dev/infra/core/__main__.py",
         "./local-dev/scripts/pulumi-plugins.py",
+        "./local-dev/scripts/pulumi-clear-stale-lock.sh",
         # APISIX's values, Gateway and global rule come from the deployed
         # definition and the shared APISIX component it builds on.
         "./src/ol_infrastructure/infrastructure/aws/eks/apisix_definition.py",
