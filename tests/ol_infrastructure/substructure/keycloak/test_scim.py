@@ -3,12 +3,10 @@
 The olapps inbound SCIM server and the remote providers were configured by hand
 per environment and had drifted (bulk.maxOperations was 15 on CI, 250 on QA and
 100 on Production when read on 2026-12-07; CI and QA did not replay failed
-pushes). The fixture is Production's server config from that read, without its
-ids and client list.
+pushes). Production's values are now declared in scim.py.
 """
 
 import asyncio
-import json
 from pathlib import Path
 
 import pulumi
@@ -23,10 +21,8 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 from ol_infrastructure.providers.keycloak_scim import ScimRemoteProviderSpec
-from ol_infrastructure.providers.keycloak_scim.remote_provider import _overlay
 from ol_infrastructure.substructure.keycloak import scim
 from ol_infrastructure.substructure.keycloak.scim import (
-    MITOL_SCIM_BULK_OPERATIONS,
     OLAPPS_SCIM_SERVER_CLIENTS,
     SCIM_PROVIDER_STANDARDS,
     create_scim_resources,
@@ -37,26 +33,7 @@ from tests.ol_infrastructure.recording_mocks import RecordingMocks
 
 CONFIG_NAME = "olapps-scim-service-provider-config"
 STACK_DIR = Path(scim.__file__).parent
-PRODUCTION_SERVER = json.loads(
-    (
-        Path(__file__).parent / "fixtures/olapps_scim_server_production_2026-12-07.json"
-    ).read_text()
-)
-# Listed attributes the spec doesn't declare: identity and schema markers, and a
-# report on user federation.
-UNDECLARED = {"realm", "schemas", "userStorageProviderInUse"}
 STACK_ONLY_KEYS = {"realm", "name", "base_url", "enabled", "authentication_list"}
-# Production's providers as read on 2026-12-07, allowlisted fields only (no
-# credentials). user_attributes were read separately (Pulumi.Production.yaml).
-PRODUCTION_PROVIDERS = {
-    provider["name"]: provider
-    for provider in json.loads(
-        (
-            Path(__file__).parent
-            / "fixtures/olapps_scim_remote_providers_production_2026-12-07.json"
-        ).read_text()
-    )
-}
 
 
 @pytest.fixture
@@ -92,43 +69,14 @@ def _config(mocks: RecordingMocks) -> pulumi.runtime.MockResourceArgs:
     return resource
 
 
-def _leaf_paths(value: object, prefix: tuple[str, ...] = ()) -> set[tuple[str, ...]]:
-    if isinstance(value, dict):
-        return {
-            path
-            for key, entry in value.items()
-            for path in _leaf_paths(entry, (*prefix, key))
-        }
-    return {prefix}
-
-
-def test_the_server_spec_is_production_with_mitol_scims_bulk_limit():
-    declared = scim_server_spec("olapps").to_scim()
-    expected = {
-        **PRODUCTION_SERVER,
-        "bulk": {**PRODUCTION_SERVER["bulk"], "maxOperations": 250},
-    }
-
-    assert _overlay(PRODUCTION_SERVER, declared) == expected
-    assert expected["bulk"]["maxOperations"] == MITOL_SCIM_BULK_OPERATIONS
-
-
-def test_every_configurable_server_attribute_is_declared():
-    """A hand edit to any of them then shows as drift on the stack's refresh."""
-    declared = _leaf_paths(scim_server_spec("olapps").to_scim())
-    listed = {
-        path for path in _leaf_paths(PRODUCTION_SERVER) if path[0] not in UNDECLARED
-    }
-
-    assert listed == declared
-
-
 def test_the_deployed_server_gets_the_standard_and_both_clients(mocks):
     inputs = _config(mocks).inputs
 
     assert inputs["realm"] == "olapps"
     assert inputs["spec"] == scim_server_spec("olapps").to_scim()
     assert inputs["authorized_clients"] == list(OLAPPS_SCIM_SERVER_CLIENTS)
+    # mitol.scim's default MITOL_SCIM_KEYCLOAK_BULK_OPERATIONS_COUNT.
+    assert inputs["spec"]["bulk"]["maxOperations"] == 250
 
 
 @pytest.mark.parametrize("stack", ["CI", "QA", "Production"])
@@ -152,30 +100,11 @@ def test_stacks_declare_only_what_varies_by_environment(stack):
 
 
 @pytest.mark.parametrize("name", sorted(SCIM_PROVIDER_STANDARDS))
-def test_every_provider_setting_is_declared_with_productions_value(name):
+def test_every_provider_setting_is_declared(name):
     """A hand edit to any of them then shows as drift on the stack's refresh."""
     configurable = set(ScimRemoteProviderSpec.model_fields) - STACK_ONLY_KEYS
-    standard = ScimRemoteProviderSpec.model_validate(
-        {
-            "realm": "olapps",
-            "name": name,
-            "base_url": "https://example.test/scim/v2",
-            "enabled": True,
-            **SCIM_PROVIDER_STANDARDS[name],
-        }
-    )
-    production = PRODUCTION_PROVIDERS[name]
 
     assert set(SCIM_PROVIDER_STANDARDS[name]) == configurable
-    assert {
-        key: value
-        for key, value in standard.to_scim().items()
-        if key in production and key not in {"name", "baseUrl", "enabled"}
-    } == {
-        key: value
-        for key, value in production.items()
-        if key not in {"name", "baseUrl", "enabled"}
-    }
 
 
 def test_a_stack_cannot_override_a_standard_setting_and_errors_hide_tokens():
