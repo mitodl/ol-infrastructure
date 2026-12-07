@@ -83,7 +83,7 @@ def create_scim_remote_providers(  # noqa: PLR0913
         keycloak_url,
         scim_client,
         depends_on=[*role_grants, realm],
-        authorized_clients=[mitxonline_client.client_id],
+        authorized_clients=[mitxonline_client],
     )
 
     # Keyed by the app name the Tiltfile uses, so enabled_apps gates them.

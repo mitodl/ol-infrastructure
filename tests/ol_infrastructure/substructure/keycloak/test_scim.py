@@ -22,6 +22,7 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
+from ol_infrastructure.providers.keycloak_scim import ScimRemoteProviderSpec
 from ol_infrastructure.providers.keycloak_scim.remote_provider import _overlay
 from ol_infrastructure.substructure.keycloak import scim
 from ol_infrastructure.substructure.keycloak.scim import (
@@ -45,6 +46,17 @@ PRODUCTION_SERVER = json.loads(
 # report on user federation.
 UNDECLARED = {"realm", "schemas", "userStorageProviderInUse"}
 STACK_ONLY_KEYS = {"realm", "name", "base_url", "enabled", "authentication_list"}
+# Production's providers as read on 2026-12-07, allowlisted fields only (no
+# credentials). user_attributes were read separately (Pulumi.Production.yaml).
+PRODUCTION_PROVIDERS = {
+    provider["name"]: provider
+    for provider in json.loads(
+        (
+            Path(__file__).parent
+            / "fixtures/olapps_scim_remote_providers_production_2026-12-07.json"
+        ).read_text()
+    )
+}
 
 
 @pytest.fixture
@@ -60,6 +72,15 @@ def mocks() -> RecordingMocks:
         create_scim_resources(
             keycloak.Provider("keycloak", url="https://sso.example.com"),
             "https://sso.example.com",
+            {
+                client_id: keycloak.openid.Client(
+                    client_id,
+                    realm_id="olapps",
+                    client_id=client_id,
+                    access_type="CONFIDENTIAL",
+                )
+                for client_id in OLAPPS_SCIM_SERVER_CLIENTS
+            },
         )
 
     register()
@@ -128,6 +149,33 @@ def test_stacks_declare_only_what_varies_by_environment(stack):
         )
         standard = SCIM_PROVIDER_STANDARDS[entry["name"]]
         assert {key: getattr(spec, key) for key in standard} == standard
+
+
+@pytest.mark.parametrize("name", sorted(SCIM_PROVIDER_STANDARDS))
+def test_every_provider_setting_is_declared_with_productions_value(name):
+    """A hand edit to any of them then shows as drift on the stack's refresh."""
+    configurable = set(ScimRemoteProviderSpec.model_fields) - STACK_ONLY_KEYS
+    standard = ScimRemoteProviderSpec.model_validate(
+        {
+            "realm": "olapps",
+            "name": name,
+            "base_url": "https://example.test/scim/v2",
+            "enabled": True,
+            **SCIM_PROVIDER_STANDARDS[name],
+        }
+    )
+    production = PRODUCTION_PROVIDERS[name]
+
+    assert set(SCIM_PROVIDER_STANDARDS[name]) == configurable
+    assert {
+        key: value
+        for key, value in standard.to_scim().items()
+        if key in production and key not in {"name", "baseUrl", "enabled"}
+    } == {
+        key: value
+        for key, value in production.items()
+        if key not in {"name", "baseUrl", "enabled"}
+    }
 
 
 def test_a_stack_cannot_override_a_standard_setting_and_errors_hide_tokens():

@@ -236,10 +236,11 @@ class ScimServiceProviderConfigProvider(dynamic.ResourceProvider):
             if _olds.get(key) != _news.get(key)
         ]
         # The plugin's order is not the declared order.
-        if _sorted(_olds.get("authorized_clients")) != _sorted(
-            _news.get("authorized_clients")
-        ):
-            changed.append("authorized_clients")
+        changed.extend(
+            key
+            for key in ("authorized_clients", "authorized_client_ids")
+            if _sorted(_olds.get(key)) != _sorted(_news.get(key))
+        )
         return dynamic.DiffResult(changes=bool(changed), replaces=replaces)
 
     def update(
@@ -268,6 +269,10 @@ class ScimServiceProviderConfig(dynamic.Resource):
     :param authorized_clients: clientIds in the realm allowed to call its SCIM
         endpoints, replacing the live list. ``None`` leaves the list unmanaged.
         Passing a client resource's ``client_id`` orders this after the client.
+    :param authorized_client_ids: The same clients' internal ids (their
+        resources' ``id``). Never sent; a change, which a replaced client
+        causes, rewrites the list in the same apply. Without it the plugin
+        keeps the replaced client's old id, rejecting the new client.
     :param opts: Resource options.
     """
 
@@ -279,6 +284,7 @@ class ScimServiceProviderConfig(dynamic.Resource):
         client_secret: pulumi.Input[str],
         spec: ScimServiceProviderSpec,
         authorized_clients: Sequence[pulumi.Input[str]] | None = None,
+        authorized_client_ids: Sequence[pulumi.Input[str]] | None = None,
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__(
@@ -294,6 +300,11 @@ class ScimServiceProviderConfig(dynamic.Resource):
                     None
                     if authorized_clients is None
                     else pulumi.Output.all(*authorized_clients)
+                ),
+                "authorized_client_ids": (
+                    None
+                    if authorized_client_ids is None
+                    else pulumi.Output.all(*authorized_client_ids)
                 ),
             },
             pulumi.ResourceOptions.merge(

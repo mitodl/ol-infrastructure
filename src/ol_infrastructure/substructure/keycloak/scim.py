@@ -27,14 +27,12 @@ Remote providers go under ``keycloak_scim:remote_providers``:
 """
 
 import json
-from collections.abc import Sequence
 from typing import Any, Literal
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import (
     Config,
-    Input,
     InvokeOutputOptions,
     Output,
     Resource,
@@ -93,7 +91,7 @@ def scim_server_spec(realm: str) -> ScimServiceProviderSpec:
             return_resources_enabled=False,
             return_resources_by_default=False,
         ),
-        filter=ScimFilterConfig(supported=True, max_results=50, max_filter_depth=1000),
+        filter_=ScimFilterConfig(supported=True, max_results=50, max_filter_depth=1000),
         patch=ScimPatchConfig(
             supported=True,
             ignore_unknown_attributes=False,
@@ -117,15 +115,23 @@ def scim_server_spec(realm: str) -> ScimServiceProviderSpec:
     )
 
 
-# Each remote provider's capability flags and custom User-schema mappings, as
-# Production's providers had them (Pulumi.Production.yaml until 2026-12-07).
-# Every flag is declared, off ones included, because loading the plugin's
-# default configuration resets undeclared ones to RFC defaults.
+# Every configurable attribute of each remote provider, as Production's live
+# providers had them (read 2026-12-07). Off flags are declared too, because
+# loading the plugin's default configuration resets undeclared ones to RFC
+# defaults. CI and QA differed on replay, retries and socketTimeout (10).
 _COMMON_PROVIDER_SETTINGS: dict[str, Any] = {
+    "connection_timeout": 5,
+    "socket_timeout": 60,
+    "hostname_verifier_on": True,
+    "send_local_id_in_request": False,
+    "send_external_id_as_id_in_request": False,
+    "use_lower_case_in_filter_comparators": False,
+    "table_list_strategy": "USER_ENTITY",
     # Keep failed pushes queued and replay them hourly. Without an interval the
     # plugin's retry task throws a NullPointerException and never replays.
     "replay_on_failure": True,
     "retry_interval_in_seconds": 3600,
+    "retry_max_attempts": 3,
     "filter_supported": True,
     "filter_max_results": 50,
     "patch_supported": True,
@@ -140,13 +146,15 @@ _COMMON_PROVIDER_SETTINGS: dict[str, Any] = {
 SCIM_PROVIDER_STANDARDS: dict[str, dict[str, Any]] = {
     "ol-learn-scim": {
         **_COMMON_PROVIDER_SETTINGS,
+        "request_timeout": 10,
+        "max_patch_operations": 0,
         "sort_supported": True,
         "user_attributes": [
             ScimUserAttribute(
                 name="fullName", type="string", custom_attribute_name="fullName"
             ),
-            # Integer, matching Learn's SCIM schema; the olapps user profile's
-            # emailOptIn validator ("0", "1") exists for this mapping.
+            # Integer, as ol-django's scim README sets it up. olapps.py limits the
+            # profile attribute to values this type accepts.
             ScimUserAttribute(
                 name="emailOptIn", type="integer", custom_attribute_name="emailOptIn"
             ),
@@ -154,9 +162,11 @@ SCIM_PROVIDER_STANDARDS: dict[str, dict[str, Any]] = {
     },
     "ol-mitxonline-scim": {
         **_COMMON_PROVIDER_SETTINGS,
+        "request_timeout": 90,
+        "max_patch_operations": 100,
         # mitol.scim advertises sort as unsupported for mitxonline.
         "sort_supported": False,
-        # mitxonline sets its users' names from fullName and reads no emailOptIn.
+        # mitxonline sets its users' names from fullName.
         "user_attributes": [
             ScimUserAttribute(
                 name="fullName", type="string", custom_attribute_name="fullName"
@@ -274,7 +284,7 @@ def create_scim_service_provider_config(
     keycloak_url: str,
     scim_client: keycloak.openid.Client,
     depends_on: list[Resource],
-    authorized_clients: Sequence[Input[str]],
+    authorized_clients: list[keycloak.openid.Client],
 ) -> ScimServiceProviderConfig:
     """Configure a realm's inbound SCIM server with ``scim_server_spec``.
 
@@ -285,8 +295,9 @@ def create_scim_service_provider_config(
     :param scim_client: The account from ``create_scim_config_manager``.
     :param depends_on: Its role grants, plus the realm when the same program
         creates it.
-    :param authorized_clients: clientIds allowed to call the server, replacing
-        the live list.
+    :param authorized_clients: The realm's clients allowed to call the server,
+        replacing the live list. Their outputs order the config after them,
+        and a replaced client's new id is written in the same apply.
     :returns: The config resource.
     :rtype: ScimServiceProviderConfig
     """
@@ -296,7 +307,8 @@ def create_scim_service_provider_config(
         client_id=scim_client.client_id,
         client_secret=scim_client.client_secret,
         spec=scim_server_spec(realm),
-        authorized_clients=authorized_clients,
+        authorized_clients=[client.client_id for client in authorized_clients],
+        authorized_client_ids=[client.id for client in authorized_clients],
         opts=ResourceOptions(depends_on=depends_on),
     )
 
@@ -304,8 +316,15 @@ def create_scim_service_provider_config(
 def create_scim_resources(
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
+    olapps_clients: dict[str, keycloak.openid.Client],
 ) -> None:
-    """Create the SCIM admin account, olapps' SCIM server and remote providers."""
+    """Create the SCIM admin account, olapps' SCIM server and remote providers.
+
+    :param keycloak_provider: Provider for the Keycloak instance.
+    :param keycloak_url: Keycloak base URL.
+    :param olapps_clients: olapps' clients by clientId, from
+        ``create_olapps_realm``; must hold every ``OLAPPS_SCIM_SERVER_CLIENTS``.
+    """
     remote_providers = [
         remote_provider_spec(entry)
         for entry in Config("keycloak_scim").get_object("remote_providers") or []
@@ -326,14 +345,15 @@ def create_scim_resources(
         ).apply(json.dumps),
     )
 
-    # mitxonline's scim_sync goes to olapps. Both clients are created by
-    # create_olapps_realm; the provider resolves them by clientId on apply.
+    # mitxonline's scim_sync goes to olapps.
     create_scim_service_provider_config(
         "olapps",
         keycloak_url,
         scim_client,
         depends_on=list(role_grants),
-        authorized_clients=OLAPPS_SCIM_SERVER_CLIENTS,
+        authorized_clients=[
+            olapps_clients[client_id] for client_id in OLAPPS_SCIM_SERVER_CLIENTS
+        ],
     )
 
     for provider in remote_providers:

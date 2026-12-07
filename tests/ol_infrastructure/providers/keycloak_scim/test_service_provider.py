@@ -188,6 +188,19 @@ def test_read_reports_authorized_clients_and_diff_ignores_their_order(backend):
     ).changes
 
 
+def test_a_replaced_client_rewrites_the_list_in_the_same_apply():
+    """Its clientId is unchanged, so only its new internal id shows the change."""
+    olds = {
+        **_props(authorized_clients=["ol-mitxonline-client"]),
+        "authorized_client_ids": ["old-uuid"],
+    }
+    news = {**olds, "authorized_client_ids": ["new-uuid"]}
+    provider = ScimServiceProviderConfigProvider()
+
+    assert provider.diff("olapps-config", olds, news).changes
+    assert not provider.diff("olapps-config", olds, dict(olds)).changes
+
+
 def test_the_bulk_limit_is_set_inside_the_live_bulk_object(backend):
     props = _props()
     props["spec"] = ScimServiceProviderSpec(
@@ -217,7 +230,7 @@ def test_attributes_render_in_the_plugins_camel_case():
     spec = ScimServiceProviderSpec(
         realm="olapps",
         active=True,
-        filter=ScimFilterConfig(max_filter_depth=1000),
+        filter_=ScimFilterConfig(max_filter_depth=1000),
         change_password=ScimSupported(supported=True),
         use_default_values_on_request=True,
     )

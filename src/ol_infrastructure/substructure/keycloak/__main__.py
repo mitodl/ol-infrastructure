@@ -122,7 +122,7 @@ create_openmetadata_provisioner_resources(
 # environment traces there, so this stack writes the client to all their Vaults.
 if stack_info.env_suffix == "production":
     create_opik_sdk_resources(keycloak_provider, keycloak_url)
-create_olapps_realm(
+_, olapps_clients = create_olapps_realm(
     keycloak_provider,
     keycloak_url,
     env_name,
@@ -148,4 +148,4 @@ create_ol_mit_realm(
     mit_ldap_bind_password,
     fetch_realm_public_key_partial,
 )
-create_scim_resources(keycloak_provider, keycloak_url)
+create_scim_resources(keycloak_provider, keycloak_url, olapps_clients)
