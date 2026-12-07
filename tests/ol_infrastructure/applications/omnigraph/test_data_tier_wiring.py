@@ -75,6 +75,7 @@ def _build(  # noqa: PLR0913
     served_format: int,
     image_format: int,
     image_min_format: int | None = None,
+    image_cluster_floor: int | None = None,
     migration_armed: bool = False,
     boot_budget_seconds: int | None = None,
     withheld_graphs: list[str] | None = None,
@@ -92,6 +93,7 @@ def _build(  # noqa: PLR0913
         lambda *_: (
             image_format if image_min_format is None else image_min_format,
             image_format,
+            image_cluster_floor,
         ),
     )
     service_account = kubernetes.core.v1.ServiceAccount("omnigraph-server-sa")
@@ -247,6 +249,18 @@ def test_the_mark_is_exported_before_the_server_deployment(monkeypatch):
 
     assert exported == {"written_internal_schema": {"": 16}}
     assert deployments == []
+
+
+def test_an_image_below_its_cluster_floor_is_refused(monkeypatch):
+    """A 0.18 image's cluster floor reaches the steady-state guard."""
+    with pytest.raises(ValueError, match="only at storage format 19 or later"):
+        _build(
+            monkeypatch,
+            served_format=14,
+            image_format=20,
+            image_min_format=14,
+            image_cluster_floor=19,
+        )
 
 
 def test_a_server_contract_the_deployed_witan_cannot_speak_is_refused(monkeypatch):

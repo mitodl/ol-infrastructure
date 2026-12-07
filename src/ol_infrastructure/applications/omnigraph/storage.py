@@ -180,13 +180,14 @@ def storage_uri_for(bucket: str, prefix: str) -> str:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def validate_image_internal_schema(
+def validate_image_internal_schema(  # noqa: PLR0913
     image_internal_schema: int | None,
     internal_schema_version: int | None,
     migrate_to_prefix: str,
     *,
     migration_armed: bool,
     image_min_internal_schema: int | None = None,
+    image_min_cluster_internal_schema: int | None = None,
 ) -> None:
     """Cross-check the DEPLOYING IMAGE's declared storage format against config.
 
@@ -220,6 +221,18 @@ def validate_image_internal_schema(
       ``image_internal_schema``. omnigraph 0.14 writes 16 and opens 14 in place,
       so a 0.14 image is accepted against a fmt14 root with no migration armed.
       An image without the label serves only the format it writes.
+    * Steady state, cluster floor: the served format must also be at least
+      ``image_min_cluster_internal_schema`` (the
+      ``edu.mit.ol.omnigraph.min-cluster-internal-schema`` label). omnigraph
+      0.18 writes 20 and opens 14 in place, but serves a cluster only from a v5
+      ledger, whose graphs are format 19 or later, and ``version --json``
+      reports neither. Without this a 0.18 image passes the range check
+      against a fmt14 root and crashloops on its v2 ledger. Every root below 20
+      that we have is a v2 ledger, so the format floor stands in for a ledger
+      check. An unset ``internal_schema_version`` is refused too: a root with
+      no ``fmt<N>`` prefix predates fmt14. An image without the label has no
+      floor. The armed window needs no floor check: the target must equal the
+      written format, which is above the floor.
 
     ``migration_armed`` IS PASSED IN RATHER THAN INFERRED FROM
     ``migrate_to_prefix``, so this cannot disagree with the rest of the program
@@ -261,6 +274,29 @@ def validate_image_internal_schema(
             )
             raise ValueError(msg)
         return
+    if image_min_cluster_internal_schema is not None and (
+        internal_schema_version is None
+        or internal_schema_version < image_min_cluster_internal_schema
+    ):
+        served_root = (
+            "has no fmt<N> storage_prefix, so its format is unknown"
+            if internal_schema_version is None
+            else f"serves format {internal_schema_version}"
+        )
+        msg = (
+            f"the deploying omnigraph image serves a cluster only at storage "
+            f"format {image_min_cluster_internal_schema} or later "
+            "(edu.mit.ol.omnigraph.min-cluster-internal-schema), but this "
+            f"cluster {served_root} (omnigraph:internal_schema_version). The "
+            "binary opens the older format in place, but the root's cluster "
+            "ledger is one it refuses, so the server would crashloop. Arm the "
+            "migration — set omnigraph:migrate_from_image and "
+            f"omnigraph:migrate_to_prefix to fmt{image_internal_schema} — see "
+            "docs/omnigraph-storage-format-upgrade-runbook.md. To roll back "
+            "instead, deploy an image without a cluster floor above "
+            f"{internal_schema_version}."
+        )
+        raise ValueError(msg)
     if internal_schema_version is None:
         # No fmt<N> served prefix, so there is no committed number to compare
         # against — validate_internal_schema_version has already established
