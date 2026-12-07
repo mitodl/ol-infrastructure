@@ -77,7 +77,7 @@ GRAVITINO_CHART_VERSION = "1.3.11"
 # A minor bump of the server image moves with the chart's appVersion and the
 # upgrade SQL, under the same rule as the chart above.
 # renovate: datasource=docker depName=gravitino packageName=apache/gravitino
-GRAVITINO_VERSION = "1.3.1"
+GRAVITINO_VERSION = "2.0.0"
 # The schema SQL the stack copies out of the server image
 # (scripts/postgresql/schema-<version>-postgresql.sql). Upstream names it for
 # the minor release (the 1.3.1 image still ships schema-1.3.0-postgresql.sql
