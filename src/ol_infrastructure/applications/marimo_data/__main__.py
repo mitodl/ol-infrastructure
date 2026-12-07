@@ -499,6 +499,12 @@ kubernetes.apps.v1.Deployment(
                             kubernetes.core.v1.EnvVarArgs(name=name, value=value)
                             for name, value in {
                                 "JUPYTERHUB_SERVICE_NAME": notebook_publisher_name,
+                                # The hub registers every service with a URL as
+                                # an OAuth client under this id; the publisher's
+                                # browser page logs users in as it.
+                                "JUPYTERHUB_CLIENT_ID": (
+                                    f"service-{notebook_publisher_name}"
+                                ),
                                 "JUPYTERHUB_API_URL": (
                                     f"http://hub.{jupyterhub_namespace}"
                                     ".svc.cluster.local:8081/hub/api"
@@ -517,6 +523,18 @@ kubernetes.apps.v1.Deployment(
                             }.items()
                         ]
                         + [
+                            # The service's OAuth client secret. The hub chart
+                            # generates a token for each of its hub.services
+                            # into its `hub` Secret.
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="JUPYTERHUB_API_TOKEN",
+                                value_from=kubernetes.core.v1.EnvVarSourceArgs(
+                                    secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
+                                        name="hub",
+                                        key=f"hub.services.{notebook_publisher_name}.apiToken",
+                                    )
+                                ),
+                            ),
                             kubernetes.core.v1.EnvVarArgs(
                                 name="NOTEBOOK_PUBLISHER_SHARED_PLUGIN_CONFIG_NAME",
                                 value=marimo_shared_plugins.resource_name,
