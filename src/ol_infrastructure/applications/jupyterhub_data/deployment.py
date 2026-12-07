@@ -957,10 +957,20 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # still runs in its own uv environment built from its
                     # `/// script` PEP 723 header. timeout=120 covers building one
                     # on first open.
+                    #
+                    # From marimo 0.26 the editor closes a browser WebSocket whose
+                    # Origin isn't allowed, and it only recognises its own origin
+                    # when the Host is localhost or its --host. Behind the proxy
+                    # the browser's origin is the hub's, so it is listed here; the
+                    # extension passes each entry as --allow-origins.
                     "extraFiles": {
                         "jupyter-server-config": {
                             "mountPath": "/etc/jupyter/jupyter_server_config.py",
-                            "stringData": "c.MarimoProxyConfig.timeout = 120\n",
+                            "stringData": (
+                                "c.MarimoProxyConfig.timeout = 120\n"
+                                "c.MarimoProxyConfig.allow_origins = "
+                                f"{json.dumps([f'https://{domain_name}'])}\n"
+                            ),
                         },
                         "lab-settings-overrides": {
                             "mountPath": _LAB_SETTINGS_OVERRIDES_PATH,
