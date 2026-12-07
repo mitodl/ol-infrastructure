@@ -309,10 +309,10 @@ def create(
             # place. See docs/plans/grafana-alerting-remediation-spec.md §3a.
             #
             # The marimo namespace holds published notebook apps, which are
-            # author code; MarimoNotebookCrashLooping in
-            # marimo_published_apps.py covers them and keeps them out of
-            # Rootly, so they are excluded here and from PodOOMKilled*
-            # below rather than notified twice.
+            # author code; MarimoNotebookCrashLooping and
+            # MarimoNotebookOOMKilled in marimo_published_apps.py cover them
+            # and keep them out of Rootly, so they are excluded here and from
+            # PodOOMKilled* below rather than notified twice.
             alerting.RuleGroupRuleArgs(
                 name="PodCrashLoopingWarning",
                 condition="C",

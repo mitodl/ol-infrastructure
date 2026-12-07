@@ -24,8 +24,16 @@ description says how to read it rather than naming the owner.
   crashes, which drops it out of CrashLoopBackOff and would reset ``for_``
   (the same problem PodCrashLoopingWarning in eks_general.py documents for
   slow init containers). More than one sample, so a single crash followed
-  by a clean recovery does not fire. An OOM loop at the app's memory limit
-  is caught here; PodOOMKilled* in eks_general.py skips this namespace.
+  by a clean recovery does not fire. A pod that also matches
+  MarimoNotebookOOMKilled is left to that rule, so an OOM loop notifies
+  once, with the more specific cause.
+- ``MarimoNotebookOOMKilled``: a container whose last termination was
+  OOMKilled and that restarted at least 3 times in the past hour, the same
+  condition and threshold as PodOOMKilledCritical in eks_general.py. It covers
+  OOM loops that never reach the crash-loop rule: the kubelet resets a
+  container's restart back-off once it has run for 10 minutes, so an app
+  killed every 12 minutes restarts at once each time and is almost never seen
+  in CrashLoopBackOff, yet restarts five times an hour.
 - ``MarimoNotebookFailed``: the pod phase is Failed. With the default
   ``restartPolicy: Always`` this is an eviction (the app exceeded its
   ephemeral-storage limit, or the node went away). The operator does not
@@ -47,6 +55,12 @@ description says how to read it rather than naming the owner.
 The generic PodCrashLooping* and PodOOMKilled* rules in eks_general.py
 exclude the ``marimo`` namespace so a crash-looping app raises one
 notification, not two.
+
+Every selector is scoped to ``cluster=~"data-.*"``, the data cluster in each
+environment, so a ``marimo`` namespace on another cluster cannot fire these
+rules (and the quota rule cannot reach Rootly from one). The ci/qa vs.
+production split the sibling modules use does not apply: it exists to pick a
+Warning or Critical tier per environment, and every rule here has one tier.
 
 Platform-wide rules
 -------------------
@@ -81,6 +95,7 @@ from pulumi import Input, ResourceOptions
 from pulumiverse_grafana import alerting
 
 _NAMESPACE = "marimo"
+_SCOPE = f'cluster=~"data-.*", namespace="{_NAMESPACE}"'
 _APP_ROUTING = {"channel": "devops-warnings"}
 
 _OWNER_LOOKUP = (
@@ -104,35 +119,46 @@ def _per_notebook(expr: str) -> str:
         f"({expr})\n"
         "* on (cluster, namespace, pod) group_left (notebook)\n"
         "max by (cluster, namespace, pod, notebook) (label_replace("
-        f'kube_pod_owner{{namespace="{_NAMESPACE}", owner_kind="MarimoNotebook"}}, '
+        f'kube_pod_owner{{{_SCOPE}, owner_kind="MarimoNotebook"}}, '
         '"notebook", "$1", "owner_name", "(.+)"))'
     )
 
 
+_OOM_LOOP = (
+    "sum by (cluster, namespace, pod, container) (\n"
+    f'  (kube_pod_container_status_last_terminated_reason{{{_SCOPE}, reason="OOMKilled"}} == 1)\n'
+    "  * on (cluster, namespace, pod, container) group_left()\n"
+    f"  (increase(kube_pod_container_status_restarts_total{{{_SCOPE}}}[1h]) >= 3)\n"
+    ")"
+)
+
+_OOM_EXPR = _per_notebook(_OOM_LOOP)
+
 _CRASH_LOOP_EXPR = _per_notebook(
-    "max by (cluster, namespace, pod) (count_over_time("
-    f'kube_pod_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]) > 1)\n'
+    "(max by (cluster, namespace, pod) (count_over_time("
+    f'kube_pod_container_status_waiting_reason{{{_SCOPE}, reason="CrashLoopBackOff"}}[10m]) > 1)\n'
     "or max by (cluster, namespace, pod) (count_over_time("
-    f'kube_pod_init_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]) > 1)'
+    f'kube_pod_init_container_status_waiting_reason{{{_SCOPE}, reason="CrashLoopBackOff"}}[10m]) > 1))\n'
+    f"unless on (cluster, namespace, pod) ({_OOM_LOOP})"
 )
 
 _FAILED_EXPR = _per_notebook(
     "max by (cluster, namespace, pod) "
-    f'(kube_pod_status_phase{{namespace="{_NAMESPACE}", phase="Failed"}} == 1)'
+    f'(kube_pod_status_phase{{{_SCOPE}, phase="Failed"}} == 1)'
 )
 
 _PENDING_EXPR = _per_notebook(
     "max by (cluster, namespace, pod) "
-    f'(kube_pod_status_phase{{namespace="{_NAMESPACE}", phase="Pending"}} == 1)\n'
+    f'(kube_pod_status_phase{{{_SCOPE}, phase="Pending"}} == 1)\n'
     "unless on (cluster, namespace, pod) max by (cluster, namespace, pod) (max_over_time("
-    f'kube_pod_init_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]))'
+    f'kube_pod_init_container_status_waiting_reason{{{_SCOPE}, reason="CrashLoopBackOff"}}[10m]))'
 )
 
 _QUOTA_EXPR = (
     "max by (cluster, namespace, resourcequota, resource) "
-    f'(kube_resourcequota{{namespace="{_NAMESPACE}", type="used"}})\n'
+    f'(kube_resourcequota{{{_SCOPE}, type="used"}})\n'
     "/ max by (cluster, namespace, resourcequota, resource) "
-    f'(kube_resourcequota{{namespace="{_NAMESPACE}", type="hard"}} > 0)\n'
+    f'(kube_resourcequota{{{_SCOPE}, type="hard"}} > 0)\n'
     f"> {_QUOTA_THRESHOLD}"
 )
 
@@ -158,10 +184,24 @@ def create(
                 labels={"severity": "warning", **_APP_ROUTING},
                 annotations={
                     "summary": "Published notebook {{ $labels.notebook }} on {{ $labels.cluster }} is crash-looping",
-                    "description": "A container in published notebook {{ $labels.notebook }} ({{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.cluster }}) has been seen in CrashLoopBackOff more than once in every 10-minute window for 5 minutes. The app is crash-looping and is likely down. Usually the notebook itself fails (a dependency that will not install, an import error, or OOMKilled at the app's memory limit; OOM loops alert here only, since PodOOMKilled* skips this namespace): `kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c marimo --previous` and `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}`. "
+                    "description": "A container in published notebook {{ $labels.notebook }} ({{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.cluster }}) has been seen in CrashLoopBackOff more than once in every 10-minute window for 5 minutes. The app is crash-looping and is likely down. Usually the notebook itself fails (a dependency that will not install, or an import error; an OOM loop alerts as MarimoNotebookOOMKilled instead): `kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c marimo --previous` and `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}`. "
                     + _OWNER_LOOKUP,
                 },
                 datas=rd(_CRASH_LOOP_EXPR),
+            ),
+            alerting.RuleGroupRuleArgs(
+                name="MarimoNotebookOOMKilled",
+                condition="C",
+                for_="5m",
+                no_data_state="OK",
+                exec_err_state="OK",
+                labels={"severity": "warning", **_APP_ROUTING},
+                annotations={
+                    "summary": "Published notebook {{ $labels.notebook }} on {{ $labels.cluster }} is repeatedly OOMKilled",
+                    "description": "Container {{ $labels.container }} in published notebook {{ $labels.notebook }} ({{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.cluster }}) was last terminated OOMKilled and has restarted 3 or more times in the past hour, whether or not it is in CrashLoopBackOff. The notebook needs more memory than its limit, usually because of the data it loads; `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` shows the limit. "
+                    + _OWNER_LOOKUP,
+                },
+                datas=rd(_OOM_EXPR),
             ),
             alerting.RuleGroupRuleArgs(
                 name="MarimoNotebookFailed",

@@ -135,9 +135,9 @@ Sub-modules
                  dashboards/mit_learn_nextjs_memory.py.
   marimo_published_apps
                — New in 2026-12. Published marimo notebook apps on the data
-                 cluster: per-app crash loops, Failed and long-Pending pods
-                 (to #devops-warnings, not Rootly), and the published-apps
-                 namespace's ResourceQuota nearly full.
+                 cluster: per-app crash loops, OOM loops, Failed and
+                 long-Pending pods (to #devops-warnings, not Rootly), and the
+                 published-apps namespace's ResourceQuota nearly full.
 """
 
 import json
