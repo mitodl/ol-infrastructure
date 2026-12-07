@@ -817,7 +817,11 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # The notebook publisher (deployed by the marimo_data
                     # stack into this namespace); the hub proxies
                     # /services/notebook-publisher/ to it. It identifies callers
-                    # by their hub token and needs no API token of its own.
+                    # by their hub token. Its "My published notebooks" page
+                    # gets a browser one through the hub's OAuth flow, as the
+                    # OAuth client the hub registers for a service with a URL;
+                    # the chart generates the client secret (the service's API
+                    # token) into the hub Secret, where the publisher reads it.
                     "services": {
                         NOTEBOOK_PUBLISHER_SERVICE: {
                             "url": (
@@ -825,6 +829,10 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                                 ".svc.cluster.local:8000"
                             ),
                             "display": False,
+                            # The token the page gets only identifies the user
+                            # to the publisher (no oauth_client_allowed_scopes),
+                            # so the hub needn't ask users to authorize it.
+                            "oauth_no_confirm": True,
                         },
                     },
                     # The publisher only accepts tokens that carry its access
