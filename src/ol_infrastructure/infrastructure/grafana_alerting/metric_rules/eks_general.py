@@ -307,6 +307,12 @@ def create(
             # across that gap; missing_series_evals_to_resolve stops a
             # vanished series from resolving-and-refiring in the first
             # place. See docs/plans/grafana-alerting-remediation-spec.md §3a.
+            #
+            # The marimo namespace holds published notebook apps, which are
+            # author code; MarimoNotebookCrashLooping and
+            # MarimoNotebookOOMKilled in marimo_published_apps.py cover them
+            # and keep them out of Rootly, so they are excluded here and from
+            # PodOOMKilled* below rather than notified twice.
             alerting.RuleGroupRuleArgs(
                 name="PodCrashLoopingWarning",
                 condition="C",
@@ -320,9 +326,9 @@ def create(
                     "description": "Container {{ $labels.container }} in pod {{ $labels.pod }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} is in CrashLoopBackOff."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(ci|qa)", reason="CrashLoopBackOff"}) > 0'
+                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="CrashLoopBackOff"}) > 0'
                     " or "
-                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(ci|qa)", reason="CrashLoopBackOff"}[10m])) > 0'
+                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="CrashLoopBackOff"}[10m])) > 0'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -338,9 +344,9 @@ def create(
                     "description": "Container {{ $labels.container }} in pod {{ $labels.pod }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} is in CrashLoopBackOff."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(production)", reason="CrashLoopBackOff"}) > 0'
+                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(production)", namespace!="marimo", reason="CrashLoopBackOff"}) > 0'
                     " or "
-                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(production)", reason="CrashLoopBackOff"}[10m])) > 0'
+                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(production)", namespace!="marimo", reason="CrashLoopBackOff"}[10m])) > 0'
                 ),
             ),
             # --- Celery Beat restarts ---
@@ -432,7 +438,7 @@ def create(
                 },
                 datas=rd(
                     "sum by (cluster, namespace, pod, container) (\n"
-                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(ci|qa)", reason="OOMKilled"} == 1)\n'
+                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="OOMKilled"} == 1)\n'
                     "  * on (cluster, namespace, pod, container) group_left()\n"
                     "  (increase(kube_pod_container_status_restarts_total[1h]) > 0)\n"
                     ")"
@@ -452,7 +458,7 @@ def create(
                 },
                 datas=rd(
                     "sum by (cluster, namespace, pod, container) (\n"
-                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(production)", reason="OOMKilled"} == 1)\n'
+                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(production)", namespace!="marimo", reason="OOMKilled"} == 1)\n'
                     "  * on (cluster, namespace, pod, container) group_left()\n"
                     "  (increase(kube_pod_container_status_restarts_total[1h]) >= 3)\n"
                     ")"
