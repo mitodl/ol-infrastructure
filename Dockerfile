@@ -8,14 +8,21 @@ USER app
 WORKDIR /home/app/workspace
 ENV PATH /bin:/usr/bin/:/usr/local/bin:/home/app/.local/bin
 COPY --chown=app:app ./ /home/app/workspace/
-RUN uv build --all-packages
+RUN uv build --all-packages && \
+    uv export --frozen --all-packages --no-dev --no-emit-workspace \
+      --format requirements-txt --output-file dist/requirements.txt
 
 FROM python:3.14-slim
-COPY --from=build /home/app/workspace/dist/*.whl /tmp/
+COPY --from=build /home/app/workspace/dist/*.whl /home/app/workspace/dist/requirements.txt /tmp/
 COPY --from=build /home/app/workspace/pyproject.toml /opt/ol-infrastructure/
 COPY --from=build /home/app/workspace/uv.lock /opt/ol-infrastructure/
 COPY --from=build /home/app/workspace/README.md /opt/ol-infrastructure/
 COPY --from=build /home/app/workspace/sdks /opt/ol-infrastructure/sdks
+# Dependencies come from uv.lock, hash-checked, so the image runs the versions the
+# lock and its [tool.uv] constraint floors resolved; the workspace wheels then go in
+# without resolving anything, and pip check fails the build if the two disagree.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install --no-install-recommends -y git && apt-get clean && rm -r /var/lib/apt/lists/* && \
-    pip install --no-cache-dir /tmp/*.whl
+    pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && \
+    pip install --no-cache-dir --no-deps /tmp/*.whl && \
+    pip check
