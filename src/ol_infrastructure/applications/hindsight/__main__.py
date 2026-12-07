@@ -336,6 +336,8 @@ hindsight_settings: dict[str, str | Output[str]] = {
     "HOST": "0.0.0.0",  # noqa: S104
     "PORT": str(API_PORT),
     "LOG_FORMAT": "json",
+    # LOG_LEVEL stays at its default (info). At debug, a failed retain logs the
+    # first 100 characters of each note (api/http.py in hindsight-api 1.3.1).
     # Storage and retrieval only. No provider means reflect and mental models
     # cannot run even if the validator let them through, and chunks-mode retain
     # stores the caller's text as given instead of extracting from it.
