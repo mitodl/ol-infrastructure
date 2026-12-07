@@ -1,0 +1,55 @@
+import datetime
+
+import blocks
+
+
+def test_parse_block_args():
+    assert blocks.parse_block_args("app") == ("app", None, "")
+    assert blocks.parse_block_args("app until 2026-12-20 why not") == (
+        "app",
+        datetime.date(2026, 12, 20),
+        "why not",
+    )
+    assert blocks.parse_block_args("app because") == ("app", None, "because")
+    assert isinstance(blocks.parse_block_args("app until"), str)
+    assert isinstance(blocks.parse_block_args("app until 2026-13-45"), str)
+    assert isinstance(blocks.parse_block_args(""), str)
+
+
+def test_weekday_block_only_on_friday():
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 11)) is not None
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 10)) is None
+
+
+def test_manual_wins_and_expires():
+    manual = blocks.Block("a", "r", datetime.date(2026, 12, 10), "U1", "manual")
+    friday = datetime.date(2026, 12, 11)
+    assert blocks.active_block("a", manual, datetime.date(2026, 12, 10)) is manual
+    assert blocks.active_block("a", manual, friday).source == "weekday"
+    assert blocks.active_block("a", manual, datetime.date(2026, 12, 14)) is None
+
+
+def test_round_trip_and_garbage():
+    block = blocks.Block("a", "r", datetime.date(2026, 12, 10), "U1", "manual")
+    assert blocks.decode("a", blocks.encode(block)) == block
+    assert blocks.decode("a", "not json") is None
+
+
+def test_is_override():
+    assert blocks.is_override("  i\u2019m  SURE ")
+    assert not blocks.is_override("sure")
+
+
+import pytest
+
+
+@pytest.mark.parametrize("value", ["none", "off", "-1", "", "NONE"])
+def test_weekday_block_can_be_disabled(monkeypatch, value):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", value)
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 11)) is None
+
+
+def test_weekdays_can_be_a_list(monkeypatch):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", "4,5")
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 12)) is not None
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 10)) is None
