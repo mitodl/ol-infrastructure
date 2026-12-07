@@ -2192,6 +2192,9 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 },
                 # The IdP's metadata sets WantAuthnRequestsSigned="true".
                 want_authn_requests_signed=True,
+                # Keycloak IdPs sign only the response by default; IGOT has
+                # to turn on "Sign assertions" on its client for us.
+                want_assertions_signed=True,
             ),
             org=OrgConfig(
                 org_domains=["karmayogi.com"],
