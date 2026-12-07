@@ -1,6 +1,7 @@
 """Slack Bolt async app — all command and action handlers for the release bot."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -11,6 +12,7 @@ from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import blocks
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
@@ -99,13 +101,20 @@ _SYNTAX: dict[str, tuple[str, str]] = {
     ),
     "promote": (
         "<app> [override <reason>]",
-        "promote to production (override skips unchecked boxes, for urgent releases)",
+        "promote to production (override skips unchecked boxes, for urgent "
+        "releases; end with `override-block I'm sure` to promote past a block)",
     ),
     "publish": (
         "<library> [package]",
         "publish a library to PyPI or npm (no argument lists them)",
     ),
     "abandon": ("<app>", "abandon an in-progress release"),
+    "block": (
+        "[app [until <YYYY-MM-DD>] [reason]]",
+        "stop <app> being promoted to production (releases still start); "
+        "no argument lists blocks",
+    ),
+    "unblock": ("<app>", "lift a block set with `block`"),
     "version": ("[app]", "show what RC and Production are running"),
     "uptime": ("", "check the bot is alive and its pollers are running"),
     "help": ("", "show this message"),
@@ -421,6 +430,14 @@ async def _release(respond, app_name, cfg, context, *, supersede: str | None = N
             "its release branch will be deleted, and its tag too if it never "
             "reached production."
         )
+    # A block only stops promotion, so say so now rather than at the end.
+    block, _ = await _current_block(app_name, cfg)
+    if block:
+        message += (
+            f"\n⛔ `{app_name}` is blocked from promotion: {block.describe()}. "
+            "The release will be ready to validate, but promoting it needs the "
+            "block lifted (`/doof unblock`) or overridden."
+        )
     # Before the reply: `respond` raises when Slack is unreachable, and the
     # build runs either way.
     _start_release_build_watch(app_name, cfg, build_url, requester=requester)
@@ -660,7 +677,24 @@ async def _cmd_release_status(repos, ack, respond, command, _context):
 
 async def _cmd_promote(repos, ack, respond, command, context):
     await ack()
-    app_name, *rest = command["text"].split(None, 2) or [""]
+    text = command["text"]
+    block_override = False
+    # `override-block <phrase>` goes last, so it cannot be swallowed by an
+    # `override <reason>` before it.
+    head, sep, phrase = text.partition(" override-block ")
+    if not sep and text.endswith(" override-block"):
+        head, sep, phrase = text.removesuffix(" override-block"), " ", ""
+    if sep:
+        if not blocks.is_override(phrase):
+            await _refuse(
+                respond,
+                f"To promote past a block, end the command with "
+                f"`override-block {blocks.OVERRIDE_PHRASE}`.",
+            )
+            return
+        block_override = True
+        text = head
+    app_name, *rest = text.split(None, 2) or [""]
     override = bool(rest)
     if override and (rest[0] != "override" or len(rest) < 2):  # noqa: PLR2004
         await _refuse(respond, f"Usage: `{_syntax('promote')}`")
@@ -670,7 +704,113 @@ async def _cmd_promote(repos, ack, respond, command, context):
     if cfg is None:
         await _refuse(respond, error)
         return
-    await _promote(respond, app_name, cfg, command, context, reason=reason)
+    await _promote(
+        respond,
+        app_name,
+        cfg,
+        command,
+        context,
+        reason=reason,
+        block_override=block_override,
+    )
+
+
+async def _current_block(app_name, cfg) -> tuple[blocks.Block | None, str | None]:
+    """Return (block in force for *app_name* today, why it could not be read)."""
+    try:
+        message = await github.get_release_block(cfg.repo, app_name)
+    except Exception:
+        log.exception("Failed to read the release block for %s", app_name)
+        return None, (
+            f"❌ Not promoting `{app_name}`: could not check whether it is "
+            "blocked. Nothing promoted; try again shortly."
+        )
+    manual = blocks.decode(app_name, message) if message else None
+    return blocks.active_block(app_name, manual, blocks.today()), None
+
+
+def _block_refusal(app_name: str, block: blocks.Block) -> str:
+    return (
+        f"⛔ `{app_name}` is blocked from promotion: {block.describe()}. "
+        f"Nothing promoted. To promote anyway: "
+        f"`/doof promote {app_name} override-block {blocks.OVERRIDE_PHRASE}`."
+    )
+
+
+async def _cmd_block(repos, ack, respond, command, context):
+    await ack()
+    text = command["text"].strip()
+    if not text:
+        await _list_blocks(repos, respond)
+        return
+    parsed = blocks.parse_block_args(text)
+    if isinstance(parsed, str):
+        await _refuse(respond, f"{parsed}. Usage: `{_syntax('block')}`")
+        return
+    app_name, until, reason = parsed
+    cfg, error = _resolve_app(repos, app_name, "block")
+    if cfg is None:
+        await _refuse(respond, error)
+        return
+    if until is not None and until < blocks.today():
+        await _refuse(respond, f"`{until.isoformat()}` is already past.")
+        return
+    block = blocks.Block(
+        app_name, reason, until, (context or {}).get("user_id", ""), "manual"
+    )
+    async with _app_lock(app_name):
+        try:
+            await github.set_release_block(cfg.repo, app_name, blocks.encode(block))
+        except Exception:
+            log.exception("Failed to block %s", app_name)
+            await respond(f"❌ Failed to block `{app_name}`.")
+            return
+    await respond(
+        f"⛔ `{app_name}` is blocked from promotion: {block.describe()}. "
+        f"Releases can still start. `/doof unblock {app_name}` lifts it."
+    )
+
+
+async def _cmd_unblock(repos, ack, respond, command, _context):
+    await ack()
+    app_name = command["text"].strip()
+    cfg, error = _resolve_app(repos, app_name, "unblock")
+    if cfg is None:
+        await _refuse(respond, error)
+        return
+    async with _app_lock(app_name):
+        try:
+            cleared = await github.clear_release_block(cfg.repo, app_name)
+        except Exception:
+            log.exception("Failed to unblock %s", app_name)
+            await respond(f"❌ Failed to unblock `{app_name}`.")
+            return
+    if not cleared:
+        await respond(f"`{app_name}` has no block to lift.")
+    else:
+        await respond(f"✅ `{app_name}` is no longer blocked.")
+    if blocks.weekday_block(app_name, blocks.today()):
+        await respond(
+            "ℹ️ The automatic block for the last workday of the week still "  # noqa: RUF001
+            "applies today."
+        )
+
+
+async def _list_blocks(repos, respond) -> None:
+    lines = []
+    for app_name, cfg in sorted(repos.items()):
+        if not cfg.release_workflow:
+            continue
+        block, error = await _current_block(app_name, cfg)
+        if error:
+            lines.append(f"• `{app_name}`: could not read its block")
+        elif block and block.source == "manual":
+            lines.append(f"• `{app_name}`: {block.describe()}")
+    if blocks.weekday_block("", blocks.today()):
+        lines.append(
+            "• *All apps:* today is blocked from promotion (last workday of the week)."
+        )
+    await respond("\n".join(lines) if lines else "No release blocks are in force.")
 
 
 async def _abandon_blocks_promotion(app_name, cfg) -> str | None:
@@ -703,7 +843,14 @@ async def _abandon_blocks_promotion(app_name, cfg) -> str | None:
 
 
 async def _promote(  # noqa: PLR0913
-    respond, app_name, cfg, command, context, *, reason: str
+    respond,
+    app_name,
+    cfg,
+    command,
+    context,
+    *,
+    reason: str,
+    block_override: bool = False,
 ):
     """Close *app_name*'s release issue, waiving its checklist if *reason*.
 
@@ -714,7 +861,12 @@ async def _promote(  # noqa: PLR0913
     override = bool(reason)
     async with _app_lock(app_name):
         closed = await _close_for_promote(
-            respond, app_name, cfg, context, reason=reason
+            respond,
+            app_name,
+            cfg,
+            context,
+            reason=reason,
+            block_override=block_override,
         )
     if closed is None:
         return
@@ -734,8 +886,8 @@ async def _promote(  # noqa: PLR0913
     await respond(f"✅ `{app_name}` {issue['title']} approved. {deploy}")
 
 
-async def _close_for_promote(
-    respond, app_name, cfg, context, *, reason: str
+async def _close_for_promote(  # noqa: PLR0913, PLR0911, C901
+    respond, app_name, cfg, context, *, reason: str, block_override: bool = False
 ) -> tuple[dict[str, Any], list[str]] | None:
     """Close the release issue for `/doof promote`, under the app lock.
 
@@ -746,6 +898,13 @@ async def _close_for_promote(
     blocked = await _abandon_blocks_promotion(app_name, cfg)
     if blocked:
         await _refuse(respond, blocked)
+        return None
+    block, block_error = await _current_block(app_name, cfg)
+    if block_error:
+        await _refuse(respond, block_error)
+        return None
+    if block and not block_override:
+        await _refuse(respond, _block_refusal(app_name, block))
         return None
     try:
         issues = await github.open_release_issues(cfg.repo)
@@ -768,6 +927,10 @@ async def _close_for_promote(
     comment = f"Promoted to Production by <@{user}> via `/doof promote`."
     if override:
         comment = _override_comment(user, reason, unchecked)
+    if block and block_override:
+        comment += (
+            f"\n\nPromoted past a release block ({block.describe()}) by <@{user}>."
+        )
     try:
         if override:
             await github.override_and_close(cfg.repo, issue["number"], comment)
@@ -1250,7 +1413,7 @@ async def _handle_promote_button(repos, ack, body, say, client):
         _promoting.discard(value)
 
 
-async def _promote_from_button(repos, body, say, client):
+async def _promote_from_button(repos, body, say, client, *, block_override=False):
     """Close the release issue behind the button, which approves the deploy.
 
     The clicked message is edited only on a terminal outcome (promoted, or no
@@ -1268,7 +1431,14 @@ async def _promote_from_button(repos, body, say, client):
     # for /doof promote; the nudge and the messages come after.
     async with _app_lock(app_name):
         closed = await _close_from_button(
-            app_name, version, cfg, body, say, client, user_id
+            app_name,
+            version,
+            cfg,
+            body,
+            say,
+            client,
+            user_id,
+            block_override=block_override,
         )
     if not closed:
         return
@@ -1285,8 +1455,16 @@ async def _promote_from_button(repos, body, say, client):
     )
 
 
-async def _close_from_button(  # noqa: PLR0913
-    app_name, version: str, cfg, body, say, client, user_id: str
+async def _close_from_button(  # noqa: PLR0913, PLR0911
+    app_name,
+    version: str,
+    cfg,
+    body,
+    say,
+    client,
+    user_id: str,
+    *,
+    block_override: bool = False,
 ) -> bool:
     """Close the button's release issue, under the app lock; True if closed."""
     blocked = await _abandon_blocks_promotion(app_name, cfg)
@@ -1327,17 +1505,133 @@ async def _close_from_button(  # noqa: PLR0913
     if unchecked:
         await say(await _unchecked_refusal(client, app_name, matching[0], unchecked))
         return False
+    block, block_error = await _current_block(app_name, cfg)
+    if block_error:
+        await say(block_error)
+        return False
+    if block and not block_override:
+        # Not terminal: the button stays, and the modal below lets the user
+        # promote anyway by typing the override phrase.
+        await _open_block_modal(app_name, version, block, body, say, client)
+        return False
+    comment = f"Promoted to Production by <@{user_id}> via Slack button."
+    if block:
+        comment += f"\n\nPromoted past a release block ({block.describe()})."
     try:
         await github.close_release_issue(
             cfg.repo,
             matching[0]["number"],
-            comment=f"Promoted to Production by <@{user_id}> via Slack button.",
+            comment=comment,
         )
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
         await say(f"⚠️ Failed to promote `{app_name}` `{version}`.")
         return False
     return True
+
+
+_BLOCK_MODAL_ID = "promote_block_override"
+_BLOCK_INPUT_BLOCK = "override_phrase"
+_BLOCK_INPUT_ACTION = "phrase"
+
+
+async def _open_block_modal(  # noqa: PLR0913
+    app_name: str, version: str, block: blocks.Block, body, say, client
+) -> None:
+    """Warn that *app_name* is blocked and ask for the phrase to promote anyway."""
+    message = body.get("message") or {}
+    metadata = json.dumps(
+        {
+            "value": f"{app_name}:{version}",
+            "channel": (body.get("channel") or {}).get("id"),
+            "ts": message.get("ts"),
+            # Only the text above the button; the button itself goes on a
+            # terminal outcome, and this is what stays.
+            "blocks": [
+                b for b in message.get("blocks") or [] if b.get("type") != "actions"
+            ],
+        }
+    )
+    view = {
+        "type": "modal",
+        "callback_id": _BLOCK_MODAL_ID,
+        "private_metadata": metadata,
+        "title": {"type": "plain_text", "text": "Release is blocked"},
+        "submit": {"type": "plain_text", "text": "Promote anyway"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"⛔ `{app_name}` `{version}` is blocked from promotion: "
+                        f"{block.describe()}."
+                    ),
+                },
+            },
+            {
+                "type": "input",
+                "block_id": _BLOCK_INPUT_BLOCK,
+                "label": {
+                    "type": "plain_text",
+                    "text": f"To promote anyway, type: {blocks.OVERRIDE_PHRASE}",
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": _BLOCK_INPUT_ACTION,
+                },
+            },
+        ],
+    }
+    try:
+        await client.views_open(trigger_id=body["trigger_id"], view=view)
+    except Exception:
+        log.exception("Failed to open the block modal for %s", app_name)
+        await say(
+            f"{_block_refusal(app_name, block)} (The override dialog would not "
+            "open, so use the command.)"
+        )
+
+
+async def _handle_block_override(repos, ack, body, client, view):
+    """Promote past a block once the modal holds the override phrase."""
+    phrase = (
+        view["state"]["values"][_BLOCK_INPUT_BLOCK][_BLOCK_INPUT_ACTION].get("value")
+        or ""
+    )
+    if not blocks.is_override(phrase):
+        await ack(
+            response_action="errors",
+            errors={
+                _BLOCK_INPUT_BLOCK: f"Type exactly: {blocks.OVERRIDE_PHRASE}",
+            },
+        )
+        return
+    await ack()
+    meta = json.loads(view["private_metadata"])
+    value = meta["value"]
+    channel = meta.get("channel")
+
+    async def say(text, **kwargs):
+        if channel:
+            await client.chat_postMessage(channel=channel, text=text, **kwargs)
+
+    # Rebuilt in the shape the button handler gets, so one path serves both.
+    synthetic = {
+        "actions": [{"value": value}],
+        "user": body["user"],
+        "channel": {"id": channel},
+        "message": {"ts": meta.get("ts"), "blocks": meta.get("blocks") or []},
+    }
+    if value in _promoting:
+        await say(f"⏳ `{value}` is already being promoted.")
+        return
+    _promoting.add(value)
+    try:
+        await _promote_from_button(repos, synthetic, say, client, block_override=True)
+    finally:
+        _promoting.discard(value)
 
 
 _CHECKBOX_POLL_SECONDS = 60
@@ -2205,6 +2499,8 @@ _SUBCOMMANDS = {
     "promote": _cmd_promote,
     "publish": _cmd_publish,
     "abandon": _cmd_abandon,
+    "block": _cmd_block,
+    "unblock": _cmd_unblock,
     "version": _cmd_version,
     "uptime": _cmd_uptime,
     "help": _cmd_help,
@@ -2310,6 +2606,7 @@ def create_app():
     app = AsyncApp(token=os.environ["SLACK_BOT_TOKEN"])
     app.command("/doof")(partial(_cmd_doof, repos))
     app.action("promote_production")(partial(_handle_promote_button, repos))
+    app.view(_BLOCK_MODAL_ID)(partial(_handle_block_override, repos))
     _slack_app = app
     return app, repos
 

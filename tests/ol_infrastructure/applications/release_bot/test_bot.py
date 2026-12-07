@@ -5,7 +5,7 @@ can be driven directly with async stubs -- no Slack app or socket needed.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, date
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -119,6 +119,27 @@ def _no_pending_hotfix(monkeypatch):
     monkeypatch.setattr(
         bot.github, "pending_hotfix_requests", AsyncMock(return_value=[])
     )
+
+
+@pytest.fixture(autouse=True)
+def release_block_store(monkeypatch):
+    """A fake block store, on a Wednesday, so no test trips the Friday block."""
+    store: dict[str, str] = {}
+
+    async def get(_repo, app):
+        return store.get(app)
+
+    async def set_(_repo, app, message):
+        store[app] = message
+
+    async def clear(_repo, app):
+        return store.pop(app, None) is not None
+
+    monkeypatch.setattr(bot.github, "get_release_block", get)
+    monkeypatch.setattr(bot.github, "set_release_block", set_)
+    monkeypatch.setattr(bot.github, "clear_release_block", clear)
+    monkeypatch.setattr(bot.blocks, "today", lambda: date(2026, 12, 9))
+    return store
 
 
 # ---------------------------------------------------------------------------
@@ -4537,6 +4558,7 @@ _PER_APP_COMMANDS = {
     "wait-for-checkboxes": bot._cmd_wait_for_checkboxes,
     "promote": bot._cmd_promote,
     "abandon": bot._cmd_abandon,
+    "unblock": bot._cmd_unblock,
 }
 
 
@@ -5828,3 +5850,185 @@ async def test_promote_button_rechecks_the_checklist_on_click(repos, checklist_a
 
 def _ctx():
     return {"user_id": "U1"}
+
+
+# ---------------------------------------------------------------------------
+# release blocks
+# ---------------------------------------------------------------------------
+
+
+def _friday(monkeypatch):
+    monkeypatch.setattr(bot.blocks, "today", lambda: date(2026, 12, 11))
+
+
+def _block_issue(unchecked=False):
+    box = "- [ ] item" if unchecked else "- [x] item"
+    return {
+        "number": 7,
+        "title": "Release my-app",
+        "url": "http://issue/7",
+        "body": f"## Release 2026.9.5.1\n{box}",
+    }
+
+
+@pytest.fixture
+def promotable(monkeypatch):
+    """An open, fully checked release issue, recording the close."""
+    close = AsyncMock()
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_block_issue()])
+    )
+    monkeypatch.setattr(bot.github, "close_release_issue", close)
+    monkeypatch.setattr(bot, "_nudge_release_gate", AsyncMock(return_value="ok"))
+    return close
+
+
+async def test_block_and_unblock(repos, slack, release_block_store):
+    ctx = {"user_id": "U1"}
+    await bot._cmd_block(
+        repos,
+        slack.ack,
+        slack.respond,
+        _command("my-app until 2026-12-20 waiting on other app"),
+        ctx,
+    )
+    assert "my-app" in release_block_store
+    assert "waiting on other app" in slack.said
+    assert "2026-12-20" in slack.said
+    await bot._cmd_unblock(repos, slack.ack, slack.respond, _command("my-app"), ctx)
+    assert release_block_store == {}
+
+
+async def test_block_rejects_bad_date_and_unknown_app(
+    repos, slack, release_block_store
+):
+    await bot._cmd_block(
+        repos, slack.ack, slack.respond, _command("my-app until soon"), {}
+    )
+    await bot._cmd_block(repos, slack.ack, slack.respond, _command("nope"), {})
+    await bot._cmd_block(
+        repos, slack.ack, slack.respond, _command("my-app until 2020-01-01"), {}
+    )
+    assert release_block_store == {}
+
+
+async def test_block_lists_blocks_and_friday(repos, slack, monkeypatch):
+    await bot._cmd_block(repos, slack.ack, slack.respond, _command("my-app why"), {})
+    _friday(monkeypatch)
+    slack.respond.reset_mock()
+    await bot._cmd_block(repos, slack.ack, slack.respond, _command(""), {})
+    assert "my-app" in slack.said
+    assert "All apps" in slack.said
+
+
+async def test_promote_refused_when_blocked(repos, slack, promotable):
+    await bot._cmd_block(repos, slack.ack, slack.respond, _command("my-app hold"), {})
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+    assert "blocked" in slack.said
+    promotable.assert_not_called()
+
+
+async def test_promote_refused_on_friday_and_overridden(
+    repos, slack, promotable, monkeypatch
+):
+    _friday(monkeypatch)
+    ctx = {"user_id": "U1"}
+    await bot._cmd_promote(repos, slack.ack, slack.respond, _command("my-app"), ctx)
+    promotable.assert_not_called()
+    await bot._cmd_promote(
+        repos,
+        slack.ack,
+        slack.respond,
+        _command("my-app override-block nope"),
+        ctx,
+    )
+    promotable.assert_not_called()
+    await bot._cmd_promote(
+        repos,
+        slack.ack,
+        slack.respond,
+        _command("my-app override-block I'm sure"),
+        ctx,
+    )
+    promotable.assert_awaited_once()
+    assert "release block" in promotable.await_args.kwargs["comment"]
+
+
+async def test_expired_block_does_not_block(repos, slack, promotable):
+    await bot._cmd_block(
+        repos, slack.ack, slack.respond, _command("my-app until 2026-12-09"), {}
+    )
+    bot.blocks.today = lambda: date(2026, 12, 10)
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+    promotable.assert_awaited_once()
+
+
+async def test_release_still_starts_when_blocked(repos, slack, monkeypatch):
+    monkeypatch.setattr(bot.concourse, "check_resource", AsyncMock())
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(return_value="http://build/1")
+    )
+    monkeypatch.setattr(
+        bot, "_guard_release_start", AsyncMock(return_value=(True, None))
+    )
+    await bot._cmd_block(repos, slack.ack, slack.respond, _command("my-app hold"), {})
+    slack.respond.reset_mock()
+    await bot._cmd_release(repos, slack.ack, slack.respond, _command("my-app"), {})
+    assert "Release triggered" in slack.said
+    assert "blocked" in slack.said
+
+
+async def test_button_opens_modal_when_blocked(repos, promotable):
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
+    client, say = AsyncMock(), AsyncMock()
+    body = dict(_promote_body(), trigger_id="T1")
+    await bot._handle_promote_button(repos, AsyncMock(), body, say, client)
+    client.views_open.assert_awaited_once()
+    assert client.views_open.await_args.kwargs["view"]["callback_id"] == (
+        "promote_block_override"
+    )
+    promotable.assert_not_called()
+
+
+def _view(phrase, body=None):
+    meta = json_dumps_meta(body or _promote_body())
+    return {
+        "private_metadata": meta,
+        "state": {"values": {"override_phrase": {"phrase": {"value": phrase}}}},
+    }
+
+
+def json_dumps_meta(body):
+    import json
+
+    return json.dumps(
+        {
+            "value": body["actions"][0]["value"],
+            "channel": "C123",
+            "ts": _PROMOTE_TS,
+            "blocks": [],
+        }
+    )
+
+
+async def test_modal_wrong_phrase_errors(repos, promotable):
+    ack = AsyncMock()
+    await bot._handle_block_override(
+        repos, ack, {"user": {"id": "U1"}}, AsyncMock(), _view("sure")
+    )
+    assert ack.await_args.kwargs["response_action"] == "errors"
+    promotable.assert_not_called()
+
+
+async def test_modal_right_phrase_promotes(repos, promotable):
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
+    ack, client = AsyncMock(), AsyncMock()
+    await bot._handle_block_override(
+        repos, ack, {"user": {"id": "U1"}}, client, _view("i\u2019m SURE")
+    )
+    promotable.assert_awaited_once()
+    client.chat_postMessage.assert_awaited()

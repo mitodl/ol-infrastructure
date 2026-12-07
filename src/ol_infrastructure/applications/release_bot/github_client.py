@@ -1020,3 +1020,60 @@ async def withdraw_abandon_request(repo_slug: str, version: str) -> None:
     let a later manual trigger of the abandon job cancel *version*.
     """
     await asyncio.to_thread(_withdraw_abandon_request_sync, repo_slug, version)
+
+
+# A manual release block is an annotated tag `release-block/<app>` whose message
+# is the block's JSON. A tag, like the hotfix and abandon requests, survives a
+# restart of the bot, which keeps no state of its own.
+RELEASE_BLOCK_TAG_PREFIX = "release-block/"
+
+
+def _release_block_ref(repo: Any, app: str) -> Any | None:
+    wanted = f"refs/tags/{RELEASE_BLOCK_TAG_PREFIX}{app}"
+    for ref in repo.get_git_matching_refs(f"tags/{RELEASE_BLOCK_TAG_PREFIX}{app}"):
+        if ref.ref == wanted:
+            return ref
+    return None
+
+
+def _get_release_block_sync(repo_slug: str, app: str) -> str | None:
+    repo = _get_client().get_repo(repo_slug)
+    ref = _release_block_ref(repo, app)
+    if ref is None:
+        return None
+    if ref.object.type != "tag":
+        return ""
+    return repo.get_git_tag(ref.object.sha).message
+
+
+async def get_release_block(repo_slug: str, app: str) -> str | None:
+    """Return the stored message of *app*'s manual block, or None if unblocked."""
+    return await asyncio.to_thread(_get_release_block_sync, repo_slug, app)
+
+
+def _clear_release_block_sync(repo_slug: str, app: str) -> bool:
+    repo = _get_client().get_repo(repo_slug)
+    ref = _release_block_ref(repo, app)
+    if ref is None:
+        return False
+    ref.delete()
+    return True
+
+
+async def clear_release_block(repo_slug: str, app: str) -> bool:
+    """Delete *app*'s manual block; return whether there was one."""
+    return await asyncio.to_thread(_clear_release_block_sync, repo_slug, app)
+
+
+def _set_release_block_sync(repo_slug: str, app: str, message: str) -> None:
+    repo = _get_client().get_repo(repo_slug)
+    _clear_release_block_sync(repo_slug, app)
+    sha = repo.get_commits()[0].sha
+    name = f"{RELEASE_BLOCK_TAG_PREFIX}{app}"
+    tag = repo.create_git_tag(name, message, sha, "commit")
+    repo.create_git_ref(f"refs/tags/{name}", tag.sha)
+
+
+async def set_release_block(repo_slug: str, app: str, message: str) -> None:
+    """Block *app*, replacing any block it has; *message* is the block's JSON."""
+    await asyncio.to_thread(_set_release_block_sync, repo_slug, app, message)
