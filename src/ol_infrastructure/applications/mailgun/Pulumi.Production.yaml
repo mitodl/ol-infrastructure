@@ -26,6 +26,7 @@ config:
     managed: false
   - name: mail.open.mit.edu
     managed: false
+    dkim_selector: smtp
   - name: mail.sso.ol.mit.edu
     managed: false
   - name: micromasters.odl.mit.edu
@@ -34,14 +35,18 @@ config:
     - google-site-verification=cAgtvXS6FJE8Myfig8DK6aiGQ615_cgXJiMQVstfXDI
   - name: ocw.mail.odl.mit.edu
     managed: false
+    dkim_selector: k1
   - name: video-mail.odl.mit.edu
     managed: false
   - name: video.odl.mit.edu
     managed: false
+    dkim_selector: smtp
   - name: xpro-mail.odl.mit.edu
     managed: false
+    dkim_selector: k1
   - name: xpro.mit.edu
     managed: false
+    dkim_selector: k1
     spf: v=spf1 include:mailgun.org include:mail.zendesk.com ~all
     extra_txt_records:
     - fastly-domain-delegation-fddelt00443966-2025-7-1

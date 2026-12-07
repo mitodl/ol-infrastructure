@@ -37,6 +37,7 @@ thirty_minutes = 60 * 30
 
 def dkim_record_value(
     sending_records: Sequence[mailgun.outputs.DomainSendingRecordsSet],
+    record_name: str,
 ) -> str:
     """Return the DKIM TXT value from a Mailgun domain's sending records.
 
@@ -44,16 +45,26 @@ def dkim_record_value(
     so the DKIM record is found by type and name rather than by position.
 
     :param sending_records: The domain's ``sending_records_sets``
+    :param record_name: The DKIM record name, ``<selector>._domainkey.<domain>``
     :returns: The DKIM value, split into chunks Route53 accepts
     :rtype: str
     """
     value = next(
-        record.value
-        for record in sending_records
-        if record.record_type == "TXT"
-        and record.value
-        and "._domainkey." in (record.name or "")
+        (
+            record.value
+            for record in sending_records
+            if record.record_type == "TXT"
+            and record.name == record_name
+            and record.value
+        ),
+        None,
     )
+    if value is None:
+        msg = (
+            f"Mailgun reports no TXT sending record named {record_name!r}; set the "
+            "domain's dkim_selector to the selector Mailgun signs with"
+        )
+        raise ValueError(msg)
     return '""'.join(
         value[i : i + TXT_CHUNK_LENGTH] for i in range(0, len(value), TXT_CHUNK_LENGTH)
     )
@@ -89,6 +100,8 @@ for domain_cfg in domains:
     name: str = domain_cfg["name"]
     managed: bool = domain_cfg.get("managed", False)
     region: str = domain_cfg.get("region", "us")
+
+    dkim_record_name = f"{domain_cfg.get('dkim_selector', 'mx')}._domainkey.{name}"
 
     zone_id = lookup_zone_id_from_domain(name)
     if zone_id is None:
@@ -161,18 +174,22 @@ for domain_cfg in domains:
     # offering that option.
     route53.Record(
         f"ol-mailgun-dkim-{name}",
-        name=f"mx._domainkey.{name}",
+        name=dkim_record_name,
         type="TXT",
         ttl=thirty_minutes,
-        records=[mg_domain.sending_records_sets.apply(dkim_record_value)],
+        records=[
+            mg_domain.sending_records_sets.apply(
+                lambda records, record_name=dkim_record_name: dkim_record_value(
+                    records, record_name
+                )
+            )
+        ],
         zone_id=zone_id,
         allow_overwrite=True,
         opts=legacy_alias_opts(
             domain_cfg,
             "dkim",
-            route53_record_opts(
-                zone_id, f"mx._domainkey.{name}", "TXT", managed=managed
-            ),
+            route53_record_opts(zone_id, dkim_record_name, "TXT", managed=managed),
         ),
     )
 
