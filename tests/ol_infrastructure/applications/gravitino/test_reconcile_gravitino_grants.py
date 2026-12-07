@@ -144,6 +144,11 @@ class FakeGravitino:
                     return _error(409, 1004, "AlreadyExistsException")
                 store[body["name"]] = set()
                 return 200, {"code": 0}
+            if method == "DELETE" and (match := re.fullmatch(rf"/{kind}/(.+)", rest)):
+                return 200, {
+                    "code": 0,
+                    "removed": store.pop(match[1], None) is not None,
+                }
             if rest == f"/{kind}?details=true":
                 return 200, {
                     "code": 0,
@@ -509,14 +514,70 @@ def test_immutable_catalog_property_drift_fails(server):
         _run(server)
 
 
-def test_users_are_added_and_never_removed(server, capsys):
-    _run(server, holders=[_user("alice@mit.edu", "alice"), _user("bob@mit.edu", "bob")])
-    _run(server, holders=[_user("alice@mit.edu", "alice")])
+ALICE_ID = "0b1f6c2e-9a4d-4e57-8c3b-2f6a1d9e7b40"
+BOB_ID = "5d8e2a71-3c6f-4b09-a1e4-7f2c9b0d6e13"
 
-    assert {"alice", "bob", ADMIN} <= set(server.users)
+
+def _user_deletes(server: FakeGravitino) -> list[str]:
+    return [
+        path.removeprefix(f"/api/metalakes/{METALAKE}/users/")
+        for method, path in server.writes
+        if method == "DELETE"
+    ]
+
+
+def test_keycloak_id_users_are_added_and_kept_when_they_lose_their_role(server, capsys):
+    _run(
+        server, holders=[_user("alice@mit.edu", ALICE_ID), _user("bob@mit.edu", BOB_ID)]
+    )
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert {ALICE_ID, BOB_ID, ADMIN} <= set(server.users)
+    assert _user_deletes(server) == []
     err = capsys.readouterr().err
-    assert "['bob']" in err
+    assert f"not removed: ['{BOB_ID}']" in err
     assert ADMIN not in err
+
+
+def test_kerberos_named_user_holding_no_role_is_removed(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.users["tmacey"] = set()
+    # A managed role held directly is revoked earlier in the same run, so it does
+    # not keep the user.
+    server.users["katelyn"] = {_desired()["schema_owner_group"]}
+    capsys.readouterr()
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert set(server.users) == {ALICE_ID, ADMIN}
+    assert sorted(_user_deletes(server)) == ["katelyn", "tmacey"]
+    captured = capsys.readouterr()
+    assert (
+        f"Removed user tmacey from metalake {METALAKE}: "
+        "named by a Kerberos uid and holds no role"
+    ) in captured.out
+    assert "2 removed" in captured.out
+    assert "not removed" not in captured.err
+
+
+def test_leftover_service_account_is_kept(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.users["service-account-ol-dagster"] = set()
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert "service-account-ol-dagster" in server.users
+    assert _user_deletes(server) == []
+    assert "not removed: ['service-account-ol-dagster']" in capsys.readouterr().err
+
+
+def test_kerberos_named_user_holding_an_unmanaged_role_is_kept(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.roles["hand_made"] = []
+    server.users["tmacey"] = {"hand_made"}
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert server.users["tmacey"] == {"hand_made"}
+    assert _user_deletes(server) == []
+    assert "not removed: ['tmacey']" in capsys.readouterr().err
 
 
 def test_email_principal_is_refused_but_others_are_added(server, capsys):

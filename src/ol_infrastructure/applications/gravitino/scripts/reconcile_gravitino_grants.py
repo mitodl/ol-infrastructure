@@ -20,12 +20,21 @@ docs/plans/gravitino-authorization-spec.md, A7-A10. Each run:
 6. Sets the owner of every ``ol_warehouse_<env>_*`` schema to the engineering
    group, so ownership does not follow whoever created the schema. A Glue
    database whose name Iceberg cannot load is skipped with a warning.
+7. Removes the metalake users that are not role holders, are named by a
+   Kerberos uid and hold no role.
 
 Step 5 grants nothing. Group membership comes from the ``role_keys`` claim of
 the user's own token, so a user this has not added yet is denied rather than
 over-granted, and removing a Keycloak role takes effect on the user's next token
-whether or not this has run. Users are never removed: that would also detach
-whatever they own.
+whether or not this has run.
+
+Removing a user also drops its owner relations (``UserMetaService.deleteUser``
+in Gravitino 1.3.1), so step 7 is narrow. A user named by a Kerberos uid is a
+principal from before tokens carried the Keycloak id (``saml_uid``), which no
+token can name any more, so what it owns is already out of reach. It is removed
+once it holds no role at all. Every other leftover (a Keycloak id, a
+service-account-<client> name) is reported and kept: a person who lost their
+governance role keeps what they own.
 
 It authenticates twice. The client certificate gets it through the management
 port's TLS handshake, and the ``ol-gravitino-admin`` access token makes it the
@@ -91,6 +100,10 @@ MAX_PRINCIPAL_LENGTH = 41
 # principal StarRocks would refuse must not be admitted here, or the two layers
 # disagree about who a user is.
 PRINCIPAL_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+# A Kerberos uid, the saml_uid principal from before tokens carried the Keycloak
+# user id. A Keycloak id (8-4-4-4-12 hex) and a service-account-<client> name
+# both contain a hyphen, so neither matches.
+KERBEROS_UID_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,7}")
 # What Iceberg's GlueCatalog accepts as a database name
 # (IcebergToGlueConverter.GLUE_DB_PATTERN). Glue itself allows more (hyphens,
 # angle brackets), and such a database is listed but can never be loaded:
@@ -435,6 +448,15 @@ class Gravitino:
         """Add a user to the metalake."""
         self._require("POST", f"{self._base}/users", {"name": user})
 
+    def remove_user(self, user: str) -> bool:
+        """Remove a user from the metalake, and with it its owner relations.
+
+        :returns: False when the user was already gone.
+        """
+        return self._require("DELETE", f"{self._base}/users/{_segment(user)}")[
+            "removed"
+        ]
+
 
 def reconcile_roles(
     gravitino: Gravitino, roles: dict[str, list[dict[str, Any]]]
@@ -575,15 +597,16 @@ def reconcile_schema_owners(
 
 def reconcile_users(
     gravitino: Gravitino, holders: list[dict[str, Any]], reconciler_principal: str
-) -> None:
+) -> dict[str, set[str]]:
     """Add every governance-role holder to the metalake.
 
     :param holders: Keycloak user representations of the enabled users who
         effectively hold a governance role.
     :param reconciler_principal: This job's own principal, which owns the
         metalake and holds no governance role.
+    :returns: The other metalake users, mapped to the roles each holds directly.
     """
-    existing = set(gravitino.principals_with_roles("users"))
+    existing = gravitino.principals_with_roles("users")
     sources: dict[str, list[str]] = {}
     refused = 0
     for user in holders:
@@ -610,16 +633,43 @@ def reconcile_users(
             "principal; the warnings above give the reason for each"
         )
         raise ReconcileError(msg)
-    for principal in sorted(wanted - existing):
+    added = wanted - existing.keys()
+    for principal in sorted(added):
         gravitino.add_user(principal)
         log(f"Added user {principal} to metalake {gravitino.metalake}")
-    leftover = sorted(existing - wanted - {reconciler_principal})
-    if leftover:
-        warn(f"Metalake users holding no governance role, not removed: {leftover}")
-    log(
-        f"Users: {len(holders)} role holders, {len(wanted - existing)} added, "
-        f"{refused} refused"
+    log(f"Users: {len(holders)} role holders, {len(added)} added, {refused} refused")
+    return {
+        name: roles
+        for name, roles in existing.items()
+        if name not in wanted and name != reconciler_principal
+    }
+
+
+def remove_stale_users(gravitino: Gravitino, leftover: dict[str, set[str]]) -> None:
+    """Remove the leftover users named by a Kerberos uid that hold no role.
+
+    The rest are reported and kept. See the module docstring for why.
+
+    :param leftover: The metalake users that are not role holders, mapped to the
+        roles each holds directly.
+    """
+    stale = sorted(
+        name
+        for name, roles in leftover.items()
+        if not roles and KERBEROS_UID_PATTERN.fullmatch(name)
     )
+    removed = 0
+    for name in stale:
+        if gravitino.remove_user(name):
+            removed += 1
+            log(
+                f"Removed user {name} from metalake {gravitino.metalake}: "
+                "named by a Kerberos uid and holds no role"
+            )
+    kept = sorted(leftover.keys() - set(stale))
+    if kept:
+        warn(f"Metalake users holding no governance role, not removed: {kept}")
+    log(f"Users: {removed} removed, {len(kept)} kept")
 
 
 def reconcile(
@@ -655,10 +705,13 @@ def reconcile(
     # Before the owner pass, which touches every schema in the catalog and is the
     # step most likely to hit one it cannot load. That must not keep a new user
     # out.
-    reconcile_users(gravitino, find_holders(), reconciler_principal)
+    leftover = reconcile_users(gravitino, find_holders(), reconciler_principal)
     reconcile_schema_owners(
         gravitino, catalog, desired["owned_schema_prefix"], owner_group
     )
+    # Last, so a failed removal holds up nothing else, and a stale user's
+    # environment schemas have already gone to the engineering group.
+    remove_stale_users(gravitino, leftover)
 
 
 class KeycloakToken:
