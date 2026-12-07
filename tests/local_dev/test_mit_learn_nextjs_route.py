@@ -51,7 +51,7 @@ def _frontend_rules() -> list[dict[str, Any]]:
 
 
 def test_the_frontend_route_carries_only_allowed_plugins():
-    """Every rule serving learn.mit.test lists only allowlisted plugins inline."""
+    """Rules in ROUTES serving learn.mit.test list only allowlisted plugins inline."""
     rules = _frontend_rules()
     assert rules, f"no rule serving {HOST} found in {ROUTES}"
     for rule in rules:
