@@ -5,8 +5,17 @@ config:
   ol_mailgun:domains:
   - name: discussions-mail.odl.mit.edu
     managed: false
+    extra_txt_records:
+    - google-site-verification=6nVwW8IfCkKurxDHXhWygowXPMzkc4qqu2yFz67UQHg
   - name: mail.learn.mit.edu
     managed: false
+    use_automatic_sender_security: false
+    legacy_resource_names:
+      domain: ol-mailgun-mitlearn-domain-production
+      spf: ol-mailgun-mitlearn-spf-record
+      dkim: ol-mailgun-mitlearn-dkim-record
+      mx: ol-mailgun-mitlearn-mx-record
+      tracking: ol-mailgun-mitlearn-tracking-record
     smtp_password:
       secure: v1:miEc4xN/8zdKaM9a:AC0teNwQ7pjoWxsmX5zfAFqVqmXHMphSrhzVGdyWDaHS5XG33n3zCMYyr50Xc23V
     credentials:
@@ -21,6 +30,8 @@ config:
     managed: false
   - name: micromasters.odl.mit.edu
     managed: false
+    extra_txt_records:
+    - google-site-verification=cAgtvXS6FJE8Myfig8DK6aiGQ615_cgXJiMQVstfXDI
   - name: ocw.mail.odl.mit.edu
     managed: false
   - name: video-mail.odl.mit.edu
@@ -31,5 +42,12 @@ config:
     managed: false
   - name: xpro.mit.edu
     managed: false
+    spf: v=spf1 include:mailgun.org include:mail.zendesk.com ~all
+    extra_txt_records:
+    - fastly-domain-delegation-fddelt00443966-2025-7-1
+    - fastly-domain-delegation-fns8gt6yuqr79crrnksu-447607-2021-11-18
+    - google-site-verification=fRBU1o2q8to31EGd2vfc-dQYmzZMzLASHpzcBFg3X6Q
+    - google-site-verification=qxoc1K7lILBp_KmzG9SgOafggsXQvTmA5s5OBr-9loo
+    - google-site-verification=wc6RztTsFBxGdvYpGeDTCxRdIWwaud-qIcJ9bLch7pI
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG0ThQvP9KNPa6pJIuNZKD4AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM+nApmPjfCci/+6KUAgEQgDsBreWyG1mW/DB7/V2sjH/7hXNJoNFz1PCzg9cGZxqtS8StZN22AAE4yLrTrV8LhTo28xI+yX8C3EQWrw==
