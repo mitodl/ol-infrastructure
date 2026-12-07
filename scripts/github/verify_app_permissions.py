@@ -26,8 +26,6 @@ from typing import Any
 import cyclopts
 import httpx2
 
-from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ol_infrastructure.lib.github_helper import (
@@ -35,6 +33,7 @@ from ol_infrastructure.lib.github_helper import (
     GITHUB_API,
     get_installation_token,
 )
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(help="Verify the ol-infrastructure-as-code GitHub App installation.")
 

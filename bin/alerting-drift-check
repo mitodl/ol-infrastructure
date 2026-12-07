@@ -63,6 +63,12 @@ import cyclopts
 import httpx2
 
 from bridge.secrets.sops import read_yaml_secrets
+
+# The alerting_drift job runs this from a checkout inside mitodl/ol-infrastructure,
+# and that image doesn't rebuild on src/ol_infrastructure changes, so its installed
+# copy can lag the checkout. Import ol_infrastructure from the checkout instead.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
 from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(

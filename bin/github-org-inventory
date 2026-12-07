@@ -39,8 +39,6 @@ import cyclopts
 import httpx2
 import yaml
 
-from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ol_infrastructure.lib.github_helper import (
@@ -48,6 +46,7 @@ from ol_infrastructure.lib.github_helper import (
     GITHUB_API,
     get_installation_token,
 )
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 from ol_infrastructure.saas.github.repositories.archetypes import (
     COPILOT_REVIEW_KEY,
     STRICT_REQUIRED_CHECKS_KEY,
