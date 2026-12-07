@@ -14,7 +14,7 @@ from http.client import BadStatusLine
 from pathlib import Path
 from urllib.error import URLError
 
-import httpx
+import httpx2
 import pulumi
 import pulumi_keycloak as keycloak
 import pytest
@@ -25,7 +25,8 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
-from ol_infrastructure.substructure.keycloak import oidc_helpers, olapps, saml_helpers
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
+from ol_infrastructure.substructure.keycloak import olapps, saml_helpers
 from ol_infrastructure.substructure.keycloak.oidc_helpers import (
     OidcDiscoveryError,
     load_oidc_discovery,
@@ -71,11 +72,11 @@ SAVED_DISCOVERY = {
 }
 
 
-# Both helper modules bind their fetch function at import time
-# (`from urllib.request import urlopen`, `import httpx` then `httpx.get`), so
-# every patch here targets the helper module's own attribute. Patching
+# saml_helpers binds urlopen at import time (`from urllib.request import
+# urlopen`), so its patches target saml_helpers.urlopen. Patching
 # urllib.request.urlopen instead leaves saml_helpers.urlopen pointing at the
-# original and the test makes a real network call.
+# original and the test makes a real network call. oidc_helpers looks up
+# httpx2.get on each call, so patching httpx2.get reaches it.
 @pytest.fixture
 def unreachable_saml_endpoint(monkeypatch):
     """Make every SAML metadata fetch fail the way an offline partner IdP does."""
@@ -91,9 +92,10 @@ def unreachable_oidc_endpoint(monkeypatch):
     """Make every OIDC discovery fetch fail the way an offline partner IdP does."""
 
     def _raise(*args, **kwargs):  # noqa: ARG001
-        raise httpx.ConnectError(REFUSED)
+        assert kwargs["verify"] is CERTIFI_SSL_CONTEXT
+        raise httpx2.ConnectError(REFUSED)
 
-    monkeypatch.setattr(oidc_helpers.httpx, "get", _raise)
+    monkeypatch.setattr(httpx2, "get", _raise)
 
 
 @pytest.fixture
@@ -119,11 +121,12 @@ def _patch_discovery_response(monkeypatch, status, body):
     """
 
     def _respond(*args, **kwargs):  # noqa: ARG001
-        return httpx.Response(
-            status, json=body, request=httpx.Request("GET", DISCOVERY_URL)
+        assert kwargs["verify"] is CERTIFI_SSL_CONTEXT
+        return httpx2.Response(
+            status, json=body, request=httpx2.Request("GET", DISCOVERY_URL)
         )
 
-    monkeypatch.setattr(oidc_helpers.httpx, "get", _respond)
+    monkeypatch.setattr(httpx2, "get", _respond)
 
 
 @pytest.mark.usefixtures("unreachable_saml_endpoint")

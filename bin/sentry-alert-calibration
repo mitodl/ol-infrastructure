@@ -50,9 +50,10 @@ from pathlib import Path
 from typing import Any
 
 import cyclopts
-import httpx
+import httpx2
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(
     help=(
@@ -108,10 +109,11 @@ class SentryApi:
         """Read the org and token out of sops and open a client."""
         secrets = read_yaml_secrets(SENTRY_SECRET)
         self.org = secrets["organization"]
-        self.client = httpx.Client(
+        self.client = httpx2.Client(
             headers={"Authorization": f"Bearer {secrets['auth_token']}"},
             follow_redirects=True,
             timeout=180,
+            verify=CERTIFI_SSL_CONTEXT,
         )
         self._project_ids: dict[str, str] = {}
 

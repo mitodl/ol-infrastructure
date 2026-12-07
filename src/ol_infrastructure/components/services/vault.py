@@ -14,7 +14,7 @@ from enum import StrEnum
 from string import Template
 from typing import Any, Literal
 
-import httpx
+import httpx2
 import pulumi_kubernetes as kubernetes
 from pulumi import ComponentResource, Output, ResourceOptions
 from pulumi_aws.acmpca import Certificate, CertificateValidityArgs
@@ -27,6 +27,7 @@ from bridge.lib.magic_numbers import (
     DEFAULT_POSTGRES_PORT,
     ONE_MONTH_SECONDS,
 )
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 from ol_infrastructure.lib.vault import (
     VaultPKIKeyTypeBits,
     mongodb_role_statements,
@@ -138,8 +139,9 @@ class OLVaultDatabaseBackend(ComponentResource):
 
         db_option_dict = {}
         ssl_dict = {
-            "tls_ca": httpx.get(
-                "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+            "tls_ca": httpx2.get(
+                "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem",
+                verify=CERTIFI_SSL_CONTEXT,
             ).text
         }
         credentials_dict = {

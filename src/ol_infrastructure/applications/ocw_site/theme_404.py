@@ -10,9 +10,10 @@ Production runs, so it is the fallback.
 
 import re
 
-import httpx
+import httpx2
 
 from bridge.settings.apps import PRODUCTION_TAG_PREFIX
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 THEMES_REPO = "mitodl/ocw-hugo-themes"
 TEMPLATE_PATH = "www/layouts/404.html"
@@ -38,14 +39,16 @@ def latest_production_tag(tag_names: list[str]) -> str | None:
     return f"{PRODUCTION_TAG_PREFIX}{newest}"
 
 
-def themes_404_url(client: httpx.Client | None = None) -> str:
+def themes_404_url(client: httpx2.Client | None = None) -> str:
     """Return the raw URL of the 404 template Production should serve.
 
     Raises when GitHub cannot be asked, so a failed lookup stops the deploy
     rather than quietly serving the template of an older release.
     """
-    http = client or httpx
-    response = http.get(
+    if client is None:
+        with httpx2.Client(verify=CERTIFI_SSL_CONTEXT) as owned:
+            return themes_404_url(owned)
+    response = client.get(
         f"https://api.github.com/repos/{THEMES_REPO}/git/matching-refs/tags/"
         f"{PRODUCTION_TAG_PREFIX}",
         headers={"Accept": "application/vnd.github+json"},
