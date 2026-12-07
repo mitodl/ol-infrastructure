@@ -2842,7 +2842,7 @@ edxorg_gcp_secret = OLVaultK8SSecret(
 # enable direction rather than the disable one. Read it before widening the set.
 OTEL_AGENT_PYTHONPATH = "/opt/otel/auto_instrumentation"
 
-# Metrics export, for db.client.connections.usage: the sqlalchemy
+# Metrics export, for db.client.connection.count: the sqlalchemy
 # instrumentation's count of each QueuePool's connections by state (idle/used).
 # PgBouncer's exporter measures the server end of every connection, so a
 # saturated client pool (the "QueuePool limit of size N overflow M reached"

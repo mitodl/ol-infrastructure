@@ -41,7 +41,7 @@ config:
   # minutes. The pool can take it, but how many backends a run worker holds
   # at once is still unmeasured.
   dagster:max_concurrent_runs: 20
-  # Exports OTel metrics (db.client.connections.usage, the client-side
+  # Exports OTel metrics (db.client.connection.count, the client-side
   # QueuePool occupancy) from the control plane and data_loading run workers. QA
   # only until its series count is measured; see dagster_otel_metrics_enabled
   # in __main__.py.

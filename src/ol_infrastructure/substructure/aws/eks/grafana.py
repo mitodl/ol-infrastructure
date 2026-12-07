@@ -849,7 +849,7 @@ def setup_grafana(
                     # Dagster is the only stack with OTEL_METRICS_EXPORTER on
                     # (dagster/__main__.py's dagster_otel_env). Turning it on
                     # enables every installed instrumentation's metrics, not
-                    # just db.client.connections.usage -- requests/urllib3
+                    # just db.client.connection.count -- requests/urllib3
                     # also emit http.client.* duration histograms, one series
                     # per distinct host an instrumented client hits. QA's
                     # fixed set of internal calls (Vault, Airbyte,
