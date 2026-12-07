@@ -414,10 +414,11 @@ aws_region = starrocks_config.get("aws_region") or "us-east-1"
 
 # --- Spill storage volume ---------------------------------------------------
 # Where BATCH_SESSION_PROPERTIES sends a query's spill once its CN's local spill
-# directory is full: the spill bucket applications/starrocks creates, read with
-# the CN's IRSA role through the SDK default chain, as fe.conf does for the
-# shared-data volume. LOCATIONS can't be altered, so a new bucket replaces the
-# volume.
+# directory is full: the spill bucket applications/starrocks creates. CNs write
+# and read it with their IRSA role through the SDK default chain, as fe.conf does
+# for the shared-data volume; applications/starrocks grants that role the spill
+# bucket and its KMS key in the shared-data-s3-policy. LOCATIONS can't be
+# altered, so a new bucket replaces the volume.
 _spill_volume_sql = applications_stack.require_output("spill_bucket_name").apply(
     lambda bucket: (
         f"CREATE STORAGE VOLUME IF NOT EXISTS {SPILL_STORAGE_VOLUME}\n"
