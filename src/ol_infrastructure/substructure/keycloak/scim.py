@@ -2,7 +2,9 @@
 
 The plugin's remote SCIM providers (outbound user provisioning to MIT Learn,
 MITx Online, etc.) live in the plugin's own tables and are managed through its
-SCIM admin backend by the ``ScimRemoteProvider`` dynamic resource.
+SCIM admin backend by the ``ScimRemoteProvider`` dynamic resource. So is each
+realm's inbound SCIM server (what mitxonline's ``scim_sync`` calls), managed by
+``ScimServiceProviderConfig``.
 
 Remote providers are declared per stack under ``keycloak_scim:remote_providers``:
 
@@ -32,12 +34,19 @@ from pydantic import ValidationError
 from ol_infrastructure.providers.keycloak_scim import (
     ScimRemoteProvider,
     ScimRemoteProviderSpec,
+    ScimServiceProviderConfig,
+    ScimServiceProviderSpec,
 )
 
 SCIM_ADMIN_ROLE = "scim-admin"
 # The realm whose remote providers exist today; granted even before any are
 # declared so the export script can read the live config with this client.
 DEFAULT_SCIM_REALMS = frozenset({"olapps"})
+# Operations mitol.scim puts in one /Users/Bulk request: its
+# MITOL_SCIM_KEYCLOAK_BULK_OPERATIONS_COUNT default, which no deployed stack
+# overrides. The inbound server answers a larger request with a 500, so a
+# scim_sync with more pending users than its limit fails.
+MITOL_SCIM_BULK_OPERATIONS = 250
 
 
 def _parse_remote_provider(entry: dict[str, Any]) -> ScimRemoteProviderSpec:
@@ -117,11 +126,48 @@ def create_scim_config_manager(
     return scim_client, role_grants
 
 
+def create_scim_service_provider_config(
+    realm: str,
+    keycloak_url: str,
+    scim_client: keycloak.openid.Client,
+    depends_on: list[Resource],
+    authorized_clients: list[Output[str]] | None = None,
+) -> ScimServiceProviderConfig:
+    """Activate a realm's inbound SCIM server, sized for mitol.scim's bulk requests.
+
+    Shared by the deployed stacks and local-dev's apps-infra stack. Only the
+    declared attributes are written; the rest of the live config is kept.
+
+    :param realm: Realm whose inbound SCIM server this configures.
+    :param keycloak_url: Keycloak base URL.
+    :param scim_client: The account from ``create_scim_config_manager``.
+    :param depends_on: Its role grants, plus the realm when the same program
+        creates it.
+    :param authorized_clients: clientIds allowed to call the server, replacing
+        the live list. ``None`` leaves the list as it is.
+    :returns: The config resource.
+    :rtype: ScimServiceProviderConfig
+    """
+    return ScimServiceProviderConfig(
+        f"{realm}-scim-service-provider-config",
+        keycloak_url=keycloak_url,
+        client_id=scim_client.client_id,
+        client_secret=scim_client.client_secret,
+        spec=ScimServiceProviderSpec(
+            realm=realm,
+            active=True,
+            bulk_max_operations=MITOL_SCIM_BULK_OPERATIONS,
+        ),
+        authorized_clients=authorized_clients,
+        opts=ResourceOptions(depends_on=depends_on),
+    )
+
+
 def create_scim_resources(
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
 ) -> None:
-    """Create the SCIM admin service account and the declared remote providers."""
+    """Create the SCIM admin account, olapps' SCIM server and remote providers."""
     remote_providers = [
         _parse_remote_provider(entry)
         for entry in Config("keycloak_scim").get_object("remote_providers") or []
@@ -140,6 +186,12 @@ def create_scim_resources(
             client_id=scim_client.client_id,
             client_secret=scim_client.client_secret,
         ).apply(json.dumps),
+    )
+
+    # mitxonline's scim_sync goes to olapps. Its authorizedClients stay
+    # unmanaged here: they were set in the admin console.
+    create_scim_service_provider_config(
+        "olapps", keycloak_url, scim_client, depends_on=list(role_grants)
     )
 
     for provider in remote_providers:

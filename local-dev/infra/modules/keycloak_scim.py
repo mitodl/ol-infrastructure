@@ -27,11 +27,12 @@ from ol_infrastructure.providers.keycloak_scim import (
     ScimAuthentication,
     ScimRemoteProvider,
     ScimRemoteProviderSpec,
-    ScimServiceProviderConfig,
-    ScimServiceProviderSpec,
     ScimUserAttribute,
 )
-from ol_infrastructure.substructure.keycloak.scim import create_scim_config_manager
+from ol_infrastructure.substructure.keycloak.scim import (
+    create_scim_config_manager,
+    create_scim_service_provider_config,
+)
 
 LEARN_SCIM_BASE_URL = "http://mitlearn-webapp.mit-learn.svc.cluster.local:8060/scim/v2"
 # mitxonline's application_config sets import_nginx_config=False and no
@@ -76,12 +77,6 @@ LEARN_PROVIDER: dict[str, Any] = {
         ),
     ],
 }
-# Operations mitol.scim puts in one /Users/Bulk request: its
-# MITOL_SCIM_KEYCLOAK_BULK_OPERATIONS_COUNT default, which no deployed stack
-# overrides. The inbound server has to accept that many, or scim_sync of more
-# than the plugin's default 15 users gets a 500.
-MITOL_SCIM_BULK_OPERATIONS = 250
-
 MITXONLINE_PROVIDER: dict[str, Any] = {
     **COMMON_CAPABILITIES,
     "sort_supported": False,
@@ -133,20 +128,15 @@ def create_scim_remote_providers(  # noqa: PLR0913
 
     # The realm's inbound SCIM server, which mitxonline's scim_sync calls as
     # ol-mitxonline-client. On a new realm it is inactive and admits no client
-    # until saved. No deployed stack manages the deployed realms' configs.
-    # Unlike the providers below, not gated on enabled_apps: it targets nothing.
-    ScimServiceProviderConfig(
-        f"{realm_name}-scim-service-provider-config",
-        keycloak_url=keycloak_url,
-        client_id=scim_client.client_id,
-        client_secret=scim_client.client_secret,
-        spec=ScimServiceProviderSpec(
-            realm=realm_name,
-            active=True,
-            bulk_max_operations=MITOL_SCIM_BULK_OPERATIONS,
-        ),
+    # until saved. Unlike the deployed stacks, local-dev also manages
+    # authorizedClients, because its realm starts empty. Unlike the providers
+    # below, not gated on enabled_apps: it targets nothing.
+    create_scim_service_provider_config(
+        realm_name,
+        keycloak_url,
+        scim_client,
+        depends_on=[*role_grants, realm],
         authorized_clients=[mitxonline_client.client_id],
-        opts=ResourceOptions(depends_on=[*role_grants, realm]),
     )
 
     # Keyed by the app name the Tiltfile uses, so enabled_apps gates them.
