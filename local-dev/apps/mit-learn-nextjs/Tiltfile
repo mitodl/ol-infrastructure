@@ -84,12 +84,18 @@ k8s_custom_deploy(
     DEPLOY_NAME,
     apply_cmd=[APPLY, 'mit-learn-nextjs', 'up'],
     delete_cmd=[APPLY, 'mit-learn-nextjs', 'down'],
-    # The pin, the root domain and whether ol-analytics-api runs reach the
-    # program through the environment; naming them here makes a change
-    # re-apply, which os.putenv alone would not.
-    apply_env=dict(_program_env, LOCAL_DEV_ANALYTICS_API_ENABLED=str(
-        'ol-analytics-api' in os.environ.get('LOCAL_DEV_ENABLED_APPS', '').split(',')
-    ).lower()),
+    # The pin, the root domain and whether ol-analytics-api and learn-ai run
+    # reach the program through the environment; naming them here makes a
+    # change re-apply, which os.putenv alone would not.
+    apply_env=dict(
+        _program_env,
+        LOCAL_DEV_ANALYTICS_API_ENABLED=str(
+            'ol-analytics-api' in os.environ.get('LOCAL_DEV_ENABLED_APPS', '').split(',')
+        ).lower(),
+        LOCAL_DEV_LEARN_AI_ENABLED=str(
+            'learn-ai' in os.environ.get('LOCAL_DEV_ENABLED_APPS', '').split(',')
+        ).lower(),
+    ),
     delete_env=_program_env,
     # Everything the render reads; .tiltignore keeps __pycache__ out of these.
     deps=[

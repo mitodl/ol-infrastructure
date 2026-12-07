@@ -47,6 +47,7 @@ LABELS = {"app": NAME} | MANAGED_BY_LABEL
 root_domain = os.environ.get("LOCAL_DEV_ROOT_DOMAIN", ROOT_DOMAIN_DEFAULT)
 repository, tag = image_reference("mitodl/mit-learn-nextjs-app", os.environ)
 analytics_api = os.environ.get("LOCAL_DEV_ANALYTICS_API_ENABLED") == "true"
+learn_ai = os.environ.get("LOCAL_DEV_LEARN_AI_ENABLED") == "true"
 
 bindings = definition.MitLearnNextjsBindings(
     origin=f"https://learn.{root_domain}",
@@ -70,6 +71,9 @@ bindings = definition.MitLearnNextjsBindings(
         # Node keeps its bundled roots and adds these: public roots plus the
         # mkcert root, for server-side fetches to the local API hosts.
         "NODE_EXTRA_CA_CERTS": CA_BUNDLE_FILE,
+        # The Contact us launcher, only while learn-ai serves the support
+        # endpoint the definition points it at.
+        **({"NEXT_PUBLIC_FEATURE_contact_us": "True"} if learn_ai else {}),
         **(
             {
                 # The dashboard's PostHog flags; the per-learner pages need
