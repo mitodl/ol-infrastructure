@@ -35,6 +35,7 @@ config:
   - micromasters-backend.odl.mit.edu
   - nb.learn.mit.edu
   - ocw-studio.odl.mit.edu
+  - origin-nb.learn.mit.edu
   - paypal-adapter.ol.mit.edu
   - preview-backend.learn.mit.edu
   - preview.xpro.mit.edu
