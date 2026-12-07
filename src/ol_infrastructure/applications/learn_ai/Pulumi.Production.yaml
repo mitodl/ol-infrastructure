@@ -28,6 +28,10 @@ config:
     AI_MIT_CONTENTFILE_URL: "https://api.learn.mit.edu/api/v1/contentfiles/"
     AI_MIT_SEARCH_URL: "https://api.learn.mit.edu/api/v0/vector_learning_resources_search/"
     AI_PROMPT_CACHE_FUNCTION: "ai_chatbots.utils.get_django_cache"
+    # Support ticket routing (learn-ai#218). On unless the
+    # support_ticket_routing_enabled PostHog flag says off: MITOL_FEATURES_DEFAULT
+    # is true, so a missing flag or a PostHog outage leaves routing on.
+    AI_TICKET_CLASSIFIER: "azure-decision:Decision-1.1"
     # Contact us support intake (hq#13712). The production Zendesk instance.
     # Field ids and the OAuth credentials in SOPS are a matched pair -- both
     # must come from this instance. Zendesk silently drops an id it doesn't
@@ -37,6 +41,7 @@ config:
     AI_ZENDESK_BRAND_ID: "29258680113307"
     AI_ZENDESK_NAME_FIELD_ID: "58726239101595"
     AI_ZENDESK_TICKET_FORM_ID: "29258766832411"
+    AI_ZENDESK_TYPE_FIELD_ID: "360028099972"
     AI_ZENDESK_URL_FIELD_ID: "58726207203995"
     AI_ZENDESK_USERNAME_FIELD_ID: "58726209850395"
     CSRF_COOKIE_NAME: learn_ai_csrftoken
