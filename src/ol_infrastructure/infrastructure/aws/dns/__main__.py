@@ -196,8 +196,10 @@ route53.Record(
 # Apex TXT values that were added by hand in Route53. Route53 keeps every TXT
 # value for a name in one record set, so they share one resource. New apex TXT
 # values go in this list. The record already exists, so route53_record_opts
-# imports it on the first `pulumi up` instead of creating it. These tokens are
-# public DNS values, not credentials, so detect-secrets is told to skip them.
+# imports it on the first `pulumi up` instead of creating it. After that import,
+# set `ol_dns:learn_apex_txt_managed: true` in Pulumi.default.yaml so later runs
+# skip the boto3 lookup. These tokens are public DNS values, not credentials,
+# so detect-secrets is told to skip them.
 route53.Record(
     "learn_apex_txt",
     zone_id=learn_dns_zone.id,
@@ -218,7 +220,7 @@ route53.Record(
         require_zone_id_from_domain(learn_dns_name),
         learn_dns_name,
         "TXT",
-        managed=False,
+        managed=pulumi.Config("ol_dns").get_bool("learn_apex_txt_managed") or False,
     ),
 )
 
