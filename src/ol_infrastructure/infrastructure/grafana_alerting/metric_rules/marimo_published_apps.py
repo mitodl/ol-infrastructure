@@ -17,13 +17,15 @@ as ``notebook``. The owner's hub username is an annotation on the CR
 (``ol.mit.edu/owner``) and never reaches the pod or any metric, so the
 description says how to read it rather than naming the owner.
 
-- ``MarimoNotebookCrashLooping``: a container or init container in
-  CrashLoopBackOff. Both sides read ``max_over_time`` over 10m, because a
-  ``marimo run --sandbox`` container installs the notebook's dependencies
-  before serving and can run for minutes between crashes, which drops it out
-  of CrashLoopBackOff and would reset ``for_`` on the raw series (the same
-  problem PodCrashLoopingWarning in eks_general.py documents for slow init
-  containers).
+- ``MarimoNotebookCrashLooping``: a container or init container seen in
+  CrashLoopBackOff in more than one scrape within 10m. A window rather than
+  the raw series, because a ``marimo run --sandbox`` container installs the
+  notebook's dependencies before serving and can run for minutes between
+  crashes, which drops it out of CrashLoopBackOff and would reset ``for_``
+  (the same problem PodCrashLoopingWarning in eks_general.py documents for
+  slow init containers). More than one sample, so a single crash followed
+  by a clean recovery does not fire. An OOM loop at the app's memory limit
+  is caught here; PodOOMKilled* in eks_general.py skips this namespace.
 - ``MarimoNotebookFailed``: the pod phase is Failed. With the default
   ``restartPolicy: Always`` this is an eviction (the app exceeded its
   ephemeral-storage limit, or the node went away). The operator does not
@@ -42,8 +44,9 @@ description says how to read it rather than naming the owner.
   that case. A pod stuck in Init:CrashLoopBackOff is also Pending, so this
   rule leaves those to MarimoNotebookCrashLooping.
 
-The generic PodCrashLooping* rules in eks_general.py exclude the ``marimo``
-namespace so a crash-looping app raises one notification, not two.
+The generic PodCrashLooping* and PodOOMKilled* rules in eks_general.py
+exclude the ``marimo`` namespace so a crash-looping app raises one
+notification, not two.
 
 Platform-wide rules
 -------------------
@@ -107,10 +110,10 @@ def _per_notebook(expr: str) -> str:
 
 
 _CRASH_LOOP_EXPR = _per_notebook(
-    "max by (cluster, namespace, pod) (max_over_time("
-    f'kube_pod_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]))\n'
-    "or max by (cluster, namespace, pod) (max_over_time("
-    f'kube_pod_init_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]))'
+    "max by (cluster, namespace, pod) (count_over_time("
+    f'kube_pod_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]) > 1)\n'
+    "or max by (cluster, namespace, pod) (count_over_time("
+    f'kube_pod_init_container_status_waiting_reason{{namespace="{_NAMESPACE}", reason="CrashLoopBackOff"}}[10m]) > 1)'
 )
 
 _FAILED_EXPR = _per_notebook(
@@ -155,7 +158,7 @@ def create(
                 labels={"severity": "warning", **_APP_ROUTING},
                 annotations={
                     "summary": "Published notebook {{ $labels.notebook }} on {{ $labels.cluster }} is crash-looping",
-                    "description": "A container in published notebook {{ $labels.notebook }} ({{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.cluster }}) has been in CrashLoopBackOff within the last 10 minutes, for 5 minutes. The app is down. Usually the notebook itself fails (a dependency that will not install, an import error, OOMKilled at the app's memory limit): `kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c marimo --previous` and `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}`. "
+                    "description": "A container in published notebook {{ $labels.notebook }} ({{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.cluster }}) has been seen in CrashLoopBackOff more than once in every 10-minute window for 5 minutes. The app is crash-looping and is likely down. Usually the notebook itself fails (a dependency that will not install, an import error, or OOMKilled at the app's memory limit; OOM loops alert here only, since PodOOMKilled* skips this namespace): `kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c marimo --previous` and `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}`. "
                     + _OWNER_LOOKUP,
                 },
                 datas=rd(_CRASH_LOOP_EXPR),

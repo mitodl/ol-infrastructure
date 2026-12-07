@@ -311,7 +311,8 @@ def create(
             # The marimo namespace holds published notebook apps, which are
             # author code; MarimoNotebookCrashLooping in
             # marimo_published_apps.py covers them and keeps them out of
-            # Rootly, so they are excluded here rather than notified twice.
+            # Rootly, so they are excluded here and from PodOOMKilled*
+            # below rather than notified twice.
             alerting.RuleGroupRuleArgs(
                 name="PodCrashLoopingWarning",
                 condition="C",
@@ -437,7 +438,7 @@ def create(
                 },
                 datas=rd(
                     "sum by (cluster, namespace, pod, container) (\n"
-                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(ci|qa)", reason="OOMKilled"} == 1)\n'
+                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="OOMKilled"} == 1)\n'
                     "  * on (cluster, namespace, pod, container) group_left()\n"
                     "  (increase(kube_pod_container_status_restarts_total[1h]) > 0)\n"
                     ")"
@@ -457,7 +458,7 @@ def create(
                 },
                 datas=rd(
                     "sum by (cluster, namespace, pod, container) (\n"
-                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(production)", reason="OOMKilled"} == 1)\n'
+                    '  (kube_pod_container_status_last_terminated_reason{cluster=~".*-(production)", namespace!="marimo", reason="OOMKilled"} == 1)\n'
                     "  * on (cluster, namespace, pod, container) group_left()\n"
                     "  (increase(kube_pod_container_status_restarts_total[1h]) >= 3)\n"
                     ")"
