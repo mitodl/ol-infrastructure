@@ -173,6 +173,22 @@ learn_dns_zone = route53.Zone(
 )
 enable_zone_dnssec("learn", learn_dns_zone, dnssec_kms_key.arn)
 
+# ChatGPT Business Hub domain verification for learn.mit.edu
+# https://github.com/mitodl/hq/issues/14656
+# The token is a public DNS value, not a credential, so detect-secrets is
+# told to skip it.
+route53.Record(
+    "learn_openai_business_profile_verification",
+    zone_id=learn_dns_zone.id,
+    name=f"openai-business-profile.{learn_dns_name}",
+    type="TXT",
+    ttl=300,
+    records=[
+        # pragma: allowlist nextline secret
+        "openai-business-profile=CV0A1eaZi2JbjtxL_wuRZqtqdOAwCZ48dheblwRnAP4"
+    ],
+)
+
 podcasts_dns_name = "podcasts.mit.edu"
 podcasts_dns_zone = route53.Zone(
     "podcasts_subdomain",
