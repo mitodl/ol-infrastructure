@@ -781,10 +781,12 @@ same reasoning that made the load balancer controller `page` in `aws_utils.py`).
 is confined to that node. The CSI controllers are
 `controller`/`notify`: losing them blocks new attaches, not mounted volumes.
 
-The GuardDuty agent is left out. GuardDuty owns that addon and updates it itself, so a
-patch would be reverted on its schedule rather than ours. Its pods (48 across the
-production clusters on 2026-12-07) should come out of the §3.5 denominator rather than
-be labeled.
+**The GuardDuty agent stays unlabeled** *(tmacey, 2026-12-07)*. GuardDuty owns that
+addon (`EKS_ADDON_MANAGEMENT` is enabled on the detector) and updates it itself, so a
+patch would be reverted on its schedule rather than ours. Labeling its pods at admission
+(a MutatingAdmissionPolicy or Kyverno rule) would work but is new machinery for one
+workload. Its pods (48 across the production clusters on 2026-12-07) are excluded from the
+§3.5 coverage count instead.
 
 Also backfill CI/QA clusters, which the analysis explicitly did not measure. Coverage
 there does not affect paging (CI/QA alerts go Slack-only per §8.1, apart from the
@@ -827,6 +829,7 @@ allowlist a faithful progress bar — one call site can produce many workloads.
   Deployments/StatefulSets/DaemonSets carrying `ol.mit.edu/service`,
   `ol.mit.edu/component` and `ol.mit.edu/alert_tier`.
 - 100% for `operations-production`.
+- The `amazon-guardduty` namespace is excluded from both counts (§3.3.7).
 - The CI gate's allowlist is empty.
 - `mypy` clean after Commit A, which is what proves the `| str` escape hatch is gone.
 
