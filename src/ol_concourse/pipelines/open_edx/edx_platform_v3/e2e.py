@@ -57,7 +57,8 @@ class E2ETarget(BaseModel):
             ``ADMIN_PASSWORD``.
         grep_invert: What to leave out, as ``--grep-invert`` takes it (tags, spec
             paths or titles): surfaces the stage does not deploy, or replaces
-            with its own, rather than ones that fail.
+            with its own, and specs that fail on the stage for a known reason
+            with a linked issue.
         workers: Playwright workers. The stage is shared, so kept low.
         retries: Retries per failing test, so a one-off flake does not turn the
             run red.
@@ -145,22 +146,25 @@ E2E_TARGETS: list[E2ETarget] = [
         # and profile (neither is in Pulumi.mitxonline.QA.yaml's enabled_mfes).
         # These are tags rather than capabilities, so CAPABILITIES cannot turn
         # them off.
+        #
         # Specs whose RC failure is mitxonline's own front end, matched by file
         # or title:
-        # - the catalog (discovery.spec.ts, which lacks @mfe-catalog) and
-        #   /dashboard redirect to the mitxonline app
+        # - the catalog (discovery.spec.ts, most of whose tests lack
+        #   @mfe-catalog) and /dashboard redirect to the mitxonline app
         # - the course header links the dashboard and account to the mitxonline
         #   app, and the logo spec does not find RC's header
         # - the course progress API answers 404 on RC, which the completion and
         #   progress specs read
+        #   (https://github.com/mitodl/hq/issues/14620: likely the legacy progress
+        #   page waffle flag on the demo course; bring these three back once the
+        #   API answers)
         grep_invert=(
             "@mfe-account|@mfe-learner-dashboard|@mfe-catalog|@mfe-profile"
             r"|catalog/discovery\.spec\.ts|dashboard/dashboard\.spec\.ts"
             r"|chrome/logo\.spec\.ts"
             "|header links the dashboard and the account"
             "|in-course header names the course and links the account"
-            r"|course-home/progress\.spec\.ts|course-home/unit-completion\.spec\.ts"
-            r"|course-home/course-completion\.spec\.ts"
+            r"|course-home/(progress|unit-completion|course-completion)\.spec\.ts"
         ),
     ),
 ]
