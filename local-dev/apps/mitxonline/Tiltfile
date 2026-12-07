@@ -5,7 +5,6 @@
 
 load(
     "../../tiltlib.star",
-    "k8s_yaml_local",
     "current_root_domain",
     "prebuilt_image_tags_env",
     "checkout_live_update",
@@ -70,16 +69,6 @@ if HAS_CHECKOUT:
             sync(APP_DIR, '/src'),
         ]),
     )
-
-# ApisixTls stays hand-written; it references the local-dev-tls wildcard the
-# core stack copies into this namespace.
-k8s_yaml_local(['apisix-tls.yaml'])
-k8s_resource(
-    new_name='mitxonline-tls',
-    objects=['mitxonline-tls:apisixtls'],
-    labels=['mitxonline'],
-    resource_deps=['local-infra-core'],
-)
 
 # The workloads and the gateway routes come from the deployed definition,
 # rendered by local-dev/apps/mitxonline/pulumi (pulumi up as a custom deploy).

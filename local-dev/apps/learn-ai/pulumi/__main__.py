@@ -34,8 +34,13 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.local_dev_program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
@@ -422,6 +427,25 @@ direct_oidc = OLApisixOIDCResources(
 prefixed_oidc = OLApisixOIDCResources(
     f"learn-ai-mit-learn-{ENV_SUFFIX}-oidc-resources",
     oidc_config=definition.prefixed_oidc_config(bindings),
+    opts=opts,
+)
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. api.learn, which also serves learn-ai's /ai/* routes, gets its
+# ApisixTls from mit-learn's apisix-routes.yaml, and the sandbox host from
+# sandbox.yaml.
+OLCertManagerCert(
+    f"learn-ai-{ENV_SUFFIX}-https-cert",
+    cert_config=OLCertManagerCertConfig(
+        application_name="learn-ai",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        apisixtls_ingress_class="apache-apisix",
+        dest_secret_name="learn-ai-https-cert",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[bindings.hostnames.api],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
     opts=opts,
 )
 shared_plugins = OLApisixSharedPlugins(

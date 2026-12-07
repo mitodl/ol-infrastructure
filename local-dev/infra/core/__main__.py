@@ -49,7 +49,7 @@ from modules.namespaces import create_namespaces
 from modules.objectstore import OBJECT_STORE_APPS, create_object_store
 from modules.observability import create_observability
 from modules.search import create_search
-from modules.tls import create_tls_resources
+from modules.tls import create_tls_resources, read_mkcert_root
 from pulumi import Config
 
 from bridge.lib.versions import (
@@ -60,6 +60,7 @@ from bridge.lib.versions import (
     KEYCLOAK_OPERATOR_CRD_VERSION,
     LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST,
 )
+from ol_infrastructure.lib.local_dev_ca import default_caroot, load_local_ca
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -152,6 +153,19 @@ _cert_path = _repo_root / tls_cert_path
 _key_path = _repo_root / tls_key_path
 _ca_cert_path = _repo_root / mkcert_ca_cert_path
 
+# The root CA setup.sh created, which cert-manager signs with. setup.sh also
+# copies it to rootCA.pem for the CA bundles below; an older copy there means
+# bundles that don't trust the certificates. Checked before any resource is
+# registered, so a stale root changes nothing in the cluster.
+local_ca = load_local_ca(default_caroot(), root_domain)
+if read_mkcert_root(_ca_cert_path) != local_ca.cert_pem:
+    msg = (
+        f"{_ca_cert_path} is not local-dev's root CA. Run "
+        f"LOCAL_DEV_ROOT_DOMAIN={root_domain} ./local-dev/scripts/setup.sh "
+        "--skip-hosts to copy it there."
+    )
+    raise SystemExit(msg)
+
 # ---------------------------------------------------------------------------
 # Kubernetes provider
 # ---------------------------------------------------------------------------
@@ -193,6 +207,7 @@ ingress = create_ingress(
     apisix_version=APISIX_CHART_VERSION,
     trusted_ca_secret=tls.apisix_trusted_ca,
     trusted_ca_checksum=tls.apisix_trusted_ca_checksum,
+    local_ca=local_ca,
 )
 
 # ---------------------------------------------------------------------------

@@ -74,16 +74,6 @@ if HAS_CHECKOUT:
         ]),
     )
 
-# ApisixTls is hand-written: the deployed program gets it from an
-# OLCertManagerCert this program does not render. It references the
-# local-dev-tls wildcard the core stack writes into this namespace.
-k8s_yaml_local(['apisix-tls.yaml'])
-k8s_resource(
-    new_name='learnai-tls',
-    objects=['learnai-tls:apisixtls'],
-    labels=['learn-ai'],
-    resource_deps=['local-infra-core'],
-)
 
 # The workloads and the gateway routes come from the deployed definition,
 # rendered by local-dev/apps/learn-ai/pulumi (pulumi up as a custom deploy).

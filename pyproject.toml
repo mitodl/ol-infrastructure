@@ -47,6 +47,8 @@ dependencies = [
   "pulumiverse-grafana>=2.0.0,<3",
   "pulumiverse-sentry==0.0.9",
   "pyjwt[crypto]>=2.9,<3",
+  # local-dev's root CA (src/ol_infrastructure/lib/local_dev_ca.py).
+  "cryptography>=50",
   # Imported directly throughout this project but, until now, only ever
   # installed as somebody else's transitive dependency -- pulumi-kubernetes
   # reached us solely through pulumi-eks, pyyaml through kubernetes and
