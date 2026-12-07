@@ -17,7 +17,7 @@ import json
 from http import HTTPStatus
 from typing import NamedTuple
 
-import httpx
+import httpx2
 import pulumi_keycloak as keycloak
 import pulumi_kubernetes as k8s
 from pulumi import InvokeOptions, Output, ResourceOptions
@@ -71,9 +71,9 @@ def live_realm_import_id(
     """
     # verify=False for the same reason as the provider's
     # tls_insecure_skip_verify: the mkcert CA is not in Python's trust store.
-    with httpx.Client(
+    with httpx2.Client(
         base_url=keycloak_url,
-        verify=False,  # noqa: S501
+        verify=False,
         timeout=ADMIN_API_TIMEOUT_SECONDS,
     ) as client:
         token = (

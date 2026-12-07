@@ -615,18 +615,19 @@ def fetch_rosters() -> tuple[
     changed between audit and action turns a `redundant` grant into `no-access`, and
     acting on the stale classification silently revokes someone's only path in).
     """
-    import httpx  # noqa: PLC0415 -- only roster-fetching callers need the API
+    import httpx2  # noqa: PLC0415 -- only roster-fetching callers need the API
 
     from ol_infrastructure.lib.github_helper import (  # noqa: PLC0415
         API_HEADERS,
         GITHUB_API,
         get_installation_token,
     )
+    from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT  # noqa: PLC0415
 
     org = "mitodl"
     token = get_installation_token()
 
-    def paginate(client: httpx.Client, path: str) -> list[dict[str, Any]]:
+    def paginate(client: httpx2.Client, path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         url: str | None = f"{path}{'&' if '?' in path else '?'}per_page=100"
         while url:
@@ -636,11 +637,12 @@ def fetch_rosters() -> tuple[
             url = response.links.get("next", {}).get("url")
         return out
 
-    with httpx.Client(
+    with httpx2.Client(
         base_url=GITHUB_API,
         headers={**API_HEADERS, "Authorization": f"Bearer {token}"},
         timeout=60,
         follow_redirects=True,
+        verify=CERTIFI_SSL_CONTEXT,
     ) as client:
         members = {m["login"] for m in paginate(client, f"/orgs/{org}/members")}
         # Org OWNERS hold implicit admin on every repo -- a third access path beside

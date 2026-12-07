@@ -36,8 +36,10 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import cyclopts
-import httpx
+import httpx2
 import yaml
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -200,16 +202,17 @@ ADMIN_PERMISSIONS = frozenset({"admin"})
 FEATURE_ENABLED = "enabled"
 
 
-def _client(token: str) -> httpx.Client:
-    return httpx.Client(
+def _client(token: str) -> httpx2.Client:
+    return httpx2.Client(
         base_url=GITHUB_API,
         headers={**API_HEADERS, "Authorization": f"Bearer {token}"},
         timeout=60,
         follow_redirects=True,
+        verify=CERTIFI_SSL_CONTEXT,
     )
 
 
-def _paginate(client: httpx.Client, path: str) -> list[dict[str, Any]]:
+def _paginate(client: httpx2.Client, path: str) -> list[dict[str, Any]]:
     """Follow RFC 5988 `Link: rel=next` until exhausted."""
     out: list[dict[str, Any]] = []
     url: str | None = f"{path}{'&' if '?' in path else '?'}per_page=100"
@@ -222,7 +225,7 @@ def _paginate(client: httpx.Client, path: str) -> list[dict[str, Any]]:
     return out
 
 
-def _maybe(client: httpx.Client, path: str) -> Any:
+def _maybe(client: httpx2.Client, path: str) -> Any:
     """GET a path where 403/404 is a legitimate answer rather than an error.
 
     Returns the decoded JSON, or None for 403/404. Archived repos reject several
@@ -236,13 +239,13 @@ def _maybe(client: httpx.Client, path: str) -> Any:
     every caller would have to defend against a case only one endpoint can produce.
     """
     response = client.get(path)
-    if response.status_code in (httpx.codes.NOT_FOUND, httpx.codes.FORBIDDEN):
+    if response.status_code in (httpx2.codes.NOT_FOUND, httpx2.codes.FORBIDDEN):
         return None
     response.raise_for_status()
     return response.json()
 
 
-def _flag(client: httpx.Client, path: str) -> bool:
+def _flag(client: httpx2.Client, path: str) -> bool:
     """Read a boolean endpoint that signals with status alone: 204 yes, 404 no.
 
     Only `/repos/{}/vulnerability-alerts` behaves this way. Note that
@@ -254,16 +257,16 @@ def _flag(client: httpx.Client, path: str) -> bool:
     server error, which is worse than crashing: a false finding gets acted on.
     """
     response = client.get(path)
-    if response.status_code == httpx.codes.NO_CONTENT:
+    if response.status_code == httpx2.codes.NO_CONTENT:
         return True
-    if response.status_code == httpx.codes.NOT_FOUND:
+    if response.status_code == httpx2.codes.NOT_FOUND:
         return False
     response.raise_for_status()
     message = f"{path}: unexpected {response.status_code} from a 204/404 endpoint"
     raise RuntimeError(message)
 
 
-def _count(client: httpx.Client, path: str) -> int | None:
+def _count(client: httpx2.Client, path: str) -> int | None:
     """Read a total_count without paging through the collection."""
     payload = _maybe(client, f"{path}{'&' if '?' in path else '?'}per_page=1")
     if payload is None:
@@ -274,7 +277,7 @@ def _count(client: httpx.Client, path: str) -> int | None:
 
 
 def _required_checks(
-    client: httpx.Client,
+    client: httpx2.Client,
     name: str,
     protection: Any,
     rulesets: list[dict[str, Any]],
@@ -350,7 +353,7 @@ def _required_checks(
 
 
 def _release_branches(
-    client: httpx.Client,
+    client: httpx2.Client,
     name: str,
     rulesets: list[dict[str, Any]],
 ) -> list[str]:
@@ -386,7 +389,7 @@ def _release_branches(
 
 
 def _copilot_review(
-    client: httpx.Client,
+    client: httpx2.Client,
     name: str,
     rulesets: list[dict[str, Any]],
 ) -> dict[str, bool] | None:

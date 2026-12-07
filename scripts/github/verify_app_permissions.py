@@ -24,7 +24,9 @@ from pathlib import Path
 from typing import Any
 
 import cyclopts
-import httpx
+import httpx2
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
@@ -143,12 +145,13 @@ def _user_token() -> str:
 @app.command
 def permissions() -> int:
     """Diff the live installation's permissions against the documented manifest (SEC-12)."""
-    response = httpx.get(
+    response = httpx2.get(
         f"{GITHUB_API}/orgs/{ORG}/installations",
         headers={**API_HEADERS, "Authorization": f"Bearer {_user_token()}"},
         timeout=30,
+        verify=CERTIFI_SSL_CONTEXT,
     )
-    if response.status_code != httpx.codes.OK:
+    if response.status_code != httpx2.codes.OK:
         print(
             f"cannot list installations ({response.status_code}); needs `gh auth` admin:org"
         )
@@ -252,7 +255,9 @@ def writes() -> int:
     auth = {**API_HEADERS, "Authorization": f"Bearer {token}"}
     failures = 0
 
-    with httpx.Client(base_url=GITHUB_API, headers=auth, timeout=30) as client:
+    with httpx2.Client(
+        base_url=GITHUB_API, headers=auth, timeout=30, verify=CERTIFI_SSL_CONTEXT
+    ) as client:
         for label, claimed, path, body in WRITE_CHECKS:
             response = client.patch(path, json=body)
             enforced = response.headers.get("x-accepted-github-permissions", "")
@@ -297,13 +302,15 @@ def reads() -> int:
     auth = {**API_HEADERS, "Authorization": f"Bearer {token}"}
     failures = 0
 
-    with httpx.Client(base_url=GITHUB_API, headers=auth, timeout=30) as client:
+    with httpx2.Client(
+        base_url=GITHUB_API, headers=auth, timeout=30, verify=CERTIFI_SSL_CONTEXT
+    ) as client:
         for label, path in READ_CHECKS:
             status = client.get(path).status_code
-            ok = status in (httpx.codes.OK, httpx.codes.NO_CONTENT)
+            ok = status in (httpx2.codes.OK, httpx2.codes.NO_CONTENT)
             note = ""
             # 404 on branch protection means "none configured" -- a finding, not a perms error.
-            if status == httpx.codes.NOT_FOUND and "protection" in path:
+            if status == httpx2.codes.NOT_FOUND and "protection" in path:
                 ok, note = True, "  (404 = no protection configured; SEC-01 fires)"
             if not ok:
                 failures += 1

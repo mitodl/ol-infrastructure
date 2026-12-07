@@ -34,7 +34,9 @@ import json
 import sys
 from typing import Any
 
-import httpx
+import httpx2
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 HTTP_CONFLICT = 409
 HTTP_UNAUTHORIZED = 401
@@ -77,7 +79,7 @@ class KeycloakClient:
             "password": self.password,
             "grant_type": "password",
         }
-        response = httpx.post(token_url, data=payload)
+        response = httpx2.post(token_url, data=payload, verify=CERTIFI_SSL_CONTEXT)
         response.raise_for_status()
         return response.json()["access_token"]
 
@@ -97,14 +99,14 @@ class KeycloakClient:
 
     def _request(
         self, method: str, url: str, *, retry_on_401: bool = True, **kwargs: Any
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         """Make an HTTP request with automatic token refresh on 401.
 
         Args:
             method: HTTP method (GET, POST, etc.).
             url: The URL to request.
             retry_on_401: Whether to retry with a fresh token on 401 error.
-            **kwargs: Additional arguments to pass to httpx.request.
+            **kwargs: Additional arguments to pass to httpx2.request.
 
         Returns:
             The HTTP response.
@@ -112,12 +114,16 @@ class KeycloakClient:
         headers = kwargs.pop("headers", {})
         headers.update(self._get_headers())
 
-        response = httpx.request(method, url, headers=headers, **kwargs)
+        response = httpx2.request(
+            method, url, headers=headers, **kwargs, verify=CERTIFI_SSL_CONTEXT
+        )
 
         if response.status_code == HTTP_UNAUTHORIZED and retry_on_401:
             self._refresh_token()
             headers.update(self._get_headers())
-            response = httpx.request(method, url, headers=headers, **kwargs)
+            response = httpx2.request(
+                method, url, headers=headers, **kwargs, verify=CERTIFI_SSL_CONTEXT
+            )
 
         response.raise_for_status()
         return response
@@ -203,7 +209,7 @@ class KeycloakClient:
         try:
             response = self._request("GET", idp_url)
             return response.json()
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == HTTP_NOT_FOUND:
                 return []
             raise
@@ -224,7 +230,7 @@ class KeycloakClient:
                 cred.get("type") == "password" and cred.get("userLabel") != "Temporary"
                 for cred in credentials
             )
-        except httpx.HTTPStatusError:
+        except httpx2.HTTPStatusError:
             return False
 
     def has_idp_connection(self, realm: str, user_id: str) -> bool:
@@ -240,7 +246,7 @@ class KeycloakClient:
         try:
             idp_links = self.get_user_idp_links(realm, user_id)
             return len(idp_links) > 0
-        except httpx.HTTPStatusError:
+        except httpx2.HTTPStatusError:
             return False
 
     def get_idp_names(self, realm: str, user_id: str) -> list[str]:
@@ -256,7 +262,7 @@ class KeycloakClient:
         try:
             idp_links = self.get_user_idp_links(realm, user_id)
             return [link.get("identityProvider", "unknown") for link in idp_links]
-        except httpx.HTTPStatusError:
+        except httpx2.HTTPStatusError:
             return []
 
 
@@ -451,7 +457,7 @@ def main() -> None:
         else:
             format_text_output(users_with_creds)
 
-    except httpx.HTTPStatusError as e:
+    except httpx2.HTTPStatusError as e:
         print(f"An HTTP error occurred: {e.response.status_code} - {e.response.text}")
         sys.exit(1)
     except KeyError as e:

@@ -60,9 +60,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import cyclopts
-import httpx
+import httpx2
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(
     help=(
@@ -254,24 +255,25 @@ class Report:
         return 1 if drift_count else 0
 
 
-def _client(token: str) -> httpx.Client:
-    return httpx.Client(
+def _client(token: str) -> httpx2.Client:
+    return httpx2.Client(
         headers={"Authorization": f"Bearer {token}"},
         follow_redirects=True,
         timeout=60,
+        verify=CERTIFI_SSL_CONTEXT,
     )
 
 
-def _sentry_client() -> tuple[httpx.Client, str]:
+def _sentry_client() -> tuple[httpx2.Client, str]:
     secrets = read_yaml_secrets(SENTRY_SECRET)
     return _client(secrets["auth_token"]), secrets["organization"]
 
 
-def _rootly_client() -> httpx.Client:
+def _rootly_client() -> httpx2.Client:
     return _client(read_yaml_secrets(ROOTLY_SECRET)["api_token"])
 
 
-def _sentry_pages(client: httpx.Client, url: str) -> list[dict[str, Any]]:
+def _sentry_pages(client: httpx2.Client, url: str) -> list[dict[str, Any]]:
     """Every page of a cursor-paginated Sentry list endpoint.
 
     Worth the loop even though the org is at 26 detectors against a 100-item
@@ -311,7 +313,7 @@ def _rootly_target(action: dict[str, Any]) -> str | None:
 
 
 def _workflow_targets(
-    client: httpx.Client, org: str, workflow_ids: list[str]
+    client: httpx2.Client, org: str, workflow_ids: list[str]
 ) -> tuple[set[str | None], list[str]]:
     """Distinct Rootly targets across a detector's workflows, and any problems."""
     targets: set[str | None] = set()
@@ -320,7 +322,7 @@ def _workflow_targets(
         response = client.get(
             f"{SENTRY_API}/organizations/{org}/workflows/{workflow_id}/"
         )
-        if response.status_code != httpx.codes.OK:
+        if response.status_code != httpx2.codes.OK:
             problems.append(f"workflow {workflow_id} returned {response.status_code}")
             continue
         workflow = response.json()
@@ -552,7 +554,7 @@ def check_rootly_routes(report: Report) -> None:
 
     for route_id, name in ROOTLY_ROUTES.items():
         response = client.get(f"{ROOTLY_API}/alert_routes/{route_id}")
-        if response.status_code != httpx.codes.OK:
+        if response.status_code != httpx2.codes.OK:
             report.drift(
                 check,
                 name,
@@ -742,7 +744,7 @@ def _probe_sentry_ingest(dsn: str) -> tuple[int, str]:
         f'{{"type":"client_report","length":{len(client_report)}}}\n'
         f"{client_report}\n"
     )
-    response = httpx.post(
+    response = httpx2.post(
         f"{parts.scheme}://{parts.hostname}/api/{parts.path.strip('/')}/envelope/",
         headers={
             "Content-Type": "application/x-sentry-envelope",
@@ -754,6 +756,7 @@ def _probe_sentry_ingest(dsn: str) -> tuple[int, str]:
         },
         content=envelope,
         timeout=30,
+        verify=CERTIFI_SSL_CONTEXT,
     )
     return response.status_code, response.text.strip()[:200]
 
@@ -793,7 +796,7 @@ def check_sentry_dsn_liveness(report: Report) -> None:
                 continue
 
             status, body = _probe_sentry_ingest(key["dsn"]["public"])
-            if status != httpx.codes.OK:
+            if status != httpx2.codes.OK:
                 report.drift(
                     check,
                     subject,
@@ -810,7 +813,7 @@ def _sentry_error_volumes() -> dict[str, int]:
     ids_to_slugs: dict[int, str] = {}
     for slug in slugs:
         response = client.get(f"{SENTRY_API}/projects/{org}/{slug}/")
-        if response.status_code == httpx.codes.OK:
+        if response.status_code == httpx2.codes.OK:
             ids_to_slugs[int(response.json()["id"])] = slug
 
     stats = client.get(

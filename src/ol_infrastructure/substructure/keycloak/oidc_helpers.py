@@ -3,8 +3,10 @@
 import json
 from typing import Any
 
-import httpx
+import httpx2
 import pulumi
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 # Discovery document keys and the keycloak.oidc.IdentityProvider arguments
 # they populate.
@@ -30,13 +32,13 @@ class OidcDiscoveryError(Exception):
 
 def _fetch_oidc_discovery(discovery_url: str) -> dict[str, Any]:
     try:
-        response = httpx.get(discovery_url, timeout=10)
+        response = httpx2.get(discovery_url, timeout=10, verify=CERTIFI_SSL_CONTEXT)
         # An error response with a JSON body parses fine, so without this an
         # IdP-not-found page would be read as discovery metadata. HTTPError is
         # the base of both RequestError and the HTTPStatusError this raises.
         response.raise_for_status()
         discovery = response.json()
-    except (httpx.HTTPError, ValueError) as e:
+    except (httpx2.HTTPError, ValueError) as e:
         msg = f"Unable to fetch OIDC discovery document from {discovery_url}: {e}"
         raise OidcDiscoveryError(msg) from e
     # A maintenance page served as JSON with a 200 is an outage too, and has to
