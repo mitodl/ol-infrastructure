@@ -99,6 +99,27 @@ def test_notebook_queries_stay_on_the_course_hub() -> None:
         ), expr
 
 
+def test_notebook_api_keeps_only_the_course_hub_host() -> None:
+    """The authoring hub serves the same /user/ API on the same cluster."""
+    pattern = re.search(r'host=~"([^"]+)"', course_notebooks_performance._NB_API)
+    assert pattern
+    # LogQL label matchers are fully anchored.
+    regex = pattern.group(1).replace("\\\\", "\\")
+    for host in (
+        "nb.learn.mit.edu",
+        "origin-nb.rc.learn.mit.edu",
+        "nb.ci.learn.mit.edu",
+    ):
+        assert re.fullmatch(regex, host), host
+    for host in ("authoring.nb.learn.mit.edu", "authoring.nb.rc.learn.mit.edu"):
+        assert not re.fullmatch(regex, host), host
+
+
+def test_notebook_api_drops_websockets() -> None:
+    """A kernel websocket logs its whole lifetime as upstream time."""
+    assert 'status!="101"' in course_notebooks_performance._NB_API
+
+
 def test_loki_stats_are_instant_queries() -> None:
     """Loki ignores `instant` and would return a range instead."""
     for dashboard in (_portfolio(), _notebooks()):

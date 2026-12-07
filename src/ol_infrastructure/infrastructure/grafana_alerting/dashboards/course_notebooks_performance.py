@@ -63,13 +63,16 @@ _SPAWN_FAILURES = (
     "didn't respond in [0-9]+ seconds`"
 )
 
-# Notebook-server API calls as the gateway logs them. Matched on the
-# /user/<name>/api/... path shape rather than on the hostname, which differs
-# per environment; the applications clusters serve no other /user/ API.
+# Notebook-server API calls as the gateway logs them. The course hub is
+# nb.<env> (origin-nb.<env> behind Fastly) in every environment; the host
+# prefix keeps out the authoring hub (authoring.nb.<env>), which serves the
+# same /user/ API on the same cluster. Status 101 is a kernel websocket, logged
+# when it closes, so its upstream time is the session length, not latency.
 _NB_API = (
     '{service_name="apache-apisix", cluster=~"applications-.*"} '
     '|~ "/user/[^/ ]+/api/(kernels|contents|sessions)" '
-    '| logfmt | upstream_response_time=~"[0-9.]+" '
+    '| logfmt | host=~"(origin-)?nb\\\\..+" | status!="101" '
+    '| upstream_response_time=~"[0-9.]+" '
     "| label_format op=`{{ .request_method }} "
     '{{ if contains "/api/kernels" .request_uri }}kernels'
     '{{ else if contains "/api/sessions" .request_uri }}sessions'
