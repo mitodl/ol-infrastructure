@@ -131,7 +131,6 @@ def vault_secrets(
             mount_type="kv-v1",
             path="sso/mitlearn",
             env={
-                "SOCIAL_AUTH_OL_OIDC_SECRET": ("client_secret",),
                 # Starts Keycloak account actions (change email / change
                 # password). Same client APISIX authenticates with, so its
                 # registered redirect URIs already cover the callback. Only the

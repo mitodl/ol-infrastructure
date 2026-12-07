@@ -137,7 +137,6 @@ config:
     # chunk rather than materialize it, so this value stops being load-bearing.
     OCW_ITERATOR_CHUNK_SIZE: 50
     OCW_LIVE_BUCKET: "ocw-content-live-production"
-    OIDC_ENDPOINT: "https://sso.ol.mit.edu/realms/olapps"
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://grafana-k8s-monitoring-alloy-receiver.grafana.svc.cluster.local:4318"
     OPENTELEMETRY_SERVICE_NAME: "learn-webapp"
     OTEL_RESOURCE_ATTRIBUTES: "service.namespace=learn,service.instance.id=$(KUBERNETES_POD_NAME)"
@@ -163,7 +162,6 @@ config:
     SENTRY_PROFILES_SAMPLE_RATE: "0.1"
     SENTRY_TRACES_SAMPLE_RATE: "0.001"
     SESSION_COOKIE_NAME: "session_mitlearn"
-    SOCIAL_AUTH_OL_OIDC_OIDC_ENDPOINT: "https://sso.ol.mit.edu/realms/olapps"
     STARROCKS_HOST: "mysql.lakehouse.starrocks.ol.mit.edu"
     STARROCKS_PORT: 9030
     TIKA_SERVER_ENDPOINT: "https://tika-production.ol.mit.edu"

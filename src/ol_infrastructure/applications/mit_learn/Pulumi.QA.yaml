@@ -104,7 +104,6 @@ config:
     OCW_ITERATOR_CHUNK_SIZE: 300
     QDRANT_CHUNK_SIZE: 8
     OCW_LIVE_BUCKET: "ocw-content-live-production"
-    OIDC_ENDPOINT: "https://sso-qa.ol.mit.edu/realms/olapps"
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://grafana-k8s-monitoring-alloy-receiver.grafana.svc.cluster.local:4318"
     OPENTELEMETRY_SERVICE_NAME: "learn-webapp"
     OTEL_RESOURCE_ATTRIBUTES: "service.namespace=learn,service.instance.id=$(KUBERNETES_POD_NAME)"
@@ -133,7 +132,6 @@ config:
     SENTRY_TRACES_SAMPLE_RATE: "0.001"
     SESSION_COOKIE_NAME: "session_mitlearn_rc"
     SHOW_OCW_LECTURE_VIDEOS: "true"
-    SOCIAL_AUTH_OL_OIDC_OIDC_ENDPOINT:
     STARROCKS_HOST: "mysql.lakehouse.qa.starrocks.ol.mit.edu"
     STARROCKS_PORT: 9030
     TIKA_SERVER_ENDPOINT: "https://tika-qa.ol.mit.edu"

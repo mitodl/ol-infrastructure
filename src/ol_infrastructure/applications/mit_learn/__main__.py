@@ -1352,7 +1352,6 @@ env_vars = {
     "SEE_API_ACCESS_TOKEN_URL": "https://mit-unified-portal-prod-78eeds.43d8q2.usa-e2.cloudhub.io/oauth/token",
     "SEE_API_URL": "https://mit-unified-portal-prod-78eeds.43d8q2.usa-e2.cloudhub.io/api/",
     "SEE_BASE_URL": "https://executive.mit.edu/",
-    "SOCIAL_AUTH_OL_OIDC_KEY": LearnSession.client_id,
     "USE_X_FORWARDED_HOST": "True",
     "USE_X_FORWARDED_PORT": "True",
     "XPRO_CATALOG_API_URL": "https://xpro.mit.edu/api/programs/",
@@ -1374,8 +1373,6 @@ auth_allowed_redirect_hosts_list = (
 auth_allowed_redirect_hosts_json = json.dumps(auth_allowed_redirect_hosts_list)
 
 interpolated_vars = {
-    "ACCESS_TOKEN_URL": f"https://{interpolation_vars['sso_url']}/realms/olapps/protocol/openid-connect/token",
-    "AUTHORIZATION_URL": f"https://{interpolation_vars['sso_url']}/realms/olapps/protocol/openid-connect/auth",
     "CORS_ALLOWED_ORIGINS": cors_urls_json,
     "CSRF_TRUSTED_ORIGINS": json.dumps(csrf_origins_list),
     "KEYCLOAK_BASE_URL": f"https://{interpolation_vars['sso_url']}/",
@@ -1383,13 +1380,10 @@ interpolated_vars = {
     "MAILGUN_SENDER_DOMAIN": interpolation_vars["mailgun_sender_domain"],
     "MAILGUN_URL": f"https://api.mailgun.net/v3/{interpolation_vars['mailgun_sender_domain']}",
     "MITOL_CORS_ORIGIN_WHITELIST": cors_urls_json,
-    "OIDC_ENDPOINT": f"https://{interpolation_vars['sso_url']}/realms/olapps",
     # Django's own session cookie, scoped like the gateway's so both reach
     # every host under the Learn parent domain.
     "SESSION_COOKIE_DOMAIN": learn_session.cookie_domain,
     "ALLOWED_REDIRECT_HOSTS": auth_allowed_redirect_hosts_json,
-    "SOCIAL_AUTH_OL_OIDC_OIDC_ENDPOINT": f"https://{interpolation_vars['sso_url']}/realms/olapps",
-    "USERINFO_URL": f"https://{interpolation_vars['sso_url']}/realms/olapps/protocol/openid-connect/userinfo",
 }
 
 # Combine two var sources above with values explictly defined in pulumi configuration
@@ -1470,10 +1464,6 @@ secret_operations_global_update_search_data_webhook_key = (
         path="secret-operations/global/update-search-data-webhook-key",
         opts=InvokeOptions(parent=mitlearn_vault_iam_role),
     )
-)
-secret_operations_sso_learn = vault.generic.get_secret_output(
-    path="secret-operations/sso/mitlearn",
-    opts=InvokeOptions(parent=mitlearn_vault_iam_role),
 )
 secret_operations_tika_access_token = vault.generic.get_secret_output(
     path="secret-operations/tika/access-token",
