@@ -3,7 +3,7 @@ AWS_CLI_VERSION = "2.42.1"
 # renovate: datasource=github-releases depName=concourse packageName=concourse/concourse
 CONCOURSE_VERSION = "8.3.4"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
 # renovate: datasource=github-releases depName=consul packageName=hashicorp/consul
-CONSUL_VERSION = "2.1.0"
+CONSUL_VERSION = "2.1.1"
 # renovate: datasource=github-releases depName=dagger packageName=dagger/dagger
 DAGGER_VERSION = "v0.21.12"
 # renovate: datasource=github-releases depName=keycloak packageName=keycloak/keycloak
