@@ -384,6 +384,69 @@ control_plane_log_group = aws.cloudwatch.LogGroup(
     opts=ResourceOptions(retain_on_delete=True),
 )
 
+k8s_global_labels = {
+    "pulumi_managed": "true",
+    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
+    # TMM)
+    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
+}
+
+# The EKS-managed addons are not Helm releases, but each one's addon
+# configuration schema has a podLabels key. Setting it there rather than
+# patching the DaemonSet means an addon version bump carries the labels along
+# instead of reconciling them away.
+vpc_cni_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.aws_vpc_cni,
+    component=Component.agent,
+    # One pod per node; a node whose CNI is down goes NotReady and is replaced.
+    alert_tier=AlertTier.notify,
+)
+kube_proxy_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.kube_proxy,
+    component=Component.agent,
+    alert_tier=AlertTier.notify,
+)
+
+
+def csi_driver_configuration(
+    service: Services, node: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Addon configuration labeling a CSI driver's node and controller pods.
+
+    :param service: The CSI driver addon.
+    :param node: Further node DaemonSet settings, merged beside its podLabels.
+    :returns: The addon's ``configuration_values``.
+    """
+    return {
+        # A node plugin only serves volumes on its own node.
+        "node": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.agent,
+                alert_tier=AlertTier.notify,
+            ),
+            **(node or {}),
+        },
+        # Two replicas, and losing both blocks new attaches and provisioning
+        # but leaves every mounted volume serving.
+        "controller": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.controller,
+                alert_tier=AlertTier.notify,
+            ),
+        },
+    }
+
+
 # Actually make the cluster
 cluster = eks.Cluster(
     f"{cluster_name}-eks-cluster",
@@ -400,6 +463,9 @@ cluster = eks.Cluster(
     endpoint_public_access=True,
     fargate=False,
     ip_family="ipv4",
+    kube_proxy_addon_options=eks.KubeProxyAddonOptionsArgs(
+        configuration_values={"podLabels": kube_proxy_labels},
+    ),
     kubernetes_service_ip_address_range=service_ip_block,
     provider_credential_opts=eks.KubeconfigOptionsArgs(role_arn=administrator_role.arn),
     service_role=cluster_role,
@@ -416,7 +482,10 @@ cluster = eks.Cluster(
     # Ref: https://github.com/aws/amazon-vpc-cni-k8s/blob/master/README.md
     vpc_cni_options=eks.VpcCniOptionsArgs(
         cni_external_snat=False,
-        configuration_values={"env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"}},
+        configuration_values={
+            "env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"},
+            "podLabels": vpc_cni_labels,
+        },
         custom_network_config=False,
         disable_tcp_early_demux=True,
         # Turns on the node agent that enforces Kubernetes NetworkPolicy. With
@@ -615,12 +684,6 @@ node_access_entry = aws.eks.AccessEntry(
 )
 
 # Initalize the k8s pulumi provider
-k8s_global_labels = {
-    "pulumi_managed": "true",
-    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
-    # TMM)
-    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
-}
 k8s_provider = kubernetes.Provider(
     "k8s-provider",
     kubeconfig=cluster.kubeconfig,
@@ -1118,6 +1181,7 @@ if eks_config.get_bool("ebs_csi_provisioner"):
             "aws-ebs-csi-driver", pinned_version=VERSIONS["EBS_CSI_DRIVER"]
         ),
         service_account_role_arn=ebs_csi_driver_role.role.arn,
+        configuration_values=csi_driver_configuration(Services.aws_ebs_csi_driver),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1258,8 +1322,9 @@ if eks_config.get_bool("efs_csi_provisioner"):
         # guaranteed CPU share; the probe is widened to ~50s of grace, which still
         # restarts a genuinely wedged driver but not one that is merely slow to
         # answer under node contention.
-        configuration_values={
-            "node": {
+        configuration_values=csi_driver_configuration(
+            Services.aws_efs_csi_driver,
+            node={
                 "resources": {
                     "requests": {"cpu": "25m", "memory": "64Mi"},
                 },
@@ -1271,7 +1336,7 @@ if eks_config.get_bool("efs_csi_provisioner"):
                     "failureThreshold": 5,
                 },
             },
-        },
+        ),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1326,6 +1391,7 @@ cert_manager_release = setup_cert_manager(
 
 create_core_dns_resources(
     cluster_name=cluster_name,
+    stack_info=stack_info,
     k8s_global_labels=k8s_global_labels,
     k8s_provider=k8s_provider,
     cluster=cluster,

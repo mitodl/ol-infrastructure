@@ -751,6 +751,36 @@ Three things the render showed.
 The Gravitino posture and reconcile CronJobs and the schema Job are not tiered here:
 §3.5 counts Deployments, StatefulSets and DaemonSets.
 
+#### 3.3.7 [2026-12-07] EKS-managed addons take `podLabels` in their addon configuration
+
+§3.3.1's third finding assumed the EKS-managed addons could only be patched. Four of
+them do not need to be: `aws eks describe-addon-configuration` at the versions live on
+`applications-production` lists a `podLabels` key for each.
+It is part of the addon's configuration, which these stacks send on every addon
+create and update, so a version bump carries it along instead of reconciling a patch
+away. That it lands on the pod template and not the selector is the addon's own
+chart behaviour and is not visible in a preview; check it on QA after apply.
+
+| Workload | How it is managed here | Key |
+|---|---|---|
+| `aws-node` (`vpc-cni` v1.23.3) | `eks.Cluster(vpc_cni_options=...)` | `configuration_values.podLabels` |
+| `kube-proxy` (v1.37.0) | `eks.Cluster(kube_proxy_addon_options=...)`, previously defaulted | `configuration_values.podLabels` |
+| `ebs-csi-node` / `ebs-csi-controller` (v1.66.0) | `eks.Addon` | `node.podLabels` / `controller.podLabels` |
+| `efs-csi-node` / `efs-csi-controller` (v3.4.2) | `eks.Addon` | `node.podLabels` / `controller.podLabels` |
+| `coredns` | not an EKS addon on these clusters (`describe-addon` returns not found); `core_dns.py` already patches the Deployment | `spec.template.metadata.labels` in that patch |
+| `aws-guardduty-agent` (v1.17.4) | installed by GuardDuty runtime monitoring, not by us | none: the schema has only `dnsPolicy`, `priorityClassName`, `resources`, `startupProbe` |
+
+Tiers: `coredns` is `page`, because every pod in the cluster resolves through it (the
+same reasoning that made the load balancer controller `page` in `aws_utils.py`). The node DaemonSets (`aws-node`,
+`kube-proxy`, both CSI node plugins) are `agent`/`notify`: one pod per node, and a node
+that loses one goes NotReady and is replaced. The CSI controllers are
+`controller`/`notify`: losing them blocks new attaches, not mounted volumes.
+
+The GuardDuty agent is left out. GuardDuty owns that addon and updates it itself, so a
+patch would be reverted on its schedule rather than ours. Its pods (48 across the
+production clusters on 2026-12-07) should come out of the §3.5 denominator rather than
+be labeled.
+
 Also backfill CI/QA clusters, which the analysis explicitly did not measure. Coverage
 there does not affect paging (CI/QA alerts go Slack-only per §8.1, apart from the
 QA total-outage page added 2026-10-26) but an unlabeled QA
