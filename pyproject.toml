@@ -386,6 +386,7 @@ asyncio_default_fixture_loop_scope = "function"
 constraint-dependencies = [
   "certifi>=2026.10.19",  # eMudhra CA compromise: never resolve a certifi that trusts the compromised CAs
   "paramiko>=5.0.0",  # CVE-2026-44405 (SHA-1 in rsakey.py), pulled in by pyinfra
+  "semver>=3.1.3",  # CVE-2026-140095 (ReDoS in bump_build), pulled in by the pulumi provider SDKs
 ]
 exclude-newer = "7d"
 required-version = ">=0.9.17"
