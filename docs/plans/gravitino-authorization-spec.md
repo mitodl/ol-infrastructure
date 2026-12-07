@@ -291,7 +291,9 @@ rule and the `@` guard above describe the original design, not the current one.
 The users added under `saml_uid` before that change are stale principals: no token can carry their
 names any more, so nothing they own can be reached through them. As its last step each run, the
 reconciler removes a metalake user that is not a role holder when its name has the Kerberos uid form
-(`KERBEROS_UID_PATTERN`: lowercase, at most 8 characters, no hyphen) and it holds no role. Removal
+(`KERBEROS_UID_PATTERN`: lowercase, at most 8 characters, no hyphen), it holds no role, and it is not
+the id of any realm user. The reconciler admits any id matching `PRINCIPAL_PATTERN`, so that last
+check keeps a live user, enabled or not, whose id happens to have the same form. Removal
 drops the user's owner relations (`UserMetaService.deleteUser` in Gravitino 1.3.1), leaving those
 objects with no owner; the owner pass has already given the environment schemas to the engineering
 group. A leftover named by a Keycloak id or a service account, or one holding any role, is still

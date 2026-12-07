@@ -21,7 +21,7 @@ docs/plans/gravitino-authorization-spec.md, A7-A10. Each run:
    group, so ownership does not follow whoever created the schema. A Glue
    database whose name Iceberg cannot load is skipped with a warning.
 7. Removes the metalake users that are not role holders, are named by a
-   Kerberos uid and hold no role.
+   Kerberos uid, are not the id of any Keycloak user and hold no role.
 
 Step 5 grants nothing. Group membership comes from the ``role_keys`` claim of
 the user's own token, so a user this has not added yet is denied rather than
@@ -32,7 +32,9 @@ Removing a user also drops its owner relations (``UserMetaService.deleteUser``
 in Gravitino 1.3.1), so step 7 is narrow. A user named by a Kerberos uid is a
 principal from before tokens carried the Keycloak id (``saml_uid``), which no
 token can name any more, so what it owns is already out of reach. It is removed
-once it holds no role at all. Every other leftover (a Keycloak id, a
+once it holds no role at all. A Keycloak id can have that same form (step 5
+admits any id matching ``PRINCIPAL_PATTERN``), so a name that is the id of any
+realm user, disabled or not, is never removed. Every other leftover (a Keycloak id, a
 service-account-<client> name) is reported and kept: a person who lost their
 governance role keeps what they own.
 
@@ -57,7 +59,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REQUEST_TIMEOUT_SECONDS = 30
 HTTP_NOT_FOUND = 404
@@ -114,6 +116,15 @@ GLUE_NAMESPACE_PATTERN = re.compile(r"[a-z0-9_]{1,252}")
 Transport = Callable[[str, str, dict[str, Any] | None], tuple[int, dict[str, Any]]]
 PrivilegeSet = frozenset[tuple[str, str]]
 ObjectKey = tuple[str, str]
+
+
+class KeycloakUsers(NamedTuple):
+    """What one scan of the realm's users found."""
+
+    # The enabled users who effectively hold a governance role.
+    holders: list[dict[str, Any]]
+    # The id of every user scanned, disabled and roleless ones included.
+    ids: frozenset[str]
 
 
 class ReconcileError(RuntimeError):
@@ -645,18 +656,24 @@ def reconcile_users(
     }
 
 
-def remove_stale_users(gravitino: Gravitino, leftover: dict[str, set[str]]) -> None:
+def remove_stale_users(
+    gravitino: Gravitino, leftover: dict[str, set[str]], keycloak_ids: frozenset[str]
+) -> None:
     """Remove the leftover users named by a Kerberos uid that hold no role.
 
     The rest are reported and kept. See the module docstring for why.
 
     :param leftover: The metalake users that are not role holders, mapped to the
         roles each holds directly.
+    :param keycloak_ids: The id of every realm user, so a Keycloak user whose id
+        has the Kerberos uid form is never taken for a stale one.
     """
     stale = sorted(
         name
         for name, roles in leftover.items()
-        if not roles and KERBEROS_UID_PATTERN.fullmatch(name)
+        if not roles
+        and KERBEROS_UID_PATTERN.fullmatch(name)
+        and name not in keycloak_ids
     )
     removed = 0
     for name in stale:
@@ -675,14 +692,14 @@ def remove_stale_users(gravitino: Gravitino, leftover: dict[str, set[str]]) -> N
 def reconcile(
     gravitino: Gravitino,
     desired: dict[str, Any],
-    find_holders: Callable[[], list[dict[str, Any]]],
+    find_users: Callable[[], KeycloakUsers],
     reconciler_principal: str,
 ) -> None:
     """Run every step against one Gravitino server.
 
-    :param find_holders: Returns the Keycloak users who hold a governance role.
-        Called only once roles and bindings have converged, so a Keycloak
-        failure cannot hold up a revocation.
+    :param find_users: Scans Keycloak for the governance-role holders and every
+        user id. Called only once roles and bindings have converged, so a
+        Keycloak failure cannot hold up a revocation.
     """
     roles = desired["roles"]
     validate_desired_roles(roles)
@@ -705,13 +722,14 @@ def reconcile(
     # Before the owner pass, which touches every schema in the catalog and is the
     # step most likely to hit one it cannot load. That must not keep a new user
     # out.
-    leftover = reconcile_users(gravitino, find_holders(), reconciler_principal)
+    users = find_users()
+    leftover = reconcile_users(gravitino, users.holders, reconciler_principal)
     reconcile_schema_owners(
         gravitino, catalog, desired["owned_schema_prefix"], owner_group
     )
     # Last, so a failed removal holds up nothing else, and a stale user's
     # environment schemas have already gone to the engineering group.
-    remove_stale_users(gravitino, leftover)
+    remove_stale_users(gravitino, leftover, users.ids)
 
 
 class KeycloakToken:
@@ -781,14 +799,17 @@ def keycloak_get(url: str, token: KeycloakToken) -> Any:
         raise UnreachableError(msg) from err
 
 
-def governance_role_holders(
+def scan_keycloak_users(
     issuer: str,
     token: KeycloakToken,
     role_client_id: str,
     governance_roles: set[str],
     get: Callable[[str, KeycloakToken], Any] = keycloak_get,
-) -> list[dict[str, Any]]:
-    """Return every enabled Keycloak user who effectively holds a governance role.
+) -> KeycloakUsers:
+    """Find every enabled user who effectively holds a governance role.
+
+    The id of every user scanned comes back too, disabled ones included, so a
+    stale-user removal never takes a live Keycloak principal for a leftover.
 
     Effective, not direct: the realm hands these client roles out through
     composite realm roles, which ``/clients/{id}/roles/{role}/users`` does not
@@ -812,7 +833,7 @@ def governance_role_holders(
     client_uuid = clients[0]["id"]
 
     holders = []
-    scanned = 0
+    ids = set()
     first = 0
     while True:
         page = get(
@@ -820,7 +841,7 @@ def governance_role_holders(
             token,
         )
         for user in page:
-            scanned += 1
+            ids.add(user["id"])
             if not user["enabled"]:
                 continue
             mapped = get(
@@ -835,8 +856,8 @@ def governance_role_holders(
         first += KEYCLOAK_PAGE_SIZE
     # An empty result is legitimate (nobody holds a role yet) and is also what
     # an admin API that returns no users looks like. The count separates them.
-    log(f"Keycloak: scanned {scanned} users, {len(holders)} hold a governance role")
-    return holders
+    log(f"Keycloak: scanned {len(ids)} users, {len(holders)} hold a governance role")
+    return KeycloakUsers(holders, frozenset(ids))
 
 
 def gravitino_transport(
@@ -902,7 +923,7 @@ def main() -> int:
                 desired["metalake"],
             ),
             desired,
-            lambda: governance_role_holders(
+            lambda: scan_keycloak_users(
                 issuer,
                 token,
                 desired["governance_role_client_id"],
