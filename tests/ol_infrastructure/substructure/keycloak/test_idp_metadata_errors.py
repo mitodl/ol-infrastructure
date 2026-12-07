@@ -26,7 +26,7 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
-from ol_infrastructure.substructure.keycloak import olapps, saml_helpers
+from ol_infrastructure.substructure.keycloak import ol_mit, olapps, saml_helpers
 from ol_infrastructure.substructure.keycloak.oidc_helpers import (
     OidcDiscoveryError,
     load_oidc_discovery,
@@ -403,14 +403,24 @@ CLIENT_SECRET_DISCOVERY_COPIES = {"google", "ubsu"}
 
 @pytest.mark.parametrize(
     "path",
-    sorted(olapps.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml")),
-    ids=lambda path: path.name,
+    sorted(
+        [
+            *olapps.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml"),
+            *ol_mit.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml"),
+        ]
+    ),
+    ids=lambda path: f"{path.parent.name}/{path.name}",
 )
 def test_saved_saml_copy_builds_an_idp(path: Path):
     """A copy is only used during an outage, so check it can be used now."""
     fields = extract_saml_metadata(load_saml_metadata(None, path.read_text()))
     assert fields["entity_id"]
     assert fields["single_sign_on_service_url"]
+
+
+def test_every_touchstone_okta_app_has_a_saved_copy():
+    for _, filename in ol_mit.TOUCHSTONE_OKTA_METADATA.values():
+        assert ol_mit.SAVED_IDP_METADATA_DIR.joinpath(filename).is_file()
 
 
 @pytest.mark.parametrize(
