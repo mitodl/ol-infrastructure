@@ -1,0 +1,119 @@
+"""Tests for the core-portfolio and course-notebook performance dashboards.
+
+A wrong selector renders "No data" rather than an error, which on a
+performance dashboard reads the same as "nothing is slow".
+"""
+
+import re
+from typing import Any
+
+from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
+    base,
+    core_portfolio_performance,
+    course_notebooks_performance,
+)
+from tests.ol_infrastructure.infrastructure.grafana_alerting.panel_layout import (
+    assert_panels_do_not_overlap,
+)
+
+
+def _portfolio() -> dict[str, Any]:
+    return core_portfolio_performance._dashboard_json(
+        base._timeseries_panel,
+        base._stat_panel,
+        base._table_panel,
+        base._row_panel,
+    )
+
+
+def _notebooks() -> dict[str, Any]:
+    return course_notebooks_performance._dashboard_json(
+        base._timeseries_panel,
+        base._stat_panel,
+        base._row_panel,
+    )
+
+
+def _exprs(dashboard: dict[str, Any]) -> list[str]:
+    return [
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", [])
+    ]
+
+
+def test_panels_do_not_overlap() -> None:
+    """Grafana repacks overlapping panels instead of rejecting them."""
+    assert_panels_do_not_overlap(_portfolio()["panels"])
+    assert_panels_do_not_overlap(_notebooks()["panels"])
+
+
+def test_route_prefixes_do_not_capture_each_other() -> None:
+    """label_replace is anchored, so mitxonline_ must not match openedx routes."""
+    names = {
+        name
+        for name, prefix in core_portfolio_performance.APPS
+        if re.fullmatch(f"{prefix}_.*", "mitxonline-openedx_lms-route")
+    }
+
+    assert names == {"MITx Online Open edX"}
+
+
+def test_every_app_gets_a_display_name() -> None:
+    """An app missing from by_app() would show as a blank-named row."""
+    expr = core_portfolio_performance.by_app("x")
+
+    for name, prefix in core_portfolio_performance.APPS:
+        assert f'"app", "{name}", "route", "{prefix}_.*"' in expr
+
+
+def test_5xx_ratio_is_zero_not_absent_for_an_app_without_errors() -> None:
+    """An absent ratio leaves the app out of the table entirely."""
+    errors, _, total = core_portfolio_performance.edge_5xx_ratio().partition(" or (")
+
+    assert 'code=~"5.."' in errors
+    assert total.endswith("* 0)) / " + core_portfolio_performance.edge_request_rate())
+
+
+def test_week_over_week_compares_the_same_window_a_week_apart() -> None:
+    """Both sides must use the same window, or the ratio drifts from 1."""
+    now, week_ago = core_portfolio_performance.edge_p95_vs_last_week().split(" / ")
+
+    assert "[30m])" in now
+    assert "[30m] offset 1w)" in week_ago
+
+
+def test_no_environment_hostnames() -> None:
+    """Every stack renders the same JSON; a prod hostname blanks QA's panels."""
+    for expr in _exprs(_portfolio()) + _exprs(_notebooks()):
+        assert "mit.edu" not in expr, expr
+
+
+def test_notebook_queries_stay_on_the_course_hub() -> None:
+    """jupyterhub_data runs in jupyter-data and must not mix into these."""
+    for expr in _exprs(_notebooks()):
+        assert (
+            'namespace="jupyter"' in expr
+            or 'route=~"jupyter_.*"' in expr
+            or "/user/[^/ ]+/api/" in expr
+        ), expr
+
+
+def test_loki_stats_are_instant_queries() -> None:
+    """Loki ignores `instant` and would return a range instead."""
+    for dashboard in (_portfolio(), _notebooks()):
+        for panel in dashboard["panels"]:
+            if panel["type"] != "stat":
+                continue
+            target = panel["targets"][0]
+            if target["datasource"]["type"] == "loki":
+                assert target["queryType"] == "instant", panel["title"]
+
+
+def test_log_scale_panel_drops_the_zero_minimum() -> None:
+    """A log axis with min 0 renders blank."""
+    panel = next(p for p in _portfolio()["panels"] if p["title"] == "p95 latency")
+    defaults = panel["fieldConfig"]["defaults"]
+
+    assert defaults["custom"]["scaleDistribution"] == {"type": "log", "log": 10}
+    assert "min" not in defaults
