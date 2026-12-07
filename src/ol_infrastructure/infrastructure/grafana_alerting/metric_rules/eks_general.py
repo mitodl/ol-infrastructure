@@ -307,6 +307,11 @@ def create(
             # across that gap; missing_series_evals_to_resolve stops a
             # vanished series from resolving-and-refiring in the first
             # place. See docs/plans/grafana-alerting-remediation-spec.md §3a.
+            #
+            # The marimo namespace holds published notebook apps, which are
+            # author code; MarimoNotebookCrashLooping in
+            # marimo_published_apps.py covers them and keeps them out of
+            # Rootly, so they are excluded here rather than notified twice.
             alerting.RuleGroupRuleArgs(
                 name="PodCrashLoopingWarning",
                 condition="C",
@@ -320,9 +325,9 @@ def create(
                     "description": "Container {{ $labels.container }} in pod {{ $labels.pod }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} is in CrashLoopBackOff."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(ci|qa)", reason="CrashLoopBackOff"}) > 0'
+                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="CrashLoopBackOff"}) > 0'
                     " or "
-                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(ci|qa)", reason="CrashLoopBackOff"}[10m])) > 0'
+                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(ci|qa)", namespace!="marimo", reason="CrashLoopBackOff"}[10m])) > 0'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -338,9 +343,9 @@ def create(
                     "description": "Container {{ $labels.container }} in pod {{ $labels.pod }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} is in CrashLoopBackOff."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(production)", reason="CrashLoopBackOff"}) > 0'
+                    'sum by (cluster, namespace, pod, container) (kube_pod_container_status_waiting_reason{cluster=~".*-(production)", namespace!="marimo", reason="CrashLoopBackOff"}) > 0'
                     " or "
-                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(production)", reason="CrashLoopBackOff"}[10m])) > 0'
+                    'sum by (cluster, namespace, pod, container) (max_over_time(kube_pod_init_container_status_waiting_reason{cluster=~".*-(production)", namespace!="marimo", reason="CrashLoopBackOff"}[10m])) > 0'
                 ),
             ),
             # --- Celery Beat restarts ---

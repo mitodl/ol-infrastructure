@@ -133,6 +133,11 @@ Sub-modules
                  used after major GC) above 70% of the V8 heap limit, off the
                  app's OTLP runtime metrics. Pairs with
                  dashboards/mit_learn_nextjs_memory.py.
+  marimo_published_apps
+               — New in 2026-12. Published marimo notebook apps on the data
+                 cluster: per-app crash loops, Failed and long-Pending pods
+                 (to #devops-warnings, not Rootly), and the published-apps
+                 namespace's ResourceQuota nearly full.
 """
 
 import json
@@ -150,6 +155,7 @@ from ol_infrastructure.infrastructure.grafana_alerting.metric_rules import (
     dagster_pgbouncer,
     eks_general,
     linux_host,
+    marimo_published_apps,
     mit_learn_nextjs_memory,
     open_metadata,
     otel_service_red,
@@ -272,6 +278,7 @@ def create(resource_opts: ResourceOptions) -> None:
     open_metadata.create(alerts_folder.uid, rd, resource_opts)
     telemetry_archive.create(alerts_folder.uid, rd, resource_opts)
     mit_learn_nextjs_memory.create(alerts_folder.uid, rd, resource_opts)
+    marimo_published_apps.create(alerts_folder.uid, rd, resource_opts)
     # No folder_uid: these rules live in the Synthetic Monitoring plugin's own
     # folder rather than the one created above. See the module docstring.
     synthetic_monitoring.create(rd, resource_opts)
