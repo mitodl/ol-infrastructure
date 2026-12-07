@@ -33,7 +33,6 @@ config:
   - meilisearch.courses.learn.mit.edu
   - meilisearch.xpro.mit.edu
   - micromasters-backend.odl.mit.edu
-  - nb.learn.mit.edu
   - ocw-studio.odl.mit.edu
   - origin-nb.learn.mit.edu
   - paypal-adapter.ol.mit.edu
