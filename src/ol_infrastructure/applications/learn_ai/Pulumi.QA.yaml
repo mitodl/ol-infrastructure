@@ -33,6 +33,9 @@ config:
     AI_MIT_SYLLABUS_URL: "https://api.rc.learn.mit.edu/api/v0/vector_content_files_search/"
     AI_MIT_VIDEO_TRANSCRIPT_URL: "https://api.rc.learn.mit.edu/api/v0/vector_content_files_search/"
     AI_PROMPT_CACHE_FUNCTION: "ai_chatbots.utils.get_django_cache"
+    # Reads support replies the phrase lists miss (learn-ai#209). QA only until
+    # an off-list reply is checked in Opik here.
+    AI_SUPPORT_DECISION_MODEL: "azure-decision:Decision-1.1"
     # Support ticket routing (learn-ai#218). On unless the
     # support_ticket_routing_enabled PostHog flag says off: MITOL_FEATURES_DEFAULT
     # is true, so a missing flag or a PostHog outage leaves routing on.
