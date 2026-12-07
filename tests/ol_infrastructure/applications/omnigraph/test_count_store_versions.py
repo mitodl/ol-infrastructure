@@ -32,8 +32,8 @@ _LISTING = [
 ]
 _GRAPHS_URI = "s3://bucket/fmt14/graphs/"
 
-# Root names as `omnigraph cluster apply` 0.18.0 created them on a fresh local
-# root, the second council one after removing council and declaring it again.
+# ULIDs that `omnigraph cluster apply` 0.18.0 gave council on a fresh local
+# root, the second after removing council and declaring it again.
 _COUNCIL_ULID = "01M9965JAZJM4E28CND7XZZWMM"
 _REDECLARED_COUNCIL_ULID = "01M9965XXPMY7Q1RRPYPT0QTAR"
 _V5_COUNCIL = f"2026-12-07 10:00:00 1 fmt20/graphs/council.{_COUNCIL_ULID}.omni"
