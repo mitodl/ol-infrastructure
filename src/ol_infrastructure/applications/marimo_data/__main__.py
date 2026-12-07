@@ -804,12 +804,21 @@ _admission_policy(
             "Published notebooks run as marimo-published with no API token.",
         ),
         (
+            # marimo 0.26 closes a browser WebSocket whose Origin isn't allowed,
+            # and behind APISIX it can't recognise its own public origin, so the
+            # publisher passes it. The list without it is what publishers before
+            # mitodl/ol-data-platform#3676 render; drop it once that
+            # publisher image is deployed.
             "variables.overrides.containers.all(c, c.name == 'marimo'"
             " && c.all(k, k in ['name', 'args', 'env', 'securityContext'])"
-            f" && c.args == [{_marimo_args},"
+            f" && (c.args == [{_marimo_args},"
             " '--base-url=/' + object.metadata.name,"
-            " '--sandbox', '/home/marimo/notebooks/notebook.py'])",
-            "podOverrides can only give marimo its base URL.",
+            " '--sandbox', '/home/marimo/notebooks/notebook.py']"
+            f" || c.args == [{_marimo_args},"
+            " '--base-url=/' + object.metadata.name,"
+            f" '--allow-origins=https://{apps_domain}',"
+            " '--sandbox', '/home/marimo/notebooks/notebook.py']))",
+            "podOverrides can only give marimo its base URL and the apps origin.",
         ),
         (
             "variables.overrides.?initContainers.orValue([]).all(c,"
