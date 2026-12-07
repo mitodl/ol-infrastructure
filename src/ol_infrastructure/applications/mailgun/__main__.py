@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import pulumi
@@ -178,9 +179,7 @@ for domain_cfg in domains:
         ttl=thirty_minutes,
         records=[
             mg_domain.sending_records_sets.apply(
-                lambda records, record_name=dkim_record_name: dkim_record_value(
-                    records, record_name
-                )
+                partial(dkim_record_value, record_name=dkim_record_name)
             )
         ],
         zone_id=zone_id,
