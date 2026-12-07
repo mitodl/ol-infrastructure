@@ -5,7 +5,11 @@ import pulumi_aws as aws
 from pulumi import export
 from pulumi_aws import kms, route53
 
-from ol_infrastructure.lib.aws.route53_helper import zone_opts
+from ol_infrastructure.lib.aws.route53_helper import (
+    require_zone_id_from_domain,
+    route53_record_opts,
+    zone_opts,
+)
 from ol_infrastructure.lib.ol_types import AWSBase, BusinessUnit, Environment
 
 
@@ -187,6 +191,35 @@ route53.Record(
         # pragma: allowlist nextline secret
         "openai-business-profile=CV0A1eaZi2JbjtxL_wuRZqtqdOAwCZ48dheblwRnAP4"
     ],
+)
+
+# Apex TXT values that were added by hand in Route53. Route53 keeps every TXT
+# value for a name in one record set, so they share one resource. New apex TXT
+# values go in this list. The record already exists, so route53_record_opts
+# imports it on the first `pulumi up` instead of creating it. These tokens are
+# public DNS values, not credentials, so detect-secrets is told to skip them.
+route53.Record(
+    "learn_apex_txt",
+    zone_id=learn_dns_zone.id,
+    name=learn_dns_name,
+    type="TXT",
+    ttl=300,
+    records=[
+        # Fastly domain ownership verification
+        # pragma: allowlist nextline secret
+        "fastly-domain-delegation-EC6AiGct0z2YeCn-20240809",
+        # pragma: allowlist nextline secret
+        "fastly-domain-delegation-hnb9joooe7gojgqu4eth-00494769-2025-08-23",
+        # Google Search Console site verification
+        # pragma: allowlist nextline secret
+        "google-site-verification=lpxdTNf8MGXLt9X43w5NktveuNzWMeAm5qhujRhdr-k",
+    ],
+    opts=route53_record_opts(
+        require_zone_id_from_domain(learn_dns_name),
+        learn_dns_name,
+        "TXT",
+        managed=False,
+    ),
 )
 
 podcasts_dns_name = "podcasts.mit.edu"
