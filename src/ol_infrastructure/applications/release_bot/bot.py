@@ -681,7 +681,7 @@ async def _cmd_promote(repos, ack, respond, command, context):
     block_override = False
     # `override-block <phrase>` goes last, so it cannot be swallowed by an
     # `override <reason>` before it.
-    head, sep, phrase = text.partition(" override-block ")
+    head, sep, phrase = text.rpartition(" override-block ")
     if not sep and text.endswith(" override-block"):
         head, sep, phrase = text.removesuffix(" override-block"), " ", ""
     if sep:
@@ -725,7 +725,17 @@ async def _current_block(app_name, cfg) -> tuple[blocks.Block | None, str | None
             f"❌ Not promoting `{app_name}`: could not check whether it is "
             "blocked. Nothing promoted; try again shortly."
         )
-    manual = blocks.decode(app_name, message) if message else None
+    manual = None
+    if message is not None:
+        # A record that exists but cannot be read still blocks: failing open
+        # would let a garbled tag lift a block with no warning.
+        manual = blocks.decode(app_name, message) or blocks.Block(
+            app_name,
+            "its block record could not be read; `/doof unblock` clears it",
+            None,
+            "",
+            "manual",
+        )
     return blocks.active_block(app_name, manual, blocks.today()), None
 
 
@@ -929,7 +939,8 @@ async def _close_for_promote(  # noqa: PLR0913, PLR0911, C901
         comment = _override_comment(user, reason, unchecked)
     if block and block_override:
         comment += (
-            f"\n\nPromoted past a release block ({block.describe()}) by <@{user}>."
+            f"\n\nPromoted past a release block ({block.describe_plain()}) "
+            f"by <@{user}>."
         )
     try:
         if override:
@@ -1467,6 +1478,17 @@ async def _close_from_button(  # noqa: PLR0913, PLR0911
     block_override: bool = False,
 ) -> bool:
     """Close the button's release issue, under the app lock; True if closed."""
+    # First, before any slower GitHub call: Slack's trigger_id for the dialog
+    # expires about three seconds after the click.
+    block, block_error = await _current_block(app_name, cfg)
+    if block_error:
+        await say(block_error)
+        return False
+    if block and not block_override:
+        # Not terminal: the button stays, and the dialog lets the user promote
+        # anyway by typing the override phrase.
+        await _open_block_modal(app_name, version, block, body, say, client)
+        return False
     blocked = await _abandon_blocks_promotion(app_name, cfg)
     if blocked:
         # Not terminal: the button stays for once the abandon build is done.
@@ -1505,18 +1527,9 @@ async def _close_from_button(  # noqa: PLR0913, PLR0911
     if unchecked:
         await say(await _unchecked_refusal(client, app_name, matching[0], unchecked))
         return False
-    block, block_error = await _current_block(app_name, cfg)
-    if block_error:
-        await say(block_error)
-        return False
-    if block and not block_override:
-        # Not terminal: the button stays, and the modal below lets the user
-        # promote anyway by typing the override phrase.
-        await _open_block_modal(app_name, version, block, body, say, client)
-        return False
     comment = f"Promoted to Production by <@{user_id}> via Slack button."
     if block:
-        comment += f"\n\nPromoted past a release block ({block.describe()})."
+        comment += f"\n\nPromoted past a release block ({block.describe_plain()})."
     try:
         await github.close_release_issue(
             cfg.repo,
@@ -1545,11 +1558,16 @@ async def _open_block_modal(  # noqa: PLR0913
             "value": f"{app_name}:{version}",
             "channel": (body.get("channel") or {}).get("id"),
             "ts": message.get("ts"),
-            # Only the text above the button; the button itself goes on a
-            # terminal outcome, and this is what stays.
-            "blocks": [
-                b for b in message.get("blocks") or [] if b.get("type") != "actions"
-            ],
+            # The message text that stays when the button goes; Slack caps
+            # private_metadata at 3000 characters, so not the whole message.
+            "text": next(
+                (
+                    b["text"]["text"][:1500]
+                    for b in message.get("blocks") or []
+                    if b.get("type") == "section"
+                ),
+                "",
+            ),
         }
     )
     view = {
@@ -1622,7 +1640,14 @@ async def _handle_block_override(repos, ack, body, client, view):
         "actions": [{"value": value}],
         "user": body["user"],
         "channel": {"id": channel},
-        "message": {"ts": meta.get("ts"), "blocks": meta.get("blocks") or []},
+        "message": {
+            "ts": meta.get("ts"),
+            "blocks": [
+                {"type": "section", "text": {"type": "mrkdwn", "text": meta["text"]}}
+            ]
+            if meta.get("text")
+            else [],
+        },
     }
     if value in _promoting:
         await say(f"⏳ `{value}` is already being promoted.")

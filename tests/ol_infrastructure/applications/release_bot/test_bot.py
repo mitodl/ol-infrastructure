@@ -6032,3 +6032,38 @@ async def test_modal_right_phrase_promotes(repos, promotable):
     )
     promotable.assert_awaited_once()
     client.chat_postMessage.assert_awaited()
+
+
+@pytest.mark.parametrize("record", ["", "not json", "[1]", '{"until": 5}'])
+async def test_an_unreadable_block_record_still_blocks(
+    repos, slack, promotable, release_block_store, record
+):
+    release_block_store["my-app"] = record
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+    assert "could not be read" in slack.said
+    promotable.assert_not_called()
+
+
+async def test_button_opens_the_modal_before_other_github_calls(repos, monkeypatch):
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
+    issues = AsyncMock()
+    monkeypatch.setattr(bot.github, "open_release_issues", issues)
+    client = AsyncMock()
+    await bot._handle_promote_button(
+        repos, AsyncMock(), dict(_promote_body(), trigger_id="T1"), AsyncMock(), client
+    )
+    client.views_open.assert_awaited_once()
+    issues.assert_not_called()
+
+
+async def test_block_modal_metadata_stays_small(repos):
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
+    body = _promote_body()
+    body["message"]["blocks"][0]["text"]["text"] = "x" * 20000
+    body["trigger_id"] = "T1"
+    client = AsyncMock()
+    await bot._handle_promote_button(repos, AsyncMock(), body, AsyncMock(), client)
+    view = client.views_open.await_args.kwargs["view"]
+    assert len(view["private_metadata"]) < 3000

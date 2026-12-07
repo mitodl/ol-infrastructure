@@ -1067,11 +1067,15 @@ async def clear_release_block(repo_slug: str, app: str) -> bool:
 
 def _set_release_block_sync(repo_slug: str, app: str, message: str) -> None:
     repo = _get_client().get_repo(repo_slug)
-    _clear_release_block_sync(repo_slug, app)
     sha = repo.get_commits()[0].sha
     name = f"{RELEASE_BLOCK_TAG_PREFIX}{app}"
     tag = repo.create_git_tag(name, message, sha, "commit")
-    repo.create_git_ref(f"refs/tags/{name}", tag.sha)
+    existing = _release_block_ref(repo, app)
+    if existing is not None:
+        # Moved in place, so a failure leaves the old block rather than none.
+        existing.edit(tag.sha, force=True)
+    else:
+        repo.create_git_ref(f"refs/tags/{name}", tag.sha)
 
 
 async def set_release_block(repo_slug: str, app: str, message: str) -> None:
