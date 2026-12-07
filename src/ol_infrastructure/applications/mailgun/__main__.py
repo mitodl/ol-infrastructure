@@ -77,8 +77,7 @@ def legacy_alias_opts(
 
     Without the alias Pulumi would delete the old resource and import its live
     object under the new name, and the delete would remove the live object. The
-    aliased resource is already in state, so any import option is dropped; importing
-    over it would replace it.
+    aliased resource is already in state, so any import option is dropped.
 
     :param domain_cfg: The domain's entry from ``ol_mailgun:domains``
     :param kind: Key into the domain's ``legacy_resource_names``
