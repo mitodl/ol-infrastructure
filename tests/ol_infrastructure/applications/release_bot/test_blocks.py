@@ -53,3 +53,21 @@ def test_weekdays_can_be_a_list(monkeypatch):
     monkeypatch.setenv("BLOCK_WEEKDAYS", "4,5")
     assert blocks.weekday_block("a", datetime.date(2026, 12, 12)) is not None
     assert blocks.weekday_block("a", datetime.date(2026, 12, 10)) is None
+
+
+def test_reason_cannot_ping_or_link_in_slack():
+    block = blocks.Block("a", "<!channel> <http://x|y> &", None, "U1", "manual")
+    text = block.describe()
+    assert "<!channel>" not in text
+    assert "&lt;!channel&gt;" in text
+
+
+def test_github_rendering_puts_the_reason_in_a_code_span():
+    block = blocks.Block("a", "@someone `x`", None, "U1", "manual")
+    assert block.describe_plain() == "`@someone 'x'`"
+
+
+@pytest.mark.parametrize("value", ["friday", "4;5", "7", "4,", "9"])
+def test_invalid_weekdays_keep_the_friday_block(monkeypatch, value):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", value)
+    assert blocks.weekday_block("a", datetime.date(2026, 12, 11)) is not None

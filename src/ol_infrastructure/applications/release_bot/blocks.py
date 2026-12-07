@@ -8,6 +8,7 @@ one on the last workday of the week (Friday), which covers every app.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 # The phrase typed to promote past a block.
 OVERRIDE_PHRASE = "I'm sure"
 
+log = logging.getLogger(__name__)
 _TIMEZONE = ZoneInfo(os.environ.get("RELEASE_BLOCK_TIMEZONE", "America/New_York"))
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -32,9 +34,17 @@ def _blocked_weekdays() -> frozenset[int]:
     raw = os.environ.get("BLOCK_WEEKDAYS", "4").strip().lower()
     if raw in {"", "none", "off", "-1"}:
         return frozenset()
-    return frozenset(
-        int(part) for part in raw.split(",") if part.strip() in set("0123456")
-    )
+    parts = [part.strip() for part in raw.split(",")]
+    if not all(part and part in set("0123456") for part in parts):
+        # Failing open would leave the operator believing a block is on.
+        log.warning("Ignoring invalid BLOCK_WEEKDAYS %r; blocking Friday", raw)
+        return frozenset({4})
+    return frozenset(int(part) for part in parts)
+
+
+def _slack_escape(text: str) -> str:
+    """Escape what Slack mrkdwn treats as control syntax, so a reason cannot ping."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 @dataclass(frozen=True)
@@ -47,11 +57,21 @@ class Block:
     set_by: str
     source: Literal["manual", "weekday"]
 
+    def describe_plain(self) -> str:
+        """Render the block for GitHub: the reason in a code span, so it cannot ping."""
+        if self.source == "weekday":
+            return self.describe()
+        reason = self.reason.replace("`", "'").replace("\n", " ")
+        text = f"`{reason}`" if reason else "no reason given"
+        if self.until:
+            text += f", until {self.until.isoformat()}"
+        return text
+
     def describe(self) -> str:
-        """Render the block as a short Slack line."""
+        """Render the block as a short Slack line, with the reason escaped."""
         if self.source == "weekday":
             return "no releases are finished on the last workday of the week"
-        text = self.reason or "no reason given"
+        text = _slack_escape(self.reason) or "no reason given"
         if self.until:
             text += f", until {self.until.isoformat()}"
         if self.set_by:
