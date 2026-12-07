@@ -14,6 +14,7 @@ from pathlib import Path
 from string import Template
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 SNIPPETS_DIR = Path(__file__).resolve().parent.joinpath("snippets")
@@ -278,6 +279,7 @@ def mit_learn_snippets(
             content="unset resp.http.X-Robots-Tag;",
             type="deliver",
         ),
+        PERMANENT_REDIRECT_NO_STORE,
     ]
     if image_optimization:
         snippets.extend(

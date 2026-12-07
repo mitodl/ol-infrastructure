@@ -13,6 +13,7 @@ in ``__main__``.
 import textwrap
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 
@@ -252,6 +253,7 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             priority=200,
             type="recv",
         ),
+        PERMANENT_REDIRECT_NO_STORE,
     ]
 
 
