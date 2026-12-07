@@ -9,7 +9,7 @@ WORKDIR /home/app/workspace
 ENV PATH /bin:/usr/bin/:/usr/local/bin:/home/app/.local/bin
 COPY --chown=app:app ./ /home/app/workspace/
 RUN uv build --all-packages && \
-    uv export --frozen --all-packages --no-dev --no-emit-workspace \
+    uv export --locked --all-packages --no-dev --no-emit-workspace \
       --format requirements-txt --output-file dist/requirements.txt
 
 FROM python:3.14-slim
