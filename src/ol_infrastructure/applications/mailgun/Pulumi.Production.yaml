@@ -47,7 +47,8 @@ config:
     - mail.zendesk.com
     - 4994459.spf07.hubspotemail.net
     # The apex TXT record set also carries these values. Keep them, or the SPF
-    # record replaces them.
+    # record replaces them. Add any new apex TXT value (such as a verification
+    # token) here, not in Route53, or the next run deletes it.
     extra_txt_records:
     - fastly-domain-delegation-fddelt00443966-2025-7-1
     - fastly-domain-delegation-fns8gt6yuqr79crrnksu-447607-2021-11-18
