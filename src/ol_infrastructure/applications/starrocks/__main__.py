@@ -11,7 +11,7 @@ import pulumi_command as command
 import pulumi_kubernetes as kubernetes
 import pulumi_vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions, export
-from pulumi_aws import ec2, iam
+from pulumi_aws import ec2, iam, s3
 
 from bridge.lib.versions import STARROCKS_CHART_VERSION, STARROCKS_VERSION
 from ol_infrastructure.components.applications.eks import (
@@ -387,12 +387,46 @@ if starrocks_config.get_bool("enable_data_lake_integration"):
 # purged meta image and the tablet files only it referenced survive here as
 # noncurrent versions for this window. See docs/starrocks-restore-runbook.md.
 SHARED_DATA_NONCURRENT_VERSION_DAYS = 14
+# Spill to object storage (substructure/starrocks, spill_storage_volume) writes a
+# query's intermediate results here once its CN's local spill directory is full,
+# and deletes them when the query ends. The bucket is separate from the
+# shared-data one because that one is versioned: every freed spill file would be
+# kept as a noncurrent version for SHARED_DATA_NONCURRENT_VERSION_DAYS. Files a
+# CN leaves behind when it dies mid-query expire after a day, past the default
+# insert_timeout (4 hours) and query_timeout (300 s), which no stack overrides.
+SPILL_OBJECT_EXPIRATION_DAYS = 1
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
 shared_data_bucket: OLBucket | None = None
 shared_data_bucket_name: str | None = None
+spill_bucket: OLBucket | None = None
 if starrocks_config.get_bool("use_cn"):
     shared_data_bucket_name = (
         f"ol-starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}"
+    )
+    spill_bucket_name = f"{shared_data_bucket_name}-spill"
+    spill_bucket = OLBucket(
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-spill-bucket",
+        S3BucketConfig(
+            tags=aws_config.tags,
+            bucket_name=spill_bucket_name,
+            server_side_encryption_enabled=True,
+            kms_key_id=s3_kms_key["arn"],
+            bucket_key_enabled=True,
+            versioning_enabled=False,
+            intelligent_tiering_enabled=False,
+            abort_incomplete_mpu_days=SPILL_OBJECT_EXPIRATION_DAYS,
+            lifecycle_rules=[
+                s3.BucketLifecycleConfigurationRuleArgs(
+                    id="expire-orphaned-spill",
+                    status="Enabled",
+                    filter=s3.BucketLifecycleConfigurationRuleFilterArgs(prefix=""),
+                    expiration=s3.BucketLifecycleConfigurationRuleExpirationArgs(
+                        days=SPILL_OBJECT_EXPIRATION_DAYS
+                    ),
+                )
+            ],
+        ),
+        opts=ResourceOptions(parent=starrocks_auth_binding),
     )
     shared_data_bucket = OLBucket(
         f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-bucket",
@@ -421,8 +455,12 @@ if starrocks_config.get_bool("use_cn"):
                                 "s3:GetObject",
                                 "s3:PutObject",
                                 "s3:DeleteObject",
+                                "s3:AbortMultipartUpload",
                             ],
-                            "Resource": f"arn:aws:s3:::{shared_data_bucket_name}/*",
+                            "Resource": [
+                                f"arn:aws:s3:::{shared_data_bucket_name}/*",
+                                f"arn:aws:s3:::{spill_bucket_name}/*",
+                            ],
                         },
                         {
                             "Effect": "Allow",
@@ -430,7 +468,10 @@ if starrocks_config.get_bool("use_cn"):
                                 "s3:ListBucket",
                                 "s3:GetBucketLocation",
                             ],
-                            "Resource": f"arn:aws:s3:::{shared_data_bucket_name}",
+                            "Resource": [
+                                f"arn:aws:s3:::{shared_data_bucket_name}",
+                                f"arn:aws:s3:::{spill_bucket_name}",
+                            ],
                         },
                         {
                             "Effect": "Allow",
@@ -1942,3 +1983,5 @@ if shared_data_bucket is not None:
         "shared_data_bucket_name",
         shared_data_bucket.bucket_v2.bucket,
     )
+if spill_bucket is not None:
+    export("spill_bucket_name", spill_bucket.bucket_v2.bucket)
