@@ -61,6 +61,13 @@ IMAGE_SCHEMA_LABEL = "edu.mit.ol.omnigraph.internal-schema"
 #: the label serve only the format they write.
 MIN_IMAGE_SCHEMA_LABEL = "edu.mit.ol.omnigraph.min-internal-schema"
 
+#: The oldest format a cluster root must be at for the image's server to serve
+#: it (agent-kit's ``_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA``). omnigraph 0.18
+#: opens a format-14 graph but serves a cluster only from a v5 ledger, which
+#: our roots reach only at format 19 or later. Images built before the label
+#: have no such floor.
+MIN_CLUSTER_IMAGE_SCHEMA_LABEL = "edu.mit.ol.omnigraph.min-cluster-internal-schema"
+
 #: Asked for explicitly because ECR otherwise returns whatever media type it
 #: feels like, and a manifest we cannot parse is indistinguishable from an
 #: image with no label. Both the Docker v2 and OCI spellings are listed: the
@@ -283,22 +290,24 @@ def _labels_of(config: object, image_ref: str) -> dict[str, Any]:
 
 def read_image_internal_schema_range(
     repository_name: str, image_ref: str, region: str
-) -> tuple[int, int]:
+) -> tuple[int, int, int | None]:
     """Return the storage formats the image at ``image_ref`` declares it reads.
 
     :param repository_name: ECR repository name, e.g. ``omnigraph-server``.
     :param image_ref: Fully-qualified reference, as deployed — the same string
         the Deployment's pod spec carries.
     :param region: AWS region the ECR repository lives in.
-    :returns: ``(oldest served, written)``: the
-        ``edu.mit.ol.omnigraph.min-internal-schema`` and
-        ``edu.mit.ol.omnigraph.internal-schema`` labels. An image without the
-        first serves only the format it writes.
-    :rtype: tuple[int, int]
+    :returns: ``(oldest served, written, cluster floor)``: the
+        ``edu.mit.ol.omnigraph.min-internal-schema``,
+        ``edu.mit.ol.omnigraph.internal-schema`` and
+        ``edu.mit.ol.omnigraph.min-cluster-internal-schema`` labels. An image
+        without the first serves only the format it writes; one without the
+        third has no cluster floor (``None``).
+    :rtype: tuple[int, int, int | None]
     :raises ImageSchemaUnavailableError: on an unreachable or unreadable registry,
         an unparseable manifest, or an image carrying no such label. All of
         these are non-fatal — see this module's docstring.
-    :raises ValueError: when either label is present but not an integer.
+    :raises ValueError: when any of the labels is present but not an integer.
     """
     labels = _image_labels(repository_name, image_ref, region)
     if labels.get(IMAGE_SCHEMA_LABEL) is None:
@@ -311,12 +320,24 @@ def read_image_internal_schema_range(
     written = _int_label(
         labels, IMAGE_SCHEMA_LABEL, "OMNIGRAPH_INTERNAL_SCHEMA", image_ref
     )
-    if labels.get(MIN_IMAGE_SCHEMA_LABEL) is None:
-        return written, written
-    oldest = _int_label(
-        labels, MIN_IMAGE_SCHEMA_LABEL, "OMNIGRAPH_MIN_INTERNAL_SCHEMA", image_ref
+    oldest = (
+        written
+        if labels.get(MIN_IMAGE_SCHEMA_LABEL) is None
+        else _int_label(
+            labels, MIN_IMAGE_SCHEMA_LABEL, "OMNIGRAPH_MIN_INTERNAL_SCHEMA", image_ref
+        )
     )
-    return oldest, written
+    cluster_floor = (
+        None
+        if labels.get(MIN_CLUSTER_IMAGE_SCHEMA_LABEL) is None
+        else _int_label(
+            labels,
+            MIN_CLUSTER_IMAGE_SCHEMA_LABEL,
+            "OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA",
+            image_ref,
+        )
+    )
+    return oldest, written, cluster_floor
 
 
 def _int_label(
