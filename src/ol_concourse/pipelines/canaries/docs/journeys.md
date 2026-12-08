@@ -20,6 +20,7 @@ not assert on them either.
   - [Channel browse and resource drawer](#channel-browse-and-resource-drawer)
   - [Search by URL](#search-by-url)
   - [Signed in: login, dashboard, header search](#signed-in-login-dashboard-header-search)
+  - [Signed in: the shared Learn session](#signed-in-the-shared-learn-session)
 - [What a failure looks like](#what-a-failure-looks-like)
 - [Keeping this page current](#keeping-this-page-current)
 
@@ -28,7 +29,7 @@ not assert on them either.
 ## mit-learn
 
 Pipeline `canary-mit-learn`, job `run-mit-learn-canary`, every 10 minutes, Chromium
-only. Seven tests in five spec files, running serially with one retry. The journeys are
+only. Eight tests in six spec files, running serially with one retry. The journeys are
 ranked by the production traffic they stand in for; see the property
 [README](../specs/mit-learn/README.md#journeys) for that ranking.
 
@@ -195,6 +196,31 @@ The tab click refetches, so the journey waits for the URL to carry
 `resource_type_group=course` and for the live region to announce the Courses tab's own
 count. A leftover announcement from the All tab cannot satisfy that.
 
+### Signed in: the shared Learn session
+
+`specs/mit-learn/shared-session.spec.ts`: signed in, reusing the worker's login from
+`helpers/signed-in-test.ts`. Nothing it asserts is on screen, so there are no pictures.
+
+mit-learn, learn-ai's `/ai/*`, MITx Online's `/mitxonline/*` and ol-analytics-api's Learn
+host all read one APISIX session cookie, but each stack configures its gateway
+separately. A stack that drifts fails silently: its routes treat the user as anonymous
+while the rest of Learn shows them signed in. The expected values are not written in
+the spec. `pipeline.py` renders them from `bridge.lib.constants.LearnSession`, the
+definition the stacks build their gateway config from, into
+`CANARY_LEARN_SESSION_COOKIE`, `CANARY_LEARN_SESSION_DOMAIN` and `CANARY_LEARN_API_URL`.
+
+**1. The browser holds exactly one gateway session cookie for the Learn hosts, with the
+expected name and Domain.** Every `*_apisix_session*` cookie on a Learn host is listed,
+so a cookie written under a drifted name or a host-only Domain shows up as a diff
+instead of being filtered out. On RC that is `mitlearn_apisix_session_qa` on
+`.rc.learn.mit.edu`.
+
+**2. mit-learn, MITx Online and learn-ai each resolve the same user.** Each `me`
+endpoint answers 200 when anonymous too, so the check is on the body:
+`is_authenticated` from mit-learn and MITx Online, and the same `global_id` from all
+three. ol-analytics-api is not checked, because it has no endpoint that identifies the
+caller.
+
 ---
 
 ## What a failure looks like
@@ -252,6 +278,9 @@ When you add or change a journey:
    same way as for a local run (see the `run-canary-locally` skill). It is a real login
    against the same account the pipeline uses, so treat it like one. The capture config
    has `retries: 0`, and `signIn()` keeps its rejected-credential guard.
+   The signed-in capture also runs the shared-session check, so it needs the three
+   `CANARY_LEARN_*` values as well; copy them from the task params in the
+   `definition.json` that `uv run python pipeline.py mit-learn` renders.
    Add `--grep-invert "signed in"` if you only changed an anonymous journey.
 3. **Look at every signed-in image before committing it.** `signIn()` masks the email
    and password fields, and the address wherever the password screen shows it as text.
