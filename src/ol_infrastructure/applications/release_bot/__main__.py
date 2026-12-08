@@ -366,7 +366,7 @@ bot_deployment = kubernetes.apps.v1.Deployment(
                                         value=block_weekdays,
                                     )
                                 ]
-                                if block_weekdays
+                                if block_weekdays is not None
                                 else []
                             ),
                             *(

@@ -17,6 +17,7 @@ import bot_config as config
 import concourse_client as concourse
 import github_client as github
 import slack_channels
+import slack_format
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
@@ -145,9 +146,7 @@ def _describe_in_flight(in_flight: dict[str, Any]) -> str:
     return f"<{in_flight['url']}|{in_flight['version']}>{when}"
 
 
-def _slack_escape(text: str) -> str:
-    """Escape the three characters Slack mrkdwn treats as control syntax."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+_slack_escape = slack_format.slack_escape
 
 
 def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
@@ -807,11 +806,10 @@ async def _cmd_unblock(repos, ack, respond, command, _context):
 
 
 async def _list_blocks(repos, respond) -> None:
+    apps = sorted((name, cfg) for name, cfg in repos.items() if cfg.release_workflow)
+    results = await asyncio.gather(*(_current_block(name, cfg) for name, cfg in apps))
     lines = []
-    for app_name, cfg in sorted(repos.items()):
-        if not cfg.release_workflow:
-            continue
-        block, error = await _current_block(app_name, cfg)
+    for (app_name, _), (block, error) in zip(apps, results, strict=True):
         if error:
             lines.append(f"• `{app_name}`: could not read its block")
         elif block and block.source == "manual":
@@ -1424,7 +1422,9 @@ async def _handle_promote_button(repos, ack, body, say, client):
         _promoting.discard(value)
 
 
-async def _promote_from_button(repos, body, say, client, *, block_override=False):
+async def _promote_from_button(  # noqa: PLR0913
+    repos, body, say, client, *, block_override=False, shown_block=None
+):
     """Close the release issue behind the button, which approves the deploy.
 
     The clicked message is edited only on a terminal outcome (promoted, or no
@@ -1450,6 +1450,7 @@ async def _promote_from_button(repos, body, say, client, *, block_override=False
             client,
             user_id,
             block_override=block_override,
+            shown_block=shown_block,
         )
     if not closed:
         return
@@ -1476,6 +1477,7 @@ async def _close_from_button(  # noqa: PLR0913, PLR0911
     user_id: str,
     *,
     block_override: bool = False,
+    shown_block: str | None = None,
 ) -> bool:
     """Close the button's release issue, under the app lock; True if closed."""
     # First, before any slower GitHub call: Slack's trigger_id for the dialog
@@ -1488,6 +1490,14 @@ async def _close_from_button(  # noqa: PLR0913, PLR0911
         # Not terminal: the button stays, and the dialog lets the user promote
         # anyway by typing the override phrase.
         await _open_block_modal(app_name, version, block, body, say, client)
+        return False
+    if block and shown_block != blocks.fingerprint(block):
+        # The block was replaced while the dialog was open, so the approver
+        # never saw this one.
+        await say(
+            f"⛔ `{app_name}`'s block changed while you were confirming: "
+            f"{block.describe()}. Nothing promoted; click Promote again."
+        )
         return False
     blocked = await _abandon_blocks_promotion(app_name, cfg)
     if blocked:
@@ -1556,6 +1566,8 @@ async def _open_block_modal(  # noqa: PLR0913
     metadata = json.dumps(
         {
             "value": f"{app_name}:{version}",
+            # What the user was shown; a block set since is not overridden.
+            "block": blocks.fingerprint(block),
             "channel": (body.get("channel") or {}).get("id"),
             "ts": message.get("ts"),
             # The message text that stays when the button goes; Slack caps
@@ -1654,7 +1666,14 @@ async def _handle_block_override(repos, ack, body, client, view):
         return
     _promoting.add(value)
     try:
-        await _promote_from_button(repos, synthetic, say, client, block_override=True)
+        await _promote_from_button(
+            repos,
+            synthetic,
+            say,
+            client,
+            block_override=True,
+            shown_block=meta.get("block"),
+        )
     finally:
         _promoting.discard(value)
 

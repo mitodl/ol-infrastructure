@@ -5,7 +5,8 @@ can be driven directly with async stubs -- no Slack app or socket needed.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta, date
+import json
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -123,7 +124,7 @@ def _no_pending_hotfix(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def release_block_store(monkeypatch):
-    """A fake block store, on a Wednesday, so no test trips the Friday block."""
+    """Fake the block store, on a Wednesday, so no test trips the Friday block."""
     store: dict[str, str] = {}
 
     async def get(_repo, app):
@@ -5861,7 +5862,7 @@ def _friday(monkeypatch):
     monkeypatch.setattr(bot.blocks, "today", lambda: date(2026, 12, 11))
 
 
-def _block_issue(unchecked=False):
+def _block_issue(*, unchecked=False):
     box = "- [ ] item" if unchecked else "- [x] item"
     return {
         "number": 7,
@@ -5873,7 +5874,7 @@ def _block_issue(unchecked=False):
 
 @pytest.fixture
 def promotable(monkeypatch):
-    """An open, fully checked release issue, recording the close."""
+    """Provide an open, fully checked release issue, recording the close."""
     close = AsyncMock()
     monkeypatch.setattr(
         bot.github, "open_release_issues", AsyncMock(return_value=[_block_issue()])
@@ -6003,8 +6004,6 @@ def _view(phrase, body=None):
 
 
 def json_dumps_meta(body):
-    import json
-
     return json.dumps(
         {
             "value": body["actions"][0]["value"],
@@ -6020,16 +6019,20 @@ async def test_modal_wrong_phrase_errors(repos, promotable):
     await bot._handle_block_override(
         repos, ack, {"user": {"id": "U1"}}, AsyncMock(), _view("sure")
     )
+    assert ack.await_args is not None
     assert ack.await_args.kwargs["response_action"] == "errors"
     promotable.assert_not_called()
 
 
-async def test_modal_right_phrase_promotes(repos, promotable):
+async def test_modal_right_phrase_promotes(repos, promotable, release_block_store):
     await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
+    shown = bot.blocks.decode("my-app", release_block_store["my-app"])
+    view = _view("i\u2019m SURE")
+    meta = json.loads(view["private_metadata"])
+    meta["block"] = bot.blocks.fingerprint(shown)
+    view["private_metadata"] = json.dumps(meta)
     ack, client = AsyncMock(), AsyncMock()
-    await bot._handle_block_override(
-        repos, ack, {"user": {"id": "U1"}}, client, _view("i\u2019m SURE")
-    )
+    await bot._handle_block_override(repos, ack, {"user": {"id": "U1"}}, client, view)
     promotable.assert_awaited_once()
     client.chat_postMessage.assert_awaited()
 
@@ -6067,3 +6070,26 @@ async def test_block_modal_metadata_stays_small(repos):
     await bot._handle_promote_button(repos, AsyncMock(), body, AsyncMock(), client)
     view = client.views_open.await_args.kwargs["view"]
     assert len(view["private_metadata"]) < 3000
+
+
+async def test_modal_submit_refuses_a_block_replaced_since_it_was_shown(
+    repos, promotable
+):
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app first"), {})
+    client = AsyncMock()
+    await bot._handle_promote_button(
+        repos, AsyncMock(), dict(_promote_body(), trigger_id="T1"), AsyncMock(), client
+    )
+    view = client.views_open.await_args.kwargs["view"]
+    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app second"), {})
+    submitted = {
+        "private_metadata": view["private_metadata"],
+        "state": {"values": {"override_phrase": {"phrase": {"value": "I'm sure"}}}},
+    }
+    await bot._handle_block_override(
+        repos, AsyncMock(), {"user": {"id": "U1"}}, client, submitted
+    )
+    promotable.assert_not_called()
+    assert "changed while you were confirming" in str(
+        client.chat_postMessage.await_args.kwargs["text"]
+    )

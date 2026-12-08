@@ -16,11 +16,13 @@ from datetime import UTC, date, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from slack_format import slack_escape
+
 # The phrase typed to promote past a block.
 OVERRIDE_PHRASE = "I'm sure"
 
 log = logging.getLogger(__name__)
-_TIMEZONE = ZoneInfo(os.environ.get("RELEASE_BLOCK_TIMEZONE", "America/New_York"))
+_TIMEZONE = ZoneInfo("America/New_York")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -40,11 +42,6 @@ def _blocked_weekdays() -> frozenset[int]:
         log.warning("Ignoring invalid BLOCK_WEEKDAYS %r; blocking Friday", raw)
         return frozenset({4})
     return frozenset(int(part) for part in parts)
-
-
-def _slack_escape(text: str) -> str:
-    """Escape what Slack mrkdwn treats as control syntax, so a reason cannot ping."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 @dataclass(frozen=True)
@@ -71,7 +68,7 @@ class Block:
         """Render the block as a short Slack line, with the reason escaped."""
         if self.source == "weekday":
             return "no releases are finished on the last workday of the week"
-        text = _slack_escape(self.reason) or "no reason given"
+        text = slack_escape(self.reason) or "no reason given"
         if self.until:
             text += f", until {self.until.isoformat()}"
         if self.set_by:
@@ -143,6 +140,11 @@ def encode(block: Block) -> str:
             "set_by": block.set_by,
         }
     )
+
+
+def fingerprint(block: Block) -> str:
+    """Identify a block by what it says, so a replaced one can be told apart."""
+    return f"{block.source}:{encode(block)}"
 
 
 def decode(app: str, message: str) -> Block | None:
