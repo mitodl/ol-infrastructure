@@ -1292,7 +1292,6 @@ env_name = stack_info.name.lower() if stack_info.name != "QA" else "rc"
 env_vars = {
     "ALLOWED_HOSTS": '["*"]',
     "AWS_STORAGE_BUCKET_NAME": f"ol-mitlearn-app-storage-{env_name}",
-    "CANVAS_PDF_TRANSCRIPTION_MODEL": "gpt-4o",
     "CONTENT_FILE_EMBEDDING_CHUNK_OVERLAP": 51,
     "CONTENT_FILE_EMBEDDING_CHUNK_SIZE": 512,
     "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
@@ -1412,8 +1411,6 @@ if mitlearn_config.get_bool("enable_azure_openai"):
             azure_openai_stack,
             "mitlearn",
             api_version=mitlearn_config.get("azure_openai_api_version") or "v1",
-            default_deployment=mitlearn_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
         )
     )
     azure_identity_volumes = [azure_identity_token_volume()]

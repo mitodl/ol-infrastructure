@@ -92,7 +92,6 @@ def azure_openai_env(
     consumer: str,
     *,
     api_version: str,
-    default_deployment: str,
 ) -> dict[str, Any]:
     """Non-secret Azure OpenAI endpoint settings for a consumer's containers."""
     return {
@@ -100,7 +99,6 @@ def azure_openai_env(
             "cognitive_accounts"
         ).apply(lambda accounts: accounts[consumer]["endpoint"]),
         "AZURE_OPENAI_API_VERSION": api_version,
-        "AZURE_OPENAI_DEFAULT_DEPLOYMENT": default_deployment,
     }
 
 
