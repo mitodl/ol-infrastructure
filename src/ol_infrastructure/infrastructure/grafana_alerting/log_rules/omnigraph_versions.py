@@ -64,7 +64,10 @@ Shape
 Both are ``max by (cluster, graph)`` over ``max_over_time`` of the unwrapped
 count. ``logfmt`` extracts every field as a label, so the inner aggregation
 carries one series per distinct value set, and the outer ``max by`` folds them
-back to one per graph. The 2h range keeps a sample through one missed hourly
+back to one per graph. That includes a 0.18 root's ``incarnation`` field, which
+changes on a cutover and on a remove-and-redeclare, so ``graph`` and the alert
+identity do not; with two roots of one graph listed, the rules read the larger
+rather than the sum. The 2h range keeps a sample through one missed hourly
 run. It is the highest count in the window, not the newest, so after a cleanup
 the budget rule reads the pre-cleanup count for up to 2h. The growth rule subtracts the same expression ``offset 1d``. A
 graph with no sample a day earlier has no match on the right and stays silent,

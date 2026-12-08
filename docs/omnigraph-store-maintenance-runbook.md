@@ -18,6 +18,15 @@ It depends on the storage format the environment serves
   serving store. The statements below that compaction is safe beside a serving
   server apply to format 9 only.
 
+The S3 commands below name a graph's directory under `graphs/` as
+`<graph_dir>`. Before omnigraph 0.18 it is `<id>.omni`. A 0.18 root (format 20)
+keeps a graph at `<id>.<ULID>.omni`, with a new ULID each time the graph is
+created, so a prefix ending in `<id>.omni/` lists nothing there. Take the
+directory from `aws s3 ls s3://ol-data-witan-<env>/<storage_prefix>/graphs/`,
+or the ULID from the version census line's `incarnation=` field. A removed and
+redeclared graph can leave more than one `<id>.*.omni` directory; the census
+logs one line for each.
+
 ## The nightly stop window (format 14)
 
 `omnigraph-maintenance` runs at `20 3 * * *` UTC
@@ -120,12 +129,12 @@ count includes the commit manifests under `__manifest/`, which cleanup reads
 but never removes:
 
 ```bash
-aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<id>.omni/ \
+aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<graph_dir>/ \
   | grep -c '/_versions/'
 ```
 
 The `omnigraph-version-census` CronJob runs the same listing every hour and
-logs one line per graph, split into the manifest versions cleanup cannot
+logs one line per graph directory, split into the manifest versions cleanup cannot
 remove and the table versions it can:
 `{namespace="omnigraph", container="count-versions"} |= "graph=<id> "` in
 Loki (QA and Production), or `kubectl -n omnigraph logs` on its latest Job.
@@ -535,7 +544,7 @@ create a graph. The rebuild is two deploys, both stack config:
    the graph and its Cedar bundle from `cluster.yaml` (a bundle naming an
    undeclared graph fails the plan with `dangling_graph_reference`), and the
    server's boot apply deletes every object under
-   `<storage_root>/graphs/<id>.omni/`, `_versions/` and `__manifest/` included.
+   `<storage_root>/graphs/<graph_dir>/`, `_versions/` and `__manifest/` included.
    The bucket keeps the deleted objects as noncurrent versions for 30 days.
 2. After that deploy has passed, remove both keys. The next boot apply creates
    the graph empty from the image's schema. Do not merge this before step 1's
@@ -578,7 +587,7 @@ objects a minute. On 2026-10-22 CI's polled object count fell from 15,438 at
 boot then refuses with `an earlier cluster apply was interrupted and its
 deployment is still outstanding`, and the server stays down until the
 deployment is reconciled by hand. Count the objects first
-(`aws s3 ls --recursive <storage_root>/graphs/<id>.omni/ | wc -l`). Anything
+(`aws s3 ls --recursive <storage_root>/graphs/<graph_dir>/ | wc -l`). Anything
 over about 3,500 will be killed at the default budget.
 
 For a larger graph, set `omnigraph:boot_budget_seconds` in step 1's change,
@@ -638,17 +647,17 @@ graph.
    `omnigraph:managed_repos` and add its graph id to
    `omnigraph:graph_removal_allowlist`. Copy the id from
    `aws s3 ls s3://ol-data-witan-<env>/<storage_prefix>/graphs/`, dropping the
-   `.omni` suffix, rather than deriving it by hand, since `code_graph_id`
+   `.omni` suffix (and on a 0.18 root the `.<ULID>` before it), rather than deriving it by hand, since `code_graph_id`
    truncates and hashes long names. The code Cedar bundle's `applies_to` is
    built from the declared graphs, so the graph leaves it in the same change.
    Count the graph's objects
-   (`aws s3 ls --recursive <storage_root>/graphs/<id>.omni/ | wc -l`): the
+   (`aws s3 ls --recursive <storage_root>/graphs/<graph_dir>/ | wc -l`): the
    delete runs under the startup probe, so a large graph also needs
    `omnigraph:boot_budget_seconds` in this change (see
    [The delete outlasts the startup probe](#the-delete-outlasts-the-startup-probe)).
 2. Deploy the omnigraph stack. The plan gate logs
    `this apply deletes allow-listed graphs: [...]`, then the server's boot apply
-   deletes `<storage_root>/graphs/<id>.omni/`. The bucket keeps the deleted
+   deletes `<storage_root>/graphs/<graph_dir>/`. The bucket keeps the deleted
    objects as noncurrent versions for 30 days. Start it at least the boot
    budget ahead of the 03:20 window: the booting pod holds the
    `omnigraph-unlock` Lease, so the window skips that night's optimize and cleanup
@@ -713,7 +722,7 @@ before the server listens, at about 1,000 objects a minute, and every graph
 versions:
 
 ```bash
-aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<id>.omni/ | wc -l
+aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<graph_dir>/ | wc -l
 ```
 
 Production's code-bridge held 18,139 objects for 6,392 versions on 2026-10-28,
@@ -794,7 +803,7 @@ To check the store directly, the oldest `_versions/` object should postdate
 step 2's deploy (`aws s3 ls` prints local time):
 
 ```bash
-aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<id>.omni/ \
+aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<graph_dir>/ \
   | grep /_versions/ | sort | head -1
 ```
 
