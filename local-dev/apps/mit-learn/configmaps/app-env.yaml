@@ -67,14 +67,8 @@ data:
   MITOL_AXIOS_BASE_PATH: "https://learn.mit.test"
 
   # ── SSO / Keycloak ─────────────────────────────────────────────────────────
-  SOCIAL_AUTH_OL_OIDC_KEY: "ol-mitlearn-client"
   KEYCLOAK_REALM_NAME: "olapps"
   KEYCLOAK_BASE_URL: "https://sso.ol.mit.test/"
-  OIDC_ENDPOINT: "https://sso.ol.mit.test/realms/olapps"
-  SOCIAL_AUTH_OL_OIDC_OIDC_ENDPOINT: "https://sso.ol.mit.test/realms/olapps"
-  ACCESS_TOKEN_URL: "https://sso.ol.mit.test/realms/olapps/protocol/openid-connect/token"
-  AUTHORIZATION_URL: "https://sso.ol.mit.test/realms/olapps/protocol/openid-connect/auth"
-  USERINFO_URL: "https://sso.ol.mit.test/realms/olapps/protocol/openid-connect/userinfo"
 
   # ── Storage (RustFS) ───────────────────────────────────────────────────────
   # Default file storage (OCR figure crops and other uploads) goes to the
