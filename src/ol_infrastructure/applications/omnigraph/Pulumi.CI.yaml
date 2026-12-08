@@ -100,8 +100,8 @@ config:
   omnigraph:internal_schema_version: 14
   # The omnigraph 0.18 migration (docs/omnigraph-storage-format-upgrade-runbook.md,
   # "The automated path"): the 0.17.1 image deployed here is the only binary
-  # that opens fmt14, and the 0.18.0 image rebuilds every graph under fmt20 on a
-  # v5 ledger. storage_prefix stays fmt14 until the verdict is ok and the
+  # that serves fmt14 (0.18 reads format 14 but refuses its v2 ledger), and the
+  # 0.18.0 image rebuilds every graph under fmt20 on a v5 ledger. storage_prefix stays fmt14 until the verdict is ok and the
   # cutover PR lands.
   omnigraph:migrate_from_image: 610119931565.dkr.ecr.us-east-1.amazonaws.com/omnigraph-server@sha256:5371616ccb69bdfdf63761e56a75b1e4b2a901d8319c971d6ed7b82dd6f2f0f3
   omnigraph:migrate_to_prefix: fmt20
