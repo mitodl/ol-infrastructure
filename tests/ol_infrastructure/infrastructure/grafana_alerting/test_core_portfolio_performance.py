@@ -215,8 +215,10 @@ def test_source_dropdowns_offer_cloud_and_archive_only() -> None:
 # Stream labels both backends index. The archive ingests logs over OTLP and
 # names the Kubernetes ones k8s_*; Cloud's collectors use the short names.
 _SHARED_STREAM_LABELS = {"service_name", "service_namespace", "k8s_cluster_name"}
-# A short/k8s_ pair, each also matching "" so the label the backend lacks passes.
-_DUAL_MATCHER = re.compile(r'(container|k8s_container_name)=~"[^"|]+\|"')
+# The short and k8s_ name for one label, together, each also matching "" so the
+# label the backend lacks passes. Either alone matches every container on the
+# backend that lacks it.
+_DUAL_MATCHER = re.compile(r'container=~"([^"|]+)\|", k8s_container_name=~"\1\|"')
 
 
 def test_log_selectors_match_on_cloud_and_archive() -> None:
