@@ -29,6 +29,18 @@ from collections.abc import Callable
 from pulumi import Input, ResourceOptions
 from pulumiverse_grafana import alerting
 
+# Used by KedaPrometheusTriggerReadsZero below, which explains the selectors.
+KEDA_WEBAPP_HPA_MATCH = "keda-hpa-.*-webapp-scaledobject"
+KEDA_WEBAPP_HPA_EXCLUDE = ".*cms.*"
+KEDA_TRIGGER_ZERO_EXPR = (
+    "max by (cluster, namespace, horizontalpodautoscaler, metric_name) ("
+    "kube_horizontalpodautoscaler_status_target_metric{"
+    'cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", '
+    f'horizontalpodautoscaler=~"{KEDA_WEBAPP_HPA_MATCH}", '
+    f'horizontalpodautoscaler!~"{KEDA_WEBAPP_HPA_EXCLUDE}"'
+    "}) == bool 0"
+)
+
 
 def create(
     folder_uid: Input[str],
@@ -783,11 +795,18 @@ def create(
             # The value comes from kube-state-metrics' view of the HPA status
             # (allowlisted in substructure/aws/eks/grafana.py), where a KEDA
             # trigger appears as metric_name="s<index>-prometheus". An exact 0
-            # held for 30m is the signal.
+            # held for 30m is the signal. The comparison is `== bool 0`
+            # because the threshold stage fires on a value above 0 (base.py's
+            # _rule_data): a plain `== 0` keeps the matching series at 0,
+            # which never fires.
             #
             # Webapp ScaledObjects only. Other Prometheus triggers can sit at
             # 0 when healthy: the StarRocks CN ones read spill bytes and
             # batch memory in use.
+            # OLApplicationK8s truncates the ScaledObject name to 62
+            # characters, so an application_name longer than 42 loses the
+            # suffix matched here and drops out of the rule. Every name in
+            # use is well under that.
             #
             # Production only, and not the CMS webapps, because both do go
             # idle and an exact 0 cannot tell idle from broken. Over the 30
@@ -815,9 +834,7 @@ def create(
                 annotations={
                     "description": "KEDA trigger {{ $labels.metric_name }} on HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has read exactly 0 for 30 minutes. KEDA reports an empty Prometheus result as 0, so the trigger's query probably matches no series and the workload is scaling on its other triggers alone. Run the query from the ScaledObject against Mimir: an empty result means the metric or the route label it selects is gone."
                 },
-                datas=rd(
-                    'max by (cluster, namespace, horizontalpodautoscaler, metric_name) (kube_horizontalpodautoscaler_status_target_metric{cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", horizontalpodautoscaler=~"keda-hpa-.*-webapp-scaledobject", horizontalpodautoscaler!~".*cms.*"}) == 0'
-                ),
+                datas=rd(KEDA_TRIGGER_ZERO_EXPR),
             ),
         ],
         opts=resource_opts,
