@@ -276,9 +276,9 @@ Properties that make this sync safe where `keycloak_group_sync.py` is not:
 - It fails closed. A user it has not added yet is denied, not over-granted.
 - It holds no privileges. Removing someone's Keycloak role revokes their catalog access on their next
   token, whether or not the reconciler has run.
-- It does not remove users. A user who lost every role holds nothing through the token. Removing
-  them from the metalake would also detach anything they own, so v1 reports such users and leaves
-  removal to a person.
+- It does not remove people. A user who lost every role holds nothing through the token. Removing
+  them from the metalake would also detach anything they own, so the reconciler reports such users
+  and leaves removal to a person. The exception is a stale principal (see below).
 
 Same guard as D4: a principal containing `@` means `saml_uid` was missing and the same person may now
 exist under two names. The reconciler refuses to add it and reports it.
@@ -287,6 +287,17 @@ Changed 2026-12: `starrocks_username` is now filled from the Keycloak user id fo
 however it signs in (#7345), and the `saml_uid` attribute is gone (#7360). The reconciler adds each
 holder under its user id (`usable_principal` in `reconcile_gravitino_grants.py`), so the `saml_uid`
 rule and the `@` guard above describe the original design, not the current one.
+
+The users added under `saml_uid` before that change are stale principals: no token can carry their
+names any more, so nothing they own can be reached through them. As its last step each run, the
+reconciler removes a metalake user that is not a role holder when its name has the Kerberos uid form
+(`KERBEROS_UID_PATTERN`: lowercase, at most 8 characters, no hyphen), it holds no role, and it is not
+the id of any realm user. The reconciler admits any id matching `PRINCIPAL_PATTERN`, so that last
+check keeps a live user, enabled or not, whose id happens to have the same form. Removal
+drops the user's owner relations (`UserMetaService.deleteUser` in Gravitino 1.3.1), leaving those
+objects with no owner; the owner pass has already given the environment schemas to the engineering
+group. A leftover named by a Keycloak id or a service account, or one holding any role, is still
+only reported.
 
 ## A9: ownership
 
