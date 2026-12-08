@@ -451,6 +451,36 @@ spill_volume_setup = command.local.Command(
     ),
 )
 
+# OIDC logins (e.g. developers' starrocks_dev_* builds) have no StarRocks user
+# to carry BATCH_SESSION_PROPERTIES, so they get remote spill from these
+# globals. enable_spill stays off globally, so they reach only statements that
+# spill anyway, chiefly every INSERT into an Iceberg table: while
+# enable_connector_sink_spill is set (the default), InsertPlanner turns
+# enable_spill on for the statement and leaves the remote spill variables as
+# they are. The 2026-12-03 OIDC dev build filled cn-0's and cn-1's ~380 GB
+# local spill directories that way.
+spill_remote_globals_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-remote-globals",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = true;\n"
+            f"SET GLOBAL spill_storage_volume = '{SPILL_STORAGE_VOLUME}';"
+        ),
+        # SessionVariable.java defaults on branch-4.1.
+        "STARROCKS_DELETE_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = false;\n"
+            "SET GLOBAL spill_storage_volume = '';"
+        ),
+    },
+    # No triggers, for the reason on query_queue_cmd. depends_on puts the
+    # delete (back to the defaults) before the volume's DROP.
+    opts=ResourceOptions(depends_on=[spill_volume_setup]),
+)
+
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
 # QA's so the QA mirror (ol-data-platform lakehouse/assets/qa_mirror.py) can write
