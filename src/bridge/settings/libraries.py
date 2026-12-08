@@ -14,9 +14,10 @@ it into the ``LIBRARIES_CONFIG`` env var that ``/doof publish`` reads.
 
 EVERY FACT BELOW WAS READ OFF THE LIVE CONCOURSE, not off the generators.
 Pipeline names, the owning team, and the job names were confirmed against
-``https://cicd.odl.mit.edu/api/v1/teams/main/pipelines`` on 2026-09-04, and the
-npm API clients' per-package job names again on 2026-10-20, after #5995 split
-their single ``publish`` job. That
+``https://cicd.odl.mit.edu/api/v1/teams/main/pipelines`` on 2026-09-04. The
+per-package job names of all three npm API client pipelines (mit-learn-api-client,
+mitxonline-api-client, ol-analytics-api-api-client) were read off team ``main``
+on 2026-10-20, after #5995 split their single ``publish`` job. That
 matters because the generators do not state their team anywhere -- it is only
 implied by the ``fly -t pr-main`` line each one prints as usage, versus
 ``fly -t pr-inf`` for the app pipelines.
