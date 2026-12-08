@@ -48,18 +48,25 @@ export async function expectSharedLearnSession(context: BrowserContext): Promise
 
   // One user, seen the same way by each route group the Learn frontend calls
   // with this cookie. Each answers 200 when anonymous too, so the body is what
-  // tells them apart.
+  // tells them apart. Soft, so the cookie diff below still prints: when
+  // mit-learn's own login drifts, mit-learn reads its drifted cookie fine and a
+  // healthy group is the one that looks anonymous, so only the diff says which
+  // stack moved.
   const learn = await me("/api/v0/users/me/", "mit-learn")
-  expect(learn.is_authenticated, "mit-learn sees the session").toBe(true)
-  expect(learn.global_id, "mit-learn has a global_id for the user").toBeTruthy()
+  expect.soft(learn.is_authenticated, "mit-learn sees the session").toBe(true)
+  expect.soft(learn.global_id, "mit-learn has a global_id for the user").toBeTruthy()
 
   const mitxonline = await me("/mitxonline/api/v0/users/current_user/", "MITx Online")
-  expect(mitxonline.is_authenticated, "MITx Online's /mitxonline routes see the session").toBe(true)
-  expect(mitxonline.global_id, "MITx Online resolves the same user").toBe(learn.global_id)
+  expect
+    .soft(mitxonline.is_authenticated, "MITx Online's /mitxonline routes see the session")
+    .toBe(true)
+  expect.soft(mitxonline.global_id, "MITx Online resolves the same user").toBe(learn.global_id)
 
   // Anonymous, learn-ai answers {"anonymous": true} and carries no global_id.
   const learnAi = await me("/ai/me/", "learn-ai")
-  expect(learnAi.global_id, "learn-ai's /ai routes resolve the same user").toBe(learn.global_id)
+  expect
+    .soft(learnAi.global_id, "learn-ai's /ai routes resolve the same user")
+    .toBe(learn.global_id)
 
   // Every gateway session cookie the browser holds for a Learn host, by name
   // and Domain. Matched on the shared `_apisix_session` stem rather than on the
