@@ -4,10 +4,14 @@ A `hashicorp-release` resource builds the newest HashiCorp release instead,
 which bypasses Renovate's review and minimumReleaseAge cooldown.
 """
 
+import importlib
 import json
+import pkgutil
 
 import pytest
+from ol_concourse.lib.models.pipeline import Pipeline
 
+import ol_concourse.pipelines
 from ol_concourse.pipelines.infrastructure.consul.pipeline import consul_pipeline
 from ol_concourse.pipelines.infrastructure.vault.pipeline import vault_pipeline
 
@@ -36,3 +40,31 @@ def test_ami_build_reads_the_version_pin(pipeline, var):
     assert put["params"]["env_vars_from_files"] == {
         var: f"ol-infrastructure-packer/src/bridge/lib/version_pins/{var}"
     }
+
+
+def _module_level_pipelines():
+    for module_info in pkgutil.walk_packages(
+        ol_concourse.pipelines.__path__, f"{ol_concourse.pipelines.__name__}."
+    ):
+        if module_info.name.endswith("__main__"):
+            continue
+        module = importlib.import_module(module_info.name)
+        for attr, value in vars(module).items():
+            if isinstance(value, Pipeline):
+                yield f"{module_info.name}.{attr}", value
+
+
+def test_no_pipeline_builds_the_newest_hashicorp_release():
+    """No pipeline may use a `hashicorp-release` resource.
+
+    shortcut: only module-level `Pipeline` objects are checked, not pipelines built
+    inside functions; extend this if a new pipeline is built that way.
+    """
+    pipelines = dict(_module_level_pipelines())
+    assert pipelines, "found no pipelines to check"
+    offenders = [
+        name
+        for name, pipeline in pipelines.items()
+        if any(r.type == "hashicorp-release" for r in pipeline.resources or [])
+    ]
+    assert not offenders
