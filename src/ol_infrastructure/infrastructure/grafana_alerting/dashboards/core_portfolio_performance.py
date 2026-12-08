@@ -35,7 +35,10 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
     LOKI_DATASOURCE_REF,
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.promql import (
-    DURATION_METRIC,
+    bucket_quantile,
+)
+from ol_infrastructure.infrastructure.grafana_alerting.dashboards.promql import (
+    quantile as otel_quantile,
 )
 
 DASHBOARD_UID = "core-portfolio-performance"
@@ -90,7 +93,7 @@ def edge_quantile(quantile: float) -> str:
     rate = by_app(
         f'rate(apisix_http_latency_bucket{{type="request", {_ROUTES}}}[$__rate_interval])'
     )
-    return f"histogram_quantile({quantile}, sum by (app, le) ({rate}))"
+    return bucket_quantile(quantile, rate, by="app")
 
 
 def edge_p95_vs_last_week() -> str:
@@ -104,8 +107,8 @@ def edge_p95_vs_last_week() -> str:
         f'rate(apisix_http_latency_bucket{{type="request", {_ROUTES}}}[30m] offset 1w)'
     )
     return (
-        f"histogram_quantile(0.95, sum by (app, le) ({now})) / "
-        f"histogram_quantile(0.95, sum by (app, le) ({week_ago}))"
+        f"{bucket_quantile(0.95, now, by='app')} / "
+        f"{bucket_quantile(0.95, week_ago, by='app')}"
     )
 
 
@@ -310,10 +313,8 @@ def _dashboard_json(
             row_panel(title="Server time (OpenTelemetry, Django apps)", y=25),
             timeseries_panel(
                 title="Server p95 by service",
-                expr=(
-                    "histogram_quantile(0.95, sum by (service_name, le) "
-                    f'(rate({DURATION_METRIC}_bucket{{service_name=~"{OTEL_SERVICES}"}}'
-                    "[$__rate_interval])))"
+                expr=otel_quantile(
+                    0.95, f'service_name=~"{OTEL_SERVICES}"', by="service_name"
                 ),
                 legend_format="{{service_name}}",
                 grid_pos={"h": 8, "w": 24, "x": 0, "y": 26},

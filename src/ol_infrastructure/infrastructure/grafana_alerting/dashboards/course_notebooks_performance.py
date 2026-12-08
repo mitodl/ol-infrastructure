@@ -247,7 +247,9 @@ def _dashboard_json(
                     "learner's own network is excluded. PUT contents is a "
                     "save, POST kernels a kernel start. This panel scans the "
                     "whole gateway log stream (about 2 GB per 6h); keep the "
-                    "range short."
+                    "range short. A request APISIX retried against a second "
+                    "upstream logs comma-separated times and is left out; "
+                    "none occurred in the 24h to 2026-12-08."
                 ),
             ),
             timeseries_panel(
