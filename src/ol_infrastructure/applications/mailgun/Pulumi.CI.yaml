@@ -7,6 +7,7 @@ config:
   ol_mailgun:domains:
   - name: mail.sso-ci.ol.mit.edu
     managed: true
+    dkim_selector: smtp
     smtp_password:
       secure: v1:C5SUGEkvUBayullo:yLWXV8TPquZyD2DcBhXMEZ36lLJjTSvoVHPuxOzOAqDOi0pSvxesHakvRmqo56qcizI0WoFgS7HYBMrVyE4JJD/8
     credentials:
@@ -19,6 +20,7 @@ config:
       secure: v1:MnsS0pJsfbUindyB:HuhvZEu9EjVVisylRqa/tXu7ijMQjApbSHBCHMBzR2YG+KBmk17zaPiq1XlIEM7DzYEky0hosIzorL1sZ+pHoI8t
   - name: ocw-ci.mail.odl.mit.edu
     managed: true
+    dkim_selector: krs
     smtp_password:
       secure: v1:MSBKMQQuMjvwv6hY:YFTIkmAPzl5C8JXkF1R4HVM4jWkGHrAjgS/oBTxHQW5r5ksEUPgJueHYdoD9pak6vyFpi3bVQvGmREAKnm6ILbMO
   - name: xpro-ci-mail.odl.mit.edu
