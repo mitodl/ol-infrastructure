@@ -33,8 +33,9 @@ def legacy_mfe(name, repo, branch, public_path, env, lehrer_dir, slot_config):
     """Build frontend-app-<name> with lehrer's dagger module and serve it in-cluster.
 
     branch is the upstream branch to build; keep it equal to the
-    application's branch_override in src/bridge/settings/openedx/
-    version_matrix.py ("master" where it has none).
+    application's branch_override under the master release in
+    src/bridge/settings/openedx/version_matrix.py ("master" where it has
+    none).
     public_path is the URL prefix the bundle is built for and served under,
     without slashes ("learn"); env is the list of KEY=VALUE build variables
     apart from PUBLIC_PATH and APP_ID. PUBLIC_PATH is derived from
