@@ -14,6 +14,7 @@
 #   litellm   — config-file driven; its tables hold only runtime rows
 #   app       — CNPG's bootstrap database, always empty
 #   test_*    — pytest's leftover test databases
+#   wt_*      — test-in-pod.py's per-worktree databases
 #
 # Keycloak assigns each user its id at creation, and the apps store that id in
 # users_user.global_id. keycloak-users.json exports the olapps realm's users
@@ -60,6 +61,7 @@ dbs=$("${PG[@]}" psql -U postgres -At -c \
       WHERE NOT datistemplate
         AND datname NOT IN ('postgres', 'keycloak', 'litellm', 'app')
         AND datname NOT LIKE 'test\_%'
+        AND datname NOT LIKE 'wt\_%'
       ORDER BY 1")
 [ -n "$dbs" ] || err "no databases to dump"
 
