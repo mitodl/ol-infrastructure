@@ -81,14 +81,21 @@ def test_layer_scoped_grants_leave_out_catalog_wide_roles() -> None:
 
 
 @pytest.mark.parametrize(
-    "render", [governance_grants_sql, layer_scoped_grants_sql, layer_scoped_revokes_sql]
+    "render",
+    [
+        governance_grants_sql,
+        layer_scoped_grants_sql,
+        layer_scoped_revokes_sql,
+        glue_catalog_revokes_sql,
+    ],
 )
 def test_statements_end_in_default_catalog(render) -> None:
-    assert (
-        render(CATALOG, "qa")
-        .splitlines()[-1]
-        .startswith(("SET CATALOG default_catalog;", "REVOKE USAGE ON CATALOG"))
-    )
+    lines = render(CATALOG, "qa").splitlines()
+
+    if lines[-1].startswith("REVOKE USAGE ON CATALOG"):
+        assert lines[-2] == "SET CATALOG default_catalog;"
+    else:
+        assert lines[-1] == "SET CATALOG default_catalog;"
 
 
 @pytest.mark.parametrize("role", GOVERNANCE_LAYER_ACCESS)
@@ -189,13 +196,6 @@ def test_glue_revokes_take_everything_from_a_layer_scoped_role(
             "SELECT ON TABLE ol_warehouse_qa_mart.marts__old_orders",
             role,
         ) in revoked
-
-
-def test_glue_revokes_end_in_default_catalog() -> None:
-    lines = glue_catalog_revokes_sql(CATALOG, "qa").splitlines()
-
-    assert lines[-1].startswith("REVOKE USAGE ON CATALOG")
-    assert lines[-2] == "SET CATALOG default_catalog;"
 
 
 def test_nothing_is_both_granted_and_revoked() -> None:
