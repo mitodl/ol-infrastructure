@@ -12,25 +12,34 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
     core_portfolio_performance,
     course_notebooks_performance,
 )
+from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
+    LOKI_DATASOURCE_REF,
+    MIMIR_DATASOURCE_REF,
+    with_source_selector,
+)
 from tests.ol_infrastructure.infrastructure.grafana_alerting.panel_layout import (
     assert_panels_do_not_overlap,
 )
 
 
 def _portfolio() -> dict[str, Any]:
-    return core_portfolio_performance._dashboard_json(
-        base._timeseries_panel,
-        base._stat_panel,
-        base._table_panel,
-        base._row_panel,
+    return with_source_selector(
+        core_portfolio_performance._dashboard_json(
+            base._timeseries_panel,
+            base._stat_panel,
+            base._table_panel,
+            base._row_panel,
+        )
     )
 
 
 def _notebooks() -> dict[str, Any]:
-    return course_notebooks_performance._dashboard_json(
-        base._timeseries_panel,
-        base._stat_panel,
-        base._row_panel,
+    return with_source_selector(
+        course_notebooks_performance._dashboard_json(
+            base._timeseries_panel,
+            base._stat_panel,
+            base._row_panel,
+        )
     )
 
 
@@ -138,3 +147,87 @@ def test_log_scale_panel_drops_the_zero_minimum() -> None:
 
     assert defaults["custom"]["scaleDistribution"] == {"type": "log", "log": 10}
     assert "min" not in defaults
+
+
+def _targets(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        target for panel in dashboard["panels"] for target in panel.get("targets", [])
+    ]
+
+
+def test_every_query_follows_the_source_dropdown() -> None:
+    """A panel left on a fixed Cloud UID ignores the archive selection."""
+    for dashboard in (_portfolio(), _notebooks()):
+        for target in _targets(dashboard):
+            assert target["datasource"]["uid"] in (
+                "${metrics_source}",
+                "${logs_source}",
+            ), target["expr"]
+
+
+def test_source_dropdowns_default_to_cloud() -> None:
+    """The archive has gaps by design; nobody should land on it by default."""
+    for dashboard in (_portfolio(), _notebooks()):
+        current = {
+            variable["name"]: variable["current"]["value"]
+            for variable in dashboard["templating"]["list"]
+        }
+        assert current == {
+            "metrics_source": MIMIR_DATASOURCE_REF["uid"],
+            "logs_source": LOKI_DATASOURCE_REF["uid"],
+        }
+
+
+def test_source_dropdowns_offer_cloud_and_archive_only() -> None:
+    """Datasource names as they are on the QA and Production stacks, 2026-12-08."""
+    regexes = {
+        variable["query"]: re.compile(variable["regex"].strip("/"))
+        for variable in _portfolio()["templating"]["list"]
+    }
+    offered = {
+        "prometheus": [
+            "grafanacloud-mitolproduction-prom",
+            "grafanacloud-mitolqa-prom",
+            "grafanacloud-mitolci-prom",
+            "Mimir (archive, 13mo)",
+            "Mimir (archive, 30d)",
+        ],
+        "loki": [
+            "grafanacloud-mitolproduction-logs",
+            "grafanacloud-mitolqa-logs",
+            "Loki (archive, 13mo)",
+        ],
+    }
+    hidden = {
+        "prometheus": ["grafanacloud-usage", "grafanacloud-ml-metrics"],
+        "loki": [
+            "grafanacloud-mitolqa-usage-insights",
+            "grafanacloud-mitolqa-alert-state-history",
+        ],
+    }
+    for ds_type, regex in regexes.items():
+        for name in offered[ds_type]:
+            assert regex.fullmatch(name), name
+        for name in hidden[ds_type]:
+            assert not regex.fullmatch(name), name
+
+
+# Stream labels both backends index. The archive ingests logs over OTLP and
+# names the Kubernetes ones k8s_*; Cloud's collectors use the short names.
+_SHARED_STREAM_LABELS = {"service_name", "service_namespace", "k8s_cluster_name"}
+# A short/k8s_ pair, each also matching "" so the label the backend lacks passes.
+_DUAL_MATCHER = re.compile(r'(container|k8s_container_name)=~"[^"|]+\|"')
+
+
+def test_log_selectors_match_on_cloud_and_archive() -> None:
+    """A Cloud-only label such as `namespace` renders the archive panel empty."""
+    for dashboard in (_portfolio(), _notebooks()):
+        for target in _targets(dashboard):
+            if target["datasource"]["type"] != "loki":
+                continue
+            for selector in re.findall(r"\{([^{}]*=[^{}]*)\}", target["expr"]):
+                if "{{" in selector or " ." in selector:
+                    continue  # a label_format template, not a stream selector
+                rest = _DUAL_MATCHER.sub("", selector)
+                labels = set(re.findall(r"(\w+)\s*[=!]~?", rest))
+                assert labels <= _SHARED_STREAM_LABELS, (labels, target["expr"])
