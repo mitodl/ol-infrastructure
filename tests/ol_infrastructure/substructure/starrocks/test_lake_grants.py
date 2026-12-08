@@ -22,6 +22,8 @@ from ol_infrastructure.lib.data_lake_access import (
 from ol_infrastructure.substructure.starrocks import lake_grants
 from ol_infrastructure.substructure.starrocks.lake_grants import (
     NO_SUCH_GRANT_ERROR,
+    catalog_wide_grants_sql,
+    glue_catalog_revokes_sql,
     governance_grants_sql,
     layer_scoped_grants_sql,
     layer_scoped_revokes_sql,
@@ -29,6 +31,7 @@ from ol_infrastructure.substructure.starrocks.lake_grants import (
 )
 
 CATALOG = "ol_data_lake_qa"
+GOVERNED_CATALOG = "ol_governed_lake_qa"
 _PRIVILEGE = re.compile(r"(?:GRANT|REVOKE) (.+) (?:TO|FROM) ROLE (\w+);")
 
 
@@ -139,11 +142,60 @@ def test_single_table_role_gets_its_tables_and_nothing_else() -> None:
     assert "SELECT ON TABLE ol_warehouse_qa_mart.marts__combined__orders" in tables
 
 
-def test_revokes_never_touch_catalog_wide_roles() -> None:
-    sql = layer_scoped_revokes_sql(CATALOG, "qa")
+@pytest.mark.parametrize("render", [layer_scoped_revokes_sql, glue_catalog_revokes_sql])
+def test_revokes_never_touch_catalog_wide_roles(render) -> None:
+    sql = render(CATALOG, "qa")
 
     for role in CATALOG_WIDE_WRITE_ROLES:
         assert role not in sql
+
+
+def test_catalog_wide_grants_name_only_catalog_wide_roles() -> None:
+    granted = _privileges(catalog_wide_grants_sql(CATALOG), "GRANT")
+
+    assert {role for _, role in granted} == set(CATALOG_WIDE_WRITE_ROLES)
+
+
+@pytest.mark.parametrize("role", GOVERNANCE_LAYER_ACCESS)
+def test_glue_revokes_take_everything_from_a_layer_scoped_role(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        lake_grants,
+        "RETIRED_TABLE_ACCESS",
+        {"ol_commerce_operations": {"mart": ("marts__old_orders",)}},
+    )
+    revoked = _privileges(glue_catalog_revokes_sql(CATALOG, "qa"), "REVOKE")
+    # Everything the Gravitino catalog grants this role, renamed to the Glue
+    # catalog, plus the old catalog-wide SELECT and every retired table.
+    governed = {
+        (privilege.replace(GOVERNED_CATALOG, CATALOG), holder)
+        for privilege, holder in _privileges(
+            governance_grants_sql(GOVERNED_CATALOG, "qa"), "GRANT"
+        )
+        if holder == role
+    }
+
+    assert governed <= revoked
+    assert ("SELECT ON ALL TABLES IN ALL DATABASES", role) in revoked
+    assert (f"USAGE ON CATALOG {CATALOG}", role) in revoked
+    for layer in DATA_LAKE_LAYERS:
+        assert (
+            f"SELECT ON ALL TABLES IN DATABASE {layer_database('qa', layer)}",
+            role,
+        ) in revoked
+    if role == "ol_commerce_operations":
+        assert (
+            "SELECT ON TABLE ol_warehouse_qa_mart.marts__old_orders",
+            role,
+        ) in revoked
+
+
+def test_glue_revokes_end_in_default_catalog() -> None:
+    lines = glue_catalog_revokes_sql(CATALOG, "qa").splitlines()
+
+    assert lines[-1].startswith("REVOKE USAGE ON CATALOG")
+    assert lines[-2] == "SET CATALOG default_catalog;"
 
 
 def test_nothing_is_both_granted_and_revoked() -> None:

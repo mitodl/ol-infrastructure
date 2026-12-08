@@ -67,8 +67,9 @@ from ol_infrastructure.substructure.starrocks.group_sync_job import (
     create_group_sync_job,
 )
 from ol_infrastructure.substructure.starrocks.lake_grants import (
+    catalog_wide_grants_sql,
+    glue_catalog_revokes_sql,
     governance_grants_sql,
-    layer_scoped_grants_sql,
     layer_scoped_revokes_sql,
     revoke_step,
 )
@@ -610,7 +611,9 @@ if enable_data_lake:
             ],
             opts=ResourceOptions(depends_on=[catalog_setups[-1]]),
         )
-        _iceberg_revokes_sql += "\n" + layer_scoped_revokes_sql(
+        # The layer-scoped governance roles read through the Gravitino catalog
+        # only (lake_grants.py), so a Glue catalog grants them nothing.
+        _iceberg_revokes_sql += "\n" + glue_catalog_revokes_sql(
             _catalog_name, _catalog_env
         )
         if _catalog_access == "read":
@@ -621,9 +624,7 @@ if enable_data_lake:
                 f"\nSET CATALOG default_catalog;"
                 for _role in _MACHINE_ROLES
             )
-            _iceberg_roles_sql += "\n" + governance_grants_sql(
-                _catalog_name, _catalog_env
-            )
+            _iceberg_roles_sql += "\n" + catalog_wide_grants_sql(_catalog_name)
             continue
         _iceberg_roles_sql += (
             f"\nGRANT USAGE ON CATALOG {_catalog_name} TO ROLE readonly;"
@@ -653,8 +654,6 @@ if enable_data_lake:
             f"\nGRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nGRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nSET CATALOG default_catalog;"
-            f"\n"
-            f"\n{layer_scoped_grants_sql(_catalog_name, _catalog_env)}"
         )
 
 # --- Native StarRocks roles -------------------------------------------------
