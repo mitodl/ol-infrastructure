@@ -339,7 +339,7 @@ Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `
 Frontend (jest) tests don't need the cluster at all — run them from your frontend-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
-cd ../mit-learn && yarn test useToggle   # the argument is a jest pattern
+cd ../frontend-learn && yarn test useToggle   # the argument is a jest pattern
 ```
 
 No host toolchain? The dev container has everything installed — run them there instead:
