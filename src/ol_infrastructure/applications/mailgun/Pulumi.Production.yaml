@@ -47,7 +47,13 @@ config:
   - name: xpro.mit.edu
     managed: false
     dkim_selector: k1
-    spf: v=spf1 include:mailgun.org include:mail.zendesk.com ~all
+    # Zendesk sends support replies and HubSpot sends marketing mail as
+    # xpro.mit.edu (mitodl/hq#14743).
+    spf: v=spf1 include:mailgun.org include:mail.zendesk.com include:4994459.spf07.hubspotemail.net
+      ~all
+    # The apex TXT record set also carries these values. Keep them, or the SPF
+    # record replaces them. Add any new apex TXT value (such as a verification
+    # token) here, not in Route53, or the next run deletes it.
     extra_txt_records:
     - fastly-domain-delegation-fddelt00443966-2025-7-1
     - fastly-domain-delegation-fns8gt6yuqr79crrnksu-447607-2021-11-18
