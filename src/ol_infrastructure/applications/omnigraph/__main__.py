@@ -108,6 +108,7 @@ from ol_infrastructure.applications.omnigraph.version_census import (
 from ol_infrastructure.applications.witan.ci_indexer import (
     CRONJOB_NAME as CI_INDEXER_CRONJOB_NAME,
 )
+from ol_infrastructure.applications.witan.deployment import WITAN_SERVICE_NAME
 from ol_infrastructure.applications.witan.view_reaper import (
     CRONJOB_NAME as VIEW_REAPER_CRONJOB_NAME,
 )
@@ -1240,6 +1241,7 @@ if MIGRATE_FROM_IMAGE:
         # output; the Job waits until it has.
         witan_namespace=WITAN_NAMESPACE,
         witan_writer_cronjobs=[CI_INDEXER_CRONJOB_NAME, VIEW_REAPER_CRONJOB_NAME],
+        witan_server_deployment=WITAN_SERVICE_NAME,
     )
     export("storage_migration_job", storage_migration.job.metadata.name)
 
