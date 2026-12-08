@@ -182,10 +182,19 @@ def plan_cutover(verdict: Verdict, config_text: str, env: str) -> Cutover:
         raise CutoverRefusedError(msg)
     config_value(config_text, "omnigraph:migrate_from_image")
     declared = config_value(config_text, "omnigraph:internal_schema_version")
-    if declared != str(old_schema):
+    # The preview holds internal_schema_version to the served prefix's number
+    # (storage.validate_internal_schema_version), not to the graphs' format:
+    # from omnigraph 0.14 a server upgrades graphs in place, so fmt14's graphs
+    # can be at format 16 while the stack still declares 14.
+    expected = (
+        old_prefix.removeprefix("fmt")
+        if PREFIX_RE.match(old_prefix)
+        else str(old_schema)
+    )
+    if declared != expected:
         msg = (
             f"the stack declares internal_schema_version {declared}, but the "
-            f"verdict's old root is format {old_schema}"
+            f"verdict's old root {old_root} declares {expected}"
         )
         raise CutoverRefusedError(msg)
 

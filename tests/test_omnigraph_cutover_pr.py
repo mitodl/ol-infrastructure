@@ -107,6 +107,33 @@ def test_the_rewrite_reproduces_the_production_fmt9_cutover(
     assert cutover.title == ("feat(omnigraph): cut Production over to storage format 9")
 
 
+def test_a_root_upgraded_in_place_cuts_over_by_its_prefix(
+    script: ModuleType,
+) -> None:
+    """CI's fmt20 run: the stack declares 14 for fmt14, whose graphs a 0.14+
+    server had upgraded in place to format 16.
+    """
+    armed = (
+        PRODUCTION_ARMED.replace("storage_prefix: fmt6", "storage_prefix: fmt14")
+        .replace("internal_schema_version: 6", "internal_schema_version: 14")
+        .replace("migrate_to_prefix: fmt9", "migrate_to_prefix: fmt20")
+    )
+    verdict = _verdict(
+        old_root="s3://ol-data-witan-production/fmt14",
+        new_root="s3://ol-data-witan-production/fmt20",
+        old_internal_schema={"council": 16, "code-agent-kit": 16},
+        new_internal_schema={"council": 20, "code-agent-kit": 20},
+    )
+
+    cutover = script.plan_cutover(verdict, armed, "Production")
+    rewritten = script.rewrite_config(armed, cutover)
+
+    assert "  omnigraph:storage_prefix: fmt20\n" in rewritten
+    assert "  omnigraph:internal_schema_version: 20\n" in rewritten
+    assert script.unexpected_changes(armed, rewritten, cutover) == []
+    assert "format 16 -> 20" in script.render_body(verdict, cutover, "s3://x")
+
+
 def test_a_quoted_schema_version_is_read_and_rewritten(script: ModuleType) -> None:
     """`pulumi config set` wrote `'6'` where a hand edit writes `6`."""
     armed = PRODUCTION_ARMED.replace(
@@ -186,6 +213,15 @@ def test_a_quoted_schema_version_is_read_and_rewritten(script: ModuleType) -> No
             "Production",
             "serves storage_prefix fmt9",
             id="already-cut-over",
+        ),
+        pytest.param(
+            VERDICT,
+            PRODUCTION_ARMED.replace(
+                "internal_schema_version: 6", "internal_schema_version: 5"
+            ),
+            "Production",
+            "declares internal_schema_version 5, but the verdict's old root",
+            id="declared-version-disagrees-with-the-old-prefix",
         ),
         pytest.param(
             VERDICT,
