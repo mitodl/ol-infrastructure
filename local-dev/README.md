@@ -426,8 +426,6 @@ The `keycloak` database is deliberately never restored — Pulumi owns the realm
 | `prebuilt_tags` | `[]` (run `latest`) | `["app=tag"]` list of published image tags to run in place of `latest` when the app repo is not checked out locally. An entry for an app that has a checkout is ignored. Entries were not applied before this setting was wired up, so a `tilt_config.json` copied from an older example file carries release tags from early 2026: clear the list unless you want those releases. |
 | `lake_host_ports` | `starrocks=9030`, `gravitino=9001`, `rustfs=9000` | `["service=port"]` list moving the host side of a [data lake](#data-lake-gravitino--starrocks) forward off a port something else on your machine holds. |
 | `disk_keep_tags`, `disk_buildcache_max_gb` | `3`, 10% of disk | Disk retention knobs — see [Disk Management](#disk-management). |
-| `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
-| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image for the core stack — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
 | `per_app_databases` | — | Declared but not wired to anything yet; setting it has no effect. |
 
 The rule of thumb for which config surface a knob belongs to: settings that change **which/how Tilt runs things** (apps, image tags) go in `tilt_config.json`; anything that sets an **env var or secret value inside a workload** (API keys, feature flags, endpoints) goes in the app's gitignored override file — see [Local Configuration Overrides](#local-configuration-overrides). That is the program's stack file (`Pulumi.Dev.yaml`, which also takes memory limits) for the Pulumi-rendered apps — mitxonline, learn-ai, ol-analytics-api and mit-learn-nextjs — and an `app-env.local.yaml` ConfigMap for the YAML-applied apps.
@@ -442,43 +440,31 @@ After changing the value, or pulling a change to its default, re-run `./local-de
 
 ### Log retention
 
-Logs are kept for **one week** (`168h`). To change that for yourself, set `log_retention_period` in your gitignored `tilt_config.json`:
-
-```json
-{
-  "log_retention_period": "72h"
-}
-```
-
-Tilt forwards it to the core Pulumi stack as `LOCAL_DEV_LOG_RETENTION`, so the same value works for a hand-run `pulumi up`:
+Logs are kept for **one week** (`168h`). To change that for yourself, set `log_retention_period` in your copy of the core stack file (see [Pulumi stack config](#pulumi-stack-config)):
 
 ```bash
-cd local-dev/infra/core
-LOCAL_DEV_LOG_RETENTION=72h LOCAL_DEV_ENABLED_APPS="${LOCAL_DEV_ENABLED_APPS:-}" \
-  pulumi up --stack local-dev.core.Dev
+pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev log_retention_period 72h
 ```
 
-`LOCAL_DEV_ENABLED_APPS` has to be set on any hand-run of this stack, listing
-the same apps as your `enabled_apps`. The stack refuses to run without it
-rather than assume none: assuming none would delete the resources of every
-optional app you have enabled. Set it to an empty value if you run none.
+A running `tilt up` re-applies `local-infra-core` when the file changes; to apply it by hand, see [Modifying Shared Infrastructure](EXTENDING.md#modifying-shared-infrastructure), which covers the `LOCAL_DEV_ENABLED_APPS` a hand-run needs. Loki only honours a retention window that is a **whole number of days**, so give it hours in multiples of 24 (`48h`, `168h`) or days (`3d`, `7d`). Anything else fails the deploy with an explanatory error rather than being silently ignored.
 
-Loki only honours a retention window that is a **whole number of days**, so give it hours in multiples of 24 (`48h`, `168h`) or days (`3d`, `7d`). Anything else fails the deploy with an explanatory error rather than being silently ignored.
-
-This knob is deliberately *not* pinned in `Pulumi.local-dev.core.Dev.yaml` — Pulumi config takes precedence over the environment, so a value committed there would override every developer's `tilt_config.json`. Changing it replaces the Loki ConfigMap and restarts Loki; already-ingested logs are re-evaluated against the new window on the next compaction pass (within ~15 minutes).
+Changing it replaces the Loki ConfigMap and restarts Loki; already-ingested logs are re-evaluated against the new window on the next compaction pass (within ~15 minutes).
 
 ### Pulumi stack config
 
 The infrastructure is split across two Pulumi stacks:
 
-**`local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`** — operators, Keycloak, APISIX, database, cache. Chart, operator and image versions are not stack config: they are read from `src/bridge/lib/versions.py`. Components that also run deployed (APISIX, cert-manager, the Keycloak operator, Tika) use the deployed pins; the rest have local-only constants there.
+**`local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`** — operators, Keycloak, APISIX, database, cache. The file is yours: it is gitignored, and the root Tiltfile copies it from the committed `Pulumi.local-dev.core.Dev.yaml.example` on the first run. Set a key with `pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev <key> <value>`, or edit the file; either way a running `tilt up` re-applies the stack. Chart, operator and image versions are not stack config: they are read from `src/bridge/lib/versions.py`. Components that also run deployed (APISIX, cert-manager, the Keycloak operator, Tika) use the deployed pins; the rest have local-only constants there.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `keycloak_hostname` | `sso.ol.mit.test` | Keycloak ingress hostname |
 | `tls_cert_path` | `local-dev/certs/local-dev.pem` | mkcert cert (relative to repo root) |
-| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image. Leave unset here and use `tilt_config.json` instead — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
+| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
+| `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
 | `observability_enabled` | `true` | Deploy Grafana + Loki + Alloy (~2.9GB). Set to `false` on a constrained Docker VM. |
+
+The file used to be committed. If you had local edits to it, `git pull` refuses to delete it; copy it aside, `git checkout -- local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`, pull, and copy it back.
 
 **`local-dev/infra/apps_infra/Pulumi.local-dev.apps-infra.Dev.yaml`** — Keycloak realm and OIDC clients:
 
@@ -500,19 +486,10 @@ Each store is bounded by retention config owned by the component that enforces i
 |---|---|---|
 | `disk-janitor` (automatic, runs with every `tilt up`) | Old tilt-built image tags in the local daemon; build-cache size cap; registry repos left manifest-less by an interrupted push | `local-dev/scripts/disk-janitor.sh`, wired as a `serve_cmd` resource in the root Tiltfile |
 | zot registry retention + GC | The k3d registry — zot keeps the 10 most recently pushed tags per repo and garbage-collects the rest itself | `local-dev/cluster/zot-config.json` (the registry image is [zot](https://zotregistry.dev), not registry:2; created by `setup.sh`) |
-| kubelet image GC | Node containerd stores | Thresholds in `local-dev/cluster/k3d-config.yaml` (applies at cluster creation; existing clusters keep the old 85/80 until you run `local-dev/scripts/migrate-kubelet-gc-thresholds.sh`) |
+| kubelet image GC | Node containerd stores | Thresholds in `local-dev/cluster/k3d-config.yaml` (applies at cluster creation) |
 | `prune-docker` (manual, break-glass) | Local daemon + registry, destructively (node stores only with `--sweep-nodes` — read the script header first; it orphans running containers) | Tilt UI button / `tilt trigger prune-docker`, or run `local-dev/scripts/prune-docker.sh` directly |
 
 Nothing in that table removes a container or a volume, and that is deliberate: every node's data — the k3s datastore and every local-path PersistentVolume, Postgres included — lives in an anonymous Docker volume owned by its node container. **`docker system prune` removes stopped containers**, so a cluster paused by `stop.sh` loses its nodes and their volumes are left dangling: still on disk, but `k3d cluster create` makes fresh ones and will not adopt them. Add `--volumes` and they are deleted outright. The one exception is the nodes' image stores, which are named volumes (`local-dev-containerd-<node>`) so that a new cluster does adopt them; see [Teardown](#teardown). `prune-docker.sh` is scoped to images, build cache, and the registry, and never touches any of these.
-
-**Existing setups:** a registry container created before the zot swap (2026-07) still runs `registry:2`, which has no retention and will grow unbounded — the janitor warns about this each cycle until you migrate:
-
-```bash
-k3d registry delete k3d-registry.localhost
-./local-dev/scripts/setup.sh   # recreates it as zot, reconnects the cluster network
-```
-
-Registry contents are a disposable cache — Tilt re-pushes whatever the current build needs on its next build, and running pods are unaffected (nodes cache their images).
 
 Retention (keep the newest N) is safe to apply at any moment — unlike a wipe, it can never delete an image something is about to need. Janitor knobs, via `tilt_config.json` (or env var fallback):
 
@@ -679,7 +656,7 @@ The login, account, and email themes in local Keycloak come from the [ol-keycloa
 ./local-dev/scripts/kc-theme-image.sh ~/src/ol-keycloakify   # or any checkout
 ```
 
-The script builds the theme from the checkout's sources inside Docker (no Node, Yarn, Maven, or JDK needed on the host), bakes the jar into a Keycloak image based on the published one, pushes it to the k3d registry, and writes the image into `keycloak_image` in your gitignored `tilt_config.json`. A running `tilt up` picks that up on its own: `local-infra-core` re-applies and the operator rolls `keycloak-0`, which takes a minute or two and logs you out of every local app. A first build takes about three minutes, mostly downloading the theme's dependencies; later builds reuse them. If the build fails at `yarn install --immutable`, the checkout's `yarn.lock` is out of date: run `yarn install` there and commit it.
+The script builds the theme from the checkout's sources inside Docker (no Node, Yarn, Maven, or JDK needed on the host), bakes the jar into a Keycloak image based on the published one, pushes it to the k3d registry, and sets the image as `keycloak_image` in your copy of the [core stack file](#pulumi-stack-config). A running `tilt up` picks that up on its own: `local-infra-core` re-applies and the operator rolls `keycloak-0`, which takes a minute or two and logs you out of every local app. A first build takes about three minutes, mostly downloading the theme's dependencies; later builds reuse them. If the build fails at `yarn install --immutable`, the checkout's `yarn.lock` is out of date: run `yarn install` there and commit it.
 
 Confirm the pod is on your tag, then log in again or trigger a password reset to see the login and email themes:
 
@@ -692,10 +669,10 @@ Emails land in [Mailpit](#inspect-emails-mailpit); the olapps realm enables the 
 Edit, re-run the script, and Keycloak rolls again. The tag is the checkout's short commit plus a hash of its uncommitted changes (tracked edits and untracked files; gitignored files don't count), the Dockerfile, the base digest and the cluster's architecture, so each distinct input gets its own tag and the operator, which only rolls when the image string changes, rolls once per change. The registry keeps the ten most recent tags per repository, so if `keycloak-0` ever fails to pull an old tag after many builds, re-run the script. To return to the published image:
 
 ```bash
-./local-dev/scripts/kc-theme-image.sh --reset   # sets keycloak_image back to ""
+./local-dev/scripts/kc-theme-image.sh --reset   # removes keycloak_image
 ```
 
-The realm, clients, and seeded users live in Postgres and are untouched by the image swap. Under the hood, Tilt forwards `keycloak_image` to the core Pulumi stack as `LOCAL_DEV_KEYCLOAK_IMAGE`, so the same value works for a hand-run `pulumi up`.
+The realm, clients, and seeded users live in Postgres and are untouched by the image swap.
 
 Why an image at all: Keycloak runs `--optimized`, and an optimized Keycloak refuses to start when a jar in `providers/` differs from the one it was built against, so the theme cannot be copied into the running pod. The Dockerfile (`local-dev/keycloak/Dockerfile`) starts from the same `mitodl/keycloak` digest the core stack defaults to, `LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST` in `src/bridge/lib/versions.py`, and reruns `kc.sh build` with the flags from `Dockerfile.hosted` in [ol-keycloak](https://github.com/mitodl/ol-keycloak). Renovate moves that digest whenever the Keycloak pipeline pushes a new `mitodl/keycloak:latest`; its PR notes that the flags must still match. A theme image is built on the digest that was pinned when you ran the script, so after pulling a digest bump re-run the script (or `--reset`) to move onto the new base.
 

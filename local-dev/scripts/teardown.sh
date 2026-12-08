@@ -96,8 +96,8 @@ sys.exit(0 if sys.argv[1] in stacks else 1)
 }
 
 # Throw away a stack's state. `pulumi stack rm` deletes Pulumi.<stack>.yaml
-# along with it, and that config file is checked into this repo — save and
-# restore it. Returns nonzero if the state is still there afterwards, so
+# along with it, and that config file is either checked into this repo or, for
+# the core stack, the developer's own settings — save and restore it. Returns nonzero if the state is still there afterwards, so
 # callers stop rather than proceeding to delete the cluster.
 discard_stack_state() {
     local dir="$1" stack="$2" label="$3"
@@ -228,6 +228,9 @@ kept_image_volumes() {
 # Every failure returns nonzero, so with `set -e` teardown stops before
 # `k3d cluster delete`. The cluster's own copy of its images is still there
 # for a retry, or for --drop-images.
+#
+# Migration shim, added 2026-10-28: after 2026-12-27, remove the copy and
+# keep only the stop. Every cluster created since mounts the named volumes.
 keep_node_images() {
     local node vol src nodes
     # No mapfile and no expanding a possibly empty array: macOS ships bash

@@ -131,8 +131,11 @@ smaller change than maintaining the copy.
 Shared infrastructure is split into two Pulumi stacks in `local-dev/infra/`. The `core` stack provisions operators, databases, Valkey, APISIX, and the Keycloak instance. The `apps_infra` stack provisions the Keycloak realm and all OIDC client registrations. Changes here affect all apps.
 
 ```bash
-# Preview and apply core stack changes
+# Preview and apply core stack changes. A hand-run has to list your
+# enabled_apps itself (empty if you run no optional apps): the stack refuses
+# to guess, since guessing none would delete those apps' resources.
 cd local-dev/infra/core
+export PULUMI_CONFIG_PASSPHRASE='' LOCAL_DEV_ENABLED_APPS="${LOCAL_DEV_ENABLED_APPS:-}"
 pulumi preview --stack local-dev.core.Dev
 pulumi up --stack local-dev.core.Dev
 
