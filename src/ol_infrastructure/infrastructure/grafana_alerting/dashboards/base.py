@@ -17,6 +17,12 @@ Sub-modules
   service_red — Rate/errors/duration for the OTel-instrumented Django
     services, read from each app's own MeterProvider rather than from
     Tempo-derived spanmetrics.
+  core_portfolio_performance — One screen for "is any core-portfolio app
+    slow right now": gateway latency, errors and week-over-week p95 for MIT
+    Learn, MITx Online (+ Open edX), Learn AI and the course notebooks.
+  course_notebooks_performance — nb.learn.mit.edu server start time, hub
+    and notebook-API latency, and user-pod memory, mostly from logs because
+    JupyterHub's metrics are not scraped.
   mit_learn_nextjs_memory — Where the MIT Learn Next.js server's memory
     lives (JS heap floor, heap by V8 space, external, native, V8 contexts and
     handles) and its GC time, to tell a JS heap leak from a native one.
@@ -49,6 +55,8 @@ from pulumiverse_grafana.oss.folder import Folder
 
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
     clickhouse_altinity,
+    core_portfolio_performance,
+    course_notebooks_performance,
     journeys,
     keycloak_incident_lookup,
     keycloak_olapps_realm,
@@ -612,6 +620,25 @@ def create(resource_opts: ResourceOptions) -> None:
         _timeseries_panel,
         _stat_panel,
         _table_panel,
+        _row_panel,
+        _create_dashboard,
+        resource_opts,
+    )
+
+    core_portfolio_performance.create(
+        apm_folder.uid,
+        _timeseries_panel,
+        _stat_panel,
+        _table_panel,
+        _row_panel,
+        _create_dashboard,
+        resource_opts,
+    )
+
+    course_notebooks_performance.create(
+        apm_folder.uid,
+        _timeseries_panel,
+        _stat_panel,
         _row_panel,
         _create_dashboard,
         resource_opts,
