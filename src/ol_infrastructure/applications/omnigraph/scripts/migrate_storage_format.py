@@ -73,6 +73,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1063,16 +1064,26 @@ def stream_lines(argv: list[str]) -> Iterator[str]:
     """Yield a command's stdout line by line, then exit if it failed.
 
     For a whole graph's export, which is too large to hold and has no reason
-    to touch disk on its way to ``compare_rows``.
+    to touch disk on its way to ``compare_rows``. stderr is drained on a
+    thread while stdout is read: a child that fills the stderr pipe before
+    closing stdout would otherwise block on that write, and so would we.
     """
     LOG.info("    $ %s", " ".join(argv))
     with subprocess.Popen(  # noqa: S603
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     ) as child:
         assert child.stdout is not None  # noqa: S101
+        assert child.stderr is not None  # noqa: S101
+        child_stderr = child.stderr
+        stderr_parts: list[str] = []
+        drain = threading.Thread(
+            target=lambda: stderr_parts.append(child_stderr.read()), daemon=True
+        )
+        drain.start()
         yield from child.stdout
-        stderr = child.stderr.read() if child.stderr is not None else ""
+        drain.join()
         child.wait()
+    stderr = "".join(stderr_parts)
     if child.returncode != 0:
         sys.exit(
             f"!!! command failed ({child.returncode}): {' '.join(argv)}\n"

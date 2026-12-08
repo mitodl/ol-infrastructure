@@ -11,6 +11,8 @@ The omnigraph calls are faked here; the rehearsal against real 0.17.1 and
 import hashlib
 import importlib.util
 import json
+import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -287,6 +289,34 @@ def test_rows_are_compared_one_by_one() -> None:
     assert report["extra_examples"] == ["node:Memory:m9"]
     assert report["changed_examples"] == ["node:Memory:m1"]
     assert migrate.compare_rows(expected, [EDGE_ROW, NODE_ROW])["ok"] is True
+
+
+# Past the ~64 KiB a Linux pipe buffers, so a child writing this much to
+# stderr blocks until someone reads it.
+LOUD_STDERR_BYTES = 256 * 1024
+
+
+def test_a_streamed_command_that_floods_stderr_does_not_deadlock() -> None:
+    """Reading stderr only after stdout ends deadlocks a child that fills the
+    stderr pipe first: it blocks on that write and never closes stdout.
+    """
+    script = (
+        "import sys; "
+        f"sys.stderr.write('x' * {LOUD_STDERR_BYTES}); sys.stderr.flush(); "
+        "print('row')"
+    )
+    lines: list[str] = []
+    reader = threading.Thread(
+        target=lambda: lines.extend(
+            migrate.stream_lines([sys.executable, "-c", script])
+        ),
+        daemon=True,
+    )
+    reader.start()
+    reader.join(timeout=30)
+
+    assert not reader.is_alive(), "stream_lines deadlocked on a full stderr pipe"
+    assert lines == ["row\n"]
 
 
 def test_an_export_carrying_a_row_twice_is_refused() -> None:
