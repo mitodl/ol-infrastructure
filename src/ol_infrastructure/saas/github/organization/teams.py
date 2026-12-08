@@ -23,6 +23,14 @@ TEAMS: dict[str, dict[str, Any]] = {
         "description": "software engineers from Arbisoft or Edly",
         "privacy": "closed",
     },
+    "b2b-metrics-reviewers": {
+        "name": "b2b-metrics-reviewers",
+        "description": (
+            "Reviews the B2B business metric definitions in ol-data-platform metrics/ "
+            "(mirrors the b2b team in OpenMetadata)"
+        ),
+        "privacy": "closed",
+    },
     # `code-owners` and `code-owners-mitx-online` DELETED 2026-08-17. They existed to
     # back `@mitodl/code-owners*` entries in CODEOWNERS files, and no CODEOWNERS file
     # in the org referenced either one -- nor did any branch protection require code
