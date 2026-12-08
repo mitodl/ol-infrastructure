@@ -415,7 +415,14 @@ Read the preview before accepting it. One apply does all of this, in order: the
 two maintenance CronJobs are suspended, the Deployment goes to zero replicas,
 and the Job is created behind both. It cannot start while maintenance is still
 schedulable or the server is still serving. Then run the witan deploy so the
-other two writers suspend (see **Before you start**). The Job waits for them.
+other two writers suspend and witan-server goes to zero (see **Before you
+start**). The Job waits for them.
+
+The apply returns as soon as the Job is created and does not wait for it to
+finish (the Job carries `pulumi.com/skipAwait`). It has to: the stack
+publishes `writers_frozen` only when the apply finishes, and the witan deploy
+the Job is waiting on reads that output. So a failed migration does not fail
+the apply. Follow the Job with `kubectl logs -f` and read its verdict.
 
 Before the pre-flight, an initContainer copies `<old root>/__cluster` to
 `s3://<bucket>/backups/pre-fmt<N>-<UTC timestamp>/__cluster/` and fails the Job

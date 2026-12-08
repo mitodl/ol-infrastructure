@@ -358,6 +358,13 @@ def create_storage_migration(  # noqa: PLR0913
             name=f"omnigraph-migrate-{new_storage_prefix}",
             namespace=namespace,
             labels=k8s_global_labels,
+            # pulumi-kubernetes otherwise holds the apply until the Job
+            # completes, and the stack publishes its outputs only after that.
+            # The Job waits for the witan deploy to stop witan-server and its
+            # CronJobs, and that deploy reads this stack's `writers_frozen`,
+            # so an awaited Job never sees the freeze it waits for. Follow the
+            # Job with `kubectl logs` instead (see the runbook).
+            annotations={"pulumi.com/skipAwait": "true"},
         ),
         spec=kubernetes.batch.v1.JobSpecArgs(
             backoff_limit=BACKOFF_LIMIT,

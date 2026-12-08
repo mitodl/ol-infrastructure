@@ -130,6 +130,10 @@ def test_the_armed_job_can_check_and_snapshot_before_migrating():
             ]
 
         (job,) = mocks.of_type("kubernetes:batch/v1:Job")
+        # The apply must not wait for the Job: the stack publishes
+        # `writers_frozen` only when the apply finishes, and the Job waits for
+        # the witan deploy that reads it.
+        assert job["metadata"]["annotations"] == {"pulumi.com/skipAwait": "true"}
         pod = job["spec"]["template"]["spec"]
         assert [c["name"] for c in pod["initContainers"]] == [
             "invalidate-verdict",
