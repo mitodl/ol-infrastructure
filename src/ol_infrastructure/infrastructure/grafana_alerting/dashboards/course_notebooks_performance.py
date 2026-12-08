@@ -41,9 +41,10 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
     LOKI_DATASOURCE_REF,
+    with_source_selector,
 )
 
-_HUB_LOG = '{namespace="jupyter", container="hub"}'
+_HUB_LOG = portfolio.HUB_LOG
 
 # Hub request log line, parsed into status, a coarse path (/hub/<first
 # segment>) and its duration in ms. /progress is an event stream held open
@@ -69,7 +70,7 @@ _SPAWN_FAILURES = (
 # same /user/ API on the same cluster. Status 101 is a kernel websocket, logged
 # when it closes, so its upstream time is the session length, not latency.
 _NB_API = (
-    '{service_name="apache-apisix", cluster=~"applications-.*"} '
+    '{service_name="apache-apisix", k8s_cluster_name=~"applications-.*"} '
     '|~ "/user/[^/ ]+/api/(kernels|contents|sessions)" '
     '| logfmt | host=~"(origin-)?nb\\\\..+" | status!="101" '
     '| upstream_response_time=~"[0-9.]+" '
@@ -367,6 +368,6 @@ def create(
     create_dashboard(
         "course-notebooks-performance-dashboard",
         folder_uid,
-        _dashboard_json(timeseries_panel, stat_panel, row_panel),
+        with_source_selector(_dashboard_json(timeseries_panel, stat_panel, row_panel)),
         resource_opts,
     )

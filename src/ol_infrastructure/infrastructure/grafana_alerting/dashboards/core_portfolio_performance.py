@@ -33,6 +33,7 @@ from pulumi import Input, ResourceOptions
 
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
     LOKI_DATASOURCE_REF,
+    with_source_selector,
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.promql import (
     bucket_quantile,
@@ -58,9 +59,17 @@ OTEL_SERVICES = "learn-webapp|mitxonline-webapp|learn-ai-webapp"
 
 _ROUTES = f'route=~"({"|".join(prefix for _, prefix in APPS)})_.*"'
 
+# The course hub's container. Cloud labels it `container`, the archive
+# `k8s_container_name`; an absent label matches "", so this selects the hub on
+# either backend and nothing else in the pod (see with_source_selector).
+HUB_LOG = (
+    '{service_namespace="jupyter", service_name="jupyterhub", '
+    'container=~"hub|", k8s_container_name=~"hub|"}'
+)
+
 # Spawn time as JupyterHub logs it: "User <name> took 5.329 seconds to start".
 SPAWN_SECONDS = (
-    '{namespace="jupyter", container="hub"} |= "seconds to start" '
+    f'{HUB_LOG} |= "seconds to start" '
     "| regexp `took (?P<spawn>[0-9.]+) seconds to start` | unwrap spawn"
 )
 
@@ -380,6 +389,8 @@ def create(
     create_dashboard(
         "core-portfolio-performance-dashboard",
         folder_uid,
-        _dashboard_json(timeseries_panel, stat_panel, table_panel, row_panel),
+        with_source_selector(
+            _dashboard_json(timeseries_panel, stat_panel, table_panel, row_panel)
+        ),
         resource_opts,
     )
