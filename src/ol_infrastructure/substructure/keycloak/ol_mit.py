@@ -11,6 +11,7 @@ reserved for break-glass administrative access; there is no public registration.
 """
 
 import json
+from pathlib import Path
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
@@ -27,6 +28,21 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
     SamlIdpConfig,
     onboard_saml_idp,
 )
+
+SAVED_IDP_METADATA_DIR = Path(__file__).parent.joinpath("files/ol_mit")
+
+# Touchstone's Okta apps: one for Production, one shared by CI and QA. Each
+# entry is the metadata URL and the saved copy used when Okta doesn't answer.
+TOUCHSTONE_OKTA_METADATA = {
+    "production": (
+        "https://okta.mit.edu/app/exk12ad6wcgegsrLi698/sso/saml/metadata",
+        "touchstone_production_metadata.xml",
+    ),
+    "nonprod": (
+        "https://okta.mit.edu/app/exk128ohli7aTT5xA698/sso/saml/metadata",
+        "touchstone_nonprod_metadata.xml",
+    ),
+}
 
 
 def create_ol_mit_realm(  # noqa: PLR0913
@@ -340,17 +356,25 @@ def create_ol_mit_realm(  # noqa: PLR0913
     # MIT Touchstone SAML identity provider
     # Uses the Okta metadata endpoint so that the cert and SSO URL are resolved
     # at deploy time and Keycloak can auto-refresh them at runtime.
+    touchstone_metadata_url, touchstone_saved_file = TOUCHSTONE_OKTA_METADATA[
+        "production" if stack_info.env_suffix == "production" else "nonprod"
+    ]
+    # An overridden URL points at a different Okta app, which the saved copy
+    # doesn't describe.
+    touchstone_metadata_url_override = keycloak_realm_config.get(
+        "ol-mit-touchstone-metadata-url"
+    )
     onboard_saml_idp(
         SamlIdpConfig(
             idp_alias="touchstone-idp",
             idp_display_name="MIT Touchstone",
             org_saml_metadata_url=(
-                keycloak_realm_config.get("ol-mit-touchstone-metadata-url")
-                or (
-                    "https://okta.mit.edu/app/exk12ad6wcgegsrLi698/sso/saml/metadata"
-                    if stack_info.env_suffix == "production"
-                    else "https://okta.mit.edu/app/exk128ohli7aTT5xA698/sso/saml/metadata"
-                )
+                touchstone_metadata_url_override or touchstone_metadata_url
+            ),
+            org_saml_metadata_xml=(
+                None
+                if touchstone_metadata_url_override
+                else SAVED_IDP_METADATA_DIR.joinpath(touchstone_saved_file).read_text()
             ),
             keycloak_url=keycloak_url,
             realm_id=ol_mit_realm.id,
