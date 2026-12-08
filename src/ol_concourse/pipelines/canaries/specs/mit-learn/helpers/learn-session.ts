@@ -24,45 +24,59 @@ export function learnSession(): { cookieName: string; cookieDomain: string; apiU
 }
 
 /**
- * Assert that the signed-in context carries exactly the Learn session cookie
- * the gateways are configured to read, and that every route group sharing it
- * resolves the same user.
+ * Assert that every route group sharing the Learn session resolves the same
+ * user from it, and that the browser then holds exactly the session cookie the
+ * gateways are configured with.
  *
  * A stack whose cookie name or domain drifts from LearnSession fails silently
  * for users: its pass-through routes treat them as anonymous while the rest of
  * Learn shows them signed in. Both halves are checked because they catch
- * different drifts: the cookie check catches the login route writing the wrong
- * name or Domain, and the per-group check catches a reader looking for a name
- * the login never wrote.
+ * different drifts: the per-group check catches a reader looking for a name the
+ * login never wrote, and the cookie check catches a login writing the wrong
+ * name or Domain. The cookies are read last so that a group which quietly logs
+ * the user in again under its own drifted settings has written its cookie by
+ * then.
  */
 export async function expectSharedLearnSession(context: BrowserContext): Promise<void> {
   const { cookieName, cookieDomain, apiUrl } = learnSession()
+
+  async function me(path: string, group: string): Promise<Record<string, unknown>> {
+    const response = await context.request.get(`${apiUrl}${path}`)
+    await expect(response, `${group} answers ${path}`).toBeOK()
+    return response.json()
+  }
+
+  // One user, seen the same way by each route group the Learn frontend calls
+  // with this cookie. Each answers 200 when anonymous too, so the body is what
+  // tells them apart.
+  const learn = await me("/api/v0/users/me/", "mit-learn")
+  expect(learn.is_authenticated, "mit-learn sees the session").toBe(true)
+  expect(learn.global_id, "mit-learn has a global_id for the user").toBeTruthy()
+
+  const mitxonline = await me("/mitxonline/api/v0/users/current_user/", "MITx Online")
+  expect(mitxonline.is_authenticated, "MITx Online's /mitxonline routes see the session").toBe(true)
+  expect(mitxonline.global_id, "MITx Online resolves the same user").toBe(learn.global_id)
+
+  // Anonymous, learn-ai answers {"anonymous": true} and carries no global_id.
+  const learnAi = await me("/ai/me/", "learn-ai")
+  expect(learnAi.global_id, "learn-ai's /ai routes resolve the same user").toBe(learn.global_id)
 
   // Every gateway session cookie the browser holds for a Learn host, by name
   // and Domain. Matched on the shared `_apisix_session` stem rather than on the
   // expected name, so a cookie written under a drifted name shows up here
   // instead of being filtered out. A host-only cookie on api.<env>... is still a
   // Learn host, which is why the match is a suffix rather than equality.
-  const gatewaySessions = (await context.cookies())
+  const learnCookies = (await context.cookies())
     .filter((cookie) => cookie.name.includes("_apisix_session"))
     .filter((cookie) => `.${cookie.domain.replace(/^\./, "")}`.endsWith(cookieDomain))
+  // lua-resty-session splits a session over ~4KB into <name>, <name>2,
+  // <name>3...; a chunk is part of the cookie it continues, not a second one.
+  const held = new Set(learnCookies.map((cookie) => `${cookie.name}; Domain=${cookie.domain}`))
+  const gatewaySessions = learnCookies
+    .filter((cookie) => {
+      const base = cookie.name.replace(/\d+$/, "")
+      return base === cookie.name || !held.has(`${base}; Domain=${cookie.domain}`)
+    })
     .map((cookie) => `${cookie.name}; Domain=${cookie.domain}`)
   expect(gatewaySessions).toEqual([`${cookieName}; Domain=${cookieDomain}`])
-
-  // One user, seen the same way by each route group the Learn frontend calls
-  // with this cookie. Each answers 200 when anonymous too, so the status says
-  // nothing; the body does.
-  const learn = await (await context.request.get(`${apiUrl}/api/v0/users/me/`)).json()
-  expect(learn.is_authenticated, "mit-learn sees the session").toBe(true)
-  expect(learn.global_id, "mit-learn has a global_id for the user").toBeTruthy()
-
-  const mitxonline = await (
-    await context.request.get(`${apiUrl}/mitxonline/api/v0/users/current_user/`)
-  ).json()
-  expect(mitxonline.is_authenticated, "MITx Online's /mitxonline routes see the session").toBe(true)
-  expect(mitxonline.global_id, "MITx Online resolves the same user").toBe(learn.global_id)
-
-  // Anonymous, learn-ai answers {"anonymous": true} and carries no global_id.
-  const learnAi = await (await context.request.get(`${apiUrl}/ai/me/`)).json()
-  expect(learnAi.global_id, "learn-ai's /ai routes resolve the same user").toBe(learn.global_id)
 }

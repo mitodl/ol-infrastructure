@@ -209,17 +209,19 @@ the spec. `pipeline.py` renders them from `bridge.lib.constants.LearnSession`, t
 definition the stacks build their gateway config from, into
 `CANARY_LEARN_SESSION_COOKIE`, `CANARY_LEARN_SESSION_DOMAIN` and `CANARY_LEARN_API_URL`.
 
-**1. The browser holds exactly one gateway session cookie for the Learn hosts, with the
-expected name and Domain.** Every `*_apisix_session*` cookie on a Learn host is listed,
-so a cookie written under a drifted name or a host-only Domain shows up as a diff
-instead of being filtered out. On RC that is `mitlearn_apisix_session_qa` on
-`.rc.learn.mit.edu`.
-
-**2. mit-learn, MITx Online and learn-ai each resolve the same user.** Each `me`
+**1. mit-learn, MITx Online and learn-ai each resolve the same user.** Each `me`
 endpoint answers 200 when anonymous too, so the check is on the body:
 `is_authenticated` from mit-learn and MITx Online, and the same `global_id` from all
 three. ol-analytics-api is not checked, because it has no endpoint that identifies the
 caller.
+
+**2. The browser then holds exactly one gateway session cookie for the Learn hosts,
+with the expected name and Domain.** Every `*_apisix_session*` cookie on a Learn host
+is listed, so a cookie written under a drifted name or a host-only Domain shows up as
+a diff instead of being filtered out. On RC that is `mitlearn_apisix_session_qa` on
+`.rc.learn.mit.edu`. Chunks of an oversized session (`<name>2`, `<name>3`) count as the
+cookie they continue. This step runs after step 1, so a cookie written by a route group
+that logs the user in again under its own drifted settings is already in the list.
 
 ---
 
