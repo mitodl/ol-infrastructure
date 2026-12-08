@@ -218,7 +218,7 @@ OPENSEARCH_CHART_VERSION = "3.11.0"
 # renovate: datasource=docker depName=valkey packageName=valkey/valkey
 VALKEY_VERSION = "7.2.16-alpine"
 # renovate: datasource=docker depName=mailpit packageName=axllent/mailpit
-MAILPIT_VERSION = "v1.34.0"
+MAILPIT_VERSION = "v1.34.1"
 # renovate: datasource=docker depName=litellm packageName=ghcr.io/berriai/litellm
 LITELLM_VERSION = "1.111.1"
 # Keep this on a plain release tag. Renovate never proposes an update from a
