@@ -92,6 +92,12 @@ observability_enabled = config.get_bool("observability_enabled") is not False
 # of Pulumi.local-dev.core.Dev.yaml.
 log_retention_period = config.get("log_retention_period") or "168h"
 
+# The shared Postgres serves every app Tilt runs plus the test suites run by
+# local-dev/scripts/test-in-pod.py. The defaults fit two `-n 4` runs at once;
+# raise these in the gitignored stack file to run more.
+postgres_memory_limit = config.get("postgres_memory_limit") or "512Mi"
+postgres_max_connections = config.get_int("postgres_max_connections") or 100
+
 # Which apps the developer has switched on, forwarded by the Tiltfile from
 # tilt_config.json's enabled_apps. Only the app-specific resources added since
 # per-app gating existed consult this -- the four original apps' namespaces and
@@ -309,7 +315,12 @@ if observability_enabled:
 
 # Create database cluster (needed by Keycloak, LiteLLM)
 db = create_database(
-    _k8s, namespaces["local-infra"], CNPG_CHART_VERSION, CNPG_POSTGRES_VERSION
+    _k8s,
+    namespaces["local-infra"],
+    CNPG_CHART_VERSION,
+    CNPG_POSTGRES_VERSION,
+    memory_limit=postgres_memory_limit,
+    max_connections=postgres_max_connections,
 )
 
 create_ai_services(_k8s, namespaces["local-infra"], db.cluster, _infra_dir)
