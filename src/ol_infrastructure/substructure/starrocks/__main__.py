@@ -130,9 +130,19 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     information_schema read of the Glue raw schema (2,744 tables on QA) took
 #     8-15 s on 2026-11-17. dbt reads it whenever it looks up a relation in a
 #     source schema.
+#   enable_spill_to_remote_storage, spill_storage_volume: once a CN's local
+#     spill directory is full, keep spilling to SPILL_STORAGE_VOLUME (S3)
+#     instead of failing the query. In the 2026-12-03 full production dev
+#     build, three tracking-log models failed together when both CNs' ~380 GB
+#     spill directories filled ("acquire size error: dir
+#     /opt/starrocks/cn/spill"). If the volume does not exist, StarRocks
+#     leaves remote spill off.
+SPILL_STORAGE_VOLUME = "spill_volume"
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
     "session.new_planner_optimize_timeout": "30000",
+    "session.enable_spill_to_remote_storage": "true",
+    "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
 }
 _batch_session_properties_sql = ", ".join(
     f'"{key}" = "{value}"' for key, value in BATCH_SESSION_PROPERTIES.items()
@@ -401,6 +411,45 @@ gravitino_catalog_enabled = (
     starrocks_config.get_bool("gravitino_catalog_enabled") or False
 )
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
+
+# --- Spill storage volume ---------------------------------------------------
+# Where BATCH_SESSION_PROPERTIES sends a query's spill once its CN's local spill
+# directory is full: the spill bucket applications/starrocks creates. CNs write
+# and read it with their IRSA role through the SDK default chain, as fe.conf does
+# for the shared-data volume; applications/starrocks grants that role the spill
+# bucket and its KMS key in the shared-data-s3-policy. LOCATIONS can't be
+# altered, so a new bucket replaces the volume.
+_spill_volume_sql = applications_stack.require_output("spill_bucket_name").apply(
+    lambda bucket: (
+        f"CREATE STORAGE VOLUME IF NOT EXISTS {SPILL_STORAGE_VOLUME}\n"
+        "TYPE = S3\n"
+        f"LOCATIONS = ('s3://{bucket}/')\n"
+        "COMMENT 'Query spill once a CN local spill directory is full'\n"
+        "PROPERTIES (\n"
+        '    "enabled" = "true",\n'
+        f'    "aws.s3.region" = "{aws_region}",\n'
+        f'    "aws.s3.endpoint" = "https://s3.{aws_region}.amazonaws.com",\n'
+        '    "aws.s3.use_aws_sdk_default_behavior" = "true"\n'
+        ");"
+    )
+)
+spill_volume_setup = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-storage-volume",
+    create=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": _spill_volume_sql,
+        "STARROCKS_DELETE_SQL": (
+            f"DROP STORAGE VOLUME IF EXISTS {SPILL_STORAGE_VOLUME};"
+        ),
+    },
+    triggers=[_spill_volume_sql],
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
 
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
