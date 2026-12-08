@@ -1,4 +1,4 @@
-"""The 11 mitodl teams, as data plus a loop.
+"""The 12 mitodl teams, as data plus a loop.
 
 Teams are declared here; team ROSTERS are not (plan section 4.7). Pulumi manages
 which teams exist and -- in the repositories project -- what each team can do. It
@@ -154,7 +154,7 @@ for slug in _in_parent_order(TEAMS):
         name=spec["name"],
         description=spec.get("description"),
         privacy=spec["privacy"],
-        # Uniform across all 11 today; move into TEAMS if that stops being true.
+        # Uniform across all 12 today; move into TEAMS if that stops being true.
         notification_setting="notifications_enabled",
         # `parent_team_id` accepts a slug as well as a numeric id, so nesting needs
         # no output plumbing. depends_on still has to be explicit: a plain string
