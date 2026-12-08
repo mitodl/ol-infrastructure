@@ -16,7 +16,7 @@ not assumed — see [Where the journeys come from](#where-the-journeys-come-from
 | `homepage.spec.ts` | Homepage renders in a real browser | `/` — #3, 6,243/day | anonymous | Active |
 | `hubspot-tracking.spec.ts` | HubSpot tracking script (`js.hs-scripts.com`) loads on the homepage | `/` — rides the #3 homepage render | anonymous | Active |
 | `login-and-search.spec.ts` | Log in, reach the dashboard, then search from the header box | `/dashboard` — #11 by volume at 121/day, but **#1 by cost of silent failure** | signed in | Active |
-| `shared-session.spec.ts` | Login writes the shared Learn session cookie under the name and Domain `LearnSession` defines, and mit-learn, MITx Online (`/mitxonline/*`) and learn-ai (`/ai/*`) all resolve the same user from it | No route of its own; it guards every signed-in call those three make through the shared gateway session | signed in | Active |
+| `shared-session.spec.ts` | Login writes the shared Learn session cookie under the name and Domain `LearnSession` defines, mit-learn, MITx Online (`/mitxonline/*`) and learn-ai (`/ai/*`) all resolve the same user from it, and each group's own login route writes that same cookie | No route of its own; it guards every signed-in call those three make through the shared gateway session | signed in | Active |
 
 The two search journeys are deliberately separate rather than merged. They fail for
 different reasons: `login-and-search.spec.ts` covers typing into the homepage header
