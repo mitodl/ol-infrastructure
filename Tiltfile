@@ -708,8 +708,10 @@ local_resource(
 # into each app's database. The apps-infra stack configures the same values on
 # the Keycloak side; the apps validate them as django-oauth-toolkit AccessToken
 # rows, which exist only once something creates them. It execs into each app's
-# web Deployment, so it waits for those to be up; on a fresh `tilt up` it would
-# otherwise run before either exists and fail.
+# web Deployment, so it waits for those resources; on a fresh `tilt up` it would
+# otherwise run before either exists and fail. A Pulumi-rendered app's resource
+# is ready when the apply finishes, before its pods are, so the script also
+# waits for each rollout.
 #
 # Only the apps that receive SCIM need it, so it is skipped unless one is on.
 scim_app_deploys = [

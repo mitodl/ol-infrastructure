@@ -25,12 +25,16 @@
 #   ./local-dev/scripts/seed-scim-tokens.sh [--app <name>]
 #
 # Apps whose deployment is absent are skipped, so this works on a stack running
-# only one of them. It fails only if no app was seeded at all.
+# only one of them. It fails if any app fails, or if no app was seeded at all.
 #
 # Token values default to the same literals the Pulumi stack defaults to.
 # Override both sides together, e.g.:
 #   pulumi config set --stack local-dev.apps-infra.Dev learn_scim_token <value>
 #   LEARN_SCIM_TOKEN=<value> ./local-dev/scripts/seed-scim-tokens.sh
+#
+# Each app's deployment has ROLLOUT_TIMEOUT (default 10m) to finish rolling out
+# before its token is written. A longer value doesn't help a stuck pod: the
+# Deployment's own progress deadline (600s by default) fails the wait first.
 
 set -euo pipefail
 
@@ -39,6 +43,9 @@ MITXONLINE_SCIM_TOKEN="${MITXONLINE_SCIM_TOKEN:-local-dev-mitxonline-scim-token}
 # Both apps use username as USERNAME_FIELD; mitxonline additionally requires a
 # non-blank email.
 SERVICE_USERNAME="scim-service@ol.test"
+# A fresh mitxonline pod runs collectstatic in an init container, then waits for
+# Tilt's live-update copy before it is ready.
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-10m}"
 ONLY_APP=""
 
 while [[ $# -gt 0 ]]; do
@@ -46,7 +53,7 @@ while [[ $# -gt 0 ]]; do
         --app)
             [[ $# -ge 2 ]] || { echo "--app requires a value" >&2; exit 1; }
             ONLY_APP="$2"; shift 2 ;;
-        -h|--help) sed -n '2,33p' -- "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,37p' -- "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -128,6 +135,17 @@ seed_app() {
     # under set -e and leave the other app unseeded.
     if ! kubectl --context local-dev get deploy "${deploy}" -n "${ns}" >/dev/null 2>&1; then
         skip "${app}: no ${deploy} in ${ns}, skipping."
+        return 0
+    fi
+
+    # A Pulumi-rendered app's Tilt resource is ready once the apply finishes,
+    # not once its pods are, so the new pod can still be in Init here and the
+    # exec would find no app container.
+    log "Waiting for ${deploy} to roll out..."
+    if ! kubectl --context local-dev rollout status "deploy/${deploy}" -n "${ns}" \
+        --timeout="${ROLLOUT_TIMEOUT}"; then
+        err "${app}: ${deploy} did not finish rolling out (see kubectl's message above)."
+        failed=$((failed + 1))
         return 0
     fi
 
