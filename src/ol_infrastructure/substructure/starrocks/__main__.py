@@ -710,33 +710,37 @@ GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"""
 # the dbt models. admin, ol_platform_admin and ol_data_engineer need none of
 # these: db_admin covers every database and MV.
 #
-# b2b_learner_records holds individually identifying learner records for
-# ol-analytics-api's b2b_learner_records tenant. It is kept out of b2b_analytics
-# so it can be granted to that tenant's role on its own once per-tenant users
-# exist; until then the grants below reach both databases.
+# b2b_learner_records holds individually identifying learner records (names and
+# email addresses) for ol-analytics-api's b2b_learner_records tenant, which
+# reads them as app. app is the only role below that reads it. Superset
+# (readonly), the batch readers (batch_readonly, which inherits readonly) and
+# the governance roles read b2b_analytics only, because none of them goes
+# through the tenant's consent checks. The database moves from app to a role of
+# the tenant's own once per-tenant users exist.
 SERVING_DATABASES = ("b2b_analytics", "b2b_learner_records")
-# Role -> its table privileges in SERVING_DATABASES. app also writes, for
-# `ol-dbt starrocks` builds from a laptop.
-_SERVING_TABLE_PRIVILEGES = {
-    "readonly": "SELECT",
-    "app": "SELECT, INSERT, UPDATE, DELETE",
-    "ol_data_analyst": "SELECT",
-    "ol_researcher": "SELECT",
-    "ol_business_analyst": "SELECT",
+_AGGREGATES_ONLY = ("b2b_analytics",)
+# Role -> its table privileges, and the SERVING_DATABASES it reads. app also
+# writes, for `ol-dbt starrocks` builds from a laptop.
+_SERVING_GRANTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "readonly": ("SELECT", _AGGREGATES_ONLY),
+    "app": ("SELECT, INSERT, UPDATE, DELETE", SERVING_DATABASES),
+    "ol_data_analyst": ("SELECT", _AGGREGATES_ONLY),
+    "ol_researcher": ("SELECT", _AGGREGATES_ONLY),
+    "ol_business_analyst": ("SELECT", _AGGREGATES_ONLY),
 }
 _serving_grants_sql = "\n".join(
     [
         *(f"CREATE DATABASE IF NOT EXISTS {db};" for db in SERVING_DATABASES),
         *(
             statement
-            for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
             for statement in (
                 f"GRANT USAGE ON CATALOG default_catalog TO ROLE {role};",
                 *(
                     f"GRANT {privileges} ON ALL TABLES IN DATABASE {db} TO ROLE {role};"
                     f"\nGRANT SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
                     f" TO ROLE {role};"
-                    for db in SERVING_DATABASES
+                    for db in databases
                 ),
             )
         ),
@@ -748,12 +752,26 @@ _serving_grants_sql = "\n".join(
     ]
 )
 # These roles held the same privileges ON ALL ... IN ALL DATABASES until
-# 2026-12. StarRocks revokes only the exact object named, so these leave the
-# per-database grants above in place.
+# 2026-12, and every one of them held them IN DATABASE b2b_learner_records until
+# the grants above were narrowed. StarRocks revokes only the exact object named,
+# so the ALL DATABASES revokes leave the per-database grants above in place.
 _serving_revokes_sql = "\n".join(
-    f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
-    f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE {role};"
-    for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+    [
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES"
+            f" FROM ROLE {role};"
+            for role, (privileges, _) in _SERVING_GRANTS.items()
+        ),
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN DATABASE {db} FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
+            f" FROM ROLE {role};"
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
+            for db in SERVING_DATABASES
+            if db not in databases
+        ),
+    ]
 )
 
 _roles_sql = _base_roles_sql + "\n\n" + _serving_grants_sql + _iceberg_roles_sql
