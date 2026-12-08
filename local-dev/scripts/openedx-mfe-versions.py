@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print how production builds each named Open edX MFE, as JSON for Tilt.
+r"""Print how production builds each named Open edX MFE, as JSON for Tilt.
 
 local-dev/apps/openedx/Tiltfile builds the legacy MFEs itself and calls this
 at load time, so the repository, branch and Node version it builds come from
@@ -7,8 +7,10 @@ the same OpenEdxApplicationVersion entries in
 src/bridge/settings/openedx/version_matrix.py that the production MFE pipeline
 builds from, rather than being restated in the Tiltfile.
 
-Usage:
-    openedx-mfe-versions.py --release master --deployment mitxonline learning authoring
+Usage (from the repository root; it imports bridge, so it needs the project
+environment):
+    uv run --project . python local-dev/scripts/openedx-mfe-versions.py \
+        --release master --deployment mitxonline learning authoring
 
 Prints {"<mfe>": {"repo": ..., "branch": ..., "node_version": ...}, ...}.
 Exits non-zero, naming what is missing, when the release or deployment is not

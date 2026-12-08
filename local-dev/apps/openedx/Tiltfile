@@ -255,8 +255,8 @@ else:
     # Which repository, branch and Node version each one builds from comes
     # from that matrix too (learning's upstream master is a frontend-base
     # library with no index.html, so the matrix pins it to "legacy-mfe").
-    # Without the learning MFE nothing serves
-    # /learn and every "go to course" link 404s. Without the authoring MFE
+    # Without the learning MFE nothing serves /learn and every "go to course"
+    # link 404s. Without the authoring MFE
     # Studio has no pages at all on the master release: its home view is a
     # redirect to COURSE_AUTHORING_MICROFRONTEND_URL and the shared header
     # template resolves the same URL on every page, 500.html included, so each
@@ -354,7 +354,7 @@ else:
         # Gates the mitxonline-specific plugin slots the bundle checks for by
         # name. The dagger build already takes --deployment-name; this is the
         # value the *browser* sees, which is a separate input.
-        "DEPLOYMENT_NAME=mitxonline",
+        "DEPLOYMENT_NAME=" + _openedx_deployment,
     ]
 
     # Read at load time: Starlark cannot import the matrix itself. A failed
