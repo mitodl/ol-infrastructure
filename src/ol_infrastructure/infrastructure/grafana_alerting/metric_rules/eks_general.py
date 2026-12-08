@@ -785,11 +785,17 @@ def create(
             # trigger appears as metric_name="s<index>-prometheus". An exact 0
             # held for 30m is the signal.
             #
+            # Webapp ScaledObjects only. Other Prometheus triggers can sit at
+            # 0 when healthy: the StarRocks CN ones read spill bytes and
+            # batch memory in use.
+            #
             # Production only, and not the CMS webapps, because both do go
-            # idle. Over the 30 days to 2026-12-08 the request query behind
-            # each production trigger was never 0 for 30m on mitxonline,
-            # mit-learn or any LMS, once on learn-ai, and for hours most
-            # nights on xpro CMS.
+            # idle and an exact 0 cannot tell idle from broken. Over the 30
+            # days to 2026-12-08 the request query behind each production
+            # trigger was never 0 for 30m on mitxonline, mit-learn, any LMS
+            # or the mitx CMSes. It was on one 5-minute sample for learn-ai,
+            # four for mitxonline CMS, and for hours most nights on xpro CMS.
+            # A CMS whose route is renamed is therefore not caught here.
             #
             # Setting ignoreNullValues to "false" instead would turn the
             # empty result into an invalid metric, which blocks scale-down
@@ -810,7 +816,7 @@ def create(
                     "description": "KEDA trigger {{ $labels.metric_name }} on HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has read exactly 0 for 30 minutes. KEDA reports an empty Prometheus result as 0, so the trigger's query probably matches no series and the workload is scaling on its other triggers alone. Run the query from the ScaledObject against Mimir: an empty result means the metric or the route label it selects is gone."
                 },
                 datas=rd(
-                    'max by (cluster, namespace, horizontalpodautoscaler, metric_name) (kube_horizontalpodautoscaler_status_target_metric{cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", horizontalpodautoscaler!~".*-cms-webapp-.*"}) == 0'
+                    'max by (cluster, namespace, horizontalpodautoscaler, metric_name) (kube_horizontalpodautoscaler_status_target_metric{cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", horizontalpodautoscaler=~"keda-hpa-.*-webapp-scaledobject", horizontalpodautoscaler!~".*cms.*"}) == 0'
                 ),
             ),
         ],
