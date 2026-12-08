@@ -22,6 +22,14 @@ OPENAI_KEYS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _restore_pulumi_config():
+    """_config replaces the process-wide config; put it back for later tests."""
+    saved = pulumi.runtime.config.CONFIG.get()
+    yield
+    pulumi.runtime.config.CONFIG.set(saved)
+
+
 @pytest.fixture
 def stack_reference(monkeypatch):
     """Stand in for the openai StackReference, which needs a Pulumi engine."""
