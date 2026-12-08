@@ -92,6 +92,7 @@ from ol_infrastructure.lib.pulumi_helper import (
 )
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import setup_vault_provider
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 stack_info = parse_stack()
 setup_vault_provider(stack_info)
@@ -356,7 +357,7 @@ starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
 published_app_env = starrocks_tls_server_name.apply(
     lambda host: {
         "STARROCKS_HOST": host,
-        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
     }
 )
 published_app_host_aliases = Output.all(

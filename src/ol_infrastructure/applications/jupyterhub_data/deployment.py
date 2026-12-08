@@ -54,6 +54,7 @@ from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 # Team notebook sharing. Every user pod mounts the same RWX EFS volume here, so
 # a notebook saved under it can be shared as
@@ -1012,7 +1013,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "extraEnv": {
                         **trino_env,
                         "STARROCKS_HOST": starrocks_tls_server_name,
-                        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+                        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
                         "JUPYTERHUB_SINGLEUSER_APP": (
                             "jupyter_server.serverapp.ServerApp"
                         ),
