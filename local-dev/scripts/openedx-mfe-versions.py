@@ -47,7 +47,13 @@ def main() -> int:
         )
         return 1
 
-    by_name = {str(version.application): version for version in versions}
+    # MFEs only: an IDA's runtime_version is a Python version, which must not
+    # reach the build as a Node version.
+    by_name = {
+        str(version.application): version
+        for version in versions
+        if version.application_type == "MFE"
+    }
     missing = [mfe for mfe in args.mfes if mfe not in by_name]
     if missing:
         sys.stderr.write(
