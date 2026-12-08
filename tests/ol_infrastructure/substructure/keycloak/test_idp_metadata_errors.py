@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from http.client import BadStatusLine
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlparse
 
 import httpx2
 import pulumi
@@ -418,9 +419,19 @@ def test_saved_saml_copy_builds_an_idp(path: Path):
     assert fields["single_sign_on_service_url"]
 
 
-def test_every_touchstone_okta_app_has_a_saved_copy():
-    for _, filename in ol_mit.TOUCHSTONE_OKTA_METADATA.values():
-        assert ol_mit.SAVED_IDP_METADATA_DIR.joinpath(filename).is_file()
+@pytest.mark.parametrize(
+    ("url", "filename"),
+    ol_mit.TOUCHSTONE_OKTA_METADATA.values(),
+    ids=ol_mit.TOUCHSTONE_OKTA_METADATA.keys(),
+)
+def test_touchstone_saved_copy_is_from_the_okta_app_it_backs(url: str, filename: str):
+    """A swapped pairing would deploy the other environment's app during an outage."""
+    # Okta metadata URLs are https://okta.mit.edu/app/<app id>/sso/saml/metadata
+    # and the app's entityID is http://www.okta.com/<app id>.
+    app_id = urlparse(url).path.split("/")[2]
+    saved = ol_mit.SAVED_IDP_METADATA_DIR.joinpath(filename).read_text()
+    fields = extract_saml_metadata(load_saml_metadata(None, saved))
+    assert fields["entity_id"] == f"http://www.okta.com/{app_id}"
 
 
 @pytest.mark.parametrize(
