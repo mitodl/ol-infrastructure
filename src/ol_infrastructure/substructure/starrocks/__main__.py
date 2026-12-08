@@ -451,14 +451,20 @@ spill_volume_setup = command.local.Command(
     ),
 )
 
-# OIDC logins (e.g. developers' starrocks_dev_* builds) have no StarRocks user
-# to carry BATCH_SESSION_PROPERTIES, so they get remote spill from these
-# globals. enable_spill stays off globally, so they reach only statements that
-# spill anyway, chiefly every INSERT into an Iceberg table: while
-# enable_connector_sink_spill is set (the default), InsertPlanner turns
-# enable_spill on for the statement and leaves the remote spill variables as
-# they are. The 2026-12-03 OIDC dev build filled cn-0's and cn-1's ~380 GB
-# local spill directories that way.
+# Remote spill for every session that starts from the global defaults rather
+# than BATCH_SESSION_PROPERTIES: OIDC logins (no StarRocks user to carry
+# properties, e.g. developers' starrocks_dev_* builds), Vault readonly and app
+# users, and async materialized view refreshes (a TaskRun resets to the
+# globals). enable_spill stays off globally, so these reach only statements
+# that spill anyway:
+#   - INSERTs into Iceberg and Hive tables and FILES(): while
+#     enable_connector_sink_spill is set (the default), InsertPlanner turns
+#     enable_spill on for the statement and leaves the remote spill variables
+#     as they are. The 2026-12-03 OIDC dev build filled cn-0's and cn-1's
+#     ~380 GB local spill directories that way.
+#   - async MV refreshes, which spill while the FE's
+#     enable_materialized_view_spill is on (the default).
+# Either kind goes to S3 only once its CN's local spill directory is full.
 spill_remote_globals_cmd = command.local.Command(
     f"starrocks-{stack_info.env_suffix}-spill-remote-globals",
     create=_exec_sql,
@@ -476,9 +482,13 @@ spill_remote_globals_cmd = command.local.Command(
             "SET GLOBAL spill_storage_volume = '';"
         ),
     },
-    # No triggers, for the reason on query_queue_cmd. depends_on puts the
-    # delete (back to the defaults) before the volume's DROP.
-    opts=ResourceOptions(depends_on=[spill_volume_setup]),
+    # No triggers, for the reason on query_queue_cmd. delete_before_replace
+    # keeps a replace from ending on the old resource's reset. depends_on puts
+    # the delete (back to the defaults) before the volume's DROP.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[spill_volume_setup],
+    ),
 )
 
 # --- Iceberg catalogs -------------------------------------------------------
