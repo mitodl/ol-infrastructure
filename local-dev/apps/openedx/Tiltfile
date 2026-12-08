@@ -29,9 +29,12 @@ load("../../tiltlib.star", "k8s_yaml_local", "current_root_domain")
 _openedx_app_dir = config.main_dir + "/local-dev/apps/openedx"
 
 
-def legacy_mfe(name, repo, public_path, env, lehrer_dir, slot_config):
+def legacy_mfe(name, repo, branch, public_path, env, lehrer_dir, slot_config):
     """Build frontend-app-<name> with lehrer's dagger module and serve it in-cluster.
 
+    branch is the upstream branch to build; keep it equal to the
+    application's branch_override in src/bridge/settings/openedx/
+    version_matrix.py ("master" where it has none).
     public_path is the URL prefix the bundle is built for and served under,
     without slashes ("learn"); env is the list of KEY=VALUE build variables
     apart from PUBLIC_PATH and APP_ID. PUBLIC_PATH is derived from
@@ -79,7 +82,7 @@ def legacy_mfe(name, repo, public_path, env, lehrer_dir, slot_config):
             " --node-version 24" +
             " --mfe-name " + name +
             " --mfe-repo " + repo +
-            " --mfe-branch master" +
+            " --mfe-branch " + branch +
             " --deployment-name mitxonline" +
             # Comma-separated because that is how dagger takes a `strings`
             # argument; no value may contain a comma.
@@ -243,12 +246,12 @@ else:
     # (frontend-app-authoring)
     #
     # lehrer's build_manifest.yaml ships only the frontend-base *site project*
-    # (admin-console / gradebook / instructor-dashboard). Neither of these has
-    # landed on frontend-base -- there is no @openedx/frontend-app-learning or
-    # @openedx/frontend-app-authoring on npm -- so they cannot join that site
-    # project, and version_matrix.py builds both the legacy way for every real
-    # deployment (no branch_override, unlike admin-console and gradebook which
-    # are pinned to "legacy-mfe"). Without the learning MFE nothing serves
+    # (admin-console / gradebook / instructor-dashboard), and every real
+    # deployment in version_matrix.py builds these two the legacy way instead.
+    # Learning's upstream master is a frontend-base library with no index.html
+    # to serve, so it builds from the "legacy-mfe" branch, the same
+    # branch_override production uses. Authoring has not landed on
+    # frontend-base and builds from master. Without the learning MFE nothing serves
     # /learn and every "go to course" link 404s. Without the authoring MFE
     # Studio has no pages at all on the master release: its home view is a
     # redirect to COURSE_AUTHORING_MICROFRONTEND_URL and the shared header
@@ -351,7 +354,7 @@ else:
     ]
 
     legacy_mfe(
-        "learning", "https://github.com/openedx/frontend-app-learning", "learn",
+        "learning", "https://github.com/openedx/frontend-app-learning", "legacy-mfe", "learn",
         _mfe_env + ["BASE_URL=https://lms." + _rd + "/learn"],
         lehrer_dir, _mfe_slot_config,
     )
@@ -359,7 +362,7 @@ else:
     # BASE_URL from studio_domain). configmaps/cms-config.yaml points the CMS's
     # COURSE_AUTHORING_MICROFRONTEND_URL at the same place.
     legacy_mfe(
-        "authoring", "https://github.com/openedx/frontend-app-authoring", "authoring",
+        "authoring", "https://github.com/openedx/frontend-app-authoring", "master", "authoring",
         _mfe_env + ["BASE_URL=https://studio." + _rd + "/authoring"],
         lehrer_dir, _mfe_slot_config,
     )
