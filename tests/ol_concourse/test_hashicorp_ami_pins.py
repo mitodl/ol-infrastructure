@@ -25,15 +25,9 @@ from ol_concourse.pipelines.infrastructure.vault.pipeline import vault_pipeline
     [(vault_pipeline, "VAULT_VERSION"), (consul_pipeline, "CONSUL_VERSION")],
 )
 def test_ami_build_reads_the_version_pin(pipeline, var):
-    """No release resource, and the build job reads the git-checked-out pin."""
+    """The build job reads the pin file from the git checkout."""
     definition = json.loads(pipeline.model_dump_json(exclude_none=True, by_alias=True))
 
-    assert not [r for r in definition["resources"] if r["type"] == "hashicorp-release"]
-    assert not [
-        t
-        for t in definition.get("resource_types", [])
-        if t["name"] == "hashicorp-release"
-    ]
     (build,) = [j for j in definition["jobs"] if j["name"] == "build-packer-template"]
     (put,) = [
         s
@@ -59,7 +53,7 @@ def _module_level_pipelines():
 
 
 def test_no_pipeline_builds_the_newest_hashicorp_release():
-    """No pipeline may use a `hashicorp-release` resource.
+    """No pipeline may use a `hashicorp-release` resource or resource type.
 
     shortcut: only module-level `Pipeline` objects are checked, not pipelines built
     inside functions; extend this if a new pipeline is built that way.
@@ -70,5 +64,6 @@ def test_no_pipeline_builds_the_newest_hashicorp_release():
         name
         for name, pipeline in pipelines.items()
         if any(r.type == "hashicorp-release" for r in pipeline.resources or [])
+        or any(t.name == "hashicorp-release" for t in pipeline.resource_types or [])
     ]
     assert not offenders
