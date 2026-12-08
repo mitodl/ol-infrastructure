@@ -158,7 +158,7 @@ GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.2"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts
 LOKI_CHART_VERSION = "7.7.0"
 # renovate: datasource=helm depName=mimir-distributed packageName=mimir-distributed registryUrl=https://grafana.github.io/helm-charts
-MIMIR_DISTRIBUTED_CHART_VERSION = "6.2.2"
+MIMIR_DISTRIBUTED_CHART_VERSION = "6.2.3"
 # renovate: datasource=docker depName=pdc-agent packageName=grafana/pdc-agent
 PDC_AGENT_VERSION = "0.0.69"
 # renovate: datasource=helm depName=dcgm-exporter packageName=dcgm-exporter registryUrl=https://nvidia.github.io/dcgm-exporter/helm-charts
