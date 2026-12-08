@@ -499,7 +499,9 @@ def _search_answers(answers: dict[str, list[str] | None]) -> Any:
         term = json.loads(argv[argv.index("--params") + 1])["q"]
         slugs = answers[term]
         if slugs is None:
-            return _completed(argv, "full-text index requires rebuild", returncode=1)
+            return migrate.subprocess.CompletedProcess(
+                argv, 1, "", "full-text index requires rebuild"
+            )
         return _completed(argv, json.dumps({"rows": [{"m.slug": s} for s in slugs]}))
 
     return fake_run
@@ -535,8 +537,9 @@ def test_the_stem_pairs_fail_on_a_difference_an_empty_result_or_a_refusal(
     assert result["ok"] is False
     assert "'cluster' and 'clusters' rank differently" in result["problems"]
     assert "search for 'write' returned no rows" in result["problems"]
-    assert any(
-        p.startswith("search for 'migration' failed") for p in result["problems"]
+    assert (
+        "search for 'migration' failed: full-text index requires rebuild"
+        in result["problems"]
     )
 
 

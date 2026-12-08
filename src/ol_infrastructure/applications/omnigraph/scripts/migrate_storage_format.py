@@ -1415,14 +1415,23 @@ def loopback_server(
         child.send_signal(signal.SIGTERM)
         try:
             child.wait(timeout=LOOPBACK_STOP_SECONDS)
+            stuck = False
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
-            sys.exit(
+            stuck = True
+        if stuck:
+            message = (
                 f"!!! the loopback omnigraph-server did not stop within "
                 f"{LOOPBACK_STOP_SECONDS}s of SIGTERM and was killed; its "
                 f"admission lock is still held:\n{log_tail()}"
             )
+            # A failure already ending the body (a refused load, say) is the
+            # one the pod log has to show, so it keeps propagating.
+            if sys.exc_info()[1] is not None:
+                LOG.error("%s", message)
+            else:
+                sys.exit(message)
     LOG.info("  loopback server stopped (exit %s)", child.returncode)
 
 
@@ -1528,7 +1537,8 @@ def bm25_stem_pairs(new_binary: str, new_root: str) -> dict[str, Any]:
             )
             if done.returncode != 0:
                 slugs[term] = None
-                problems.append(f"search for {term!r} failed: {done.stdout[-500:]}")
+                output = (done.stderr + done.stdout).strip()
+                problems.append(f"search for {term!r} failed: {output[-500:]}")
                 continue
             slugs[term] = [row["m.slug"] for row in json.loads(done.stdout)["rows"]]
             if not slugs[term]:
