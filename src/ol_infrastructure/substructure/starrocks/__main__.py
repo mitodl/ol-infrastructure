@@ -130,19 +130,25 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     information_schema read of the Glue raw schema (2,744 tables on QA) took
 #     8-15 s on 2026-11-17. dbt reads it whenever it looks up a relation in a
 #     source schema.
-#   enable_spill_to_remote_storage, spill_storage_volume: once a CN's local
-#     spill directory is full, keep spilling to SPILL_STORAGE_VOLUME (S3)
-#     instead of failing the query. In the 2026-12-03 full production dev
-#     build, three tracking-log models failed together when both CNs' ~380 GB
-#     spill directories filled ("acquire size error: dir
-#     /opt/starrocks/cn/spill"). If the volume does not exist, StarRocks
-#     leaves remote spill off.
+#   enable_spill_to_remote_storage, spill_storage_volume,
+#     disable_spill_to_local_disk: spill straight to SPILL_STORAGE_VOLUME (S3),
+#     never to the CN's local spill directory. In the 2026-12-03 full
+#     production dev build, three tracking-log models failed together when
+#     both CNs' ~380 GB spill directories filled ("acquire size error: dir
+#     /opt/starrocks/cn/spill"). Local-first spill with remote fallback did
+#     not help: rerun on 2026-12-08 with remote spill on, two of the models
+#     failed with the same error and wrote 0 bytes to S3. On 4.1 the CN
+#     falls back to S3 only when it allocates a new spill block, and the
+#     error comes from a block already on local disk growing. If the volume
+#     does not exist, StarRocks turns remote spill off and
+#     disable_spill_to_local_disk with it, so spill goes local again.
 SPILL_STORAGE_VOLUME = "spill_volume"
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
     "session.new_planner_optimize_timeout": "30000",
     "session.enable_spill_to_remote_storage": "true",
     "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
+    "session.disable_spill_to_local_disk": "true",
 }
 _batch_session_properties_sql = ", ".join(
     f'"{key}" = "{value}"' for key, value in BATCH_SESSION_PROPERTIES.items()
@@ -464,7 +470,7 @@ spill_volume_setup = command.local.Command(
 #     ~380 GB local spill directories that way.
 #   - async MV refreshes, which spill while the FE's
 #     enable_materialized_view_spill is on (the default).
-# Either kind goes to S3 only once its CN's local spill directory is full.
+# Both kinds spill straight to S3, for the reason on BATCH_SESSION_PROPERTIES.
 spill_remote_globals_cmd = command.local.Command(
     f"starrocks-{stack_info.env_suffix}-spill-remote-globals",
     create=_exec_sql,
@@ -474,12 +480,14 @@ spill_remote_globals_cmd = command.local.Command(
         **_mysql_env,
         "STARROCKS_SQL": (
             "SET GLOBAL enable_spill_to_remote_storage = true;\n"
-            f"SET GLOBAL spill_storage_volume = '{SPILL_STORAGE_VOLUME}';"
+            f"SET GLOBAL spill_storage_volume = '{SPILL_STORAGE_VOLUME}';\n"
+            "SET GLOBAL disable_spill_to_local_disk = true;"
         ),
         # SessionVariable.java defaults on branch-4.1.
         "STARROCKS_DELETE_SQL": (
             "SET GLOBAL enable_spill_to_remote_storage = false;\n"
-            "SET GLOBAL spill_storage_volume = '';"
+            "SET GLOBAL spill_storage_volume = '';\n"
+            "SET GLOBAL disable_spill_to_local_disk = false;"
         ),
     },
     # No triggers, for the reason on query_queue_cmd. delete_before_replace
