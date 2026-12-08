@@ -770,6 +770,49 @@ def create(
                     '{cluster=~".*-(production)", cronjob=~"omnigraph-optimize|omnigraph-cleanup|cms-edxapp-reindex-courses"} > 0)) > 1296000'
                 ),
             ),
+            # --- KEDA Prometheus trigger reading zero ---
+            # KEDA's prometheus scaler defaults ignoreNullValues to true, so a
+            # query that returns nothing is reported to the HPA as 0, not as
+            # an error. The webapp request-rate trigger (lib/k8s_keda.py) then
+            # asks for no replicas and the app scales on its cpu backstop
+            # alone, with nothing flagging it. That happened on
+            # applications-production from 2026-11-29 to 2026-12-07, when the
+            # APISIX exporter stopped serving apisix_http_status, and it is
+            # what a renamed OLApisixRoute or a stale query does too.
+            #
+            # The value comes from kube-state-metrics' view of the HPA status
+            # (allowlisted in substructure/aws/eks/grafana.py), where a KEDA
+            # trigger appears as metric_name="s<index>-prometheus". An exact 0
+            # held for 30m is the signal.
+            #
+            # Production only, and not the CMS webapps, because both do go
+            # idle. Over the 30 days to 2026-12-08 the request query behind
+            # each production trigger was never 0 for 30m on mitxonline,
+            # mit-learn or any LMS, once on learn-ai, and for hours most
+            # nights on xpro CMS.
+            #
+            # Setting ignoreNullValues to "false" instead would turn the
+            # empty result into an invalid metric, which blocks scale-down
+            # until Prometheus recovers.
+            #
+            # Appended rather than placed beside the HPA rules above: the
+            # provider tracks each rule's uid by its position in the group,
+            # so inserting mid-list hands every later rule's uid, with its
+            # state history and silences, to its neighbour.
+            alerting.RuleGroupRuleArgs(
+                name="KedaPrometheusTriggerReadsZero",
+                condition="C",
+                for_="30m",
+                no_data_state="OK",
+                exec_err_state="OK",
+                labels={"severity": "warning", "channel": "devops-warnings"},
+                annotations={
+                    "description": "KEDA trigger {{ $labels.metric_name }} on HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has read exactly 0 for 30 minutes. KEDA reports an empty Prometheus result as 0, so the trigger's query probably matches no series and the workload is scaling on its other triggers alone. Run the query from the ScaledObject against Mimir: an empty result means the metric or the route label it selects is gone."
+                },
+                datas=rd(
+                    'max by (cluster, namespace, horizontalpodautoscaler, metric_name) (kube_horizontalpodautoscaler_status_target_metric{cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", horizontalpodautoscaler!~".*-cms-webapp-.*"}) == 0'
+                ),
+            ),
         ],
         opts=resource_opts,
     )

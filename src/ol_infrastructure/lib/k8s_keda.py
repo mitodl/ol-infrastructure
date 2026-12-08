@@ -12,8 +12,11 @@ duplicated between ``applications/edxapp/k8s_autoscaling.py`` and
 
 **Requires APISIX.** Both Prometheus triggers query ``apisix_http_status`` /
 ``apisix_http_latency_bucket``. An application whose traffic does not traverse
-APISIX emits neither series, and a KEDA Prometheus trigger against a metric that
-does not exist reports an error rather than scaling. Confirm the application's
+APISIX emits neither series, and KEDA reports a Prometheus query that returns
+nothing as 0 (``ignoreNullValues`` defaults to true), so the trigger asks for no
+replicas without raising an error. ``KedaPrometheusTriggerReadsZero`` in
+``grafana_alerting/metric_rules/eks_general.py`` catches that in production, but
+only after the fact. Confirm the application's
 routes actually appear in ``count by (route) (apisix_http_status)`` before
 adopting this; several apps declare an ``OLApisixRoute`` in Pulumi yet emit no
 APISIX metrics in production.

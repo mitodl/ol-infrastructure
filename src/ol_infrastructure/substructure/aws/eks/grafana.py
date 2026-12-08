@@ -755,6 +755,13 @@ def setup_grafana(
                             "includeMetrics": [
                                 "kube_deployment_labels",
                                 "kube_pod_labels",
+                                # What each HPA last read for each of its
+                                # metrics, which is the only place a KEDA
+                                # trigger's value is visible: the KEDA operator
+                                # is not scraped. The grafana_alerting rule
+                                # KedaPrometheusTriggerReadsZero reads it. About
+                                # 70 series on the largest cluster.
+                                "kube_horizontalpodautoscaler_status_target_metric",
                             ],
                             # The default allowlist keeps kube_replicaset.*,
                             # and every Deployment's revision history leaves
