@@ -50,6 +50,10 @@ k8s_app_labels = K8sAppLabels(
     application=Application.mit_learn,
     component=Component.frontend,
     ou=BusinessUnit.mit_learn,
+    # The frontend's code now lives in mitodl/frontend-learn, but this stays
+    # mit-learn on purpose: these labels are the Deployment's spec.selector,
+    # which is immutable, so changing the value would make Pulumi delete and
+    # recreate the fixed-name `mit-learn-nextjs` Deployment (an outage).
     source_repository="https://github.com/mitodl/mit-learn",
     stack=stack_info,
 ).model_dump()
