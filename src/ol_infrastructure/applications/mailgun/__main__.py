@@ -1,14 +1,11 @@
-"""Manage Mailgun sending domains and their Route53 DNS records."""
-
-import functools
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import pulumi
 import pulumi_mailgun as mailgun
 from pulumi import Config
 from pulumi_aws import route53
-from pulumi_mailgun.outputs import DomainSendingRecordsSet
 
 from ol_infrastructure.lib.aws.route53_helper import (
     lookup_zone_id_from_domain,
@@ -31,96 +28,65 @@ DMARC_RECORD_VALUE = (
     " ruf=mailto:e00d0fc6@dmarc.mailgun.org,mailto:b0bb505c@inbox.ondmarc.com;"
 )
 
+MAILGUN_SPF_RECORD = "v=spf1 include:mailgun.org ~all"
+# Route53 rejects TXT strings longer than 255 characters, so longer values (2048-bit
+# DKIM keys) are split into quoted chunks. 254 matches the split in the live records.
+TXT_CHUNK_LENGTH = 254
+
 thirty_minutes = 60 * 30
 
-# SPF includes used when a domain's config does not set ``spf_includes``.
-DEFAULT_SPF_INCLUDES = ["mailgun.org"]
 
-
-def apex_txt_records(domain_cfg: dict[str, Any]) -> list[str]:
-    """Return every TXT value for a domain's apex record.
-
-    Route53 holds all TXT values for a name in one record set, so this record
-    replaces whatever is there. ``spf_includes`` lists the services allowed to
-    send as the domain (for example Zendesk or HubSpot alongside Mailgun), and
-    ``extra_txt_records`` keeps the other apex TXT values, such as site
-    verification tokens, that would otherwise be deleted.
-
-    :param domain_cfg: One entry from the ``ol_mailgun:domains`` stack config
-
-    :returns: The SPF record followed by any extra TXT values
-    """
-    includes: list[str] = domain_cfg.get("spf_includes", DEFAULT_SPF_INCLUDES)
-    spf_record = " ".join(
-        ["v=spf1", *(f"include:{include}" for include in includes), "~all"]
-    )
-    return [spf_record, *domain_cfg.get("extra_txt_records", [])]
-
-
-# Route53 allows at most 255 characters in each string of a TXT value.
-TXT_STRING_MAX_LENGTH = 255
-
-
-def dkim_txt_value(
-    sending_records: Sequence[DomainSendingRecordsSet],
+def dkim_record_value(
+    sending_records: Sequence[mailgun.outputs.DomainSendingRecordsSet],
     record_name: str,
 ) -> str:
-    """Return the DKIM TXT value Mailgun publishes for ``record_name``.
+    """Return the DKIM TXT value from a Mailgun domain's sending records.
 
-    Mailgun lists the SPF record first, then DKIM, then tracking CNAMEs (some
-    domains also have extra pdk CNAMEs). The DKIM record is found by name rather
-    than by position.
+    The order of the sending records differs between created and imported domains,
+    so the DKIM record is found by type and name rather than by position.
 
     :param sending_records: The domain's ``sending_records_sets``
-    :param record_name: The DKIM record name, e.g. ``mx._domainkey.example.com``
-
-    :returns: The DKIM value, split into two strings if it is too long for one
-    :raises ValueError: If Mailgun has no sending record with that name
+    :param record_name: The DKIM record name, ``<selector>._domainkey.<domain>``
+    :returns: The DKIM value, split into chunks Route53 accepts
+    :rtype: str
     """
     value = next(
         (
             record.value
             for record in sending_records
-            if record.name == record_name and record.value
+            if record.record_type == "TXT"
+            and record.name == record_name
+            and record.value
         ),
         None,
     )
     if value is None:
-        names = sorted(str(record.name) for record in sending_records)
         msg = (
-            f"Mailgun has no DKIM record named {record_name!r} (it has {names})."
-            " Set dkim_selector for this domain in the stack config."
+            f"Mailgun reports no TXT sending record named {record_name!r}; set the "
+            "domain's dkim_selector to the selector Mailgun signs with"
         )
         raise ValueError(msg)
-    if len(value) <= TXT_STRING_MAX_LENGTH:
-        return value
-    return f'{value[:254]}""{value[254:]}'
+    return '""'.join(
+        value[i : i + TXT_CHUNK_LENGTH] for i in range(0, len(value), TXT_CHUNK_LENGTH)
+    )
 
 
-# The Production stack first managed mail.learn.mit.edu under these names. The
-# aliases carry those resources over to the per-domain names, so Pulumi does not
-# delete them (and the live Mailgun domain and DNS records) as resources it no
-# longer declares.
-LEGACY_RESOURCE_NAMES: dict[str, dict[str, str]] = {
-    "mail.learn.mit.edu": {
-        "domain": "ol-mailgun-mitlearn-domain-production",
-        "spf": "ol-mailgun-mitlearn-spf-record",
-        "dkim": "ol-mailgun-mitlearn-dkim-record",
-        "mx": "ol-mailgun-mitlearn-mx-record",
-        "tracking": "ol-mailgun-mitlearn-tracking-record",
-    },
-}
-
-
-def with_legacy_alias(
-    opts: pulumi.ResourceOptions, domain_name: str, resource_kind: str
+def legacy_alias_opts(
+    domain_cfg: dict[str, Any], kind: str, opts: pulumi.ResourceOptions
 ) -> pulumi.ResourceOptions:
-    """Add an alias to a resource's earlier name, if it had one.
+    """Alias a resource to the name an older version of this program gave it.
 
-    A resource with a legacy name is already in state, so any import is dropped.
-    Pulumi would otherwise plan to replace it (delete and recreate).
+    Without the alias Pulumi would delete the old resource and import its live
+    object under the new name, and the delete would remove the live object. The
+    aliased resource is already in state, so any import option is dropped.
+
+    :param domain_cfg: The domain's entry from ``ol_mailgun:domains``
+    :param kind: Key into the domain's ``legacy_resource_names``
+    :param opts: The resource's options
+    :returns: ``opts``, aliased to the legacy name if the domain lists one
+    :rtype: pulumi.ResourceOptions
     """
-    legacy_name = LEGACY_RESOURCE_NAMES.get(domain_name, {}).get(resource_kind)
+    legacy_name = domain_cfg.get("legacy_resource_names", {}).get(kind)
     if legacy_name is None:
         return opts
     aliased = pulumi.ResourceOptions.merge(
@@ -134,8 +100,8 @@ for domain_cfg in domains:
     name: str = domain_cfg["name"]
     managed: bool = domain_cfg.get("managed", False)
     region: str = domain_cfg.get("region", "us")
-    dkim_selector: str = domain_cfg.get("dkim_selector", "mx")
-    dkim_record_name = f"{dkim_selector}._domainkey.{name}"
+
+    dkim_record_name = f"{domain_cfg.get('dkim_selector', 'mx')}._domainkey.{name}"
 
     zone_id = lookup_zone_id_from_domain(name)
     if zone_id is None:
@@ -147,7 +113,7 @@ for domain_cfg in domains:
         f"ol-mailgun-domain-{name}",
         click_tracking=domain_cfg.get("click_tracking", True),
         dkim_key_size=domain_cfg.get("dkim_key_size", 2048),
-        dkim_selector=dkim_selector,
+        dkim_selector=domain_cfg.get("dkim_selector", "mx"),
         force_dkim_authority=domain_cfg.get("force_dkim_authority", True),
         name=name,
         open_tracking=domain_cfg.get("open_tracking", True),
@@ -163,10 +129,10 @@ for domain_cfg in domains:
         ),
         web_scheme=domain_cfg.get("web_scheme", "https"),
         wildcard=domain_cfg.get("wildcard", False),
-        opts=with_legacy_alias(
-            mailgun_domain_opts(name, api_key, managed=managed, region=region),
-            name,
+        opts=legacy_alias_opts(
+            domain_cfg,
             "domain",
+            mailgun_domain_opts(name, api_key, managed=managed, region=region),
         ),
     )
 
@@ -184,22 +150,28 @@ for domain_cfg in domains:
         )
 
     # --- Route53 records ---
+    # The apex TXT record set also holds values other services need (domain
+    # verification, delegation tokens), so those are kept alongside the SPF value.
     route53.Record(
         f"ol-mailgun-spf-{name}",
         name=name,
         type="TXT",
         ttl=thirty_minutes,
-        records=apex_txt_records(domain_cfg),
+        records=[
+            *domain_cfg.get("extra_txt_records", []),
+            domain_cfg.get("spf", MAILGUN_SPF_RECORD),
+        ],
         zone_id=zone_id,
-        opts=with_legacy_alias(
-            route53_record_opts(zone_id, name, "TXT", managed=managed), name, "spf"
+        opts=legacy_alias_opts(
+            domain_cfg,
+            "spf",
+            route53_record_opts(zone_id, name, "TXT", managed=managed),
         ),
     )
 
     # Mailgun sets the DKIM value; we read it back from the domain resource.
     # The provider does not support uploading a custom DKIM value despite the UI
-    # offering that option. dkim_selector must match the selector Mailgun
-    # actually uses for the domain, which varies (mx, smtp, k1, pic, krs).
+    # offering that option.
     route53.Record(
         f"ol-mailgun-dkim-{name}",
         name=dkim_record_name,
@@ -207,15 +179,15 @@ for domain_cfg in domains:
         ttl=thirty_minutes,
         records=[
             mg_domain.sending_records_sets.apply(
-                functools.partial(dkim_txt_value, record_name=dkim_record_name)
+                partial(dkim_record_value, record_name=dkim_record_name)
             )
         ],
         zone_id=zone_id,
         allow_overwrite=True,
-        opts=with_legacy_alias(
-            route53_record_opts(zone_id, dkim_record_name, "TXT", managed=managed),
-            name,
+        opts=legacy_alias_opts(
+            domain_cfg,
             "dkim",
+            route53_record_opts(zone_id, dkim_record_name, "TXT", managed=managed),
         ),
     )
 
@@ -226,8 +198,10 @@ for domain_cfg in domains:
         ttl=thirty_minutes,
         records=["10 mxa.mailgun.org", "10 mxb.mailgun.org"],
         zone_id=zone_id,
-        opts=with_legacy_alias(
-            route53_record_opts(zone_id, name, "MX", managed=managed), name, "mx"
+        opts=legacy_alias_opts(
+            domain_cfg,
+            "mx",
+            route53_record_opts(zone_id, name, "MX", managed=managed),
         ),
     )
 
@@ -238,10 +212,10 @@ for domain_cfg in domains:
         ttl=thirty_minutes,
         records=["mailgun.org"],
         zone_id=zone_id,
-        opts=with_legacy_alias(
-            route53_record_opts(zone_id, f"email.{name}", "CNAME", managed=managed),
-            name,
+        opts=legacy_alias_opts(
+            domain_cfg,
             "tracking",
+            route53_record_opts(zone_id, f"email.{name}", "CNAME", managed=managed),
         ),
     )
 

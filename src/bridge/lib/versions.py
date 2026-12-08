@@ -3,7 +3,7 @@ AWS_CLI_VERSION = "2.42.7"
 # renovate: datasource=github-releases depName=concourse packageName=concourse/concourse
 CONCOURSE_VERSION = "8.3.4"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
 # renovate: datasource=github-releases depName=consul packageName=hashicorp/consul
-CONSUL_VERSION = "2.1.0"
+CONSUL_VERSION = "2.1.1"
 # renovate: datasource=github-releases depName=dagger packageName=dagger/dagger
 DAGGER_VERSION = "v0.21.12"
 # renovate: datasource=github-releases depName=keycloak packageName=keycloak/keycloak
@@ -144,7 +144,7 @@ MARIMO_OPERATOR_VERSION = "v0.3.0"
 # marker to sit on the line directly above the assignment, so any explanation
 # has to go above the marker.
 # renovate: datasource=docker depName=marimo-jupyterlab packageName=ghcr.io/mitodl/marimo-jupyterlab
-MARIMO_JUPYTERLAB_VERSION = "2026.12.07.522.1"
+MARIMO_JUPYTERLAB_VERSION = "2026.12.08.543.1"
 # The image published marimo apps run in (MarimoNotebook spec.image), from
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
@@ -152,7 +152,7 @@ MARIMO_RUNTIME_VERSION = "2026.11.24.5.1"
 # The JupyterHub service that publishes notebooks as MarimoNotebooks, from
 # ol-data-platform's build_notebook_publisher workflow, tagged the same way.
 # renovate: datasource=docker depName=notebook-publisher packageName=ghcr.io/mitodl/notebook-publisher
-NOTEBOOK_PUBLISHER_VERSION = "2026.12.07.310.1"
+NOTEBOOK_PUBLISHER_VERSION = "2026.12.07.311.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
 GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.2"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts
@@ -236,7 +236,7 @@ ALLOY_VERSION = "v1.22.0"
 GRAFANA_VERSION = "13.3.2"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
 # renovate: datasource=docker depName=hindsight-api packageName=ghcr.io/vectorize-io/hindsight-api
-HINDSIGHT_VERSION = "1.3.0-slim"
+HINDSIGHT_VERSION = "1.3.1-slim"
 # The stock uv image the Hindsight forget job runs its locked script on.
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
 UV_IMAGE_TAG = "0.13.10-python3.13-trixie-slim"

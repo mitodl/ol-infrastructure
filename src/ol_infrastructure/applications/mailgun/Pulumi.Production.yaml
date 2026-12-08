@@ -9,6 +9,13 @@ config:
     - google-site-verification=6nVwW8IfCkKurxDHXhWygowXPMzkc4qqu2yFz67UQHg
   - name: mail.learn.mit.edu
     managed: false
+    use_automatic_sender_security: false
+    legacy_resource_names:
+      domain: ol-mailgun-mitlearn-domain-production
+      spf: ol-mailgun-mitlearn-spf-record
+      dkim: ol-mailgun-mitlearn-dkim-record
+      mx: ol-mailgun-mitlearn-mx-record
+      tracking: ol-mailgun-mitlearn-tracking-record
     smtp_password:
       secure: v1:miEc4xN/8zdKaM9a:AC0teNwQ7pjoWxsmX5zfAFqVqmXHMphSrhzVGdyWDaHS5XG33n3zCMYyr50Xc23V
     credentials:
@@ -42,10 +49,8 @@ config:
     dkim_selector: k1
     # Zendesk sends support replies and HubSpot sends marketing mail as
     # xpro.mit.edu (mitodl/hq#14743).
-    spf_includes:
-    - mailgun.org
-    - mail.zendesk.com
-    - 4994459.spf07.hubspotemail.net
+    spf: v=spf1 include:mailgun.org include:mail.zendesk.com include:4994459.spf07.hubspotemail.net
+      ~all
     # The apex TXT record set also carries these values. Keep them, or the SPF
     # record replaces them. Add any new apex TXT value (such as a verification
     # token) here, not in Route53, or the next run deletes it.
