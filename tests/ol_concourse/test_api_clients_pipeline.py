@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from bridge.settings.apps import PRODUCTION_TAG_PREFIX
+from bridge.settings.libraries import LIBRARIES
 from ol_concourse.pipelines.libraries.api_clients_pipeline import (
     generate_api_client_pipeline,
 )
@@ -123,6 +124,20 @@ def test_a_publish_still_triggers_on_a_generated_client(variant):
         step = _get(job, client_repo)
         assert step["trigger"] is True
         assert step["passed"] == [GENERATE_JOB]
+
+
+@pytest.mark.parametrize("variant", PIPELINE_CONFIGS)
+def test_doof_publish_names_every_stable_publish_job(variant):
+    """`/doof publish` triggers the job bridge.settings.libraries names, so a
+    renamed or added publish job has to be registered there. #5995 split the
+    single `publish` job into `publish-<package>` and left the registry
+    pointing at a job that no longer existed.
+    """
+    pipeline = f"{variant}-api-client"
+    registered = {
+        lib.publish_job for lib in LIBRARIES.values() if lib.pipeline == pipeline
+    }
+    assert registered == {job["name"] for job in _publish_jobs(variant)}
 
 
 def test_every_variant_publishes_prereleases_off_main():
