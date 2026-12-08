@@ -250,7 +250,7 @@ is up.
 
 ## Prior art
 
-`mitodl/mit-learn` has its own Playwright suite at `e2e/` that can be pointed at RC via
+`mitodl/frontend-learn` has its own Playwright suite at `e2e/` that can be pointed at RC via
 `yarn playwright:rc`. It is a good application test suite and deliberately not reused
 here: it is a member of a Yarn 4 workspace, so running it installs the whole
 application monorepo, and its assertions are pinned to CMS copy, course IDs and

@@ -261,6 +261,23 @@ def get_docker_image_tag(app_prefix: str) -> str:
     return tag_value or sha_value  # type: ignore[return-value]
 
 
+def get_app_version(app_prefix: str) -> str:
+    """Return the version an application reports: its release, else its image ref.
+
+    The release-workflow pipelines deploy QA and Production by digest and name
+    the release in ``{app_prefix}_RELEASE_VERSION``, because a digest does not
+    say which release it is. CI and the legacy pipelines set no release version,
+    and their ``{app_prefix}_DOCKER_TAG`` (or digest) is the version they report.
+
+    :param app_prefix: Upper-case application prefix, e.g. ``"MIT_LEARN_NEXTJS"``.
+    :returns: The release version if set, otherwise what
+        :func:`get_docker_image_tag` returns.
+    :raises OSError: As :func:`get_docker_image_tag`, whose checks always run.
+    """
+    image_ref = get_docker_image_tag(app_prefix)
+    return os.environ.get(f"{app_prefix}_RELEASE_VERSION") or image_ref
+
+
 def _normalize_digest(value: str) -> str:
     """Ensure a digest value has the ``sha256:`` prefix."""
     return value if value.startswith("sha256:") else f"sha256:{value}"

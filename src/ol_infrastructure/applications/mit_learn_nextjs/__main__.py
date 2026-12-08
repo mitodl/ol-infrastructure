@@ -1,5 +1,7 @@
 """Pulumi program for deploying the MIT Learn Next.js application to Kubernetes."""
 
+import os
+
 import pulumi_kubernetes as kubernetes
 from kubernetes.utils.quantity import parse_quantity
 from pulumi import Config, ResourceOptions, export
@@ -28,7 +30,7 @@ from ol_infrastructure.lib.ol_types import (
 )
 from ol_infrastructure.lib.pulumi_helper import (
     format_docker_image_ref,
-    get_docker_image_tag,
+    get_app_version,
     make_stack_reference,
     merge_otel_resource_attributes,
     parse_stack,
@@ -38,7 +40,15 @@ stack_info = parse_stack()
 
 cluster_stack = make_stack_reference(projects.EKS, f"applications.{stack_info.name}")
 sentry_stack = make_stack_reference(projects.SENTRY, "default")
-MIT_LEARN_NEXTJS_DOCKER_TAG = get_docker_image_tag("MIT_LEARN_NEXTJS")
+# The release (e.g. 2026.12.21.1) in QA and Production, which the release
+# workflow deploys by digest; the image tag or digest in CI. It is the Sentry
+# release the source maps are uploaded under, so it must not be the digest.
+MIT_LEARN_NEXTJS_VERSION = get_app_version("MIT_LEARN_NEXTJS")
+# The pods also carry the release they run, as the release-workflow apps' do
+# (docker_image_config_kwargs). Only on the pod template: the Deployment's
+# selector is immutable. Not in CI, whose version can be a digest, which is not
+# a valid label value.
+_release_version = os.environ.get("MIT_LEARN_NEXTJS_RELEASE_VERSION")
 
 app_image = ecr_image_uri(
     format_docker_image_ref("mitodl/mit-learn-nextjs-app", "MIT_LEARN_NEXTJS")
@@ -57,6 +67,11 @@ k8s_app_labels = K8sAppLabels(
     source_repository="https://github.com/mitodl/mit-learn",
     stack=stack_info,
 ).model_dump()
+pod_labels = (
+    {**k8s_app_labels, "ol.mit.edu/version": _release_version}
+    if _release_version
+    else k8s_app_labels
+)
 
 setup_k8s_provider(kubeconfig=cluster_stack.require_output("kube_config"))
 
@@ -152,7 +167,7 @@ bindings = definition.MitLearnNextjsBindings(
         "NEXT_PUBLIC_APPZI_URL": nextjs_config.get("appzi_url") or "",
         # CDN TTL for HTML pages. Read on both the server (Cache-Control s-maxage)
         # and the client (React Query staleTime) -- see getCacheSMaxageSeconds in
-        # mit-learn's frontends/main/src/common/config.ts -- so it must carry the
+        # frontend-learn's frontends/main/src/common/config.ts -- so it must carry the
         # NEXT_PUBLIC_ prefix to reach the browser.
         "NEXT_PUBLIC_CACHE_S_MAXAGE_SECONDS": (
             nextjs_config.get("cache_s_maxage_seconds") or ""
@@ -179,7 +194,7 @@ bindings = definition.MitLearnNextjsBindings(
         "NEXT_PUBLIC_SENTRY_ENV": nextjs_config.require("sentry_env"),
         "NEXT_PUBLIC_SENTRY_PROFILES_SAMPLE_RATE": "0.25",
         "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE": "0.001",
-        "NEXT_PUBLIC_VERSION": MIT_LEARN_NEXTJS_DOCKER_TAG,
+        "NEXT_PUBLIC_VERSION": MIT_LEARN_NEXTJS_VERSION,
         "NEXT_PUBLIC_FEATURE_product_page_courses": "false",
         "NEXT_PUBLIC_FEATURE_article_viewer": "true",
         "NEXT_PUBLIC_FEATURE_video_shorts": "true",
@@ -223,7 +238,7 @@ bindings = definition.MitLearnNextjsBindings(
         "OTEL_RESOURCE_ATTRIBUTES": (
             f"deployment.environment={stack_info.env_suffix}"
             f",service.namespace=learn"
-            f",service.version={MIT_LEARN_NEXTJS_DOCKER_TAG}"
+            f",service.version={MIT_LEARN_NEXTJS_VERSION}"
         ),
     },
 )
@@ -300,7 +315,7 @@ mit_learn_nextjs_deployment = kubernetes.apps.v1.Deployment(
         ),
         template=kubernetes.core.v1.PodTemplateSpecArgs(
             metadata=kubernetes.meta.v1.ObjectMetaArgs(
-                labels=k8s_app_labels,
+                labels=pod_labels,
             ),
             spec=kubernetes.core.v1.PodSpecArgs(
                 dns_policy="ClusterFirst",

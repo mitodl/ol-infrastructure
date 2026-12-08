@@ -27,7 +27,8 @@ would create a false failure every time an editor changes a word.
 
 **Assert on the journey completing, not on the content it finds along the way.**
 
-`mitodl/mit-learn` has its own Playwright suite at `e2e/` that can be pointed at RC.
+`mitodl/frontend-learn` (the MIT Learn frontend, split out of `mitodl/mit-learn`) has
+its own Playwright suite at `e2e/` that can be pointed at RC.
 It is a good application test suite and deliberately not reused here; ADR 0011
 explains why.
 

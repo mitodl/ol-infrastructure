@@ -4,7 +4,7 @@ The `mit-learn-nextjs` pods' working set climbs for hours and never plateaus
 (see the heap-sizing notes in applications/mit_learn_nextjs/__main__.py).
 Working set alone cannot say whether that is JavaScript objects someone still
 references or native memory a library allocated. The app's runtime metrics
-(`frontends/main/src/runtime-metrics.ts` in mitodl/mit-learn) split it up, and
+(`frontends/main/src/runtime-metrics.ts` in mitodl/frontend-learn) split it up, and
 this dashboard reads them in the order a triage goes:
 
   1. Is the JS heap floor rising? `ol_v8js_memory_heap_used_after_gc_bytes` is
