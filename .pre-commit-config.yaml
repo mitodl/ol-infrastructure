@@ -48,7 +48,7 @@ repos:
     entry: python bin/falco-vcl
     language: python
     additional_dependencies:
-    - cyclopts==5.5.3
+    - cyclopts==5.6.0
     files: |
       (?x)(
         \.vcl$|
