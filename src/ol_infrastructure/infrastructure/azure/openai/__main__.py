@@ -180,7 +180,10 @@ class ModelConfig(BaseModel):
     # a version, and whether Azure accepts a Microsoft-format deployment with none (and
     # auto-upgrades it) is unverified.
     consumer_decision_models: dict[str, list[str]] = Field(
-        default_factory=lambda: {"learn-ai": ["Microsoft-Decision-1.1"]}
+        default_factory=lambda: {
+            "learn-ai": ["Microsoft-Decision-1.1"],
+            "mitlearn": ["Microsoft-Decision-1.1"],
+        }
     )
 
     # Per-model capacity overrides. Each model draws on its own quota pool, so a model

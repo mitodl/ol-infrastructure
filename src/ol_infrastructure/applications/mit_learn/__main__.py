@@ -99,12 +99,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
-from ol_infrastructure.lib.azure_workload_identity import (
-    azure_identity_env,
-    azure_identity_token_mount,
-    azure_identity_token_volume,
-    azure_openai_env,
-)
+from ol_infrastructure.lib.azure_workload_identity import azure_app_wiring
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
     security_txt_snippets,
@@ -1400,27 +1395,10 @@ env_vars.update(**mitlearn_config.get_object("vars"))
 # touched. Nothing here is secret: the managed identity is reached by exchanging the
 # projected ServiceAccount token mounted below, so the client id is an identifier
 # rather than a credential and there is nothing to rotate.
-#
-# A StackReference to a stack that does not exist fails the whole preview, so this is
-# a config switch that gets flipped per environment once infrastructure/azure/openai
-# has been deployed there.
-if mitlearn_config.get_bool("enable_azure_openai"):
-    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
-    env_vars.update(azure_identity_env(azure_openai_stack, "mitlearn"))
-    env_vars.update(
-        azure_openai_env(
-            azure_openai_stack,
-            "mitlearn",
-            api_version=mitlearn_config.get("azure_openai_api_version") or "v1",
-            default_deployment=mitlearn_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
-        )
-    )
-    azure_identity_volumes = [azure_identity_token_volume()]
-    azure_identity_volume_mounts = [azure_identity_token_mount()]
-else:
-    azure_identity_volumes = []
-    azure_identity_volume_mounts = []
+azure_env, azure_identity_volumes, azure_identity_volume_mounts = azure_app_wiring(
+    mitlearn_config, "mitlearn", stack_info.name
+)
+env_vars.update(azure_env)
 
 # Opik tracing of the embedding encoder through ol-llm. mit-learn leaves tracing off
 # unless OPIK_URL_OVERRIDE is set. Every environment traces to the Production Opik
