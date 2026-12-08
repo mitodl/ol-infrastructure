@@ -2,8 +2,7 @@ import itertools
 
 from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import GetStep, Identifier, Pipeline
-from ol_concourse.lib.resource_types import hashicorp_resource
-from ol_concourse.lib.resources import git_repo, hashicorp_release
+from ol_concourse.lib.resources import git_repo
 
 from ol_concourse.pipelines.constants import (
     PACKER_WATCHED_PATHS,
@@ -17,7 +16,6 @@ from ol_concourse.pipelines.versions_map import (
     project_version_paths,
 )
 
-consul_release = hashicorp_release(Identifier("consul-release"), "consul")
 consul_image_code = git_repo(
     Identifier("ol-infrastructure-packer"),
     uri="https://github.com/mitodl/ol-infrastructure",
@@ -51,15 +49,19 @@ consul_pulumi_substructure_code = git_repo(
     ],
 )
 
-get_consul_release = GetStep(get=consul_release.name, trigger=True)
-
 consul_ami_fragment = packer_jobs(
-    dependencies=[get_consul_release],
+    dependencies=[],
     image_code=consul_image_code,
     packer_template_path="src/bilder/images/",
     packer_vars={"app_name": "consul"},
     node_types=["server"],
-    env_vars_from_files={"CONSUL_VERSION": "consul-release/version"},
+    # Read the Renovate-managed pin, not the newest HashiCorp release, so the
+    # minimumReleaseAge cooldown applies to the AMI.
+    env_vars_from_files={
+        "CONSUL_VERSION": (
+            f"{consul_image_code.name}/src/bridge/lib/version_pins/CONSUL_VERSION"
+        )
+    },
     extra_packer_params={"only": ["amazon-ebs.third-party"]},
 )
 
@@ -136,11 +138,10 @@ combined_fragment = PipelineFragment.combine_fragments(
 )
 
 consul_pipeline = Pipeline(
-    resource_types=[*combined_fragment.resource_types, hashicorp_resource()],
+    resource_types=combined_fragment.resource_types,
     resources=[
         *combined_fragment.resources,
         consul_image_code,
-        consul_release,
         consul_pulumi_infrastructure_code,
         consul_pulumi_substructure_code,
     ],
