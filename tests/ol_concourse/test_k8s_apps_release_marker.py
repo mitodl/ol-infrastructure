@@ -30,8 +30,8 @@ from ol_infrastructure.infrastructure.grafana_alerting.release_markers import (
 )
 
 # One app per workflow: ol-analytics-api is on the release-resource workflow,
-# mit-learn-nextjs on the legacy release-branch one.
-APPS = ["ol-analytics-api", "mit-learn-nextjs"]
+# mit-learn on the legacy release-branch one.
+APPS = ["ol-analytics-api", "mit-learn"]
 INFRA_SHA = "3f2a9c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c"  # pragma: allowlist secret
 
 # What Grafana's fixed roles grant on organization annotations, and what each
