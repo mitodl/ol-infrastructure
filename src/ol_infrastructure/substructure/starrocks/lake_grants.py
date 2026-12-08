@@ -202,10 +202,11 @@ def glue_catalog_revokes_sql(catalog: str, env_suffix: str) -> str:
     table the mapping grants or has retired, and USAGE on the catalog. Most name
     a grant the role does not hold, so run them with ``revoke_step``.
 
-    A table grant this mapping never named (e.g. a dbt per-model grant applied
-    on the Glue catalog before dbt moved them to the Gravitino catalog) is not
-    covered. It grants nothing once USAGE is gone, but still shows in SHOW
-    GRANTS and needs a manual REVOKE.
+    A table grant this mapping never named (e.g. a dbt per-model grant on the
+    Glue catalog, or a table dropped from the mapping without moving it to
+    ``RETIRED_TABLE_ACCESS``) is not covered, and still reads the table:
+    StarRocks checks catalog USAGE for SET CATALOG, not for a fully qualified
+    SELECT. Revoke one by hand. On 2026-12-08 neither QA nor production had any.
 
     :param catalog: The StarRocks catalog name.
     :param env_suffix: The environment suffix of the lake the catalog reads,
