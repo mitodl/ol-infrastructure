@@ -71,7 +71,7 @@ Repository = "https://github.com/mitodl/ol-infrastructure"
 
 [dependency-groups]
 # CI installs only this group (.github/workflows/autofix.yml); `dev` includes it.
-prek = ["prek==0.5.12"]
+prek = ["prek==0.6.0"]
 dev = [
   { include-group = "prek" },
   "copier",
