@@ -1,7 +1,11 @@
-"""The Vault and Consul AMIs must build the Renovate-managed pin.
+"""HashiCorp binaries must come from a Renovate-managed pin, never the newest release.
 
-A `hashicorp-release` resource builds the newest HashiCorp release instead,
-which bypasses Renovate's review and minimumReleaseAge cooldown.
+A `hashicorp-release` resource builds the newest HashiCorp release instead, which
+bypasses Renovate's review and minimumReleaseAge cooldown. Two checks:
+
+- The Vault and Consul AMI pipelines read their version from the pin file.
+- No pipeline anywhere under `ol_concourse.pipelines` uses such a resource, so a
+  future HashiCorp product can't reintroduce the pattern.
 """
 
 import importlib
