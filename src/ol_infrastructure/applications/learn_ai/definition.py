@@ -434,11 +434,19 @@ def shared_plugins(
 
 
 def proxy_rewrite_plugin() -> OLApisixPluginConfig:
-    """Return the plugin that strips the /ai prefix before the upstream."""
+    """Return the plugin that strips the /ai prefix before the upstream.
+
+    It also tells learn-ai the prefix, so the Django admin builds its links and
+    redirects under /ai instead of landing on mit-learn's admin. "set" replaces
+    any value the client sent.
+    """
     return OLApisixPluginConfig(
         name="proxy-rewrite",
         enable=True,
-        config={"regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"]},
+        config={
+            "regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"],
+            "headers": {"set": {"X-Forwarded-Prefix": f"/{API_PATH_PREFIX}"}},
+        },
     )
 
 
