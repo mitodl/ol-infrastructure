@@ -40,9 +40,9 @@ and `MaaS` accounts, with format `Microsoft`, and the accounts above are kind `O
 Changing an account's kind replaces it, which would take down the GPT deployments on
 it, so the decision model gets its own account instead. The consumer's existing
 identity holds `Cognitive Services User` on it (OpenAI User's data actions are limited
-to `accounts/OpenAI/*`). Every decision model must have an `azure_openai:model_versions` entry in every stack, CI and QA included, and
-the stack fails at preview without one: whether Azure accepts a `Microsoft`-format
-deployment with no version is unverified. The app's pods get the account's endpoint as
+to `accounts/OpenAI/*`). Every decision model must have an `azure_openai:model_versions`
+entry in every stack, CI and QA included, and the stack fails at preview without one:
+whether Azure accepts a `Microsoft`-format deployment with no version is unverified. The app's pods get the account's endpoint as
 `OL_LLM_AZURE_DECISION_ENDPOINT` once `learn_ai:enable_azure_decision` (or
 `mitlearn:enable_azure_decision`) is set in that environment, which has to wait for this
 stack to apply there.
