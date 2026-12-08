@@ -25,9 +25,15 @@ image, including ones predating the ``python3-minimal`` the main container's
 script needs.
 
 A second initContainer snapshots the old root's ``__cluster`` ledger into the
-bucket's ``backups/`` prefix, and the script's pre-flight waits on the server
-and on every writer CronJob, two of which the witan stack owns. Hence the
-read-only Roles in both namespaces.
+bucket's ``backups/`` prefix, and the script's pre-flight waits on both servers
+(omnigraph-server here, witan-server in the witan namespace) and on every
+writer CronJob, two of which the witan stack owns. Hence the read-only Roles in
+both namespaces.
+
+The main container runs three programs from the NEW image: ``omnigraph`` for
+the bootstrap and the verification reads, ``omnigraph-server`` as the loopback
+server every load goes through, and ``render-policy-groups.py`` to render the
+policy bundles for the two actors that server admits.
 
 WHAT IT WILL NOT DO. It does not repoint the live cluster. That is
 ``omnigraph:storage_prefix`` — Pulumi config — and this pod holds no Pulumi
@@ -53,6 +59,10 @@ SCRIPT_FILENAME = "migrate_storage_format.py"
 SCRIPT_MOUNT_PATH = "/etc/omnigraph/migration"
 SHARED_BIN_PATH = "/shared-bin"
 OLD_BINARY_PATH = f"{SHARED_BIN_PATH}/omnigraph-old"
+# Where the server image installs the server and the policy-group renderer
+# (agent-kit docker/omnigraph-server.Dockerfile).
+NEW_SERVER_BINARY_PATH = "/usr/local/bin/omnigraph-server"
+RENDER_GROUPS_PATH = "/usr/local/bin/render-policy-groups.py"
 
 # Where the server image bakes its schemas. The rebuilt cluster config is
 # staged from these, so it declares the same schemas the running cluster does.
@@ -179,6 +189,7 @@ def create_storage_migration(  # noqa: PLR0913
     aws_cli_image: str,
     witan_namespace: str,
     witan_writer_cronjobs: list[str],
+    witan_server_deployment: str,
     server_deployment: kubernetes.apps.v1.Deployment,
     maintenance: OmnigraphMaintenance | None = None,
     opts: ResourceOptions | None = None,
@@ -224,8 +235,13 @@ def create_storage_migration(  # noqa: PLR0913
     stack does not own. Together with ``maintenance`` they are the writer
     CronJobs the Job's pre-flight waits on (suspended, nothing active) before it
     takes a baseline, which is why it gets read access to Jobs and CronJobs in
-    both namespaces, and to the Deployment and pods in its own, for as long as
-    the migration is armed.
+    both namespaces for as long as the migration is armed.
+
+    ``witan_server_deployment`` is witan-server, in ``witan_namespace``. The
+    witan stack scales it to zero off this stack's ``writers_frozen``, and the
+    pre-flight waits for it to have no pod as it does for
+    ``server_deployment``, hence get on that Deployment and list on pods in
+    both namespaces.
 
     ``backup_root`` is ``s3://<bucket>/backups``; the ``__cluster`` snapshot
     lands under a timestamped ``pre-<prefix>-`` directory there, copied by
@@ -257,21 +273,30 @@ def create_storage_migration(  # noqa: PLR0913
         resources=["cronjobs", "jobs"],
         verbs=["get", "list"],
     )
+
     # RBAC cannot scope `list` to a label selector, so this is every pod in the
     # namespace, for as long as the migration is armed.
-    server_rules = [
-        kubernetes.rbac.v1.PolicyRuleArgs(
-            api_groups=["apps"],
-            resources=["deployments"],
-            resource_names=[server_deployment.metadata.name],
-            verbs=["get"],
-        ),
-        kubernetes.rbac.v1.PolicyRuleArgs(
-            api_groups=[""], resources=["pods"], verbs=["list"]
-        ),
-    ]
+    def server_rules(
+        deployment_name: str | Output[str],
+    ) -> list[kubernetes.rbac.v1.PolicyRuleArgs]:
+        return [
+            kubernetes.rbac.v1.PolicyRuleArgs(
+                api_groups=["apps"],
+                resources=["deployments"],
+                resource_names=[deployment_name],
+                verbs=["get"],
+            ),
+            kubernetes.rbac.v1.PolicyRuleArgs(
+                api_groups=[""], resources=["pods"], verbs=["list"]
+            ),
+        ]
+
+    servers_by_namespace: dict[str, str | Output[str]] = {
+        namespace: server_deployment.metadata.name,
+        witan_namespace: witan_server_deployment,
+    }
     role_bindings = []
-    for role_namespace in (namespace, witan_namespace):
+    for role_namespace, server_name in servers_by_namespace.items():
         role = kubernetes.rbac.v1.Role(
             f"omnigraph-migration-writer-check-{role_namespace}-{stack_info.env_suffix}",
             metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -279,10 +304,7 @@ def create_storage_migration(  # noqa: PLR0913
                 namespace=role_namespace,
                 labels=k8s_global_labels,
             ),
-            rules=[
-                writer_rule,
-                *(server_rules if role_namespace == namespace else []),
-            ],
+            rules=[writer_rule, *server_rules(server_name)],
             opts=opts,
         )
         role_bindings.append(
@@ -455,6 +477,14 @@ def create_storage_migration(  # noqa: PLR0913
                                     value="/usr/local/bin/omnigraph",
                                 ),
                                 kubernetes.core.v1.EnvVarArgs(
+                                    name="OMNIGRAPH_NEW_SERVER_BINARY",
+                                    value=NEW_SERVER_BINARY_PATH,
+                                ),
+                                kubernetes.core.v1.EnvVarArgs(
+                                    name="OMNIGRAPH_RENDER_GROUPS",
+                                    value=RENDER_GROUPS_PATH,
+                                ),
+                                kubernetes.core.v1.EnvVarArgs(
                                     name="OMNIGRAPH_OLD_ROOT",
                                     value=old_storage_root,
                                 ),
@@ -483,9 +513,15 @@ def create_storage_migration(  # noqa: PLR0913
                                     value=Output.all(*writers).apply(" ".join),
                                 ),
                                 kubernetes.core.v1.EnvVarArgs(
-                                    name="OMNIGRAPH_SERVER_DEPLOYMENT",
+                                    name="OMNIGRAPH_SERVER_DEPLOYMENTS",
                                     value=Output.concat(
-                                        namespace, "/", server_deployment.metadata.name
+                                        namespace,
+                                        "/",
+                                        server_deployment.metadata.name,
+                                        " ",
+                                        witan_namespace,
+                                        "/",
+                                        witan_server_deployment,
                                     ),
                                 ),
                                 kubernetes.core.v1.EnvVarArgs(

@@ -4,8 +4,8 @@ The two functions here decide *what* gets migrated and *where* it lands, and
 both fail silently when they are wrong: a short graph list quietly leaves a
 repo's graph behind at the old root, and a botched repoint quietly rebuilds
 into a root nobody is serving — with `load` reporting success either way.
-Everything else in the script is subprocess orchestration against a real
-cluster, which is what the runbook rehearsal covers.
+The omnigraph calls are faked here; the rehearsal against real 0.17.1 and
+0.18.0 binaries is what checks them.
 """
 
 import hashlib
@@ -81,13 +81,15 @@ def test_graph_ids_match_what_the_cluster_declares(tmp_path: Path) -> None:
     `code-<repo>` ids are derived values, and rebuilding that list by hand is
     how a repo gets left behind at the old root.
     """
-    expected = sorted(build_cluster_graphs(REPOS))
+    expected = {
+        graph: spec["schema"] for graph, spec in build_cluster_graphs(REPOS).items()
+    }
 
-    found = migrate.graph_ids_from_cluster_config(_cluster_yaml(tmp_path))
+    found = migrate.graph_schemas_from_cluster_config(_cluster_yaml(tmp_path))
 
-    assert sorted(found) == expected
-    assert "council" in found
-    assert "code-bridge" in found
+    assert found == expected
+    assert found["council"] == "schema.pg"
+    assert found["code-bridge"] == "bridge-schema.pg"
 
 
 def test_policy_names_are_not_mistaken_for_graphs(tmp_path: Path) -> None:
@@ -95,7 +97,7 @@ def test_policy_names_are_not_mistaken_for_graphs(tmp_path: Path) -> None:
     identically. Reading them as graph ids would send the migration looking for
     stores named `memory_rules`.
     """
-    found = migrate.graph_ids_from_cluster_config(_cluster_yaml(tmp_path))
+    found = migrate.graph_schemas_from_cluster_config(_cluster_yaml(tmp_path))
 
     assert not [g for g in found if g.endswith("_rules")]
 
@@ -113,7 +115,7 @@ def test_repoint_rewrites_only_the_storage_line(tmp_path: Path) -> None:
     assert "storage: s3://ol-data-witan-ci/fmt6" in lines
     assert "storage: s3://ol-data-witan-ci" not in lines
     # The graph declarations must survive verbatim — same ids, same schemas.
-    assert sorted(migrate.graph_ids_from_cluster_config(config)) == sorted(
+    assert sorted(migrate.graph_schemas_from_cluster_config(config)) == sorted(
         build_cluster_graphs(REPOS)
     )
     assert config.read_text().count("schema:") == len(build_cluster_graphs(REPOS))
@@ -179,330 +181,462 @@ def test_a_config_with_no_storage_line_is_refused(tmp_path: Path) -> None:
         )
 
 
-def test_row_counts_are_parsed_per_table() -> None:
+def _completed(argv: list[str], stdout: str = "", returncode: int = 0) -> Any:
+    return migrate.subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+
+# `snapshot --json` as omnigraph 0.18.0 prints it, trimmed to two tables.
+# 0.17.1 prints the same keys.
+SNAPSHOT_JSON = {
+    "graph_branch": "main",
+    "graph_manifest_version": 5,
+    "internal_schema_version": 20,
+    "datasets": [
+        {
+            "entity_kind": "edge",
+            "type_name": "Supersedes",
+            "dataset_path": "edges/0000000000000009-00000000000000bd",
+            "published_dataset_version": 1,
+            "native_dataset_branch": None,
+            "entity_count": 0,
+        },
+        {
+            "entity_kind": "node",
+            "type_name": "Memory",
+            "dataset_path": "nodes/0000000000000001-00000000000000b5",
+            "published_dataset_version": 3,
+            "native_dataset_branch": None,
+            "entity_count": 41,
+        },
+    ],
+}
+
+
+def test_snapshot_counts_are_read_per_table(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verification compares per table. A total-row check would pass a rebuild
     that put every row in the wrong table.
-
-    The shape is verbatim `snapshot` output from omnigraph 0.10.0, and 0.11.0
-    prints the same per-table lines. The 0.8 `rows=N` shape this regex used to
-    expect matched nothing on either, so the Job stopped at its first graph.
     """
-    snapshot = (
-        "graph_branch: main\n"
-        "graph_manifest_version: 5\n"
-        "internal_schema_version: 6\n"
-        "edge type 'Supersedes' published_dataset_version=1 "
-        "native_dataset_branch=main entities=0\n"
-        "node type 'Memory' published_dataset_version=2 "
-        "native_dataset_branch=main entities=41\n"
-        "node type 'Task' published_dataset_version=1 "
-        "native_dataset_branch=main entities=7\n"
+    monkeypatch.setattr(
+        migrate, "run", lambda argv, **_: _completed(argv, json.dumps(SNAPSHOT_JSON))
     )
 
-    counts = {
-        m["table"]: int(m["rows"]) for m in migrate.SNAPSHOT_ROW_RE.finditer(snapshot)
-    }
+    tables, schema = migrate.read_snapshot("omnigraph", ["--target", "x"])
 
-    assert counts == {"Supersedes": 0, "Memory": 41, "Task": 7}
-    assert migrate.SNAPSHOT_SCHEMA_RE.search(snapshot).group(1) == "6"
+    assert tables == {"Supersedes": 0, "Memory": 41}
+    assert schema == 20
 
 
-def test_the_0_13_snapshot_shape_is_parsed() -> None:
-    """Verbatim `snapshot` output from omnigraph 0.13.0 on a rebuilt store."""
-    snapshot = (
-        "graph_branch: main\n"
-        "graph_manifest_version: 2\n"
-        "internal_schema_version: 14\n"
-        "node type 'Node' published_dataset_version=2 "
-        "native_dataset_branch=main entities=2\n"
-    )
-
-    counts = {
-        m["table"]: int(m["rows"]) for m in migrate.SNAPSHOT_ROW_RE.finditer(snapshot)
-    }
-
-    assert counts == {"Node": 2}
-    assert migrate.SNAPSHOT_SCHEMA_RE.search(snapshot).group(1) == "14"
-
-
-# What omnigraph 0.13.0 prints when a direct write leaves its lock behind,
-# verbatim apart from the root: `cluster apply` on stderr after its receipt,
-# `load` and `optimize` on stderr before their result.
-APPLY_LOCK = "01M4S9NRTPN7CXM3V2BBJ3WSQ4"
-GRAPH_LOCK = "01M4S9NSVH9ND2JE5ED2CCDKKV"
-APPLY_STDERR = (
-    "Deployment-ID: 01M4S9NRSY003FZ4TR5SHVH3KN:1:01M4S9NRV33M95N9V8BFSAVNXV\n"
-    "Cluster-root: s3://b/fmt14\n"
-    f"Admission lock: {APPLY_LOCK}; retain until prior work is quiescent, "
-    "then exact-ID force-unlock\n"
-)
-GRAPH_STDERR = (
-    "omnigraph load → s3://b/fmt14/graphs/council.omni (direct)\n"
-    f"cluster admission retained: root=s3://b/fmt14 lock_id={GRAPH_LOCK}. After "
-    "stopping the owner and establishing graph/control I/O quiescence, use "
-    "exact-ID cluster force-unlock; command completion alone does not release "
-    "this lock.\n"
-)
-
-
-def _completed(argv: list[str], stdout: str = "", stderr: str = "") -> Any:
-    return migrate.subprocess.CompletedProcess(argv, 0, stdout, stderr)
-
-
-@pytest.mark.parametrize(
-    ("stderr", "lock_id"), [(APPLY_STDERR, APPLY_LOCK), (GRAPH_STDERR, GRAPH_LOCK)]
-)
-def test_a_direct_write_is_unlocked_by_the_id_it_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, lock_id: str
+def test_a_snapshot_listing_no_tables_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """0.13 keeps the root's lock after every direct write, and the next write
-    is refused until that exact id is released.
+    """An empty list on both sides would compare {} to {} and pass."""
+    empty = SNAPSHOT_JSON | {"datasets": []}
+    monkeypatch.setattr(
+        migrate, "run", lambda argv, **_: _completed(argv, json.dumps(empty))
+    )
+
+    with pytest.raises(SystemExit, match="listed no tables"):
+        migrate.read_snapshot("omnigraph", ["--target", "x"])
+
+
+def test_the_old_root_is_read_by_graph_uri_and_the_new_one_through_its_ledger() -> None:
+    """A v2 root keeps `graphs/<id>.omni`; a v5 root adds an incarnation ULID
+    only its ledger knows, so the new root is addressed by graph id.
     """
-    calls: list[list[str]] = []
-
-    def fake_run(argv: list[str], **_: Any) -> Any:
-        calls.append(argv)
-        return _completed(argv, stderr=stderr)
-
-    monkeypatch.setattr(migrate, "run", fake_run)
-
-    migrate.run_and_unlock("omnigraph", ["load", "--store", "s3://b/x"], tmp_path)
-
-    assert calls == [
-        ["omnigraph", "load", "--store", "s3://b/x"],
-        ["omnigraph", "cluster", "force-unlock", "--config", str(tmp_path), lock_id],
+    assert migrate.old_graph_target("s3://b/fmt14", "council") == [
+        "--target",
+        "s3://b/fmt14/graphs/council.omni",
+    ]
+    assert migrate.new_graph_target("s3://b/fmt20", "council") == [
+        "--target",
+        "s3://b/fmt20",
+        "--graph",
+        "council",
     ]
 
 
-@pytest.mark.parametrize("stderr", ["", APPLY_STDERR + GRAPH_STDERR])
-def test_a_write_that_names_no_single_lock_is_not_unlocked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
-) -> None:
-    """Unlocking whatever `cluster status` shows would release a lock this step
-    cannot prove is its own.
-    """
-    calls: list[list[str]] = []
-
-    def fake_run(argv: list[str], **_: Any) -> Any:
-        calls.append(argv)
-        return _completed(argv, stderr=stderr)
-
-    monkeypatch.setattr(migrate, "run", fake_run)
-
-    with pytest.raises(SystemExit):
-        migrate.run_and_unlock("omnigraph", ["load", "--store", "s3://b/x"], tmp_path)
-
-    assert [argv[1] for argv in calls] == ["load"]
+NODE_ROW = '{"type":"Memory","id":"m1","data":{"slug":"m1","title":"t"}}\n'
+EDGE_ROW = '{"edge":"Supersedes","id":"[\\"m2\\",\\"m1\\"]","from":"m2","to":"m1"}\n'
 
 
-def test_indexes_are_built_on_the_rebuilt_store(
+def test_a_row_digest_ignores_property_order_but_not_values() -> None:
+    """Rows are compared by content, so key order in the export line is noise."""
+    key, digest = migrate.row_digest(NODE_ROW)
+    reordered = '{"data":{"title":"t","slug":"m1"},"id":"m1","type":"Memory"}'
+    changed = '{"type":"Memory","id":"m1","data":{"slug":"m1","title":"u"}}'
+
+    assert key == "node:Memory:m1"
+    assert migrate.row_digest(reordered) == (key, digest)
+    assert migrate.row_digest(changed)[1] != digest
+    assert migrate.row_digest(EDGE_ROW)[0] == 'edge:Supersedes:["m2","m1"]'
+
+
+def test_rows_are_compared_one_by_one() -> None:
+    """Missing, extra and changed rows are each counted, with examples."""
+    expected = migrate.fingerprint_rows([NODE_ROW, EDGE_ROW])
+    new = [
+        '{"type":"Memory","id":"m1","data":{"slug":"m1","title":"changed"}}\n',
+        '{"type":"Memory","id":"m9","data":{"slug":"m9","title":"t"}}\n',
+    ]
+
+    report = migrate.compare_rows(expected, new)
+
+    assert report["ok"] is False
+    assert (report["missing"], report["extra"], report["changed"]) == (1, 1, 1)
+    assert report["missing_examples"] == ['edge:Supersedes:["m2","m1"]']
+    assert report["extra_examples"] == ["node:Memory:m9"]
+    assert report["changed_examples"] == ["node:Memory:m1"]
+    assert migrate.compare_rows(expected, [EDGE_ROW, NODE_ROW])["ok"] is True
+
+
+def test_an_export_carrying_a_row_twice_is_refused() -> None:
+    """A duplicate key would hide a missing row behind its twin."""
+    with pytest.raises(SystemExit, match="twice"):
+        migrate.fingerprint_rows([NODE_ROW, NODE_ROW])
+
+
+def test_an_export_short_of_its_snapshot_stops_before_the_bootstrap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`load` builds no indexes in 0.11, so optimize has to run against the new
-    store; anything it defers is surfaced rather than dropped.
+    """`export` exiting 0 over a truncated stream is caught before anything is
+    written to the new root.
     """
-    calls: list[list[str]] = []
-    optimize_out = {
-        "datasets": [
-            {"type_key": "edge:WorksOn", "pending_indexes": []},
-            {
-                "type_key": "node:Memory",
-                "pending_indexes": [
-                    {
-                        "type_key": "node:Memory",
-                        "property": "embedding",
-                        "reason": "property has no non-null vectors to train on yet",
-                    }
-                ],
-            },
-        ]
-    }
 
-    def fake_run(argv: list[str], **_: Any) -> Any:
-        calls.append(argv)
-        return _completed(argv, json.dumps(optimize_out), GRAPH_STDERR)
+    def fake_run(argv: list[str], stdout_path: Path | None = None, **_: Any) -> Any:
+        if argv[1] == "snapshot":
+            return _completed(argv, json.dumps(SNAPSHOT_JSON))
+        assert stdout_path is not None
+        stdout_path.write_text(NODE_ROW)
+        return _completed(argv)
 
     monkeypatch.setattr(migrate, "run", fake_run)
 
-    pending = migrate.build_indexes(
-        "omnigraph", "s3://b/fmt9/graphs/council.omni", tmp_path
-    )
-
-    assert calls == [
-        [
-            "omnigraph",
-            "optimize",
-            "--store",
-            "s3://b/fmt9/graphs/council.omni",
-            "--json",
-        ],
-        ["omnigraph", "cluster", "force-unlock", "--config", str(tmp_path), GRAPH_LOCK],
-    ]
-    assert [p["property"] for p in pending] == ["embedding"]
+    with pytest.raises(SystemExit, match="holds 1 rows, the snapshot counts 41"):
+        migrate.baseline_and_export("omnigraph", "s3://b/fmt14", ["council"], tmp_path)
 
 
-def test_rebuild_optimizes_each_graph_once_after_its_last_load(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Optimizing before a graph's final batch would leave that batch's
-    fragments uncovered, and a skipped graph serves with no indexes at all.
-    """
+def _bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ledgers: list[bytes | None]
+) -> list[list[str]]:
+    """Run ``bootstrap`` with every omnigraph call and the ledger read faked."""
     calls: list[list[str]] = []
-    pending = {"type_key": "node:Memory", "property": "embedding", "reason": "x"}
+    rebuild_dir = tmp_path / "rebuild"
+    rebuild_dir.mkdir()
+    (rebuild_dir / "memory.policy.yaml").write_text("groups: {}\n")
 
     def fake_run(argv: list[str], **_: Any) -> Any:
         calls.append(argv)
-        out = ""
-        if argv[1] == "optimize":
-            deferred = [pending] if "council" in argv[3] else []
-            out = json.dumps({"datasets": [{"pending_indexes": deferred}]})
         if argv[1:3] == ["cluster", "status"]:
-            out = json.dumps({"state_observations": {"locked": False}})
-        if argv[1:3] == ["cluster", "apply"]:
-            return _completed(argv, out, APPLY_STDERR)
-        return _completed(argv, out, GRAPH_STDERR)
+            return _completed(argv, json.dumps({"lock_id": None}))
+        return _completed(argv)
 
-    graphs = ["council", "code-bridge"]
+    reads = iter(ledgers)
     monkeypatch.setattr(migrate, "run", fake_run)
-    monkeypatch.setattr(
-        migrate, "build_rebuild_config", lambda *_: tmp_path / "cluster.yaml"
-    )
-    monkeypatch.setattr(
-        migrate,
-        "chunk_export",
-        lambda path: [path.with_suffix(".000.jsonl"), path.with_suffix(".001.jsonl")],
-    )
-
-    migrate.rebuild(
+    monkeypatch.setattr(migrate, "build_rebuild_config", lambda *_: rebuild_dir)
+    monkeypatch.setattr(migrate, "read_root_object", lambda *_: next(reads))
+    migrate.bootstrap(
         "omnigraph",
-        "s3://b/fmt9",
-        graphs,
-        tmp_path / "export",
-        tmp_path / "rebuild",
+        "s3://b/fmt20",
+        rebuild_dir,
         tmp_path / "cluster.yaml",
         tmp_path / "schemas",
         "svc-witan-admin",
+        tmp_path / "tokens.json",
+        "render-policy-groups.py",
+        "us-east-1",
     )
-
-    per_graph = [
-        (argv[1], argv[3].rsplit("/", 1)[-1])
-        for argv in calls
-        if argv[1] in {"load", "optimize"}
-    ]
-    assert per_graph == [
-        ("load", "council.omni"),
-        ("load", "council.omni"),
-        ("optimize", "council.omni"),
-        ("load", "code-bridge.omni"),
-        ("load", "code-bridge.omni"),
-        ("optimize", "code-bridge.omni"),
-    ]
-    # 0.12 removed `cluster import`: apply creates the ledger, and every write
-    # is followed by the release of its own lock before the next one starts.
-    steps = [argv[2] if argv[1] == "cluster" else argv[1] for argv in calls]
-    assert steps == [
-        "validate",
-        "apply",
-        "force-unlock",
-        *(["load", "force-unlock"] * 2 + ["optimize", "force-unlock"]) * 2,
-        "status",
-    ]
-    unlocked = [argv[-1] for argv in calls if argv[2] == "force-unlock"]
-    assert unlocked == [APPLY_LOCK] + [GRAPH_LOCK] * 6
-    deferred_logs = [r for r in caplog.records if "indexes deferred" in r.message]
-    assert len(deferred_logs) == 1
-    assert "embedding" in deferred_logs[0].getMessage()
+    return calls
 
 
-def test_a_root_left_locked_fails_the_rebuild(
+def test_the_bootstrap_applies_once_and_checks_lock_and_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The server's first boot on the new root is refused by any lock, and one
-    this Job did not take means something else is writing there.
+    """0.18's apply releases admission on its own, so the Job only checks that
+    nothing is held; there is no unlock step to take.
     """
+    calls = _bootstrap(tmp_path, monkeypatch, [None, b'{"version": 5}'])
 
+    steps = [argv[2] if argv[1] == "cluster" else argv[1] for argv in calls]
+    assert steps[1:] == ["validate", "apply", "status"]
+    assert calls[0][1] == "render-policy-groups.py"
+    assert calls[2][3:5] == ["--target", "s3://b/fmt20"]
+    assert calls[2][-3:] == ["--as", "svc-witan-admin", "--json"]
+
+
+def test_the_bootstrap_refuses_a_root_that_already_has_a_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-run would merge the export into what the last run left."""
+    with pytest.raises(SystemExit, match="already exists"):
+        _bootstrap(tmp_path, monkeypatch, [b'{"version": 5}'])
+
+
+def test_the_bootstrap_refuses_a_ledger_0_18_cannot_serve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.18 refuses a v2 ledger at boot, so the Job refuses it first."""
+    with pytest.raises(SystemExit, match="v2 ledger"):
+        _bootstrap(tmp_path, monkeypatch, [None, b'{"version": 2}'])
+
+
+def test_a_root_left_locked_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server's first boot on the new root is refused by any lock."""
+    lock_id = "01M996SGJN76C2B3J3MN4AAKR7"
+    monkeypatch.setattr(
+        migrate,
+        "run",
+        lambda argv, **_: _completed(argv, json.dumps({"lock_id": lock_id})),
+    )
+
+    with pytest.raises(SystemExit, match=lock_id):
+        migrate.require_unlocked("omnigraph", "s3://b/fmt20", "the bootstrap apply")
+
+
+def test_a_ulid_is_canonical() -> None:
+    """The served optimize refuses an operation id that is not a canonical ULID."""
+    first = migrate.mint_ulid()
+
+    assert len(first) == 26
+    assert set(first) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    assert first[0] in "01234567"
+
+
+def _FakeServer(answers: list[tuple[int, dict[str, Any]]]) -> Any:  # noqa: N802
+    """Return a LoopbackServer whose requests are answered from a list."""
+    server = migrate.LoopbackServer("http://127.0.0.1:1", {"svc-witan-admin": "t"})
+    server.requests = []
+
+    def call(_actor: str, method: str, path: str, *_: Any, **__: Any) -> Any:
+        server.requests.append((method, path))
+        return answers.pop(0)
+
+    server.call = call
+    return server
+
+
+def _operation(state: str, datasets: list[dict[str, Any]] | None = None) -> Any:
+    outcome = {"kind": "optimize", "datasets": datasets or []}
+    return {"operation": {"state": state, "outcome": outcome}}
+
+
+def test_a_served_optimize_is_polled_to_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The index build: the deferred or failed tables come back, the rest
+    do not.
+    """
+    monkeypatch.setattr(migrate.time, "sleep", lambda _: None)
+    deferred = {"type_key": "node:Memory", "outcome": "deferred", "reason": "x"}
+    server = _FakeServer(
+        [
+            (202, _operation("accepted")),
+            (200, _operation("running")),
+            (
+                200,
+                _operation(
+                    "succeeded",
+                    [{"type_key": "node:Task", "outcome": "optimized"}, deferred],
+                ),
+            ),
+        ]
+    )
+
+    assert server.optimize("svc-witan-admin", "council") == [deferred]
+    assert server.requests[0] == ("POST", "/graphs/council/operations/optimize")
+    assert [method for method, _ in server.requests[1:]] == ["GET", "GET"]
+
+
+def test_a_served_optimize_that_failed_stops_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An index build that did not finish leaves search on unindexed tables."""
+    monkeypatch.setattr(migrate.time, "sleep", lambda _: None)
+    server = _FakeServer([(202, _operation("accepted")), (200, _operation("failed"))])
+
+    with pytest.raises(SystemExit, match="ended failed"):
+        server.optimize("svc-witan-admin", "council")
+
+
+def test_a_refused_load_stops_the_job(tmp_path: Path) -> None:
+    """A batch the server refused is rows missing from the new root."""
+    batch = tmp_path / "council.jsonl"
+    batch.write_text(NODE_ROW)
+    refused = {"code": "resource_limit", "disposition": {"effects": "none"}}
+    server = _FakeServer([(413, refused)])
+
+    with pytest.raises(SystemExit, match="413"):
+        server.load("svc-witan-admin", "council", batch)
+    assert server.requests == [
+        ("POST", "/graphs/council/load/ndjson?mode=merge"),
+    ]
+
+
+def test_an_index_that_is_not_current_is_a_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`unsupported` is a schema fact; `missing` after the optimize is a fault."""
+    status = {
+        "indexes": [
+            {"type_key": "node:Memory", "property": "slug", "kind": "btree"}
+            | {"state": "current"},
+            {"type_key": "edge:Supersedes", "property": "confidence"}
+            | {"kind": "btree", "state": "unsupported"},
+            {"type_key": "node:Memory", "property": "content"}
+            | {"kind": "full_text", "state": "missing"},
+        ]
+    }
+    monkeypatch.setattr(
+        migrate, "run", lambda argv, **_: _completed(argv, json.dumps(status))
+    )
+
+    assert migrate.index_problems("omnigraph", "s3://b/fmt20", "council") == [
+        "node:Memory.content (full_text): missing"
+    ]
+
+
+def _search_answers(answers: dict[str, list[str] | None]) -> Any:
     def fake_run(argv: list[str], **_: Any) -> Any:
-        if argv[1:3] == ["cluster", "status"]:
-            observed = {
-                "locked": True,
-                "lock_id": GRAPH_LOCK,
-                "lock_operation": "graph_operation",
-            }
-            return _completed(argv, json.dumps({"state_observations": observed}))
-        return _completed(argv, stderr=APPLY_STDERR)
+        term = json.loads(argv[argv.index("--params") + 1])["q"]
+        slugs = answers[term]
+        if slugs is None:
+            return _completed(argv, "full-text index requires rebuild", returncode=1)
+        return _completed(argv, json.dumps({"rows": [{"m.slug": s} for s in slugs]}))
 
-    monkeypatch.setattr(migrate, "run", fake_run)
-    monkeypatch.setattr(
-        migrate, "build_rebuild_config", lambda *_: tmp_path / "cluster.yaml"
+    return fake_run
+
+
+def test_the_stem_pairs_pass_when_each_pair_ranks_alike(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BM25 stems both terms of a pair to one token, so both rank alike."""
+    terms = ("cluster", "clusters", "write", "writes", "migration", "migrations")
+    same: dict[str, list[str] | None] = {term: ["a", "b"] for term in terms}
+    monkeypatch.setattr(migrate, "run", _search_answers(same))
+
+    assert migrate.bm25_stem_pairs("omnigraph", "s3://b/fmt20")["ok"] is True
+
+
+def test_the_stem_pairs_fail_on_a_difference_an_empty_result_or_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each failure is recorded, not raised, so the verdict lists them all."""
+    answers: dict[str, list[str] | None] = {
+        "cluster": ["a", "b"],
+        "clusters": ["b", "a"],
+        "write": [],
+        "writes": [],
+        "migration": None,
+        "migrations": ["a"],
+    }
+    monkeypatch.setattr(migrate, "run", _search_answers(answers))
+
+    result = migrate.bm25_stem_pairs("omnigraph", "s3://b/fmt20")
+
+    assert result["ok"] is False
+    assert "'cluster' and 'clusters' rank differently" in result["problems"]
+    assert "search for 'write' returned no rows" in result["problems"]
+    assert any(
+        p.startswith("search for 'migration' failed") for p in result["problems"]
     )
 
-    with pytest.raises(SystemExit) as exc:
-        migrate.rebuild(
-            "omnigraph",
-            "s3://b/fmt14",
-            [],
-            tmp_path / "export",
-            tmp_path / "rebuild",
-            tmp_path / "cluster.yaml",
-            tmp_path / "schemas",
-            "svc-witan-admin",
-        )
 
-    assert GRAPH_LOCK in str(exc.value)
-
-
-def test_verify_fails_a_short_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every table has to match the baseline exactly."""
-    monkeypatch.setattr(
-        migrate, "snapshot_tables", lambda *_: {"Memory": 1, "Tagged": 3}
+def _verify(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    after: dict[str, int],
+    before: dict[str, int],
+) -> tuple[dict[str, Any], list[str]]:
+    """Run ``verify`` with the snapshot faked and every row matching."""
+    (tmp_path / "council.rows.json").write_text(
+        json.dumps(migrate.fingerprint_rows([NODE_ROW]))
     )
-
-    report, mismatched = migrate.verify(
+    monkeypatch.setattr(migrate, "read_snapshot", lambda *_: (after, 20))
+    monkeypatch.setattr(migrate, "stream_lines", lambda _: iter([NODE_ROW]))
+    monkeypatch.setattr(migrate, "index_problems", lambda *_: [])
+    report, formats, failed = migrate.verify(
         "omnigraph",
-        "file:///new",
+        "s3://b/fmt20",
         ["council"],
-        {"council": {"Memory": 2, "Tagged": 3}},
+        {"council": before},
+        tmp_path,
+        {"council": []},
+        {"council": {}},
+    )
+    assert formats == {"council": 20}
+    return report, failed
+
+
+def test_verify_fails_a_short_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every table has to match the baseline exactly."""
+    report, failed = _verify(
+        tmp_path, monkeypatch, {"Memory": 1, "Tagged": 3}, {"Memory": 2, "Tagged": 3}
     )
 
-    assert mismatched == ["council"]
+    assert failed == ["council"]
     assert report["council"]["changed_tables"] == ["Memory"]
 
 
 def test_verify_accepts_an_empty_table_the_new_schema_added(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A graph created before its schema grew a type has no baseline row for
     that table, and the rebuild creates it empty. Found on a real local store
     that predates TaskComment.
     """
-    monkeypatch.setattr(
-        migrate, "snapshot_tables", lambda *_: {"Memory": 2, "TaskComment": 0}
+    report, failed = _verify(
+        tmp_path, monkeypatch, {"Memory": 1, "TaskComment": 0}, {"Memory": 1}
     )
 
-    report, mismatched = migrate.verify(
-        "omnigraph", "file:///new", ["council"], {"council": {"Memory": 2}}
-    )
-
-    assert mismatched == []
+    assert failed == []
     assert report["council"]["new_tables"] == ["TaskComment"]
+    assert report["council"]["rows"]["ok"] is True
 
 
 def test_verify_fails_a_new_table_that_has_rows(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No export can put rows in a table the old graph lacked, so rows there
     mean the rebuild loaded something the baseline never counted.
     """
-    monkeypatch.setattr(
-        migrate, "snapshot_tables", lambda *_: {"Memory": 2, "TaskComment": 3}
+    report, failed = _verify(
+        tmp_path, monkeypatch, {"Memory": 1, "TaskComment": 3}, {"Memory": 1}
     )
 
-    report, mismatched = migrate.verify(
-        "omnigraph", "file:///new", ["council"], {"council": {"Memory": 2}}
-    )
-
-    assert mismatched == ["council"]
+    assert failed == ["council"]
     assert report["council"]["changed_tables"] == ["TaskComment"]
+
+
+@pytest.mark.parametrize(
+    ("schema", "actor"),
+    [
+        ("schema.pg", "svc-witan-admin"),
+        ("code-schema.pg", "svc-witan-ci"),
+        ("bridge-schema.pg", "svc-witan-ci"),
+    ],
+)
+def test_each_graph_is_loaded_by_the_actor_its_bundle_lets_write_main(
+    schema: str, actor: str
+) -> None:
+    """No group holds `change` on main in all three bundles."""
+    assert migrate.load_actor(schema) == actor
+
+
+def test_a_graph_with_an_unknown_schema_has_no_load_actor() -> None:
+    """A new schema needs its load actor named before it can migrate."""
+    with pytest.raises(SystemExit, match="no load actor"):
+        migrate.load_actor("other-schema.pg")
+
+
+def test_run_tokens_are_private_and_one_per_actor(tmp_path: Path) -> None:
+    """The token map is a bearer credential, so only the Job's user reads it."""
+    path = tmp_path / "tokens.json"
+    tokens = migrate.write_run_tokens(path, ["svc-witan-ci", "svc-witan-admin"] * 2)
+
+    assert sorted(tokens) == ["svc-witan-admin", "svc-witan-ci"]
+    assert json.loads(path.read_text()) == tokens
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_cutover_instructions_set_both_paired_config_values() -> None:
@@ -719,6 +853,7 @@ WRITERS = [
     ("witan", "witan-ci-indexer"),
 ]
 SERVER = ("omnigraph", "omnigraph-server")
+WITAN_SERVER = ("witan", "witan-server")
 
 
 def _deployment(*, replicas: int) -> dict[str, Any]:
@@ -835,11 +970,30 @@ def test_a_missing_server_deployment_blocks() -> None:
     ]
 
 
-@pytest.mark.parametrize("bad", ["omnigraph-server", "omnigraph/", "/x", "a/b/c"])
+@pytest.mark.parametrize(
+    "bad", ["omnigraph-server", "omnigraph/", "/x", "a/b/c", "", "  "]
+)
 def test_a_server_without_a_namespace_is_refused(bad: str) -> None:
-    """The pre-flight has to be able to address the server it waits on."""
+    """The pre-flight has to be able to address every server it waits on."""
     with pytest.raises(SystemExit):
-        migrate.parse_server_deployment(bad)
+        migrate.parse_server_deployments(bad)
+
+
+def test_both_servers_are_parsed() -> None:
+    """omnigraph-server and witan-server, as the Job's env names them."""
+    assert migrate.parse_server_deployments(
+        "omnigraph/omnigraph-server witan/witan-server"
+    ) == [SERVER, WITAN_SERVER]
+
+
+def test_the_preflight_reads_witan_server_as_well() -> None:
+    """witan-server left running hangs every write for 150s and loses it, so
+    the export waits for it too.
+    """
+    api = _FakeApi({}, {})
+
+    assert not migrate.current_writer_blockers([], [SERVER, WITAN_SERVER], api.get)
+    assert "/apis/apps/v1/namespaces/witan/deployments/witan-server" in api.paths
 
 
 def test_writer_specs_are_parsed_per_namespace() -> None:
@@ -953,7 +1107,7 @@ def test_the_preflight_waits_for_a_running_writer_to_finish() -> None:
 
     migrate.wait_for_writers(
         WRITERS,
-        SERVER,
+        [SERVER],
         get=api.get,
         wait_seconds=60,
         poll_seconds=5,
@@ -981,7 +1135,7 @@ def test_the_preflight_gives_up_naming_every_blocker() -> None:
     with pytest.raises(SystemExit) as exc:
         migrate.wait_for_writers(
             WRITERS,
-            SERVER,
+            [SERVER],
             get=api.get,
             wait_seconds=60,
             poll_seconds=5,
@@ -1016,7 +1170,7 @@ def test_an_api_error_mid_poll_is_waited_out() -> None:
     sleeps: list[float] = []
     migrate.wait_for_writers(
         WRITERS,
-        SERVER,
+        [SERVER],
         get=flaky_get,
         wait_seconds=60,
         poll_seconds=5,
