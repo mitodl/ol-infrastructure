@@ -100,6 +100,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.azure_workload_identity import (
+    azure_decision_env,
     azure_identity_env,
     azure_identity_token_mount,
     azure_identity_token_volume,
@@ -1404,6 +1405,12 @@ env_vars.update(**mitlearn_config.get_object("vars"))
 # A StackReference to a stack that does not exist fails the whole preview, so this is
 # a config switch that gets flipped per environment once infrastructure/azure/openai
 # has been deployed there.
+if mitlearn_config.get_bool("enable_azure_decision") and not mitlearn_config.get_bool(
+    "enable_azure_openai"
+):
+    # The decision endpoint needs the identity env and token volume below.
+    msg = "mitlearn:enable_azure_decision needs mitlearn:enable_azure_openai"
+    raise ValueError(msg)
 if mitlearn_config.get_bool("enable_azure_openai"):
     azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
     env_vars.update(azure_identity_env(azure_openai_stack, "mitlearn"))
@@ -1416,6 +1423,11 @@ if mitlearn_config.get_bool("enable_azure_openai"):
             or "gpt-4o",
         )
     )
+    # Its own switch for the same reason: decision_accounts has a mitlearn entry only
+    # once infrastructure/azure/openai has created the decision account in this
+    # environment.
+    if mitlearn_config.get_bool("enable_azure_decision"):
+        env_vars.update(azure_decision_env(azure_openai_stack, "mitlearn"))
     azure_identity_volumes = [azure_identity_token_volume()]
     azure_identity_volume_mounts = [azure_identity_token_mount()]
 else:

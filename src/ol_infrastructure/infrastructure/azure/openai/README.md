@@ -32,19 +32,20 @@ a different model would mean a full reindex. In QA and Production the Dagster `m
 account also gets `text-embedding-3-large`, for the embeddings it computes of Learn's
 content, which have to be comparable with Learn's vectors for the same reason.
 
-learn-ai also gets a second account, `ol-decision-learn-ai-{env}`, of kind `AIServices`,
-holding a deployment of `Microsoft-Decision-1.1` (`azure_openai:consumer_decision_models`),
-named `Decision-1.1` because Azure refuses a deployment name containing "Microsoft".
-Azure offers that model only on `AIServices` and `MaaS` accounts, with format
-`Microsoft`, and the accounts above are kind `OpenAI`. Changing an account's kind
-replaces it, which would take down the GPT deployments on it, so the decision model gets
-its own account instead. learn-ai's existing identity holds `Cognitive Services User` on
-it (OpenAI User's data actions are limited to `accounts/OpenAI/*`). Every decision model
-must have an `azure_openai:model_versions` entry in every stack, CI and QA included, and
+learn-ai and mitlearn each also get a second account, `ol-decision-{consumer}-{env}`,
+of kind `AIServices`, holding a deployment of `Microsoft-Decision-1.1`
+(`azure_openai:consumer_decision_models`), named `Decision-1.1` because Azure refuses a
+deployment name containing "Microsoft". Azure offers that model only on `AIServices`
+and `MaaS` accounts, with format `Microsoft`, and the accounts above are kind `OpenAI`.
+Changing an account's kind replaces it, which would take down the GPT deployments on
+it, so the decision model gets its own account instead. The consumer's existing
+identity holds `Cognitive Services User` on it (OpenAI User's data actions are limited
+to `accounts/OpenAI/*`). Every decision model must have an `azure_openai:model_versions` entry in every stack, CI and QA included, and
 the stack fails at preview without one: whether Azure accepts a `Microsoft`-format
-deployment with no version is unverified. learn-ai's pods get the account's endpoint as
-`OL_LLM_AZURE_DECISION_ENDPOINT` once `learn_ai:enable_azure_decision` is set in that
-environment, which has to wait for this stack to apply there.
+deployment with no version is unverified. The app's pods get the account's endpoint as
+`OL_LLM_AZURE_DECISION_ENDPOINT` once `learn_ai:enable_azure_decision` (or
+`mitlearn:enable_azure_decision`) is set in that environment, which has to wait for this
+stack to apply there.
 
 Each identity holds one federated identity credential trusting the OIDC issuer of the
 EKS cluster its consumer runs on (`applications` for the first three, `data` for
@@ -156,7 +157,7 @@ Check current usage against them with `az cognitiveservices usage list -l eastus
 
 `Microsoft-Decision-1.1` draws on `AIServices.GlobalStandard.Microsoft-Decision-1.1`,
 limit 10200 (2026-11-25), and Microsoft does not document its capacity unit. Production
-sets it to 5000 through `model_capacities`, and it deploys for learn-ai only.
+sets it to 5000 through `model_capacities`, for each of learn-ai and mitlearn.
 
 Quota is pooled **per model and version, per deployment type** — not one pool shared by
 all models. These are `GlobalStandard` deployments, and [Microsoft's
