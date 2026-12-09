@@ -372,12 +372,28 @@ variable's datasource and query differ per dashboard. Follow the pattern in
 `current: {"text": "All", "value": "$__all"}`, so the default view shows
 everything and a viewer can narrow it. A `$realm` variable queries Mimir
 (`label_values(keycloak_user_events_total{namespace="keycloak"},realm)`); a
-`$cluster` variable queries Loki (`label_values({namespace="keycloak"},cluster)`)
+`$cluster` variable queries Loki
+(`label_values({service_namespace="keycloak"},k8s_cluster_name)`)
 since that's confirmed to carry the label -- don't add `cluster=~"$cluster"`
 to a Micrometer/Prometheus query without first confirming that metric
 family actually carries a `cluster` label (`keycloak_user_events_total`
 doesn't), since a missing label on a non-default variable value silently
 returns no data rather than erroring.
+
+### Cloud/archive source dropdowns
+
+`_create_dashboard` passes every dashboard through
+`datasources.with_source_selector`, which repoints each Cloud Mimir/Loki
+reference at a `$metrics_source` / `$logs_source` dropdown (Cloud by default,
+the telemetry archive for ranges past Cloud's 31 days) and adds only the
+dropdowns a dashboard uses. Tempo is untouched; the archive has no traces. The
+vendored ClickHouse dashboards get the same dropdown through their own
+`DS_PROMETHEUS` variable. Metrics carry the same names and labels on both
+backends. **Log selectors must use only labels both backends index**:
+`service_name`, `service_namespace`, `k8s_cluster_name`, plus a container as the
+pair `container=~"x|", k8s_container_name=~"x|"`. `namespace`, `cluster` and a
+lone `container` exist only on Cloud and render the archive panel empty;
+`test_dashboard_source_selector.py` fails on them.
 
 ### Adding a new dashboard
 
