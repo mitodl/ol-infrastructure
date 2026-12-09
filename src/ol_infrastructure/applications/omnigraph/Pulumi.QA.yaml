@@ -42,8 +42,8 @@ config:
     # packages that mit-learn, learn-ai and ocw-hugo-themes already import;
     # ocw-hugo-projects is the repo anchor ocw_studio declares (the deploy
     # edge needs agent-kit #639); micromasters is deployed from
-    # applications/micromasters. The other six add graphs but no bridge edges
-    # yet: ol-keycloak and keycloak-scim are Java, which witan-code does not
+    # applications/micromasters. The other five add graphs but no bridge edges
+    # yet: ol-keycloak is Java, which witan-code does not
     # parse; ol-keycloakify's package is not @mitodl; and
     # open-learning-ai-tutor, mitx-grading-library and django-aqueduct import
     # outside the mitol.* namespace the package extractor reads. edx-platform
@@ -58,7 +58,6 @@ config:
   - https://github.com/mitodl/django-aqueduct
   - https://github.com/mitodl/ol-keycloak
   - https://github.com/mitodl/ol-keycloakify
-  - https://github.com/mitodl/keycloak-scim
   # Turns actor-token sync on: the bootstrap Job and the hourly CronJob take
   # ownership of secret-operations/witan/actor-tokens, which Pulumi otherwise
   # writes directly. Safe only because the existing actor-tokens resource
