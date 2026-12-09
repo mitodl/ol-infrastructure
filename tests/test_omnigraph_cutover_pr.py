@@ -224,6 +224,20 @@ def test_a_quoted_schema_version_is_read_and_rewritten(script: ModuleType) -> No
             id="declared-version-disagrees-with-the-old-prefix",
         ),
         pytest.param(
+            _verdict(old_internal_schema={"council": 5, "code-agent-kit": 5}),
+            PRODUCTION_ARMED,
+            "Production",
+            "old graphs are at format 5",
+            id="old-graphs-below-their-prefix",
+        ),
+        pytest.param(
+            _verdict(old_internal_schema={"council": 9, "code-agent-kit": 9}),
+            PRODUCTION_ARMED,
+            "Production",
+            "old graphs are at format 9",
+            id="old-graphs-already-at-the-target",
+        ),
+        pytest.param(
             VERDICT,
             PRODUCTION_ARMED + "  omnigraph:migrate_to_prefix: fmt9\n",
             "Production",
