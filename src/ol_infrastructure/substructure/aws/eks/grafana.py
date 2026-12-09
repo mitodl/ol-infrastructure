@@ -338,6 +338,34 @@ stage.match {
 """
 
 
+def _stdio_mcp_jsonrpc_drop_alloy_config() -> str:
+    """
+    Alloy River stage that drops the JSON-RPC traffic of ToolHive's stdio MCP
+    servers (sentry, aws, context7 in toolhive-swe).
+
+    A stdio server's stdout is the protocol channel, so the kubelet logs every
+    message it sends, every tools/call result included. Calls stay visible
+    as the ToolHive proxy's audit_event lines. On 2026-12-09 sentry alone
+    wrote ~9 MB/h, mostly a ~289 KB tools/list reply every ~30s, over the
+    archive Loki's 256 KB line limit.
+
+    Only stdout lines carrying "jsonrpc":"2.0" match. On 2026-12-09 that was
+    every stdout line of the stdio servers and none of the streamable-http
+    servers (fetch, grafana) in the same namespace.
+
+    "mcp" is the name ToolHive gives every backend container, which
+    _backend_resources in applications/toolhive_swe/mcp_servers.py also has
+    to match. If that name changes, this drop silently stops matching.
+    """
+    return r"""
+stage.match {
+  selector = "{namespace=\"toolhive-swe\", container=\"mcp\", stream=\"stdout\"} |= \"\\\"jsonrpc\\\":\\\"2.0\\\"\""
+  action = "drop"
+  drop_counter_reason = "stdio_mcp_jsonrpc"
+}
+"""
+
+
 def setup_grafana(
     cluster_name: str,
     stack_info: StackInfo,
@@ -828,7 +856,8 @@ def setup_grafana(
                     + _keycloak_olapps_idp_login_redact_alloy_config()
                     + _apisix_low_value_log_drop_alloy_config()
                     + _log_proxy_access_log_drop_alloy_config()
-                    + _edxapp_waffle_no_request_drop_alloy_config(),
+                    + _edxapp_waffle_no_request_drop_alloy_config()
+                    + _stdio_mcp_jsonrpc_drop_alloy_config(),
                 },
                 "applicationObservability": {
                     "enabled": True,
