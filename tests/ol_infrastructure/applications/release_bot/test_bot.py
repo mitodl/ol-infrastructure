@@ -6140,6 +6140,7 @@ async def test_a_release_ready_while_blocked_gets_a_block_comment(
     monkeypatch.setattr(bot.github, "comment_on_issue", comments)
     await bot._note_block_on_issue("my-app", repos["my-app"], _block_issue())
     comments.assert_awaited_once()
+    assert comments.await_args is not None
     assert link in comments.await_args.args[2]
 
 
