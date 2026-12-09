@@ -159,8 +159,6 @@ def vault_secrets(
                 "OPEN_EXCHANGE_RATES_APP_ID": ("open-exchange-rates", "app-id"),
                 "POSTHOG_API_TOKEN": ("posthog", "api-token"),
                 "POSTHOG_PROJECT_API_KEY": ("posthog", "api-token"),
-                "RECAPTCHA_SECRET_KEY": ("recaptcha", "secret-key"),
-                "RECAPTCHA_SITE_KEY": ("recaptcha", "site-key"),
                 "SECRET_KEY": ("django", "secret-key"),
                 # Rotating this makes every user look new to Sentry.
                 "SENTRY_USER_HASH_KEY": ("sentry", "user-hash-key"),
