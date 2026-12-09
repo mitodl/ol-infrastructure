@@ -111,7 +111,10 @@ EXPORT_STORAGE_SIZE = "20Gi"
 # `omnigraph:migration_memory_request` and `omnigraph:migration_memory_limit`.
 # Its loopback server loads every graph of the rebuilt cluster, the way the
 # serving pod does, so it needs at least what the stack gives the server:
-# Production's server was raised to 6Gi after an OOMKill at 4Gi.
+# Production's server was raised to 6Gi after an OOMKill at 4Gi. Raise the
+# request with the limit: a pod far above its request is the first the
+# kubelet evicts under node memory pressure, and do-not-disrupt does not stop
+# that.
 DEFAULT_MIGRATION_MEMORY_REQUEST = "512Mi"
 DEFAULT_MIGRATION_MEMORY_LIMIT = "4Gi"
 
@@ -393,6 +396,10 @@ def create_storage_migration(  # noqa: PLR0913
                 ),
                 spec=kubernetes.core.v1.PodSpecArgs(
                     restart_policy="Never",
+                    # do-not-disrupt does not stop a spot interruption, so
+                    # the pod stays off spot capacity, as witan's CI indexer
+                    # does (applications/witan/ci_indexer.py).
+                    node_selector={"karpenter.sh/capacity-type": "on-demand"},
                     # The same identity the server runs as, which is what
                     # carries the IRSA grant on the bucket. The migration
                     # touches exactly the storage the server already can.
