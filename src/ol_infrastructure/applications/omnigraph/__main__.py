@@ -93,6 +93,8 @@ from ol_infrastructure.applications.omnigraph.storage import (
     validate_storage_prefix_progression,
 )
 from ol_infrastructure.applications.omnigraph.storage_migration import (
+    DEFAULT_MIGRATION_MEMORY_LIMIT,
+    DEFAULT_MIGRATION_MEMORY_REQUEST,
     create_storage_migration,
 )
 from ol_infrastructure.applications.omnigraph.token_sync import (
@@ -219,6 +221,14 @@ SERVER_MEMORY_REQUEST: str = (
 )
 SERVER_MEMORY_LIMIT: str = (
     omnigraph_config.get("server_memory_limit") or DEFAULT_SERVER_MEMORY_LIMIT
+)
+# The storage-migration Job's migrate container. See
+# DEFAULT_MIGRATION_MEMORY_LIMIT in storage_migration.py.
+MIGRATION_MEMORY_REQUEST: str = (
+    omnigraph_config.get("migration_memory_request") or DEFAULT_MIGRATION_MEMORY_REQUEST
+)
+MIGRATION_MEMORY_LIMIT: str = (
+    omnigraph_config.get("migration_memory_limit") or DEFAULT_MIGRATION_MEMORY_LIMIT
 )
 
 # The image to migrate FROM — the one currently deployed, whose binary can
@@ -1242,6 +1252,8 @@ if MIGRATE_FROM_IMAGE:
         witan_namespace=WITAN_NAMESPACE,
         witan_writer_cronjobs=[CI_INDEXER_CRONJOB_NAME, VIEW_REAPER_CRONJOB_NAME],
         witan_server_deployment=WITAN_SERVICE_NAME,
+        memory_request=MIGRATION_MEMORY_REQUEST,
+        memory_limit=MIGRATION_MEMORY_LIMIT,
     )
     export("storage_migration_job", storage_migration.job.metadata.name)
 
