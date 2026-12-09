@@ -345,12 +345,17 @@ def _stdio_mcp_jsonrpc_drop_alloy_config() -> str:
 
     A stdio server's stdout is the protocol channel, so the kubelet logs every
     message it sends, every tools/call result included. Calls stay visible
-    as the ToolHive proxy's audit_event lines. On 2026-12-09 sentry alone wrote ~9 MB/h, mostly a ~289 KB
-    tools/list reply every ~30s, over the archive Loki's 256 KB line limit.
+    as the ToolHive proxy's audit_event lines. On 2026-12-09 sentry alone
+    wrote ~9 MB/h, mostly a ~289 KB tools/list reply every ~30s, over the
+    archive Loki's 256 KB line limit.
 
     Only stdout lines carrying "jsonrpc":"2.0" match. On 2026-12-09 that was
     every stdout line of the stdio servers and none of the streamable-http
     servers (fetch, grafana) in the same namespace.
+
+    "mcp" is the name ToolHive gives every backend container, which
+    _backend_resources in applications/toolhive_swe/mcp_servers.py also has
+    to match. If that name changes, this drop silently stops matching.
     """
     return r"""
 stage.match {
