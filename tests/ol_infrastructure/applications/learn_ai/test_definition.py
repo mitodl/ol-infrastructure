@@ -396,6 +396,13 @@ def test_the_prefix_is_stripped_before_the_upstream():
         assert _plugin_config(first)["regex_uri"] == ["/ai/(.*)", "/$1"]
 
 
+def test_the_stripped_prefix_is_sent_upstream():
+    """learn-ai builds its admin links under /ai only when told the prefix."""
+    plugin = definition.proxy_rewrite_plugin()
+
+    assert _plugin_config(plugin)["headers"] == {"set": {"X-Forwarded-Prefix": "/ai"}}
+
+
 def test_session_cookies_are_named_for_the_environment():
     b = _local_bindings()
 
