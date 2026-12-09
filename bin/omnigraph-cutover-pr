@@ -192,6 +192,9 @@ def plan_cutover(verdict: Verdict, config_text: str, env: str) -> Cutover:
         msg = f"the verdict's old root {old_root} does not follow fmt<N>"
         raise CutoverRefusedError(msg)
     prefix_schema = int(old_prefix.removeprefix("fmt"))
+    if not declared.isdigit():
+        msg = f"internal_schema_version is {declared!r}, not a number"
+        raise CutoverRefusedError(msg)
     if int(declared) != prefix_schema:
         msg = (
             f"the stack declares internal_schema_version {declared}, but the "

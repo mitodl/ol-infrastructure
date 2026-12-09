@@ -224,6 +224,15 @@ def test_a_quoted_schema_version_is_read_and_rewritten(script: ModuleType) -> No
             id="declared-version-disagrees-with-the-old-prefix",
         ),
         pytest.param(
+            VERDICT,
+            PRODUCTION_ARMED.replace(
+                "internal_schema_version: 6", "internal_schema_version: 6  # fmt6"
+            ),
+            "Production",
+            "internal_schema_version is '6  # fmt6', not a number",
+            id="declared-version-not-a-number",
+        ),
+        pytest.param(
             _verdict(old_internal_schema={"council": 5, "code-agent-kit": 5}),
             PRODUCTION_ARMED,
             "Production",
