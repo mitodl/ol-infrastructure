@@ -1081,3 +1081,12 @@ def _set_release_block_sync(repo_slug: str, app: str, message: str) -> None:
 async def set_release_block(repo_slug: str, app: str, message: str) -> None:
     """Block *app*, replacing any block it has; *message* is the block's JSON."""
     await asyncio.to_thread(_set_release_block_sync, repo_slug, app, message)
+
+
+def _comment_on_issue_sync(repo_slug: str, issue_number: int, comment: str) -> None:
+    _get_client().get_repo(repo_slug).get_issue(issue_number).create_comment(comment)
+
+
+async def comment_on_issue(repo_slug: str, issue_number: int, comment: str) -> None:
+    """Add *comment* to an issue."""
+    await asyncio.to_thread(_comment_on_issue_sync, repo_slug, issue_number, comment)

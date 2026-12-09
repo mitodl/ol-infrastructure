@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from functools import partial
 from typing import Any
@@ -764,9 +764,7 @@ async def _cmd_block(repos, ack, respond, command, context):
     if until is not None and until < blocks.today():
         await _refuse(respond, f"`{until.isoformat()}` is already past.")
         return
-    block = blocks.Block(
-        app_name, reason, until, (context or {}).get("user_id", ""), "manual"
-    )
+    block = blocks.Block(app_name, reason, until, "", "manual")
     async with _app_lock(app_name):
         try:
             await github.set_release_block(cfg.repo, app_name, blocks.encode(block))
@@ -774,10 +772,80 @@ async def _cmd_block(repos, ack, respond, command, context):
             log.exception("Failed to block %s", app_name)
             await respond(f"❌ Failed to block `{app_name}`.")
             return
-    await respond(
-        f"⛔ `{app_name}` is blocked from promotion: {block.describe()}. "
-        f"Releases can still start. `/doof unblock {app_name}` lifts it."
+    user = (context or {}).get("user_id")
+    message = (
+        f"⛔ `{app_name}` is blocked from promotion: {block.describe()}"
+        + (f" (set by <@{user}>)" if user else "")
+        + f". Releases can still start. `/doof unblock {app_name}` lifts it."
     )
+    # Posted as a message of its own so it has a permalink: the stored block
+    # and the release issue point here for the details, and Slack's own access
+    # control decides who can read them.
+    link = await _post_with_permalink(command.get("channel_id"), message)
+    if link is None:
+        await respond(message)
+        return
+    block = replace(block, link=link)
+    async with _app_lock(app_name):
+        try:
+            await github.set_release_block(cfg.repo, app_name, blocks.encode(block))
+        except Exception:
+            log.exception("Failed to record the Slack link of %s's block", app_name)
+    await _comment_block_on_release_issues(app_name, cfg, block)
+
+
+async def _post_with_permalink(channel: str | None, text: str) -> str | None:
+    """Post *text* to *channel* and return its permalink, or None if it can't."""
+    if not (channel and _slack_app):
+        return None
+    try:
+        client = _slack_app.client
+        posted = await client.chat_postMessage(channel=channel, text=text)
+        permalink = await client.chat_getPermalink(
+            channel=channel, message_ts=posted["ts"]
+        )
+        return str(permalink["permalink"])
+    except Exception:
+        log.exception("Failed to post a message with a permalink to %s", channel)
+        return None
+
+
+def _block_issue_comment(block: blocks.Block) -> str:
+    until = f" until {block.until.isoformat()}" if block.until else ""
+    details = f" See {block.link} for details." if block.link else ""
+    return (
+        f"Release blocked{until}.{details} Doof will not promote this release "
+        "to Production while the block stands, unless someone overrides it."
+    )
+
+
+async def _note_block_on_issue(app_name, cfg, issue) -> None:
+    """Comment on a release issue that became ready while *app_name* is blocked."""
+    block, _ = await _current_block(app_name, cfg)
+    if not (block and block.source == "manual"):
+        return
+    try:
+        await github.comment_on_issue(
+            cfg.repo, issue["number"], _block_issue_comment(block)
+        )
+    except Exception:
+        log.exception("Failed to note the block on %s's release issue", app_name)
+
+
+async def _comment_block_on_release_issues(app_name, cfg, block) -> None:
+    """Tell the open release issue(s) of *app_name* that it is blocked, best-effort.
+
+    The comment holds only the date and the Slack link; the reason stays in
+    Slack. Nothing here stops the issue being closed by hand, which is outside
+    what Doof governs.
+    """
+    try:
+        for issue in await github.open_release_issues(cfg.repo):
+            await github.comment_on_issue(
+                cfg.repo, issue["number"], _block_issue_comment(block)
+            )
+    except Exception:
+        log.exception("Failed to note %s's block on its release issue", app_name)
 
 
 async def _cmd_unblock(repos, ack, respond, command, _context):
@@ -2776,6 +2844,7 @@ async def _notify_ready_to_promote(app, repos) -> bool:
                     "Failed to send ready-to-promote notification for %s", app_name
                 )
                 continue
+            await _note_block_on_issue(app_name, cfg, issue)
             # The mention has been delivered. Dropping it here keeps a failed
             # add_issue_label below -- which leaves the issue eligible on
             # every 120s poll -- from re-pinging the same person on each

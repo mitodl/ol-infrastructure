@@ -24,6 +24,9 @@ OVERRIDE_PHRASE = "I'm sure"
 log = logging.getLogger(__name__)
 _TIMEZONE = ZoneInfo("America/New_York")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A tag in a public repo is writable by anyone with push access, so only a
+# plain Slack URL is ever rendered from one.
+_SLACK_LINK_RE = re.compile(r"^https://[A-Za-z0-9.-]+\.slack\.com/[A-Za-z0-9/_?=&.-]+$")
 
 
 def _blocked_weekdays() -> frozenset[int]:
@@ -46,34 +49,41 @@ def _blocked_weekdays() -> frozenset[int]:
 
 @dataclass(frozen=True)
 class Block:
-    """Why an app cannot be promoted right now."""
+    """Why an app cannot be promoted right now.
+
+    Only `until` and `link` are stored (in a public repo's tag), so the stored
+    block carries no free-form reason or user id; `reason` is held in memory
+    to word the Slack reply that sets the block. `link` is the Slack message
+    that does hold the details, which Slack's own access control gates.
+    """
 
     app: str
     reason: str
     until: date | None
-    set_by: str
+    link: str
     source: Literal["manual", "weekday"]
 
     def describe_plain(self) -> str:
-        """Render the block for GitHub: the reason in a code span, so it cannot ping."""
+        """Render the block for GitHub: the date and the Slack link, no reason."""
         if self.source == "weekday":
             return self.describe()
-        reason = self.reason.replace("`", "'").replace("\n", " ")
-        text = f"`{reason}`" if reason else "no reason given"
-        if self.until:
-            text += f", until {self.until.isoformat()}"
+        text = f"until {self.until.isoformat()}" if self.until else "no end date"
+        if self.link:
+            text += f"; details: {self.link}"
         return text
 
     def describe(self) -> str:
         """Render the block as a short Slack line, with the reason escaped."""
         if self.source == "weekday":
             return "no releases are finished on the last workday of the week"
-        text = slack_escape(self.reason) or "no reason given"
+        parts = []
+        if self.reason:
+            parts.append(slack_escape(self.reason))
         if self.until:
-            text += f", until {self.until.isoformat()}"
-        if self.set_by:
-            text += f" (set by <@{self.set_by}>)"
-        return text
+            parts.append(f"until {self.until.isoformat()}")
+        if self.link:
+            parts.append(f"<{self.link}|details>")
+        return ", ".join(parts) or "no details given"
 
 
 def today() -> date:
@@ -135,9 +145,8 @@ def encode(block: Block) -> str:
     """Serialize a manual block for storage."""
     return json.dumps(
         {
-            "reason": block.reason,
             "until": block.until.isoformat() if block.until else None,
-            "set_by": block.set_by,
+            "link": block.link,
         }
     )
 
@@ -154,9 +163,9 @@ def decode(app: str, message: str) -> Block | None:
         until = parse_until(data["until"]) if data.get("until") else None
         return Block(
             app,
-            str(data.get("reason", "")),
+            "",
             until,
-            str(data.get("set_by", "")),
+            link if _SLACK_LINK_RE.match(link := str(data.get("link", ""))) else "",
             "manual",
         )
     except (ValueError, KeyError, TypeError, AttributeError):

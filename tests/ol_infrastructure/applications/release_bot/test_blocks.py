@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 
 import blocks
 import pytest
@@ -31,7 +32,9 @@ def test_manual_wins_and_expires():
 
 
 def test_round_trip_and_garbage():
-    block = blocks.Block("a", "r", dt.date(2026, 12, 10), "U1", "manual")
+    block = blocks.Block(
+        "a", "", dt.date(2026, 12, 10), "https://mit.slack.com/archives/C1/p1", "manual"
+    )
     assert blocks.decode("a", blocks.encode(block)) == block
     assert blocks.decode("a", "not json") is None
 
@@ -60,9 +63,24 @@ def test_reason_cannot_ping_or_link_in_slack():
     assert "&lt;!channel&gt;" in text
 
 
-def test_github_rendering_puts_the_reason_in_a_code_span():
-    block = blocks.Block("a", "@someone `x`", None, "U1", "manual")
-    assert block.describe_plain() == "`@someone 'x'`"
+def test_github_rendering_has_the_link_but_not_the_reason():
+    link = "https://mit.slack.com/archives/C1/p2"
+    block = blocks.Block("a", "secret reason", None, link, "manual")
+    assert block.describe_plain() == f"no end date; details: {link}"
+
+
+def test_stored_block_holds_only_the_date_and_link():
+    link = "https://mit.slack.com/archives/C1/p2"
+    block = blocks.Block("a", "secret reason", dt.date(2026, 12, 20), link, "manual")
+    assert json.loads(blocks.encode(block)) == {"until": "2026-12-20", "link": link}
+
+
+@pytest.mark.parametrize(
+    "link", ["javascript:x", "https://evil.example/x", "https://a.slack.com/x|y>"]
+)
+def test_only_a_slack_link_is_read_from_a_stored_block(link):
+    stored = json.dumps({"until": None, "link": link})
+    assert blocks.decode("a", stored).link == ""
 
 
 @pytest.mark.parametrize("value", ["friday", "4;5", "7", "4,", "9"])

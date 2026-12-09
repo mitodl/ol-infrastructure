@@ -6081,7 +6081,9 @@ async def test_modal_submit_refuses_a_block_replaced_since_it_was_shown(
         repos, AsyncMock(), dict(_promote_body(), trigger_id="T1"), AsyncMock(), client
     )
     view = client.views_open.await_args.kwargs["view"]
-    await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app second"), {})
+    await bot._cmd_block(
+        repos, AsyncMock(), AsyncMock(), _command("my-app until 2026-12-20"), {}
+    )
     submitted = {
         "private_metadata": view["private_metadata"],
         "state": {"values": {"override_phrase": {"phrase": {"value": "I'm sure"}}}},
@@ -6093,3 +6095,56 @@ async def test_modal_submit_refuses_a_block_replaced_since_it_was_shown(
     assert "changed while you were confirming" in str(
         client.chat_postMessage.await_args.kwargs["text"]
     )
+
+
+async def test_block_posts_a_message_and_stores_only_its_link(
+    repos, monkeypatch, release_block_store
+):
+    app = MagicMock()
+    app.client.chat_postMessage = AsyncMock(return_value={"ts": "1.2"})
+    link = "https://mit.slack.com/archives/C123/p12"
+    app.client.chat_getPermalink = AsyncMock(return_value={"permalink": link})
+    monkeypatch.setattr(bot, "_slack_app", app)
+    comments = AsyncMock()
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_block_issue()])
+    )
+    respond = AsyncMock()
+    await bot._cmd_block(
+        repos,
+        AsyncMock(),
+        respond,
+        dict(_command("my-app until 2026-12-20 secret reason"), channel_id="C123"),
+        {"user_id": "U1"},
+    )
+    # The reason is in the Slack message, and nowhere that is stored or public.
+    assert "secret reason" in app.client.chat_postMessage.await_args.kwargs["text"]
+    assert "secret reason" not in release_block_store["my-app"]
+    assert "U1" not in release_block_store["my-app"]
+    assert json.loads(release_block_store["my-app"])["link"] == link
+    respond.assert_not_called()
+    assert comments.await_args is not None
+    posted = comments.await_args.args[2]
+    assert link in posted
+    assert "2026-12-20" in posted
+    assert "secret reason" not in posted
+
+
+async def test_a_release_ready_while_blocked_gets_a_block_comment(
+    repos, monkeypatch, release_block_store
+):
+    link = "https://mit.slack.com/archives/C123/p12"
+    release_block_store["my-app"] = json.dumps({"until": "2026-12-20", "link": link})
+    comments = AsyncMock()
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    await bot._note_block_on_issue("my-app", repos["my-app"], _block_issue())
+    comments.assert_awaited_once()
+    assert link in comments.await_args.args[2]
+
+
+async def test_a_release_ready_while_unblocked_gets_no_comment(repos, monkeypatch):
+    comments = AsyncMock()
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    await bot._note_block_on_issue("my-app", repos["my-app"], _block_issue())
+    comments.assert_not_called()
