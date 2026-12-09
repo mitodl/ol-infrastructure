@@ -86,6 +86,12 @@ config:
   # fmt14 until the verdict is ok and the cutover PR lands.
   omnigraph:migrate_from_image: 610119931565.dkr.ecr.us-east-1.amazonaws.com/omnigraph-server@sha256:5371616ccb69bdfdf63761e56a75b1e4b2a901d8319c971d6ed7b82dd6f2f0f3
   omnigraph:migrate_to_prefix: fmt20
+  # The migration's loopback server loads all 29 graphs, as the server does,
+  # and the server here needed 6Gi after an OOMKill at 4Gi (see
+  # server_memory_limit below). The request reserves the room the server
+  # frees by scaling to zero while the Job runs.
+  omnigraph:migration_memory_request: 4Gi
+  omnigraph:migration_memory_limit: 8Gi
   # Raised from the default of 4, with witan:remote_write_max_inflight in the
   # witan stack, so a burst of writes waits instead of being refused with HTTP
   # 429. Measured on QA under omnigraph 0.13 on 2026-10-21: the caps do not
