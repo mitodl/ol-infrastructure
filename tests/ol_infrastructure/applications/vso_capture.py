@@ -1,12 +1,14 @@
 """Record the VSO resources an app's k8s_secrets.py creates, for golden tests.
 
 Shared by the per-app ``test_k8s_secrets.py`` golden tests (mitxonline,
-mit_learn): each pins what its deployed program's VaultStaticSecret and
-VaultDynamicSecret resources are configured with.
+mit_learn, ocw_studio): each pins what its deployed program's VaultStaticSecret
+and VaultDynamicSecret resources are configured with.
 """
 
 import asyncio
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -98,3 +100,17 @@ def capture_vso_secrets(
 
     run()
     return {"vso_secrets": configs, **result}
+
+
+def templated_env_names(fixture: Path, stack: str) -> list[str]:
+    """Return every variable a golden fixture's VSO templates write for ``stack``.
+
+    :param fixture: A ``vso_secrets_main.json`` written by ``capture_stacks``.
+    :param stack: The stack whose capture to read.
+    :returns: The variable names, in the order VSO writes them.
+    """
+    return [
+        name
+        for config in json.loads(fixture.read_text())[stack]["vso_secrets"]
+        for name, _ in config["templates"]
+    ]
