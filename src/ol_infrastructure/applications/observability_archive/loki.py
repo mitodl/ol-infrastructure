@@ -204,6 +204,10 @@ def build(  # noqa: PLR0913
                 "per_stream_rate_limit": "8MB",
                 "per_stream_rate_limit_burst": "32MB",
                 "max_global_streams_per_user": sizing.max_global_streams_per_user,
+                # An over-limit line is otherwise discarded and the push gets
+                # a 400, which the OTLP exporter counts as the whole batch
+                # dropped and TelemetryArchiveAlloyDroppingLogs fires on.
+                "max_line_size_truncate": True,
                 "max_query_series": 5000,
                 # Loki's default is 721h; anything longer is a 400 before the
                 # query is split, which would make the retention unreachable.
