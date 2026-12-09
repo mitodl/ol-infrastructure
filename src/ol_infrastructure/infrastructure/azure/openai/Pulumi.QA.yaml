@@ -22,8 +22,6 @@ config:
     learn-ai:
       gpt-6-luna: 100
       gpt-6-sol: 100
-    # 100K TPM. mit-learn's content summarizer moves to gpt-6-luna (mitodl/hq#14704).
-    # At the default 5K TPM, RC summaries of 5K-7K-token transcripts failed with 429s.
     mitlearn:
       gpt-6-luna: 100
   # Decision models are always pinned (see consumer_decision_models in __main__.py).
