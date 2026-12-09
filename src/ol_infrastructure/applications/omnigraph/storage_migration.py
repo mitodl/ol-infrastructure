@@ -582,9 +582,11 @@ def create_storage_migration(  # noqa: PLR0913
                                     mount_path="/tmp",  # noqa: S108
                                 ),
                             ],
-                            # Memory is sized for a single graph's load, not
-                            # the cluster's — the exports go to disk rather
-                            # than being held twice.
+                            # The exports go to disk rather than being held
+                            # in memory, but the loopback server the loads go
+                            # through serves the whole rebuilt cluster, so
+                            # memory follows the server's (see
+                            # DEFAULT_MIGRATION_MEMORY_LIMIT).
                             #
                             # EPHEMERAL-STORAGE IS REQUESTED, NOT JUST CAPPED.
                             # `/tmp` holds EVERY graph's export at once, and an
