@@ -12,7 +12,8 @@ config:
     CELERY_WORKER_MAX_MEMORY_PER_CHILD: "125000"
     CLOUDFRONT_DIST: "d1d3xcwjqmwwj2"
     CORS_ALLOWED_ORIGINS: '["https://micromasters-rc.odl.mit.edu", "https://ocwnext-rc.odl.mit.edu",
-      "https://ol-devops-ci.odl.mit.edu", "https://draft-qa.ocw.mit.edu", "https://live-qa.ocw.mit.edu"]'
+      "https://ol-devops-ci.odl.mit.edu", "https://draft-qa.ocw.mit.edu", "https://live-qa.ocw.mit.edu",
+      "https://test-qa.ocw.mit.edu"]'
     DEBUG: "False"
     EDX_LEARNING_COURSE_BUCKET_NAME: "edxorg-qa-edxapp-courses"
     ENABLE_INFINITE_CORRIDOR: "True"
@@ -43,7 +44,7 @@ config:
     OPEN_DISCUSSIONS_COOKIE_DOMAIN: "odl.mit.edu"
     OPEN_DISCUSSIONS_CORS_ORIGIN_WHITELIST: '["https://micromasters-rc.odl.mit.edu",
       "https://ocwnext-rc.odl.mit.edu", "https://ol-devops-ci.odl.mit.edu", "https://draft-qa.ocw.mit.edu",
-      "https://live-qa.ocw.mit.edu"]'
+      "https://live-qa.ocw.mit.edu", "https://test-qa.ocw.mit.edu"]'
     OPEN_DISCUSSIONS_ENVIRONMENT: "rc"
     OPEN_DISCUSSIONS_LOG_LEVEL: "INFO"
     OPEN_DISCUSSIONS_SUPPORT_EMAIL: "odl-discussions-rc-support@mit.edu"
