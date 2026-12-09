@@ -35,7 +35,6 @@ config:
     - "https://mitx-qa.mitx.mit.edu"   # MITx LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://mitx-qa-draft.mitx.mit.edu"   # MITx Staging LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://courses-rc.xpro.mit.edu"   # xPRO LMS: ol-openedx-chat video summary/flashcard fetch
-    - "https://ocw-next.netlify.app"
     - "https://draft-qa.ocw.mit.edu"
     - "https://live-qa.ocw.mit.edu"
     - "https://learn-ai-qa.ol.mit.edu"   # learn-ai sandbox: SyllabusGPT resource lookup

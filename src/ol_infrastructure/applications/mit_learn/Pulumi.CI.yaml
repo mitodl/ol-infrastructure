@@ -28,7 +28,6 @@ config:
     - "https://lms-ci.mitx.mit.edu"   # MITx LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://staging-ci.mitx.mit.edu"   # MITx Staging LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://courses-ci.xpro.mit.edu"   # xPRO LMS: ol-openedx-chat video summary/flashcard fetch
-    - "https://ocw-next.netlify.app"
     - "https://draft-ci.ocw.mit.edu"
     - "https://live-ci.ocw.mit.edu"
     csrf_domains:
