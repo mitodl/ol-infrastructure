@@ -118,10 +118,22 @@ DIRECT_OK_RE = re.compile(
 LOOKUP_OK_RE = re.compile(
     r"\(Timer-0\) Successfully updated user '(.+?)' on remote system\.\s*$"
 )
-# A queued CREATE logs no "Starting update" line: its POST gets a 409 and the
-# first line is the lookup of the existing remote user.
-LOOKUP_START_RE = re.compile(
-    r"\(Timer-0\) Trying to fetch externalId of remote User '(.+?)'\s*$"
+# A queued CREATE logs no "Starting update" line. Its first line depends on the
+# path UserSynchronizer.synchronizeUser takes: "Trying to fetch" after a 409 to
+# the POST, "Fetching ... was successful" when a mapping already exists (it is
+# logged by updateUser whether or not anything was fetched, e.g. when an earlier
+# op in the same uncommitted run stored the mapping), or "Successfully created".
+CREATE_ENTRY_RE = re.compile(
+    r"\(Timer-0\) (?:Trying to fetch externalId of remote User|"
+    r"Fetching the externalId of user) '(.+?)'"
+)
+CREATED_RE = re.compile(
+    r"\(Timer-0\) Successfully created user '(.+?)' at remote SCIM provider '(.+?)'"
+)
+FAILED_RE = re.compile(
+    r"\(Timer-0\) (?:Failed to (?:create|update) user|"
+    r"Cannot fetch externalId for user|Failed to fetch externalId for user|"
+    r"Was not able to retrieve user) '(.+?)'"
 )
 
 
@@ -389,11 +401,43 @@ class Run:
         self.sends += 1
 
     def succeed(self, user: str) -> None:
-        """Close the user's open op as completed."""
+        """Close the user's open op as completed.
+
+        A success with no open op means a log sequence this parser does not
+        know, so the user's op count cannot be trusted and the user is skipped.
+        """
         if user not in self.open_op:
-            msg = f"trace {self.trace_id}: success for {user} with no open op"
-            raise RuntimeError(msg)
+            self.failed_users.add(user)
+            self.done.setdefault(user, [])
+            return
         self.done[user].append(self.open_op.pop(user))
+
+    def read_line(self, line: str, base_url: str) -> None:
+        """Apply one log line of the run's trace.
+
+        :param line: The log line.
+        :param base_url: The provider's SCIM base URL, which every send must use.
+        """
+        if match := START_RE.search(line):
+            user, sent_to = match.groups()
+            if sent_to.rstrip("/") != base_url:
+                msg = f"trace {self.trace_id} also sends to {sent_to}"
+                raise RuntimeError(msg)
+            self.start(user, "UPDATE")
+        elif match := CREATE_ENTRY_RE.search(line):
+            if match.group(1) not in self.open_op:
+                self.start(match.group(1), "CREATE")
+        elif match := CREATED_RE.search(line):
+            if match.group(1) not in self.open_op:
+                self.start(match.group(1), "CREATE")
+            self.succeed(match.group(1))
+        elif match := FAILED_RE.search(line):
+            self.failed_users.add(match.group(1))
+            self.open_op.pop(match.group(1), None)
+        elif (match := DIRECT_OK_RE.search(line)) or (
+            match := LOOKUP_OK_RE.search(line)
+        ):
+            self.succeed(match.group(1))
 
     def completed(self) -> dict[str, list[OpKind]]:
         """Users whose completed ops are a prefix of their queue, with the kinds.
@@ -487,19 +531,7 @@ def _find_run(
         run.started - timedelta(seconds=1),
         failed + timedelta(seconds=1),
     ):
-        if match := START_RE.search(line):
-            user, base_url = match.groups()
-            if base_url.rstrip("/") != provider.base_url:
-                msg = f"trace {run.trace_id} also sends to {base_url}"
-                raise RuntimeError(msg)
-            run.start(user, "UPDATE")
-        elif match := LOOKUP_START_RE.search(line):
-            if match.group(1) not in run.open_op:
-                run.start(match.group(1), "CREATE")
-        elif (match := DIRECT_OK_RE.search(line)) or (
-            match := LOOKUP_OK_RE.search(line)
-        ):
-            run.succeed(match.group(1))
+        run.read_line(line, provider.base_url)
     if not run.sends:
         msg = f"trace {run.trace_id} has no sends"
         raise RuntimeError(msg)
