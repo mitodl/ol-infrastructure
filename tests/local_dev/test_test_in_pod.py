@@ -307,6 +307,8 @@ def test_a_published_image_exits_1_without_creating_a_pod(tmp_path):
     assert result.returncode == 1
     assert "check out mitxonline" in result.stderr
     assert not [c for c in _calls(tmp_path) if "create" in c["args"]]
+    assert not _sql(tmp_path)
+    assert not _registry(tmp_path).exists()
 
 
 def test_sweep_drops_xdist_databases_of_gone_worktrees_only(tmp_path):

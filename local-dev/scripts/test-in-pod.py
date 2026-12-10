@@ -458,8 +458,6 @@ class Args(NamedTuple):
 
 def _run_worktree(repo: str, app: App, worktree: Path, state: Path, args: Args) -> int:
     """Run the worktree's tests; the caller holds the worktree's lock."""
-    name = database_name(worktree, repo)
-    _register(state / "test-dbs.json", name, worktree)
     try:
         image = _image(app)
     except (subprocess.CalledProcessError, LookupError) as error:
@@ -478,6 +476,8 @@ def _run_worktree(repo: str, app: App, worktree: Path, state: Path, args: Args) 
             "MITOL_WORKSPACE_ROOT) so Tilt builds its local-dev image"
         )
         return 1
+    name = database_name(worktree, repo)
+    _register(state / "test-dbs.json", name, worktree)
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, _raise_exit)
     try:
