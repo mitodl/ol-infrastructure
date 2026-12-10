@@ -76,16 +76,14 @@ config:
   aws:region: us-east-1
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
-  omnigraph:storage_prefix: fmt14
+  omnigraph:storage_prefix: fmt20
   # Cross-checked against storage_prefix at preview time — see the CI
   # config's comment on this same key for why.
-  omnigraph:internal_schema_version: 14
+  omnigraph:internal_schema_version: 20
   # The omnigraph 0.18 migration, as in the CI and QA configs: the 0.17.1 image
   # deployed here is the only binary that serves fmt14, and the 0.18.0 image
   # rebuilds every graph under fmt20 on a v5 ledger. storage_prefix stays
   # fmt14 until the verdict is ok and the cutover PR lands.
-  omnigraph:migrate_from_image: 610119931565.dkr.ecr.us-east-1.amazonaws.com/omnigraph-server@sha256:5371616ccb69bdfdf63761e56a75b1e4b2a901d8319c971d6ed7b82dd6f2f0f3
-  omnigraph:migrate_to_prefix: fmt20
   # The migration's loopback server loads every graph, as the server does,
   # and the server here needed 6Gi after an OOMKill at 4Gi (see
   # server_memory_limit below). The limit leaves the Job 2Gi above the
