@@ -109,7 +109,7 @@ def test_batch_must_include_every_pilot_repo() -> None:
     pilot_names = ",".join(sorted(SECURITY_PILOT_REPO_NAMES))
     kept = archetypes.apply_batch(fleet, f"{pilot_names},other")
     assert {repo["name"] for repo in kept} == {*SECURITY_PILOT_REPO_NAMES, "other"}
-    without_hacksnack = pilot_names.replace("hacksnack,", "")
+    without_hacksnack = ",".join(sorted(SECURITY_PILOT_REPO_NAMES - {"hacksnack"}))
     with pytest.raises(ValueError, match=r"leaves out .*'hacksnack'"):
         archetypes.apply_batch(fleet, without_hacksnack)
 
