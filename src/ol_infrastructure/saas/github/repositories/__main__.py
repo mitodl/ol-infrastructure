@@ -8,9 +8,12 @@ on, so `git diff` over that directory shows exactly the drift and nothing else
 BATCHING. Section 5.3 calls for importing in waves of ~25 with the empty-diff gate
 after each, so that a failure in wave 4 is 25 repos to reason about rather than
 315. Set the `batch` config to a comma-separated list of repo names to restrict
-the stack to those:
+the stack to those. Every batch must list all of `SECURITY_PILOT_REPO_NAMES`
+(tiers.py), so a wave of 25 is the 14 pilot repos plus 11 others: a repo left
+out is deleted from the stack, which clears its tier (see
+`archetypes.apply_batch`).
 
-    pulumi config set batch mit-learn,ol-django,ocw-studio
+    pulumi config set batch <every pilot repo>,ocw-studio,ocw-hugo-themes
     pulumi preview
 
 Leave it unset once the whole fleet is imported and the gate is green. The
