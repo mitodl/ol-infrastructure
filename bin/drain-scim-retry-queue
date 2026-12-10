@@ -25,6 +25,11 @@ Safety rules, each of which skips or refuses rather than guesses:
 - A user is skipped if any op the run started for them did not succeed (other
   than the run's final, in-flight op), or if their oldest queued ops are not
   USERS ops of the same types, in the same order, as the ops the run completed.
+- A run can also end in a plugin crash (ObjectDeletedException) when one of a
+  user's ops succeeds and a later one fails in the same run. Every later run
+  dies at that user, so the crashing user's oldest ops, one per op the run sent
+  them, are deleted along with the completed ops: each was delivered or will be
+  refused again. Any other crash shape stops with an error.
 - Every deleted op is written to a JSONL export before it is deleted.
 
 Credentials come from production Vault (``vault login`` first, token in
@@ -78,6 +83,8 @@ RUN_SLACK = timedelta(seconds=15)
 LOOKBACK = timedelta(hours=3)
 # Rolled-back runs send 1.4k-2.4k ops; the stray Timer-0 sends come singly.
 MIN_RUN_SENDS = 100
+# A plugin crash logs its cause, and its last send, within milliseconds of the ERROR.
+CRASH_CAUSE_WINDOW = timedelta(seconds=5)
 REQUEST_TIMEOUT_SECONDS = 60
 LOOKUP_WORKERS = 8
 TRANSPORT_ATTEMPTS = 3
@@ -389,7 +396,11 @@ class Run:
     open_op: dict[str, OpKind] = field(default_factory=dict)
     failed_users: set[str] = field(default_factory=set)
     sends: int = 0
+    sent: Counter[str] = field(default_factory=Counter)
     last_opened_user: str = ""
+    last_failed_user: str = ""
+    # Set when the run died on the plugin's ObjectDeletedException, not the timeout.
+    crashed: bool = False
 
     def start(self, user: str, kind: OpKind) -> None:
         """Record the start of an op; an op still open for the user failed."""
@@ -399,6 +410,32 @@ class Run:
         self.done.setdefault(user, [])
         self.last_opened_user = user
         self.sends += 1
+        self.sent[user] += 1
+
+    def wedge_user(self) -> str:
+        """Return the user whose failed op crashed the run.
+
+        In UserUpdateRetryHandler, a success for a user removes the op entity,
+        and a later failure for the same user in the same run merges that
+        removed entity to bump its retry counter. Hibernate throws
+        ObjectDeletedException, the whole run rolls back, and every later run
+        dies at the same user, so the queue stops draining until that user's
+        ops are gone.
+        """
+        user = self.last_failed_user
+        if not (
+            user
+            and user == self.last_opened_user
+            and self.done.get(user)
+            and user not in self.open_op
+        ):
+            msg = (
+                f"trace {self.trace_id} crashed without the known pattern "
+                f"(a success then a failure for the same user as the last send); "
+                f"last failed {user!r}, last sent {self.last_opened_user!r}"
+            )
+            raise RuntimeError(msg)
+        return user
 
     def succeed(self, user: str) -> None:
         """Close the user's open op as completed.
@@ -434,6 +471,7 @@ class Run:
         elif match := FAILED_RE.search(line):
             self.failed_users.add(match.group(1))
             self.open_op.pop(match.group(1), None)
+            self.last_failed_user = match.group(1)
         elif (match := DIRECT_OK_RE.search(line)) or (
             match := LOOKUP_OK_RE.search(line)
         ):
@@ -478,6 +516,34 @@ def _sends_by_trace(
     return by_trace
 
 
+def _crashed_trace(loki: Loki, pod: str, failed: datetime) -> str | None:
+    """Return the trace a run was in when it crashed, or None for a timeout.
+
+    The ERROR line carries no trace id, so the crashed trace is the last traced
+    Timer-0 line on the pod before it: Timer-0 runs one task at a time.
+    """
+    crash = loki.lines(
+        f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "ObjectDeletedException"',
+        failed,
+        failed + CRASH_CAUSE_WINDOW,
+    )
+    if next(crash, None) is None:
+        return None
+    before = [
+        match.group(1)
+        for _, _, line in loki.lines(
+            f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "(Timer-0)" |~ "traceId=[0-9a-f]{{32}}"',
+            failed - CRASH_CAUSE_WINDOW,
+            failed,
+        )
+        if (match := TRACE_RE.search(line))
+    ]
+    if not before:
+        msg = f"no traced Timer-0 line on {pod} before the crash at {failed:%H:%M:%SZ}"
+        raise RuntimeError(msg)
+    return before[-1]
+
+
 def _find_run(
     loki: Loki, provider: Provider, provider_id: str, since: datetime, now: datetime
 ) -> Run:
@@ -514,14 +580,27 @@ def _find_run(
             failed,
         )
     )
-    if not window:
-        msg = f"no {provider.name} sends on {pod} before the failure at {failed:%H:%M:%SZ}"
-        raise NoRunReadyError(msg)
-    trace_id, times = max(window.items(), key=lambda item: len(item[1]))
-    if len(times) < MIN_RUN_SENDS:
-        msg = f"busiest trace before the failure has only {len(times)} sends"
-        raise NoRunReadyError(msg)
-    run = Run(pod=pod, trace_id=trace_id, started=times[0], failed=failed)
+    crashed_trace = _crashed_trace(loki, pod, failed)
+    if crashed_trace:
+        trace_id, times = crashed_trace, window.get(crashed_trace, [])
+        if not times:
+            msg = f"crashed trace {trace_id} has no {provider.name} sends"
+            raise RuntimeError(msg)
+    else:
+        if not window:
+            msg = f"no {provider.name} sends on {pod} before the failure at {failed:%H:%M:%SZ}"
+            raise NoRunReadyError(msg)
+        trace_id, times = max(window.items(), key=lambda item: len(item[1]))
+        if len(times) < MIN_RUN_SENDS:
+            msg = f"busiest trace before the failure has only {len(times)} sends"
+            raise NoRunReadyError(msg)
+    run = Run(
+        pod=pod,
+        trace_id=trace_id,
+        started=times[0],
+        failed=failed,
+        crashed=crashed_trace is not None,
+    )
     if since > run.started:
         msg = f"latest run started {run.started:%H:%M:%SZ}, before the last delete; nothing new"
         raise NoRunReadyError(msg)
@@ -572,6 +651,32 @@ def _plan_user(
     return plan
 
 
+def _plan_wedge(
+    keycloak: Keycloak, provider: Provider, provider_id: str, run: Run
+) -> list[dict[str, Any]]:
+    """Return the crashing user's oldest ops, one per op the run sent them.
+
+    Each was either delivered (a 200 the rollback cannot undo) or refused with
+    a 409 that every later run will repeat; the ops after them were never sent
+    and stay queued.
+    """
+    user = run.wedge_user()
+    user_id = keycloak.user_id(user)
+    if user_id is None:
+        msg = f"crashing user {user} has no unique Keycloak user"
+        raise RuntimeError(msg)
+    ops = keycloak.user_ops(provider, provider_id, user_id)[: run.sent[user]]
+    if not ops:
+        # Already cleared, e.g. by hand after the crash.
+        return []
+    if len(ops) < run.sent[user] or any(
+        op["resourceAssignment"] != "USERS" for op in ops
+    ):
+        msg = f"crashing user {user}: queue does not hold the {run.sent[user]} USERS ops the run sent"
+        raise RuntimeError(msg)
+    return ops
+
+
 @app.command
 def status() -> None:
     """Show each provider's queue size and this script's last delete."""
@@ -615,6 +720,12 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
         )
     not_prefix = sorted(set(run.done) - set(completed))
     to_delete = [op for plan in plans for op in plan.to_delete]
+    wedge = _plan_wedge(keycloak, provider, provider_id, run) if run.crashed else []
+    wedge_ids = {op["id"] for op in wedge}
+    if wedge_ids & {op["id"] for op in to_delete}:
+        msg = f"wedge ops of {run.wedge_user()} overlap the completed ops"
+        raise RuntimeError(msg)
+    to_delete += wedge
     skipped = [plan for plan in plans if plan.skip]
     ops_by_type = Counter(
         f"{op['operationType']} {(op.get('operationData') or {}).get('path', '-')}"
@@ -644,6 +755,12 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
         print(f"                  {count:6d}  {reason}")
     if not_prefix:
         print(f"                  failed-op users, e.g. {not_prefix[:5]}")
+    if run.crashed:
+        paths = [(op.get("operationData") or {}).get("path", "-") for op in wedge]
+        print(
+            f"crashed on        {run.wedge_user()}: deleting the {len(wedge)} ops "
+            f"the run sent them ({', '.join(paths)})"
+        )
 
     if not apply:
         print("dry run: nothing deleted")
@@ -653,7 +770,10 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
     export = STATE_DIR / f"{provider_key}-deleted.jsonl"
     with export.open("a") as handle:
         for op in to_delete:
-            handle.write(json.dumps({"run_trace_id": run.trace_id, "op": op}) + "\n")
+            record = {"run_trace_id": run.trace_id, "op": op}
+            if op["id"] in wedge_ids:
+                record["reason"] = "crashed the run (ObjectDeletedException)"
+            handle.write(json.dumps(record) + "\n")
     with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
         list(pool.map(keycloak.delete_op, [op["id"] for op in to_delete]))
     finished = datetime.now(tz=UTC)
