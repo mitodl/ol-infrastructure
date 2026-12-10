@@ -517,7 +517,8 @@ Marketing wants MIT Learn's raw GA4 events and its Search Console performance
 data in the lake. Both products export to BigQuery, so both exports write into
 `mitol01`, and the data platform's dlt sources (`ga4_events`, `search_console`
 and `search_console_api` in ol-data-platform's `src/ol_dlt/ol_dlt/sources/`)
-copy them into the lake. This stack enables the BigQuery, BigQuery Storage,
+copy them into the lake. A fourth, `ga4_api`, reads GA4 history from the Data
+API for MIT Learn and for OCW, which has no export (step 4). This stack enables the BigQuery, BigQuery Storage,
 Search Console and GA4 Data and Admin APIs, creates `dagster-loading-production` and
 `dagster-loading-qa` (federated from the data clusters' `dagster-user-code`
 service account, like `dagster-ml-*`), and grants Search Console's export
