@@ -1190,7 +1190,7 @@ if stack_info.env_suffix == "production":
         opts=ResourceOptions(delete_before_replace=True),
     )
 
-# A read-only private app token per HubSpot portal, for the data_loading HubSpot
+# A private app token per HubSpot portal, for the data_loading HubSpot
 # dlt source (ol_dlt.sources.hubspot reads <deployment>_private_app_token).
 # Production only: both portals are the production CRMs, and their inventory
 # units omit QA, so a QA load would copy real contacts into the QA lake.
