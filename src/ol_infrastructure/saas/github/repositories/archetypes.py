@@ -12,6 +12,8 @@ from typing import Any
 
 import yaml
 
+from ol_infrastructure.saas.github.tiers import SECURITY_PILOT_REPO_NAMES, TIER_ONE
+
 DATA_DIR = Path(__file__).parent / "data"
 REPOS_DIR = DATA_DIR / "repos"
 
@@ -387,6 +389,44 @@ def _check_team_references(fleet: list[dict[str, Any]]) -> None:
         raise ValueError(message)
 
 
+def _check_security_pilot_tiers(fleet: list[dict[str, Any]]) -> None:
+    """Fail if any Secure SDLC pilot repo is missing, archived, or below `tier-1`.
+
+    Lowering a tier is a one-line archetype or YAML edit whose effect, which org
+    rulesets stop applying, is invisible in preview: the property diff reads the same
+    for any repo. A pilot repo with no recent pushes looks like a routine archive
+    candidate, so this check stops that change before it reaches a preview. Archiving
+    counts as lowering, because archived repos resolve to `unmanaged`.
+
+    A pilot repo absent from the fleet also fails. It is either a typo in
+    SECURITY_PILOT_REPOS or a repo the crawl has not picked up yet, and either way it
+    carries GitHub's `standard` default rather than `tier-1`.
+    """
+    by_name = {repo["name"]: repo for repo in fleet}
+    problems: list[str] = []
+    for name in sorted(SECURITY_PILOT_REPO_NAMES):
+        repo = by_name.get(name)
+        if repo is None:
+            problems.append(
+                f"{name}: no data/repos/{name}.yaml; run "
+                "`bin/github-org-inventory crawl`, or fix the name"
+            )
+        elif repo.get("archived"):
+            problems.append(f"{name}: archived (archetype {repo.get('archetype')!r})")
+        elif repo.get("tier") != TIER_ONE:
+            problems.append(
+                f"{name}: tier {repo.get('tier')!r} "
+                f"(archetype {repo.get('archetype')!r}), expected {TIER_ONE!r}"
+            )
+    if problems:
+        message = (
+            "Secure SDLC pilot repos must stay tier-1 and unarchived, however long "
+            "they go without a push (SECURITY_PILOT_REPOS in "
+            "bridge/settings/security_fix_owners.py):\n  " + "\n  ".join(problems)
+        )
+        raise ValueError(message)
+
+
 def load_fleet() -> list[dict[str, Any]]:
     """Return one merged dict per repo: archetype defaults under its own values.
 
@@ -409,6 +449,9 @@ def load_fleet() -> list[dict[str, Any]]:
         merged = {**effective[archetype], **declared}
         fleet.append(merged)
 
+    # First, so archiving a pilot repo reports why it is refused rather than a
+    # side effect such as its required checks no longer being allowed.
+    _check_security_pilot_tiers(fleet)
     _check_team_references(fleet)
     _check_permission_values(fleet)
     _check_public_repo_teams(fleet)

@@ -56,7 +56,10 @@ from ol_infrastructure.saas.github.repositories.rulesets import (
     RELEASE_BRANCHES_RULESET_NAME,
     REQUIRED_CHECKS_RULESET_NAME,
 )
-from ol_infrastructure.saas.github.tiers import TIER_PROPERTY_NAME
+from ol_infrastructure.saas.github.tiers import (
+    SECURITY_PILOT_REPO_NAMES,
+    TIER_PROPERTY_NAME,
+)
 
 app = cyclopts.App(help="Inventory the mitodl GitHub org for the Pulumi import.")
 
@@ -978,8 +981,11 @@ def _findings(
         "DX-01 allow_auto_merge off": [
             r["name"] for r in live if not r["allow_auto_merge"]
         ],
+        # Pilot repos are never archive candidates; see audit.py's DX-07.
         "DX-07 no push in 12+ months (archive candidate)": [
-            r["name"] for r in live if _is_stale(r)
+            r["name"]
+            for r in live
+            if _is_stale(r) and r["name"] not in SECURITY_PILOT_REPO_NAMES
         ],
         "DX-08 environment sprawl": [
             r["name"]
