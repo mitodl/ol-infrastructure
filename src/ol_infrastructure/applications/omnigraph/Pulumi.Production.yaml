@@ -88,8 +88,9 @@ config:
   omnigraph:migrate_to_prefix: fmt20
   # The migration's loopback server loads every graph, as the server does,
   # and the server here needed 6Gi after an OOMKill at 4Gi (see
-  # server_memory_limit below). The request reserves the room the server
-  # frees by scaling to zero while the Job runs.
+  # server_memory_limit below). The limit leaves the Job 2Gi above the
+  # server's, and the request sits 1Gi above the server's 3Gi so the scheduler
+  # places it with room to grow.
   omnigraph:migration_memory_request: 4Gi
   omnigraph:migration_memory_limit: 8Gi
   # Raised from the default of 4, with witan:remote_write_max_inflight in the
