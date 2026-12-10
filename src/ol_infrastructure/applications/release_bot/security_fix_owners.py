@@ -332,8 +332,9 @@ def team_members(
     members: dict[str, None] = {}
     errors = []
     for team in teams:
-        org, slug = team.split("/", 1)
         try:
+            # A malformed entry fails this team only, not the whole pass.
+            org, slug = team.split("/", 1)
             for user in (
                 _get_client().get_organization(org).get_team_by_slug(slug).get_members()
             ):
@@ -349,16 +350,19 @@ def team_members(
 
 
 def _fallback_owners(
-    repo: Any, members: list[str], skip: set[str], slots: int
+    repo: Any, members: list[str], skip: set[str], slots: int, turns: Counter[str]
 ) -> list[Owner]:
-    """Return up to *slots* random *members* who can be assigned in *repo*.
+    """Return up to *slots* *members* who can be assigned in *repo*.
 
-    Members are checked one at a time, so a repo needing two people costs a
-    couple of calls rather than one per team member.
+    Fewest *turns* in this repo first, random among equals. Members are
+    checked one at a time, so a repo needing two people costs a couple of
+    calls rather than one per team member.
     """
     found: list[Owner] = []
     # Picking people, not a secret, so the default generator is fine.
-    for login in random.sample(members, len(members)):
+    shuffled = random.sample(members, len(members))
+    # A stable sort keeps the random order among people with equal turns.
+    for login in sorted(shuffled, key=lambda login: turns.get(login, 0)):
         if len(found) == slots:
             break
         if login not in skip and repo.has_in_assignees(login):
@@ -463,7 +467,7 @@ def _repo_owners_sync(
         skip = {c.login for c in committers} | {
             a for pr in needing for a in pr.assignees
         }
-        fallback = _fallback_owners(repo, team, skip, slots)
+        fallback = _fallback_owners(repo, team, skip, slots, turns)
     planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
         result.assignments = planned

@@ -512,3 +512,35 @@ def test_run_sync_reports_an_unreadable_team_and_carries_on(monkeypatch):
         ("mitodl/repo", None),
     ]
     assert seen == [[]]
+
+
+def test_repo_owners_prefers_team_members_with_fewer_turns_in_the_repo(
+    repo, monkeypatch
+):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    _issues_by_state(
+        repo,
+        [
+            _issue(5, "Update x [SECURITY]"),
+            _issue(4, "Update y [SECURITY]", state="closed", assignees=["tina"]),
+        ],
+    )
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina", "tom"])
+
+    assert _logins(result.assignments[0]) == ("alice", "tom")
+
+
+def test_team_members_skips_a_malformed_team_and_reads_the_rest(monkeypatch):
+    client = MagicMock()
+    team = client.get_organization.return_value.get_team_by_slug.return_value
+    team.get_members.return_value = [_user("alice")]
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+
+    members, errors = so.team_members(["odl-engineering", "mitodl/eng"], frozenset())
+
+    assert members == ["alice"]
+    assert [(e.repo, e.error) for e in errors] == [
+        ("team odl-engineering", "ValueError")
+    ]
