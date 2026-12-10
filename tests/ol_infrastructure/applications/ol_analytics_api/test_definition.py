@@ -1,5 +1,7 @@
 """Tests for the ol-analytics-api application definition and its secrets description."""
 
+from typing import Any
+
 import pytest
 
 from bridge.lib.constants import LearnSession
@@ -20,7 +22,7 @@ VAULT_ENV = {
 
 
 def _bindings(**overrides):
-    fields = {
+    fields: dict[str, Any] = {
         "env_suffix": "qa",
         "hostnames": definition.OlAnalyticsApiHostnames(
             canonical="analytics-qa.ol.mit.edu", learn="analytics.rc.learn.mit.edu"

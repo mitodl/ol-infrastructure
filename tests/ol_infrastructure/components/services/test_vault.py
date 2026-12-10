@@ -55,7 +55,7 @@ from ol_infrastructure.components.services.vault import (  # noqa: E402
 
 
 def _dynamic_config(**overrides) -> OLVaultK8SDynamicSecretConfig:
-    defaults = {
+    defaults: dict[str, Any] = {
         "dest_secret_name": "test-secret",  # pragma: allowlist secret
         "mount": "postgres-dagster",
         "name": "test-secret",

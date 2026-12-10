@@ -454,7 +454,7 @@ uv run ruff format src/ tests/
 uv run ruff check src/ tests/
 
 # Run type checking
-uv run mypy src/
+uv run prek run ty --all-files
 
 # Optionally run integration tests (slow)
 uv run pytest tests/integration/ -v

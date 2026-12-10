@@ -7,7 +7,7 @@
 import argparse
 import glob
 import json
-import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -88,8 +88,12 @@ for stack in stack_defs:
     stack_name = str(Path(stack).name).removeprefix("Pulumi.").removesuffix(".yaml")
     cluster_name = stack_name.split(".")[-2] + "-" + stack_name.split(".")[-1].lower()
 
-    stream = os.popen(f"pulumi stack output -j -s {stack_name} 'kube_config_data'")  # noqa: S605
-    command_output = stream.read()
+    command_output = subprocess.run(  # noqa: S603
+        ["pulumi", "stack", "output", "-j", "-s", stack_name, "kube_config_data"],  # noqa: S607
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    ).stdout
     output_data = json.loads(command_output)
 
     extract_kube_config_params(

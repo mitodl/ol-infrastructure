@@ -9,6 +9,7 @@ allowed to change.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pulumi
 
@@ -50,7 +51,7 @@ LOCAL_OIDC_SECRET = "ol-mitlearn-oidc"  # noqa: S105  # pragma: allowlist secret
 
 def _local_bindings(**overrides) -> definition.MitxonlineBindings:
     """Return bindings shaped like the ones a k3d program would build."""
-    settings = {
+    settings: dict[str, Any] = {
         "env_suffix": "dev",
         "hostnames": definition.MitxonlineHostnames(
             api="api.mitxonline.mit.test",
@@ -81,7 +82,7 @@ def _local_bindings(**overrides) -> definition.MitxonlineBindings:
 
 def _deployed_bindings(**overrides) -> definition.MitxonlineBindings:
     """Return bindings shaped like the ones the deployed program builds."""
-    settings = {
+    settings: dict[str, Any] = {
         "cluster": definition.ClusterCapabilities(
             security_group_id=pulumi.Output.from_input("sg-test"),
             security_group_name=pulumi.Output.from_input("mitxonline-sg"),
@@ -253,6 +254,8 @@ def test_the_pre_deploy_job_migrates_then_creates_the_cache_table():
 def test_reload_is_off_unless_the_bindings_ask_for_it():
     deployed = definition.application_config(_deployed_bindings())
     local = definition.application_config(_local_bindings(granian_reload=True))
+    assert deployed.granian_config is not None
+    assert local.granian_config is not None
 
     assert "--reload" not in deployed.granian_config.build_args()
     assert "--workers-kill-timeout" not in deployed.granian_config.build_args()
@@ -266,6 +269,7 @@ def test_sizing_defaults_are_the_deployed_values():
 
     assert config.pre_deploy_resource_requests == {"cpu": "250m", "memory": "3Gi"}
     assert config.pre_deploy_resource_limits == {"memory": "3Gi"}
+    assert config.celery_beat_config is not None
     assert config.celery_beat_config.resource_requests == {
         "cpu": "10m",
         "memory": "384Mi",
@@ -307,6 +311,7 @@ def test_sizing_reaches_every_workload():
     assert config.resource_limits == sizing.web.limits
     assert config.pre_deploy_resource_requests == sizing.pre_deploy.requests
     assert config.pre_deploy_resource_limits == sizing.pre_deploy.limits
+    assert config.celery_beat_config is not None
     assert config.celery_beat_config.resource_requests == sizing.celery_beat.requests
     assert config.celery_beat_config.resource_limits == sizing.celery_beat.limits
     (worker,) = config.celery_worker_configs
@@ -422,6 +427,8 @@ def test_session_cookies_are_named_for_the_environment():
     direct = definition.direct_oidc_config(bindings)
     prefixed = definition.prefixed_oidc_config(bindings)
 
+    assert direct.oidc_session_cookie_name is not None
+    assert prefixed.oidc_session_cookie_name is not None
     assert direct.oidc_session_cookie_name != prefixed.oidc_session_cookie_name
     assert bindings.env_suffix in direct.oidc_session_cookie_name
     assert bindings.env_suffix in prefixed.oidc_session_cookie_name
@@ -566,6 +573,7 @@ def test_openedx_login_gate_rejects_an_lms_host_outside_the_learn_cookie_domain(
 def test_openedx_login_gate_upstream_passes_the_public_host_to_the_lms():
     """The LMS rejects any Host but its public one."""
     gate = _gate_bindings().openedx_login_gate
+    assert gate is not None
     config = definition.openedx_login_gate_upstream_config(gate, "qa", {})
 
     # The name edxapp gives the mitxonline QA LMS Service.

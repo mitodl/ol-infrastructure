@@ -139,9 +139,10 @@ class QueryStringKubeSpawner(KubeSpawner):
         return options
 
 
-c.JupyterHub.spawner_class = QueryStringKubeSpawner  # type: ignore[name-defined] # noqa: F821
-c.Authenticator.allow_all = True  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.db_url = os.environ["DATABASE_URL"]  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.tornado_settings["cookie_options"] = {"expires_days": 1}  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.logo_file = "/opt/mit_learn.svg"  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.template_vars = {"logo_url": "https://learn.mit.edu/dashboard"}  # type: ignore[name-defined] # noqa: F821
+# JupyterHub defines `c` in the namespace it execs this file in.
+c.JupyterHub.spawner_class = QueryStringKubeSpawner  # ty: ignore[unresolved-reference]  # noqa: F821
+c.Authenticator.allow_all = True  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.db_url = os.environ["DATABASE_URL"]  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.tornado_settings["cookie_options"] = {"expires_days": 1}  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.logo_file = "/opt/mit_learn.svg"  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.template_vars = {"logo_url": "https://learn.mit.edu/dashboard"}  # ty: ignore[unresolved-reference]  # noqa: F821

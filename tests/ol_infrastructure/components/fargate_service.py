@@ -84,6 +84,8 @@ security_group = SecurityGroup(
 class TestClassBaseFargateArguments:
     fargate_service = OLFargateService(
         config=OLFargateServiceConfig(
+            cluster=None,
+            service_role=None,
             vpc_id=pulumi.Output.from_input(vpc_id),
             security_groups=[security_group],
             service_name=base_name,
@@ -95,7 +97,6 @@ class TestClassBaseFargateArguments:
                         image="nginx",
                     )
                 ],
-                tags=aws_config.tags,
             ),
             tags=aws_config.tags,
         ),
@@ -283,6 +284,8 @@ class TestClassAllFargateArguments:
 
     fargate_service = OLFargateService(
         config=OLFargateServiceConfig(
+            cluster=None,
+            service_role=None,
             vpc_id=pulumi.Output.from_input(vpc_id),
             security_groups=[security_group],
             service_name=base_name,
@@ -325,7 +328,6 @@ class TestClassAllFargateArguments:
                         attach_to_load_balancer=False,
                     ),
                 ],
-                tags=aws_config.tags,
             ),
             tags=aws_config.tags,
         ),

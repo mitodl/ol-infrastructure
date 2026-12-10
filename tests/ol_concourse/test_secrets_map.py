@@ -50,7 +50,8 @@ def _as_path_string(node: ast.AST) -> str | None:
         )
     if isinstance(node, ast.Call):
         parts = [_as_path_string(arg) for arg in node.args]
-        return None if any(part is None for part in parts) else "/".join(parts)  # type: ignore[arg-type]
+        strings = [part for part in parts if part is not None]
+        return "/".join(strings) if len(strings) == len(parts) else None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         left, right = _as_path_string(node.left), _as_path_string(node.right)
         return f"{left}/{right}" if left and right else right

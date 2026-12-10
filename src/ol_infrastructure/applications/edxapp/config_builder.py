@@ -719,7 +719,7 @@ def render_yaml(config: ConfigDict) -> str:
         pass
 
     # Override ignore_aliases to disable YAML anchors/aliases
-    NoAliasSafeDumper.ignore_aliases = lambda self, data: True  # type: ignore[method-assign]  # noqa: ARG005
+    NoAliasSafeDumper.ignore_aliases = lambda self, data: True  # noqa: ARG005
 
     # Use safe_dump with custom dumper and explicit settings for consistent formatting
     return yaml.dump(

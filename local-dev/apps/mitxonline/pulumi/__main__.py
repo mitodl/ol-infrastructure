@@ -260,6 +260,11 @@ sizing = definition.MitxonlineSizing(
     ),
 )
 
+# Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches the
+# gate. Test it with a stand-in LMS (see PR #6402).
+openedx_login_gate = definition.OpenedxLoginGate(
+    lms_host=f"courses.learn.{root_domain}"
+)
 bindings = definition.MitxonlineBindings(
     env_suffix=ENV_SUFFIX,
     hostnames=definition.MitxonlineHostnames(
@@ -282,11 +287,7 @@ bindings = definition.MitxonlineBindings(
     sizing=sizing,
     granian_reload=tilt_built,
     celery_topology="merged",
-    # Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches
-    # the gate. Test it with a stand-in LMS (see PR #6402).
-    openedx_login_gate=definition.OpenedxLoginGate(
-        lms_host=f"courses.learn.{root_domain}"
-    ),
+    openedx_login_gate=openedx_login_gate,
 )
 
 config_hash = secrets_hash(secret_data)
@@ -379,7 +380,7 @@ OLApisixRoute(
 gate_upstream = OLApisixExternalUpstream(
     f"mitxonline-openedx-login-gate-upstream-{ENV_SUFFIX}",
     external_upstream_config=definition.openedx_login_gate_upstream_config(
-        bindings.openedx_login_gate, ENV_SUFFIX, LABELS
+        openedx_login_gate, ENV_SUFFIX, LABELS
     ),
     opts=opts,
 )

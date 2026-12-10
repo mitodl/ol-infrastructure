@@ -623,7 +623,7 @@ def webhook_handler():  # noqa: C901, PLR0912, PLR0915, PLR0911
             deployment_name, deployment_namespace = get_deployment_from_replicaset(
                 namespace, name
             )
-            if not deployment_name:
+            if not deployment_name or deployment_namespace is None:
                 logger.warning(
                     "Could not find parent Deployment for ReplicaSet %s/%s",
                     namespace,

@@ -216,7 +216,7 @@ def s3_sigv4_signing_vcl(
 # request_user_agent : HTTP useragent as provided by the client
 
 
-__base_fastly_log_format_string = """{
+__base_fastly_log_format_string: str = """{
 "client_ip":"%{json.escape(req.http.Fastly-Client-IP)}V",
 "client_data":{"bot_name":"%{json.escape(client.bot.name)}V",
 "browser_name":"%{json.escape(client.browser.name)}V",

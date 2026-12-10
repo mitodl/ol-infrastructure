@@ -1,7 +1,7 @@
 import argparse
 import json
 import logging
-import os
+import subprocess
 from pathlib import Path
 
 import boto3
@@ -66,8 +66,14 @@ master_password = read_yaml_secrets(secrets_path)["master_user_password"]
 logger.debug("Successfully loaded master password")
 
 logger.info("Fetching cluster endpoint from Pulumi stack output")
-stream = os.popen(f"pulumi stack output -s {args['stack']} --json")  # noqa: S605
-stack_output = json.loads(stream.read())
+stack_output = json.loads(
+    subprocess.run(  # noqa: S603
+        ["pulumi", "stack", "output", "-s", args["stack"], "--json"],  # noqa: S607
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    ).stdout
+)
 cluster = stack_output["cluster"]
 logger.info("Cluster endpoint: %s", cluster["endpoint"])
 

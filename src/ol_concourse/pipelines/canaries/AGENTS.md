@@ -316,7 +316,7 @@ Four things to keep about this step:
 
 ## Validation
 
-Python tooling ignores this directory; `ruff` and `mypy` have nothing to say about it,
+Python tooling ignores this directory; `ruff` and `ty` have nothing to say about it,
 and `.pre-commit-config.yaml` has no Node hooks. Validate it directly:
 
 ```bash
