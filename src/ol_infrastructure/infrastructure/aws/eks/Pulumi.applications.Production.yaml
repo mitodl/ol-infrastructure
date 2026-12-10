@@ -63,6 +63,7 @@ config:
   eks:developer_role_scope: cluster
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - digital-credentials
