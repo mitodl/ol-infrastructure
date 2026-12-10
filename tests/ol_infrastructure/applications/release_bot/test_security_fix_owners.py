@@ -1,0 +1,403 @@
+"""Tests for security_fix_owners: picking owners for Renovate security fixes."""
+
+from collections import Counter
+from datetime import UTC, date, datetime, time, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+import security_fix_owners as so
+
+NOW = datetime(2026, 12, 10, 14, 30, tzinfo=UTC)
+DRY = so.Settings()
+ASSIGN = so.Settings(assign=True)
+
+
+def _user(login, kind="User"):
+    return SimpleNamespace(login=login, type=kind)
+
+
+def _commit(login, email=None, kind="User"):
+    author = None if login is None else _user(login, kind)
+    return SimpleNamespace(
+        author=author, commit=SimpleNamespace(author=SimpleNamespace(email=email))
+    )
+
+
+def _issue(number, title, *, state="open", assignees=(), is_pr=True):
+    issue = MagicMock()
+    issue.number = number
+    issue.title = title
+    issue.state = state
+    issue.html_url = f"https://github.com/mitodl/repo/pull/{number}"
+    issue.assignees = [_user(a) for a in assignees]
+    issue.pull_request = object() if is_pr else None
+    return issue
+
+
+def _logins(assignment):
+    return tuple(o.login for o in assignment.owners)
+
+
+def _pr(number):
+    return so.FixPR("mitodl/repo", number, f"fix {number}", f"u/{number}")
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Update dependency filelock to v4.3.0 [SECURITY]", True),
+        ("Lock file maintenance", True),
+        ("chore(deps): lock file maintenance", True),
+        ("chore(deps): update dependency soupsieve to v4 [security]", True),
+        ("Update dependency prek to v0.6.0", False),
+        ("Update material-ui monorepo (major)", False),
+    ],
+)
+def test_is_fix_title(title, expected):
+    assert so.is_fix_title(title) is expected
+
+
+def test_recent_committers_skips_bots_and_unlinked_and_keeps_newest_email():
+    commits = [
+        _commit("alice", "alice@new.example"),
+        _commit("renovate[bot]", "bot@renovate"),
+        _commit("ci", None, kind="Bot"),
+        _commit(None, "ghost@example"),
+        _commit("bob", "bob@example"),
+        _commit("alice", "alice@old.example"),
+    ]
+    owners = so.recent_committers(commits)
+    assert owners == [
+        so.Owner("alice", "alice@new.example"),
+        so.Owner("bob", "bob@example"),
+    ]
+    assert [o.commits for o in owners] == [2, 1]
+
+
+def test_recent_committers_leaves_out_excluded_logins_case_insensitively():
+    commits = [_commit("Alice"), _commit("odlbot"), _commit("bob")]
+    owners = so.recent_committers(commits, frozenset({"alice", "odlbot"}))
+    assert [o.login for o in owners] == ["bob"]
+
+
+def test_never_owner_logins_always_include_machine_accounts(monkeypatch):
+    monkeypatch.setenv("NON_DEVELOPER_GITHUB_LOGINS", '["Carol"]')
+    assert so.never_owner_logins() == {"odlbot", "carol"}
+    monkeypatch.delenv("NON_DEVELOPER_GITHUB_LOGINS")
+    assert so.never_owner_logins() == {"odlbot"}
+
+
+def test_pick_owners_takes_people_in_turn_within_one_run():
+    people = [so.Owner("carol"), so.Owner("alice"), so.Owner("bob")]
+    picks = so.pick_owners([_pr(1), _pr(2), _pr(3)], people, Counter())
+    assert [_logins(a) for a in picks] == [
+        ("alice", "bob"),
+        ("carol", "alice"),
+        ("bob", "carol"),
+    ]
+
+
+def test_pick_owners_breaks_ties_by_most_commits():
+    people = [
+        so.Owner("alice", None, 1),
+        so.Owner("bob", None, 9),
+        so.Owner("zed", None, 5),
+    ]
+    pick = so.pick_owners([_pr(1)], people, Counter())[0]
+    assert _logins(pick) == ("bob", "zed")
+
+
+def test_pick_owners_starts_with_whoever_has_the_fewest_earlier_turns():
+    people = [so.Owner("alice"), so.Owner("bob"), so.Owner("carol")]
+    picks = so.pick_owners([_pr(1)], people, Counter({"alice": 3, "bob": 1}))
+    assert _logins(picks[0]) == ("carol", "bob")
+
+
+def test_pick_owners_with_one_or_no_committers():
+    one = so.pick_owners([_pr(1)], [so.Owner("alice")], Counter())[0]
+    assert _logins(one) == ("alice",)
+    none = so.pick_owners([_pr(1)], [], Counter())[0]
+    assert none.owners == ()
+
+
+@pytest.fixture
+def repo(monkeypatch):
+    repo = MagicMock()
+    client = MagicMock()
+    client.get_repo.return_value = repo
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+    return repo
+
+
+def _issues_by_state(repo, issues):
+    def get_issues(*, creator, state, **_filters):
+        assert creator == "renovate[bot]"
+        return [i for i in issues if state in ("all", i.state)]
+
+    repo.get_issues.side_effect = get_issues
+
+
+def test_repo_owners_counts_turns_and_only_picks_open_unassigned_fixes(repo):
+    open_fix = _issue(12, "Update x to v2 [SECURITY]")
+    older_fix = _issue(10, "Lock file maintenance")
+    _issues_by_state(
+        repo,
+        [
+            open_fix,
+            _issue(11, "Update y to v3"),  # routine update
+            _issue(9, "Update z [SECURITY]", state="closed", assignees=["alice"]),
+            _issue(8, "Update w [SECURITY]", assignees=["bob", "alice"]),
+            _issue(7, "Update v [SECURITY]", is_pr=False),  # an issue, not a PR
+            older_fix,
+        ],
+    )
+    repo.get_commits.return_value = [
+        _commit("alice", "a@x"),
+        _commit("bob", "b@x"),
+        _commit("carol", "c@x"),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert result.error is None
+    # Oldest first. Earlier turns: alice 2, bob 1, carol 0.
+    assert [(a.pr.number, *_logins(a)) for a in result.assignments] == [
+        (10, "carol", "bob"),
+        (12, "carol", "alice"),
+    ]
+    open_fix.add_to_assignees.assert_not_called()
+    older_fix.add_to_assignees.assert_not_called()
+    # Open fixes are read with no date filter, so an untouched old one counts.
+    open_call = next(
+        c for c in repo.get_issues.call_args_list if c.kwargs["state"] == "open"
+    )
+    assert "since" not in open_call.kwargs
+
+
+def test_repo_owners_assigns_two_owners_and_comments_when_enabled(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    fix.add_to_assignees.assert_called_once_with("alice", "bob")
+    (comment,) = fix.create_comment.call_args.args
+    assert comment.startswith("@alice and @bob are assigned to this dependency")
+
+
+def test_repo_owners_skips_reading_commits_when_nothing_needs_an_owner(repo):
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]", assignees=["a", "b"])])
+    assert so.repo_owners("mitodl/repo", NOW, ASSIGN).assignments == []
+    repo.get_commits.assert_not_called()
+
+
+def test_repo_owners_reports_a_failure_instead_of_raising(repo):
+    repo.get_issues.side_effect = type("E", (Exception,), {"status": 404})()
+    assert so.repo_owners("mitodl/repo", NOW, DRY).error == "404"
+
+
+def test_is_configured_needs_all_three(monkeypatch):
+    for name in ("ID", "INSTALLATION_ID", "PRIVATE_KEY"):
+        monkeypatch.delenv(f"SECURITY_FIXES_GITHUB_APP_{name}", raising=False)
+    assert not so.is_configured()
+    monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_INSTALLATION_ID", "2")
+    assert not so.is_configured()
+    monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_PRIVATE_KEY", "k")
+    assert so.is_configured()
+
+
+def test_repo_owners_fills_only_the_missing_owner_and_keeps_the_assignee(repo):
+    fix = _issue(5, "Update x [SECURITY]", assignees=["dave"])
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("dave"), _commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    (a,) = result.assignments
+    assert _logins(a) == ("dave", "alice")
+    fix.add_to_assignees.assert_called_once_with("alice")
+
+
+def test_repo_owners_only_offers_people_who_can_be_assigned(repo):
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]")])
+    repo.get_commits.return_value = [_commit("outsider"), _commit("alice")]
+    repo.has_in_assignees.side_effect = lambda login: login != "outsider"
+
+    (a,) = so.repo_owners("mitodl/repo", NOW, DRY).assignments
+
+    assert _logins(a) == ("alice",)
+
+
+def test_repo_owners_reports_a_failed_assign_and_keeps_the_others(repo):
+    bad = _issue(5, "Update x [SECURITY]")
+    bad.add_to_assignees.side_effect = type("E", (Exception,), {"status": 422})()
+    good = _issue(6, "Update y [SECURITY]")
+    _issues_by_state(repo, [bad, good])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    assert result.error is None
+    assert [(pr.number, status) for pr, status in result.assign_failures] == [
+        (5, "422")
+    ]
+    assert [a.pr.number for a in result.assignments] == [6]
+
+
+def test_owner_comment_with_one_owner():
+    a = so.Assignment(_pr(1), (so.Owner("alice"),))
+    assert so.owner_comment(a).startswith("@alice is assigned to this dependency")
+
+
+def test_repo_owners_comments_nothing_when_there_is_nobody_new(repo):
+    fix = _issue(5, "Update x [SECURITY]", assignees=["alice"])
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+
+    (a,) = so.repo_owners("mitodl/repo", NOW, ASSIGN).assignments
+
+    assert _logins(a) == ("alice",)
+    fix.add_to_assignees.assert_not_called()
+    fix.create_comment.assert_not_called()
+
+
+def test_repo_owners_reads_commits_from_the_configured_window(repo):
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]")])
+    repo.get_commits.return_value = []
+    so.repo_owners("mitodl/repo", NOW, so.Settings(committer_days=30))
+    assert repo.get_commits.call_args.kwargs["since"] == NOW - timedelta(days=30)
+
+
+def test_summarize_one_line_per_pr_and_failure():
+    pr = so.FixPR("mitodl/repo", 5, "t", "u", ("dave",))
+    results = [
+        so.RepoResult(
+            "mitodl/repo",
+            [
+                so.Assignment(pr, (so.Owner("dave"), so.Owner("alice"))),
+                so.Assignment(so.FixPR("mitodl/repo", 8, "t", "x"), (so.Owner("eve"),)),
+                so.Assignment(so.FixPR("mitodl/repo", 7, "t", "w"), ()),
+            ],
+            assign_failures=[(so.FixPR("mitodl/repo", 6, "t", "v"), "422")],
+        ),
+        so.RepoResult("mitodl/hacksnack", error="404"),
+    ]
+    assert so.summarize(results, assign=False) == [
+        "mitodl/repo#6: couldn't assign owners (422)",
+        "mitodl/repo#5: would assign (dry run) dave (already assigned), alice",
+        "mitodl/repo#8: would assign (dry run) eve; no second developer to pick",
+        "mitodl/repo#7: no owner, no assignable developer committed recently",
+        "mitodl/hacksnack: couldn't read it (404)",
+    ]
+
+
+def test_load_settings_defaults(monkeypatch):
+    for name in ("ASSIGN", "RUN_AT", "TIMEZONE", "COMMITTER_DAYS"):
+        monkeypatch.delenv(f"SECURITY_FIX_OWNERS_{name}", raising=False)
+    assert so.load_settings() == so.Settings()
+
+
+def test_load_settings_reads_each_env_var(monkeypatch):
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_ASSIGN", "TRUE")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_RUN_AT", "08:15")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_TIMEZONE", "UTC")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_COMMITTER_DAYS", "30")
+    assert so.load_settings() == so.Settings(
+        assign=True, run_at=time(8, 15), timezone=ZoneInfo("UTC"), committer_days=30
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("RUN_AT", "9.30am"),
+        ("RUN_AT", "23:30"),
+        ("RUN_AT", "09:30:15"),
+        ("TIMEZONE", "Mars/Olympus"),
+        ("COMMITTER_DAYS", "0"),
+        ("COMMITTER_DAYS", "ninety"),
+        ("ASSIGN", "yes"),
+    ],
+)
+def test_load_settings_falls_back_on_a_bad_value(monkeypatch, name, value):
+    monkeypatch.setenv(f"SECURITY_FIX_OWNERS_{name}", value)
+    assert so.load_settings() == so.Settings()
+
+
+@pytest.mark.parametrize(
+    ("local", "last_run", "due"),
+    [
+        ("2026-12-10 09:29", None, False),  # Thursday, before the window
+        ("2026-12-10 09:30", None, True),
+        ("2026-12-10 10:29", None, True),
+        ("2026-12-10 10:30", None, False),  # window closed
+        ("2026-12-10 09:45", "2026-12-10", False),  # already ran today
+        ("2026-12-10 09:45", "2026-12-09", True),
+        ("2026-12-12 09:45", None, False),  # Saturday
+    ],
+)
+def test_is_due_weekday_mornings_once(local, last_run, due):
+    settings = so.Settings()
+    now = datetime.strptime(local, "%Y-%m-%d %H:%M").replace(tzinfo=settings.timezone)
+    ran = date.fromisoformat(last_run) if last_run else None
+    assert so.is_due(now, ran, settings) is due
+
+
+def test_is_due_follows_the_configured_time_and_timezone():
+    settings = so.Settings(run_at=time(7, 0), timezone=ZoneInfo("UTC"))
+    assert so.is_due(datetime(2026, 12, 10, 7, 5, tzinfo=UTC), None, settings)
+    assert not so.is_due(datetime(2026, 12, 10, 9, 35, tzinfo=UTC), None, settings)
+
+
+async def test_run_security_fix_owners_logs_each_line_and_flags_failures(
+    monkeypatch, caplog
+):
+    import bot  # noqa: PLC0415
+
+    def run_sync(_repos, _settings):
+        return [so.RepoResult("mitodl/hacksnack", error="404")]
+
+    monkeypatch.setattr(so, "run_sync", run_sync)
+    with caplog.at_level("INFO"):
+        ok = await bot._run_security_fix_owners(["mitodl/hacksnack"], DRY)
+    assert ok is False
+    assert "mitodl/hacksnack: couldn't read it (404)" in caplog.text
+
+
+def test_repo_owners_keeps_the_assignment_when_the_comment_fails(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+    fix.create_comment.side_effect = RuntimeError("boom")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    assert result.assign_failures == []
+    assert [_logins(a) for a in result.assignments] == [("alice", "bob")]
+    assert [(pr.number, status) for pr, status in result.comment_failures] == [
+        (5, "RuntimeError")
+    ]
+    assert so.summarize([result], assign=True)[0] == (
+        "mitodl/repo#5: assigned, but couldn't comment (RuntimeError)"
+    )
+
+
+def test_get_client_honours_the_api_base_url(monkeypatch):
+    seen = {}
+
+    class FakeGithub:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(so, "_client", None)
+    monkeypatch.setattr(so, "Github", FakeGithub)
+    monkeypatch.setattr(so.github_client, "_build_auth", lambda prefix: prefix)
+    monkeypatch.setenv("GITHUB_API_BASE_URL", "https://ghe.example/api/v3")
+    so._get_client()
+    assert seen["base_url"] == "https://ghe.example/api/v3"
+    assert seen["auth"] == "SECURITY_FIXES_GITHUB_APP"
+    monkeypatch.setattr(so, "_client", None)
