@@ -231,7 +231,7 @@ LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
 MIMIR_VERSION = "3.2.6"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
-ALLOY_VERSION = "v1.22.0"
+ALLOY_VERSION = "v1.22.1"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
 GRAFANA_VERSION = "13.3.2"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
