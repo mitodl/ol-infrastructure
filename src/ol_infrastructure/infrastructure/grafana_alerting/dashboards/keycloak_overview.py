@@ -3,8 +3,9 @@
 Backed by Keycloak's built-in Micrometer metrics (`metrics-enabled: true` in
 applications/keycloak/__main__.py, scraped via the operator's auto-created
 ServiceMonitor) plus a couple of raw-log panels for warning/error tails.
-Portable across QA and Production: every query is scoped to the fixed
-`namespace="keycloak"` label rather than a hardcoded cluster/environment, and
+Portable across QA and Production: every query is scoped to the keycloak
+namespace (`namespace` on metrics, `service_namespace` on logs, which the
+telemetry archive also carries) rather than a hardcoded cluster/environment, and
 the `$realm` template variable defaults to all realms.
 
 This is the Pulumi port of the Grafana-Cloud-UI-authored "Keycloak --
@@ -328,7 +329,7 @@ def _dashboard_json(
             row_panel(title="Logs", y=72),
             logs_panel(
                 title="Error & Warning Logs",
-                expr=(f'{{{_LOG_SELECTOR}}} |~ "WARN|ERROR"'),
+                expr=f'{{{_LOG_SELECTOR}}} |~ "WARN|ERROR"',
                 grid_pos={"h": 8, "w": 12, "x": 0, "y": 73},
             ),
             logs_panel(
