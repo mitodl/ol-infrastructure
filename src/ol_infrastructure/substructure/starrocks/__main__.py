@@ -103,11 +103,14 @@ setup_k8s_provider(_kube_config)
 STARROCKS_MYSQL_PORT = 9030
 MAX_TTL = ONE_MONTH_SECONDS * 6
 DEFAULT_TTL = ONE_MONTH_SECONDS * 3
-# Each admin user holds GRANT admin. Dagster asks for one per connection and
-# revokes it when the step ends, and ol-dbt asks for one per build; none of them
-# renew. A step pod that is killed never revokes, so the lease length is how long
-# its admin user outlives it. At 3 months this left ~3,700 admin users in
-# production (2026-12-08).
+# Each admin user holds GRANT admin. Dagster asks for one per connection (and one
+# per dbt invocation) and revokes them when the step ends; ol-dbt and
+# bin/starrocks-auth ask for one per command. None of them renew. A step pod that
+# is killed never revokes, so its admin users lived until the lease or the Vault
+# token that created it expired: 3,686 live admin leases in production on
+# 2026-12-10, the oldest a month old. A dbt invocation that runs past this TTL
+# loses its login partway through. The longest production lakehouse run in the 30
+# days to 2026-12-10 was 17.6 h (on Trino, so no admin login).
 ADMIN_TTL = SECONDS_IN_ONE_DAY
 
 # Read the FE MySQL NLB hostname and admin password from the applications stack so
