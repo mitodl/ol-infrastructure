@@ -175,5 +175,12 @@ config:
   # (docs/omnigraph-store-maintenance-runbook.md, "Clearing a cleanup
   # backlog"). Revisit when ModernRelay/omnigraph#1095 ships.
   omnigraph:cleanup_iso_weekdays: []
+  # mitodl/keycloak-scim was deleted on GitHub, and #7487 dropped its graph
+  # from managed_repos. The fmt20 root still holds it (about 140 objects), so
+  # the plan gate refuses the cluster.yaml without it. Listing it here lets the
+  # boot apply delete it; the fmt14 root keeps a copy. Clear this key once the
+  # deploy has run.
+  omnigraph:graph_removal_allowlist:
+  - code-github-com-mitodl-keycloak-scim
 secretsprovider: awskms://alias/infrastructure-secrets-qa
 encryptedkey: AQICAHjE+jMY5DL7M1LMYX6YgtMueHEDNg05lsdN5Z0zeGHyJgHdah3681q3jIoMB6EquY0xAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMQkBOIyzkj00xRzZ9AgEQgDvOaikBeNnKV3FG4ZgMGvt3MOO4WsufLhs1b/FFH28hvQEuaZnfrQ1oLOS4NHXINUEJweVvuqaQUVj9gg==
