@@ -54,10 +54,14 @@ path "postgres-dagster/creds/readonly" {
 # VSO's revoke_on_delete for dagster_db_secret calls sys/leases/revoke, which
 # requires an explicit grant beyond the default policy's sys/leases/renew.
 # Ref: https://github.com/hashicorp/vault-secrets-operator/blob/main/CHANGELOG.md
+# The lakehouse StarRocksResource revokes each database-starrocks admin login
+# when the step that took it ends. Those leases run 3 months, so without this
+# every connect left a StarRocks user behind until then. Vault doesn't check
+# who owns a lease on revoke, so this names only the role the resource uses.
 path "sys/leases/revoke" {
   capabilities = ["update"]
   allowed_parameters = {
-    "lease_id" = ["postgres-dagster/creds/app/*"]
+    "lease_id" = ["postgres-dagster/creds/app/*", "database-starrocks/creds/admin/*"]
   }
 }
 path "postgres-dagster-data-production/creds/app/*" {
