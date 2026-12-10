@@ -19,18 +19,29 @@ Safety rules, each of which skips or refuses rather than guesses:
 - Only a run that ended in "Failed to run scheduled task
   synchro-retry-task-<provider id>" on the same pod counts, so its own deletes
   are known to have rolled back.
-- Only a run that started after this script's last delete for the provider
-  counts. Runs re-send the same ops, so two runs' counts must never be summed.
+- Only a run whose first send came at least a minute after this script's last
+  delete for the provider counts, and never a run it has already applied. Runs
+  re-send the same ops, so two runs' counts must never be summed, and a run
+  that loaded the queue while deletes were still going would be counted against
+  a queue it never saw.
 - Refuses while a newer run for the provider is in progress.
+- The run reads only ops below the provider's retryMaxAttempts, so ops at the
+  cap are left out of each user's queue before counting.
 - A user is skipped if any op the run started for them did not succeed (other
   than the run's final, in-flight op), or if their oldest queued ops are not
   USERS ops of the same types, in the same order, as the ops the run completed.
 - A run can also end in a plugin crash (ObjectDeletedException) when one of a
   user's ops succeeds and a later one fails in the same run. Every later run
-  dies at that user, so the crashing user's oldest ops, one per op the run sent
-  them, are deleted along with the completed ops: each was delivered or will be
-  refused again. Any other crash shape stops with an error.
-- Every deleted op is written to a JSONL export before it is deleted.
+  dies at that user, so the ops the run delivered to that user are deleted
+  along with the other completed ops. The op that failed stays queued: on the
+  next run it is the user's first op, so its failure only bumps its retry
+  counter. Any other crash shape stops with an error.
+- Every deleted op is written to a JSONL export (mode 0600: ops carry names and
+  emails) before it is deleted. A pass that stops part way still records its
+  run and its finish time; one that was killed outright leaves a marker that
+  refuses further passes until someone has checked the export.
+- One pass per provider at a time, through a lock file. The state is local to
+  the machine running the script, so run it from one machine only.
 
 Credentials come from production Vault (``vault login`` first, token in
 ``~/.vault-token`` or ``VAULT_TOKEN``) and a Grafana token in ``GRAFANA_TOKEN``
@@ -45,6 +56,7 @@ Usage:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -53,6 +65,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -81,6 +94,10 @@ STATE_DIR = Path.home() / ".local" / "state" / "drain-scim-retry-queue"
 RUN_TIMEOUT = timedelta(seconds=300)
 RUN_SLACK = timedelta(seconds=15)
 LOOKBACK = timedelta(hours=3)
+# A run loads the queue before its first send, and CREATEs log no send line, so
+# a run whose first send is this close after a delete may have loaded the queue
+# before the delete finished. Also absorbs skew between this machine and the pods.
+RUN_START_MARGIN = timedelta(seconds=60)
 # Rolled-back runs send 1.4k-2.4k ops; the stray Timer-0 sends come singly.
 MIN_RUN_SENDS = 100
 # A plugin crash logs its cause, and its last send, within milliseconds of the ERROR.
@@ -248,13 +265,13 @@ class Keycloak:
             "application/json",
         )
 
-    def provider_id(self, provider: Provider) -> str:
-        """Find the provider's id, which names its retry task."""
+    def provider_config(self, provider: Provider) -> dict[str, Any]:
+        """Find the provider's live config; its id names its retry task."""
         page = self.scim.request(
             "GET", f"{self.backend}/RemoteScimProviderConfig"
         ).json()
         matches = [
-            resource["id"]
+            resource
             for resource in page["Resources"]
             if resource["name"] == provider.name
             and resource["baseUrl"].rstrip("/") == provider.base_url
@@ -263,6 +280,10 @@ class Keycloak:
             msg = f"expected one remote provider {provider.name}, found {len(matches)}"
             raise RuntimeError(msg)
         return matches[0]
+
+    def provider_id(self, provider: Provider) -> str:
+        """Find the provider's id, which names its retry task."""
+        return self.provider_config(provider)["id"]
 
     def queue_size(self, provider: Provider) -> int:
         """Count the provider's pending ops."""
@@ -288,12 +309,13 @@ class Keycloak:
         return users[0]["id"] if len(users) == 1 else None
 
     def user_ops(
-        self, provider: Provider, provider_id: str, user_id: str
+        self, provider: Provider, provider_id: str, user_id: str, max_attempts: int
     ) -> list[dict[str, Any]]:
-        """List one user's pending ops for the provider, oldest (lowest id) first.
+        """List the user's pending ops a retry run sends, oldest (lowest id) first.
 
-        The retry task reads the queue ordered by id, so this is the order the
-        run sent them in.
+        The retry task reads the ops with retryCounter below the provider's
+        retryMaxAttempts, ordered by id, so this is what the run sent and in
+        that order.
         """
         ops: list[dict[str, Any]] = []
         total = 1
@@ -321,7 +343,10 @@ class Keycloak:
             if op["remoteProvider"]["id"] != provider_id or op["resourceId"] != user_id:
                 msg = f"filter returned an op outside {provider.name}/{user_id}: {op['id']}"
                 raise RuntimeError(msg)
-        return sorted(ops, key=lambda op: int(op["id"]))
+        return sorted(
+            (op for op in ops if op["retryCounter"] < max_attempts),
+            key=lambda op: int(op["id"]),
+        )
 
     def delete_op(self, op_id: str) -> None:
         """Delete one pending op.
@@ -334,6 +359,10 @@ class Keycloak:
             f"{self.backend}/PendingRemoteOperations/{op_id}",
             allow=(HTTP_NOT_FOUND,),
         )
+
+
+def _entry_key(ts: int, labels: dict[str, str], line: str) -> tuple[int, str, str]:
+    return ts, json.dumps(labels, sort_keys=True), line
 
 
 class Loki:
@@ -351,9 +380,15 @@ class Loki:
     def lines(
         self, query: str, start: datetime, end: datetime
     ) -> Iterator[tuple[datetime, dict[str, str], str]]:
-        """Yield (timestamp, labels, line) oldest first, paging past the entry limit."""
+        """Yield (timestamp, labels, line) oldest first, paging past the entry limit.
+
+        A page that fills up may end part way through the lines sharing its
+        last timestamp, so the next page starts at that timestamp and skips the
+        lines already yielded there.
+        """
         start_ns = int(start.timestamp() * 1e9)
         end_ns = int(end.timestamp() * 1e9)
+        seen_at_start: set[tuple[int, str, str]] = set()
         while True:
             response = _send(
                 self.client,
@@ -377,10 +412,21 @@ class Loki:
                 key=lambda entry: entry[0],
             )
             for ts, labels, line in entries:
+                if _entry_key(ts, labels, line) in seen_at_start:
+                    continue
                 yield datetime.fromtimestamp(ts / 1e9, tz=UTC), labels, line
             if len(entries) < LOKI_PAGE_LIMIT:
                 return
-            start_ns = entries[-1][0] + 1
+            last_ns = entries[-1][0]
+            if last_ns == start_ns:
+                msg = f"over {LOKI_PAGE_LIMIT} Loki lines share timestamp {last_ns}"
+                raise RuntimeError(msg)
+            start_ns = last_ns
+            seen_at_start = {
+                _entry_key(ts, labels, line)
+                for ts, labels, line in entries
+                if ts == last_ns
+            }
 
 
 @dataclass
@@ -501,9 +547,26 @@ def _read_state(key: str) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {"applied_runs": []}
 
 
+def _write_state(key: str, state: dict[str, Any]) -> None:
+    _state_path(key).write_text(json.dumps(state, indent=2) + "\n")
+
+
 def _last_apply(state: dict[str, Any]) -> datetime | None:
     finished = state.get("last_apply_finished")
     return datetime.fromisoformat(finished) if finished else None
+
+
+@contextmanager
+def _provider_lock(key: str) -> Iterator[None]:
+    """Hold this machine's lock for one provider's queue, or refuse."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE_DIR / f"{key}.lock").open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            msg = f"another pass for {key} is running on this machine"
+            raise RuntimeError(msg) from None
+        yield
 
 
 def _sends_by_trace(
@@ -545,7 +608,12 @@ def _crashed_trace(loki: Loki, pod: str, failed: datetime) -> str | None:
 
 
 def _find_run(
-    loki: Loki, provider: Provider, provider_id: str, since: datetime, now: datetime
+    loki: Loki,
+    provider: Provider,
+    provider_id: str,
+    since: datetime,
+    now: datetime,
+    applied: set[str],
 ) -> Run:
     failures = [
         (ts, labels["pod"])
@@ -601,8 +669,14 @@ def _find_run(
         failed=failed,
         crashed=crashed_trace is not None,
     )
-    if since > run.started:
-        msg = f"latest run started {run.started:%H:%M:%SZ}, before the last delete; nothing new"
+    if run.trace_id in applied:
+        msg = f"latest run (trace {run.trace_id}) is already applied; nothing new"
+        raise NoRunReadyError(msg)
+    if run.started < since + RUN_START_MARGIN:
+        msg = (
+            f"latest run's first send {run.started:%H:%M:%SZ} is not "
+            f"{RUN_START_MARGIN.seconds}s after the last delete; nothing new"
+        )
         raise NoRunReadyError(msg)
 
     for _, _, line in loki.lines(
@@ -634,13 +708,17 @@ class UserPlan:
 
 
 def _plan_user(
-    keycloak: Keycloak, provider: Provider, provider_id: str, plan: UserPlan
+    keycloak: Keycloak,
+    provider: Provider,
+    provider_id: str,
+    max_attempts: int,
+    plan: UserPlan,
 ) -> UserPlan:
     plan.user_id = keycloak.user_id(plan.username)
     if plan.user_id is None:
         plan.skip = "no unique Keycloak user with this username"
         return plan
-    plan.ops = keycloak.user_ops(provider, provider_id, plan.user_id)
+    plan.ops = keycloak.user_ops(provider, provider_id, plan.user_id, max_attempts)
     oldest = plan.ops[: len(plan.completed)]
     if len(oldest) < len(plan.completed):
         plan.skip = "run completed more ops than are queued"
@@ -652,29 +730,43 @@ def _plan_user(
 
 
 def _plan_wedge(
-    keycloak: Keycloak, provider: Provider, provider_id: str, run: Run
+    keycloak: Keycloak,
+    provider: Provider,
+    provider_id: str,
+    max_attempts: int,
+    run: Run,
 ) -> list[dict[str, Any]]:
-    """Return the crashing user's oldest ops, one per op the run sent them.
+    """Return the ops the run delivered to the user it crashed on.
 
-    Each was either delivered (a 200 the rollback cannot undo) or refused with
-    a 409 that every later run will repeat; the ops after them were never sent
-    and stay queued.
+    Those got a 200 the rollback cannot undo. The op that failed is kept: once
+    the delivered ops are gone it is the user's first op, so a failure no
+    longer follows a success for the same user and only bumps its retry
+    counter. The failure line carries no status, so it may be a transient 5xx
+    that a later run delivers.
     """
     user = run.wedge_user()
+    delivered = run.done[user]
+    if run.sent[user] != len(delivered) + 1:
+        msg = (
+            f"crashing user {user}: the run sent {run.sent[user]} ops and "
+            f"delivered {len(delivered)}, not all but the last"
+        )
+        raise RuntimeError(msg)
     user_id = keycloak.user_id(user)
     if user_id is None:
         msg = f"crashing user {user} has no unique Keycloak user"
         raise RuntimeError(msg)
-    ops = keycloak.user_ops(provider, provider_id, user_id)[: run.sent[user]]
-    if not ops:
-        # Already cleared, e.g. by hand after the crash.
-        return []
-    if len(ops) < run.sent[user] or any(
-        op["resourceAssignment"] != "USERS" for op in ops
+    ops = keycloak.user_ops(provider, provider_id, user_id, max_attempts)
+    sent = ops[: run.sent[user]]
+    if len(sent) < run.sent[user] or any(
+        op["resourceAssignment"] != "USERS" for op in sent
     ):
         msg = f"crashing user {user}: queue does not hold the {run.sent[user]} USERS ops the run sent"
         raise RuntimeError(msg)
-    return ops
+    if [op["operationType"] for op in sent[: len(delivered)]] != delivered:
+        msg = f"crashing user {user}: oldest ops' types differ from the delivered ops"
+        raise RuntimeError(msg)
+    return sent[: len(delivered)]
 
 
 @app.command
@@ -698,14 +790,29 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
     :param provider_key: Which remote provider's queue to drain.
     :param apply: Delete the ops. Without it, only print the plan.
     """
+    with _provider_lock(provider_key):
+        _drain(provider_key, apply=apply)
+
+
+def _drain(provider_key: ProviderKey, *, apply: bool) -> None:
     provider = PROVIDERS[provider_key]
     keycloak = Keycloak()
     loki = Loki()
-    provider_id = keycloak.provider_id(provider)
+    config = keycloak.provider_config(provider)
+    provider_id = config["id"]
+    max_attempts = config["retryMaxAttempts"]
     state = _read_state(provider_key)
+    if interrupted := state.get("interrupted_pass"):
+        msg = (
+            f"the pass for trace {interrupted} was killed while deleting; compare "
+            f"{STATE_DIR / f'{provider_key}-deleted.jsonl'} with the queue, then "
+            f"remove interrupted_pass from {_state_path(provider_key)}"
+        )
+        raise RuntimeError(msg)
     now = datetime.now(tz=UTC)
     since = max(filter(None, [_last_apply(state), now - LOOKBACK]))
-    run = _find_run(loki, provider, provider_id, since, now)
+    applied = {applied_run["trace_id"] for applied_run in state["applied_runs"]}
+    run = _find_run(loki, provider, provider_id, since, now, applied)
     queued_before = keycloak.queue_size(provider)
 
     completed = run.completed()
@@ -713,14 +820,18 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
         plans = list(
             pool.map(
                 lambda item: _plan_user(
-                    keycloak, provider, provider_id, UserPlan(*item)
+                    keycloak, provider, provider_id, max_attempts, UserPlan(*item)
                 ),
                 sorted(completed.items()),
             )
         )
     not_prefix = sorted(set(run.done) - set(completed))
     to_delete = [op for plan in plans for op in plan.to_delete]
-    wedge = _plan_wedge(keycloak, provider, provider_id, run) if run.crashed else []
+    wedge = (
+        _plan_wedge(keycloak, provider, provider_id, max_attempts, run)
+        if run.crashed
+        else []
+    )
     wedge_ids = {op["id"] for op in wedge}
     if wedge_ids & {op["id"] for op in to_delete}:
         msg = f"wedge ops of {run.wedge_user()} overlap the completed ops"
@@ -759,24 +870,25 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
         paths = [(op.get("operationData") or {}).get("path", "-") for op in wedge]
         print(
             f"crashed on        {run.wedge_user()}: deleting the {len(wedge)} ops "
-            f"the run sent them ({', '.join(paths)})"
+            f"the run delivered to them ({', '.join(paths)}); the failed op stays"
         )
 
     if not apply:
         print("dry run: nothing deleted")
         return
 
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
     export = STATE_DIR / f"{provider_key}-deleted.jsonl"
+    export.touch(mode=0o600)
     with export.open("a") as handle:
         for op in to_delete:
             record = {"run_trace_id": run.trace_id, "op": op}
             if op["id"] in wedge_ids:
-                record["reason"] = "crashed the run (ObjectDeletedException)"
+                record["reason"] = (
+                    "delivered before the run crashed (ObjectDeletedException)"
+                )
             handle.write(json.dumps(record) + "\n")
-    with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
-        list(pool.map(keycloak.delete_op, [op["id"] for op in to_delete]))
-    finished = datetime.now(tz=UTC)
+    # Recorded before deleting, so a pass that stops part way can't be applied
+    # again to a queue it already shortened.
     state["applied_runs"].append(
         {
             "pod": run.pod,
@@ -785,8 +897,17 @@ def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
             "deleted": len(to_delete),
         }
     )
-    state["last_apply_finished"] = finished.isoformat()
-    _state_path(provider_key).write_text(json.dumps(state, indent=2) + "\n")
+    state["interrupted_pass"] = run.trace_id
+    _write_state(provider_key, state)
+    try:
+        with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
+            list(pool.map(keycloak.delete_op, [op["id"] for op in to_delete]))
+    finally:
+        # Also after a failed delete: a run that loaded the queue before now
+        # may have seen some of these ops, so it must not be counted.
+        state["last_apply_finished"] = datetime.now(tz=UTC).isoformat()
+        del state["interrupted_pass"]
+        _write_state(provider_key, state)
     print(
         f"deleted {len(to_delete)} ops; export {export}; queued now {keycloak.queue_size(provider)}"
     )
