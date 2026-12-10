@@ -251,6 +251,20 @@ def test_repo_owners_reports_a_failed_assign_and_keeps_the_others(repo):
 def test_owner_comment_with_one_owner():
     a = so.Assignment(_pr(1), (so.Owner("alice"),))
     assert so.owner_comment(a).startswith("@alice is assigned to this dependency")
+    assert "picked at random" not in so.owner_comment(a)
+
+
+def test_owner_comment_says_why_a_team_member_was_picked():
+    one = so.Assignment(_pr(1), (so.Owner("alice"), so.Owner("tina", from_team=True)))
+    assert so.owner_comment(one).endswith(
+        " @tina was picked at random from the engineering teams, because this repo"
+        " has too few developers with recent commits."
+    )
+    both = so.Assignment(
+        _pr(1),
+        (so.Owner("tina", from_team=True), so.Owner("tom", from_team=True)),
+    )
+    assert "@tina and @tom were picked at random" in so.owner_comment(both)
 
 
 def test_repo_owners_comments_nothing_when_there_is_nobody_new(repo):

@@ -377,12 +377,25 @@ def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
 
 def owner_comment(assignment: Assignment) -> str:
     """Return the PR comment telling the owners why they were assigned."""
-    names = " and ".join(f"@{o.login}" for o in assignment.owners)
-    verb = "is" if len(assignment.owners) == 1 else "are"
-    return (
+    names, verb = _names(assignment.owners)
+    comment = (
         f"{names} {verb} assigned to this dependency update ({_TRACKING_ISSUE}). "
         "Please review and merge it, or comment here if it can't go in."
     )
+    if team := [o for o in assignment.owners if o.from_team]:
+        names, _ = _names(team)
+        verb = "was" if len(team) == 1 else "were"
+        comment += (
+            f" {names} {verb} picked at random from the engineering teams, because "
+            "this repo has too few developers with recent commits."
+        )
+    return comment
+
+
+def _names(owners: Iterable[Owner]) -> tuple[str, str]:
+    """Return "@a and @b" and the verb that agrees with it."""
+    logins = [f"@{o.login}" for o in owners]
+    return " and ".join(logins), "is" if len(logins) == 1 else "are"
 
 
 def _repo_owners_sync(
