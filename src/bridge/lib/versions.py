@@ -148,7 +148,7 @@ MARIMO_JUPYTERLAB_VERSION = "2026.12.08.563.1"
 # The image published marimo apps run in (MarimoNotebook spec.image), from
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
-MARIMO_RUNTIME_VERSION = "2026.11.24.5.1"
+MARIMO_RUNTIME_VERSION = "2026.12.08.159.1"
 # The JupyterHub service that publishes notebooks as MarimoNotebooks, from
 # ol-data-platform's build_notebook_publisher workflow, tagged the same way.
 # renovate: datasource=docker depName=notebook-publisher packageName=ghcr.io/mitodl/notebook-publisher
