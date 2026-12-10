@@ -47,6 +47,7 @@ This environment runs the MIT Learn application stack as Kubernetes workloads in
 | Grafana | `https://grafana.mit.test` | Logs from every service in the cluster (1-week retention) |
 | Qdrant dashboard | `https://qdrant.mit.test/dashboard` | Browse and query the vector collections (see [Inspect vectors](#inspect-vectors-qdrant-dashboard)) |
 | OCW theme dev server | `https://ocw-dev.learn.mit.test` | The ocw-hugo-themes dev server, run on your machine (see below) |
+| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A mit-learn worktree's frontend, served on your machine (see [Serve a mit-learn worktree's frontend](#serve-a-mit-learn-worktrees-frontend)) |
 
 The main app hostnames mirror production with `mit.edu` swapped for `mit.test` (`learn.mit.edu` → `learn.mit.test`, `sso.ol.mit.edu` → `sso.ol.mit.test`), so URLs, CSRF cookies, and OIDC redirect URIs have the same shape as in deployed environments; Open edX, ocw-studio, and the local-only services use local names. `.test` is reserved (RFC 2606) and never resolves on the public internet, so a hostname missing from `/etc/hosts` fails to resolve rather than reaching someone else's server.
 
@@ -346,6 +347,24 @@ No host toolchain? The dev container has everything installed — run them there
 ```bash
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -c 'cd /app && yarn test useToggle'
 ```
+
+### Serve a mit-learn worktree's frontend
+
+`learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py serve   # prints the slot URL when it is ready
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py stop    # this worktree's; or `stop wt2`, `stop --all`
+```
+
+`serve` runs `yarn install --immutable`, builds the worktree with `next build` as the production image does, and starts the standalone server on the host in the background, with the environment of the cluster's `mitlearn-nextjs` Deployment. It reports the URL once the slot serves this worktree's build, so a slot never silently shows another checkout. Login works as on `learn.mit.test`. `--dev` runs `next dev` with hot reload instead of building.
+
+- **Slots.** A worktree that holds a slot gets the same one again. When all four are held, `serve` stops and takes the slot claimed longest ago, unless every claim is under 30 minutes old; then it fails, listing the holders. Servers keep running after the command exits, until stopped or evicted.
+- **Requirements.** The worktree needs `node_modules`: clone the main checkout's with `cp -Rc` when `yarn.lock` matches, or run `yarn install`. The four hostnames come from `setup.sh` (re-run it if `serve` says they don't resolve).
+- **Cost.** A build takes about a minute and peaks at about 7 GB; builds run one at a time across worktrees. A server holds 200–450 MB.
+- **Platforms.** Verified on macOS with OrbStack, where the server listens on 127.0.0.1. On Linux it listens on Docker's host-gateway address; Linux and WSL2 are unverified.
+- State and logs are in `${XDG_STATE_HOME:-~/.local/state}/ol-local-dev/slots/`.
 
 ### Connect to PostgreSQL directly
 
