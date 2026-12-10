@@ -1210,6 +1210,27 @@ if stack_info.env_suffix == "production":
         opts=ResourceOptions(delete_before_replace=True),
     )
 
+# The Zendesk OAuth client (client_credentials grant) for the data_loading
+# Zendesk dlt source, which reads id, secret and token_url from this path in its
+# qa and production profiles. Production only: the token acts as the Zendesk
+# admin who created the client and reads every ticket, comment and user, and QA
+# Vault is readable by every QA code location and by QA Concourse. The unit is
+# `qa: mirror`, so QA has no load that needs it.
+if stack_info.env_suffix == "production":
+    zendesk_oauth_client = read_yaml_secrets(Path("ol_data/zendesk.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-zendesk-{stack_info.env_suffix}",
+        path="secret-data/pipelines/zendesk",
+        data_json=json.dumps(
+            {
+                "id": zendesk_oauth_client["client_id"],
+                "secret": zendesk_oauth_client["client_secret"],
+                "token_url": zendesk_oauth_client["token_url"],
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
 # Sentry DSN for the code locations and run workers. Kept as its own secret
 # rather than folded into dagster-static-secrets because an OLVaultK8SSecret
 # reads a single Vault path, and the DSN is owned by the sentry stack.
