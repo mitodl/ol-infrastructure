@@ -324,7 +324,7 @@ def _worktree() -> Path:
         capture_output=True,
         text=True,
         check=True,
-    ).stdout.split()
+    ).stdout.splitlines()
     if git_dirs[0] == git_dirs[1]:
         # Tilt builds and serves the main checkout, and a yarn install there
         # can restart what it serves.

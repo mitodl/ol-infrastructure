@@ -209,10 +209,11 @@ def test_stop_leaves_a_building_claim_alone(tmp_path):
         builder.wait()
 
 
-def test_the_main_checkout_is_refused(tmp_path):
+@pytest.mark.parametrize("parent", ["dev", "my dev"])
+def test_the_main_checkout_is_refused(tmp_path, parent):
     # Tilt builds and serves the main checkout; a yarn install there can
     # restart what it serves.
-    main = _repo(tmp_path / "mit-learn")
+    main = _repo(tmp_path / parent / "mit-learn")
     (main / "node_modules/.bin").mkdir(parents=True)
     (main / "node_modules/.bin/next").write_text("")
 
