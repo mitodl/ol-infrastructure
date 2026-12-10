@@ -95,6 +95,9 @@ vault_infra_stack = make_stack_reference(
 NAMESPACE = "hindsight"
 API_NAME = "hindsight"
 API_PORT = 8888
+# How long a stopping API pod may drain (uvicorn's shutdown, then the worker's)
+# before the kubelet kills it and its database connections close.
+API_TERMINATION_GRACE_SECONDS = 30
 SERVICE_ACCOUNT_NAME = "hindsight"
 DB_NAME = "hindsight"
 DB_CREDS_SECRET_NAME = "hindsight-db-creds"  # pragma: allowlist secret  # noqa: S105
@@ -369,7 +372,9 @@ hindsight_settings: dict[str, str | Output[str]] = {
     # stopping pod holds its connections while its replacement starts, so
     # (max_replicas + 1) * (this + 5) has to stay under the instance's
     # max_connections (181 on db.t4g.small) less the forget job and RDS's own.
-    # The Deployment's strategy keeps it at + 1.
+    # The Deployment's strategy and min_ready_seconds keep a rollout at + 1. A
+    # node rotation can still evict a second pod while one drains, since the
+    # PDB counts a replacement once it is ready.
     "DB_POOL_MAX_SIZE": hindsight_config.require("db_pool_max_size"),
     "EXTENSION_PASSTHROUGH_HEADERS": "x-ol-learner",
     "TENANT_EXTENSION": f"{EXTENSION_PACKAGE}:KeycloakTenantExtension",
@@ -405,8 +410,13 @@ api_deployment = kubernetes.apps.v1.Deployment(
         # migrations take an advisory lock, so replicas can start together; each
         # pod's worker claims operations under its own id.
         selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=api_selector),
-        # A surge pod starting while another pod drains would put two extra
-        # connection pools over max_replicas (see DB_POOL_MAX_SIZE).
+        # Each pod draining during a rollout is one more connection pool over
+        # max_replicas (see DB_POOL_MAX_SIZE). A surge pod would add a second,
+        # and so would stopping the next old pod while the last one drains: the
+        # Deployment does not count terminating pods, so it moves on once the
+        # replacement is available. Requiring the replacement to stay ready
+        # past the old pod's grace period means the old pod is gone first.
+        min_ready_seconds=API_TERMINATION_GRACE_SECONDS + 5,
         strategy=kubernetes.apps.v1.DeploymentStrategyArgs(
             type="RollingUpdate",
             rolling_update=kubernetes.apps.v1.RollingUpdateDeploymentArgs(
@@ -424,6 +434,7 @@ api_deployment = kubernetes.apps.v1.Deployment(
             ),
             spec=kubernetes.core.v1.PodSpecArgs(
                 service_account_name=SERVICE_ACCOUNT_NAME,
+                termination_grace_period_seconds=API_TERMINATION_GRACE_SECONDS,
                 security_context=kubernetes.core.v1.PodSecurityContextArgs(
                     run_as_non_root=True, run_as_user=1000, run_as_group=1000
                 ),
