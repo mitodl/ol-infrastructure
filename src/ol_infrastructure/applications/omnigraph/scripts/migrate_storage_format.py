@@ -79,7 +79,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1377,7 +1377,7 @@ def loopback_server(
     tokens_file: Path,
     tokens: dict[str, str],
     graphs: int,
-) -> Iterator[LoopbackServer]:
+) -> Generator[LoopbackServer]:
     """Serve the new root on loopback for the loads, and stop it cleanly on exit.
 
     Booted from the rebuild config directory, which resolves the new root
