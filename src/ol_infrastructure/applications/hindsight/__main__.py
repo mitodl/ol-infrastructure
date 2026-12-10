@@ -363,6 +363,14 @@ hindsight_settings: dict[str, str | Output[str]] = {
     "EMBEDDINGS_PROVIDER": "litellm-sdk",
     "EMBEDDINGS_LITELLM_SDK_MODEL": EMBEDDINGS_MODEL,
     "RERANKER_PROVIDER": "rrf",
+    # Hindsight's default pool (100) would let two pods use up a small RDS
+    # instance's connections. Each pod opens at most this many plus the
+    # validator's 5. During a rollout (every DB credential rotation is one) a
+    # stopping pod holds its connections while its replacement starts, so
+    # (max_replicas + 1) * (this + 5) has to stay under the instance's
+    # max_connections (181 on db.t4g.small) less the forget job and RDS's own.
+    # The Deployment's strategy keeps it at + 1.
+    "DB_POOL_MAX_SIZE": hindsight_config.require("db_pool_max_size"),
     "EXTENSION_PASSTHROUGH_HEADERS": "x-ol-learner",
     "TENANT_EXTENSION": f"{EXTENSION_PACKAGE}:KeycloakTenantExtension",
     "TENANT_ISSUER": keycloak_issuer,
@@ -393,10 +401,18 @@ api_deployment = kubernetes.apps.v1.Deployment(
         name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
     ),
     spec=kubernetes.apps.v1.DeploymentSpecArgs(
-        # Startup migrations take an advisory lock, so replicas can start
-        # together; each pod's worker claims operations under its own id.
-        replicas=hindsight_config.require_int("api_replicas"),
+        # No replicas: the HorizontalPodAutoscaler below owns the count. Startup
+        # migrations take an advisory lock, so replicas can start together; each
+        # pod's worker claims operations under its own id.
         selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=api_selector),
+        # A surge pod starting while another pod drains would put two extra
+        # connection pools over max_replicas (see DB_POOL_MAX_SIZE).
+        strategy=kubernetes.apps.v1.DeploymentStrategyArgs(
+            type="RollingUpdate",
+            rolling_update=kubernetes.apps.v1.RollingUpdateDeploymentArgs(
+                max_surge=0, max_unavailable=1
+            ),
+        ),
         template=kubernetes.core.v1.PodTemplateSpecArgs(
             metadata=kubernetes.meta.v1.ObjectMetaArgs(
                 labels=api_labels,
@@ -410,6 +426,23 @@ api_deployment = kubernetes.apps.v1.Deployment(
                 service_account_name=SERVICE_ACCOUNT_NAME,
                 security_context=kubernetes.core.v1.PodSecurityContextArgs(
                     run_as_non_root=True, run_as_user=1000, run_as_group=1000
+                ),
+                # Replicas on one node would leave the PDB nothing to protect
+                # when that node is interrupted.
+                affinity=kubernetes.core.v1.AffinityArgs(
+                    pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
+                        preferred_during_scheduling_ignored_during_execution=[
+                            kubernetes.core.v1.WeightedPodAffinityTermArgs(
+                                weight=100,
+                                pod_affinity_term=kubernetes.core.v1.PodAffinityTermArgs(
+                                    label_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                        match_labels=api_selector
+                                    ),
+                                    topology_key="kubernetes.io/hostname",
+                                ),
+                            )
+                        ]
+                    )
                 ),
                 containers=[
                     kubernetes.core.v1.ContainerArgs(
@@ -512,6 +545,49 @@ api_deployment = kubernetes.apps.v1.Deployment(
         ),
     ),
     opts=ResourceOptions(depends_on=[hindsight_db_creds]),
+)
+
+# Each pod runs one API process. In the PoC's local load test that process, not
+# Postgres, capped throughput, so pods scale on CPU. A pool-bound pod waits with
+# its CPU idle, which this does not see.
+kubernetes.autoscaling.v2.HorizontalPodAutoscaler(
+    f"hindsight-api-hpa-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
+    ),
+    spec=kubernetes.autoscaling.v2.HorizontalPodAutoscalerSpecArgs(
+        scale_target_ref=kubernetes.autoscaling.v2.CrossVersionObjectReferenceArgs(
+            api_version="apps/v1", kind="Deployment", name=API_NAME
+        ),
+        min_replicas=hindsight_config.require_int("api_min_replicas"),
+        max_replicas=hindsight_config.require_int("api_max_replicas"),
+        metrics=[
+            kubernetes.autoscaling.v2.MetricSpecArgs(
+                type="Resource",
+                resource=kubernetes.autoscaling.v2.ResourceMetricSourceArgs(
+                    name="cpu",
+                    target=kubernetes.autoscaling.v2.MetricTargetArgs(
+                        type="Utilization", average_utilization=60
+                    ),
+                ),
+            )
+        ],
+    ),
+    opts=ResourceOptions(depends_on=[api_deployment]),
+)
+
+kubernetes.policy.v1.PodDisruptionBudget(
+    f"hindsight-api-pdb-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
+    ),
+    spec=kubernetes.policy.v1.PodDisruptionBudgetSpecArgs(
+        max_unavailable=1,
+        # /health checks the database, so a database blip makes every pod
+        # unready; without this, drains would wait on it.
+        unhealthy_pod_eviction_policy="AlwaysAllow",
+        selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=api_selector),
+    ),
 )
 
 api_service = kubernetes.core.v1.Service(
