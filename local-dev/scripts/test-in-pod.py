@@ -76,16 +76,18 @@ MAX_RUNS = int(os.environ.get("TEST_IN_POD_MAX_RUNS", "2"))
 # Runs in the pod, from the copied worktree, with pytest's arguments as "$@".
 POD_SCRIPT = """\
 set -e
+set -- pytest "$@"
 # A published image, which Tilt runs when the app has no local checkout, may
 # lack the test dependencies.
 if ! cmp -s uv.lock /src/uv.lock || ! command -v pytest >/dev/null; then
     echo "test-in-pod: installing this worktree's dependencies" >&2
     uv sync --frozen --no-install-project
+    set -- uv run --no-sync -- "$@"
 fi
 if [ -x scripts/test/stub-data.sh ]; then ./scripts/test/stub-data.sh; fi
 MEDIA_ROOT="$(mktemp -d)"
 export MEDIA_ROOT
-exec pytest "$@"
+exec "$@"
 """
 
 

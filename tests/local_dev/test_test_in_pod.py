@@ -401,6 +401,40 @@ def test_a_killed_pytest_is_reported_as_out_of_memory(tmp_path):
     assert "-n" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("lock_matches", "ran"),
+    [
+        (True, "pytest -x"),
+        (False, "uv run --no-sync -- pytest -x"),
+    ],
+)
+def test_pod_script_runs_pytest_from_the_environment_it_synced(
+    tmp_path, lock_matches, ran
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ran.log"
+    stubs = {
+        "cmp": f"exit {0 if lock_matches else 1}",
+        "uv": f'[ "$1" = sync ] || echo "uv $*" >> {log}',
+        "pytest": f'echo "pytest $*" >> {log}',
+    }
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+
+    subprocess.run(  # noqa: S603
+        ["/bin/sh", "-c", _load().POD_SCRIPT, "sh", "-x"],
+        cwd=tmp_path,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        check=True,
+        capture_output=True,
+    )
+
+    assert log.read_text().splitlines() == [ran]
+
+
 def test_creates_the_worktree_database_only_when_missing(tmp_path):
     worktree = _git_repo(tmp_path / "wt")
     name = test_in_pod.database_name(worktree.resolve(), "mitxonline")
