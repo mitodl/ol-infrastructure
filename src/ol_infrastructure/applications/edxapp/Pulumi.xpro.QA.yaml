@@ -28,7 +28,6 @@ config:
   - ["openresponseassessment.enhanced_staff_grader", "--create", "--superusers", "--everyone"]
   - ["studio.enable_checklists_quality", "--create", "--superusers", "--everyone"]
   - ["studio.library_authoring_mfe", "--deactivate"]
-  - ["legacy_studio.certificates", "--create", "--everyone"]
   - ["instructor.legacy_instructor_dashboard", "--create", "--everyone"]
   edxapp:business_unit: mitxpro
   edxapp:db_password:

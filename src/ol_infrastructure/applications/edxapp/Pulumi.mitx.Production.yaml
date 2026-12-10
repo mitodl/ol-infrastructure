@@ -49,7 +49,6 @@ config:
     "--staff", "--authenticated"]
   - ["studio.enable_checklists_quality", "--create", "--superusers", "--everyone"]
   - ["studio.library_authoring_mfe", "--deactivate"]
-  - ["legacy_studio.certificates", "--create", "--everyone"]
   - ["instructor.legacy_instructor_dashboard", "--deactivate"]
   edxapp:business_unit: residential
   edxapp:db_instance_size: "db.r7g.xlarge"
