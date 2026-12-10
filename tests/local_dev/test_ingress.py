@@ -16,6 +16,7 @@ from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
 )
 from ol_infrastructure.lib.local_dev_ca import LocalCA
 from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
+from tests.local_dev.infra_mocks import RecordingMocks
 
 # Python 3.14+ compatibility, as test_mitxonline_program.py does.
 try:
@@ -24,18 +25,6 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 INFRA_DIR = Path(__file__).parents[2] / "local-dev/infra"
-
-
-class RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self):
-        self.resources: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources[(args.typ, args.name)] = args.inputs
-        return [f"{args.name}-id", args.inputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):  # noqa: ARG002
-        return {}
 
 
 def _render(

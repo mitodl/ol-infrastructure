@@ -8,6 +8,8 @@ from typing import Any
 
 import pulumi
 
+from tests.local_dev.infra_mocks import RecordingMocks
+
 # Python 3.14+ compatibility, as tests/local_dev/program_render.py does.
 try:
     asyncio.get_event_loop()
@@ -16,18 +18,6 @@ except RuntimeError:
 
 INFRA_DIR = Path(__file__).parents[2] / "local-dev/infra"
 CLUSTER = "kubernetes:postgresql.cnpg.io/v1:Cluster"
-
-
-class RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self):
-        self.resources: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources[(args.typ, args.name)] = args.inputs
-        return [f"{args.name}-id", args.inputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):  # noqa: ARG002
-        return {}
 
 
 def _render(
