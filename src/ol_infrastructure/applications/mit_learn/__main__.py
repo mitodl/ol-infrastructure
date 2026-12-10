@@ -1290,7 +1290,6 @@ env_vars = {
     "CANVAS_PDF_TRANSCRIPTION_MODEL": "gpt-4o",
     "CONTENT_FILE_EMBEDDING_CHUNK_OVERLAP": 51,
     "CONTENT_FILE_EMBEDDING_CHUNK_SIZE": 512,
-    "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
     "CSAIL_BASE_URL": "https://cap.csail.mit.edu/",
     "CSRF_COOKIE_DOMAIN": f".{mitlearn_config.get('frontend_domain')}",
     "EMBEDDINGS_EXTERNAL_FETCH_USE_WEBDRIVER": True,

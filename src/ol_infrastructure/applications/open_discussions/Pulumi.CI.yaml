@@ -11,8 +11,8 @@ config:
     AWS_STORAGE_BUCKET_NAME: 'odl-discussions-ci'
     CELERY_WORKER_MAX_MEMORY_PER_CHILD: "125000"
     CLOUDFRONT_DIST: "d28ic9ywb63ioi"
-    CORS_ALLOWED_ORIGINS: '["https://micromasters-ci.odl.mit.edu", "https://ocwnext-rc.odl.mit.edu",
-      "https://draft-qa.ocw.mit.edu", "https://live-qa.ocw.mit.edu"]'
+    CORS_ALLOWED_ORIGINS: '["https://micromasters-ci.odl.mit.edu", "https://draft-qa.ocw.mit.edu",
+      "https://live-qa.ocw.mit.edu"]'
     DEBUG: "False"
     EDX_LEARNING_COURSE_BUCKET_NAME: ""
     ENABLE_INFINITE_CORRIDOR: "True"
@@ -42,7 +42,7 @@ config:
     OPEN_DISCUSSIONS_COOKIE_DOMAIN: "odl.mit.edu"
     OPEN_DISCUSSIONS_COOKIE_NAME: "discussionsci"
     OPEN_DISCUSSIONS_CORS_ORIGIN_WHITELIST: '["https://micromasters-ci.odl.mit.edu",
-      "https://ocwnext-rc.odl.mit.edu", "https://draft-qa.ocw.mit.edu", "https://live-qa.ocw.mit.edu"]'
+      "https://draft-qa.ocw.mit.edu", "https://live-qa.ocw.mit.edu"]'
     OPEN_DISCUSSIONS_ENVIRONMENT: "ci"
     OPEN_DISCUSSIONS_LOG_LEVEL: "INFO"
     OPEN_DISCUSSIONS_SUPPORT_EMAIL: "odl-discussions-ci-support@mit.edu"
