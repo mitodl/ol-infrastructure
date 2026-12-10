@@ -549,7 +549,11 @@ def _read_state(key: str) -> dict[str, Any]:
 
 
 def _write_state(key: str, state: dict[str, Any]) -> None:
-    _state_path(key).write_text(json.dumps(state, indent=2) + "\n")
+    """Replace the state file atomically, so a kill mid-write can't corrupt it."""
+    path = _state_path(key)
+    partial = path.with_suffix(".json.partial")
+    partial.write_text(json.dumps(state, indent=2) + "\n")
+    partial.replace(path)
 
 
 def _last_apply(state: dict[str, Any]) -> datetime | None:
