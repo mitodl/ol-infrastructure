@@ -45,6 +45,7 @@ config:
   edxapp:edx_forum_secrets:
     secure: v1:YHqAWSdn7TNUn7d+:IBgiGsl4r8vymID8NV43rnfJy+qsJSXm/jXaWWALUfF9zXqRO4zJZhLS0d+etijGVwaZnF8v5zXlo+EczFrCe7ICHpS85zHgifbfDcw=
   edxapp:enable_notes: "True"
+  edxapp:enable_courseware_index: "true"
   edxapp:enabled_mfes:
     authoring: authoring
     communications: communications
@@ -118,7 +119,8 @@ config:
   meilisearch:memory_request: "1Gi"
   meilisearch:memory_limit: "1Gi"
   typesense:deploy: "true"
-  typesense:enabled: "false"
+  typesense:enabled: "true"
+  typesense:course_search_enabled: "true"
   edxapp:site_project:
     deployment: xpro
     mfe_apps:
