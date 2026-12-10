@@ -151,8 +151,10 @@ def is_live(claim: Claim) -> bool:
     """Whether the claim's worktree exists and its pid is still our process."""
     if not Path(claim.worktree).exists() or not claim.started:
         return False
+    # Without -ww, Linux's ps can cut the command at 80 columns when its output
+    # isn't a terminal, dropping the script name from a long command line.
     command = subprocess.run(  # noqa: S603
-        ["ps", "-o", "command=", "-p", str(claim.pid)],  # noqa: S607
+        ["ps", "-ww", "-o", "command=", "-p", str(claim.pid)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
