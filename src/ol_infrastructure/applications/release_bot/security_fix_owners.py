@@ -20,7 +20,7 @@ would assign, so the picks can be checked before anyone is assigned.
 Every setting is an env var with a default, set from the release bot's Pulumi
 config (`release_bot:security_fix_owners_*` in Pulumi.default.yaml); see
 `load_settings`. The repos and the non-developers are lists in
-bridge.settings.security.
+bridge.settings.security_fix_owners.
 
 ITS OWN GITHUB APP, NOT ol-release-bot. ol-release-bot is an `always` bypass
 actor on `baseline-default-branch`: it can push straight to a default branch
@@ -58,7 +58,7 @@ _SATURDAY = 5
 _TRACKING_ISSUE = "https://github.com/mitodl/hq/issues/14414"
 # Machine accounts that GitHub types as ordinary users, so `_is_bot` can't
 # tell. People who commit but aren't developers come from
-# NON_DEVELOPER_GITHUB_LOGINS (bridge.settings.security).
+# NON_DEVELOPER_GITHUB_LOGINS (bridge.settings.security_fix_owners).
 _MACHINE_ACCOUNTS = frozenset({"odlbot"})
 
 _client: Github | None = None

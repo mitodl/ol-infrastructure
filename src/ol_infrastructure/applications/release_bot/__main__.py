@@ -31,7 +31,10 @@ from bridge.settings.apps import (
 from bridge.settings.apps import repo_main_branch as app_repo_main_branch
 from bridge.settings.apps import slack_channel as app_slack_channel
 from bridge.settings.libraries import LIBRARIES, UNPUBLISHABLE_LIBRARIES
-from bridge.settings.security import NON_DEVELOPER_GITHUB_LOGINS, SECURITY_PILOT_REPOS
+from bridge.settings.security_fix_owners import (
+    NON_DEVELOPER_GITHUB_LOGINS,
+    SECURITY_PILOT_REPOS,
+)
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.ol_types import AWSBase, BusinessUnit, Environment
