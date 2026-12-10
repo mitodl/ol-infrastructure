@@ -32,12 +32,7 @@ fleet = archetypes.load_fleet()
 
 batch = pulumi.Config().get("batch")
 if batch:
-    wanted = {name.strip() for name in batch.split(",") if name.strip()}
-    unknown = sorted(wanted - {repo["name"] for repo in fleet})
-    if unknown:
-        message = f"batch names not present in the fleet: {unknown}"
-        raise ValueError(message)
-    fleet = [repo for repo in fleet if repo["name"] in wanted]
+    fleet = archetypes.apply_batch(fleet, batch)
     pulumi.log.info(f"batch filter active: {len(fleet)} of the fleet")
 
 for repo in fleet:

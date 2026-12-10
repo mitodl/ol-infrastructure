@@ -427,6 +427,30 @@ def _check_security_pilot_tiers(fleet: list[dict[str, Any]]) -> None:
         raise ValueError(message)
 
 
+def apply_batch(fleet: list[dict[str, Any]], batch: str) -> list[dict[str, Any]]:
+    """Narrow the fleet to the comma-separated repo names in the `batch` config.
+
+    Refuses a batch that leaves out a Secure SDLC pilot repo. A repo missing from the
+    program is deleted from the stack, and `mitodl-repo-tier-<repo>` has no
+    `retain_on_delete`, so the delete clears its value and GitHub falls back to the
+    `standard` default. That is the same downgrade `_check_security_pilot_tiers`
+    blocks, reached by a different route.
+    """
+    wanted = {name.strip() for name in batch.split(",") if name.strip()}
+    unknown = sorted(wanted - {repo["name"] for repo in fleet})
+    if unknown:
+        message = f"batch names not present in the fleet: {unknown}"
+        raise ValueError(message)
+    omitted_pilot = sorted(SECURITY_PILOT_REPO_NAMES - wanted)
+    if omitted_pilot:
+        message = (
+            "batch leaves out Secure SDLC pilot repos, which would delete their "
+            f"tier and drop them to the `standard` default: {omitted_pilot}"
+        )
+        raise ValueError(message)
+    return [repo for repo in fleet if repo["name"] in wanted]
+
+
 def load_fleet() -> list[dict[str, Any]]:
     """Return one merged dict per repo: archetype defaults under its own values.
 

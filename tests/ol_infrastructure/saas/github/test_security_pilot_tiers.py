@@ -1,8 +1,8 @@
 """Secure SDLC pilot repos keep tier-1 and stay unarchived, however quiet they get.
 
 The pilot (https://github.com/mitodl/hq/issues/14407) depends on the tier-1 org
-rulesets. hacksnack is in it and has gone long stretches without commits, which makes
-it look like an archive candidate. These tests make lowering its tier, or any pilot
+rulesets. hacksnack is in it, and a small library that goes quiet for a year would
+look like an archive candidate. These tests make lowering its tier, or any pilot
 repo's, fail before preview.
 """
 
@@ -69,11 +69,11 @@ def test_non_pilot_repos_may_have_any_tier() -> None:
 @pytest.mark.parametrize(
     ("override", "expected"),
     [
-        ({"tier": TIER_STANDARD}, "tier 'standard'"),
-        ({"tier": TIER_UNMANAGED}, "tier 'unmanaged'"),
+        ({"tier": TIER_STANDARD}, "hacksnack: tier 'standard'"),
+        ({"tier": TIER_UNMANAGED}, "hacksnack: tier 'unmanaged'"),
         (
             {"archetype": "archived", "archived": True, "tier": TIER_UNMANAGED},
-            "archived",
+            "hacksnack: archived",
         ),
     ],
 )
@@ -101,6 +101,23 @@ def test_every_offender_is_reported_in_one_run() -> None:
     with pytest.raises(ValueError, match="hacksnack") as excinfo:
         archetypes._check_security_pilot_tiers(fleet)
     assert "ol-llm: archived" in str(excinfo.value)
+
+
+def test_batch_must_include_every_pilot_repo() -> None:
+    """A batch drops the rest of the fleet from the stack, deleting their tiers."""
+    fleet = [*_pilot_fleet(), {"name": "other", "archived": False, "tier": TIER_ONE}]
+    pilot_names = ",".join(sorted(SECURITY_PILOT_REPO_NAMES))
+    kept = archetypes.apply_batch(fleet, f"{pilot_names},other")
+    assert {repo["name"] for repo in kept} == {*SECURITY_PILOT_REPO_NAMES, "other"}
+    without_hacksnack = pilot_names.replace("hacksnack,", "")
+    with pytest.raises(ValueError, match=r"leaves out .*'hacksnack'"):
+        archetypes.apply_batch(fleet, without_hacksnack)
+
+
+def test_batch_still_rejects_unknown_names() -> None:
+    """The existing typo check runs before the pilot check."""
+    with pytest.raises(ValueError, match="not present in the fleet"):
+        archetypes.apply_batch(_pilot_fleet(), "no-such-repo")
 
 
 def test_dx07_never_proposes_archiving_a_pilot_repo() -> None:
