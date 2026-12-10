@@ -1190,6 +1190,26 @@ if stack_info.env_suffix == "production":
         opts=ResourceOptions(delete_before_replace=True),
     )
 
+# A read-only private app token per HubSpot portal, for the data_loading HubSpot
+# dlt source (ol_dlt.sources.hubspot reads <deployment>_private_app_token).
+# Production only: both portals are the production CRMs, and their inventory
+# units omit QA, so a QA load would copy real contacts into the QA lake.
+if stack_info.env_suffix == "production":
+    hubspot_secrets = read_yaml_secrets(Path("ol_data/hubspot.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-hubspot-{stack_info.env_suffix}",
+        path="secret-data/pipelines/hubspot",
+        data_json=json.dumps(
+            {
+                f"{deployment}_private_app_token": hubspot_secrets[
+                    f"{deployment}_private_app_token"
+                ]
+                for deployment in ("mitxonline", "xpro")
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
 # Sentry DSN for the code locations and run workers. Kept as its own secret
 # rather than folded into dagster-static-secrets because an OLVaultK8SSecret
 # reads a single Vault path, and the DSN is owned by the sentry stack.
