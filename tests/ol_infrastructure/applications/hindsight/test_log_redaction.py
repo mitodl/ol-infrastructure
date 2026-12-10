@@ -15,6 +15,10 @@ MODULE_PATH = (
 )
 REDACTED = "(query redacted by ol_memory_ext)"
 TAGS = ", tags=['app:learn-ai', 'x...y'] (any)"
+# Ids in the engine's shape: the bank id's first 8 characters, a millisecond
+# counter and 6 hex digits.
+RECALL_ID = "learner--12345-a1b2c3"
+REFLECT_ID = "learner--12346-d4e5f6"
 
 
 def engine_messages(query: str, tags: str = "") -> list[str]:
@@ -24,17 +28,17 @@ def engine_messages(query: str, tags: str = "") -> list[str]:
     """
     preview = query[:50]
     return [
-        f"[RECALL u-0b7e-1-abc] Starting recall for query: {preview}...{tags}",
+        f"[RECALL {RECALL_ID}] Starting recall for query: {preview}...{tags}",
         "\n"
         + "\n".join(
             [
-                f"[RECALL u-0b7e-2-abc] Query: '{preview}...' (budget=mid,"
+                f"[RECALL {RECALL_ID}] Query: '{preview}...' (budget=mid,"
                 f" max_tokens=4096{tags})",
                 "  [1] Generate query embedding + temporal window: 0.012s",
                 "  [1.5] Store-answered recall: 3 results in 0.040s",
             ]
         ),
-        "[REFLECT u-0b7e-3-abc] Starting agentic reflect for query:"
+        f"[REFLECT {REFLECT_ID}] Starting agentic reflect for query:"
         f" {preview}...{tags}",
     ]
 
@@ -59,7 +63,9 @@ def filtered(log_redaction: ModuleType, message: str) -> str:
 
 # Each query carries SECRET past one of the markers the patterns stop at, so a
 # match that ended at the first marker, or that did not cross a newline, would
-# leave SECRET in the message.
+# leave SECRET in the message. The last two put SECRET ahead of the other
+# message's header, which a pattern matched anywhere but the start would take
+# for the real one.
 @pytest.mark.parametrize(
     "query",
     [
@@ -70,6 +76,8 @@ def filtered(log_redaction: ModuleType, message: str) -> str:
         "line one\nSECRET",
         "] Query: 'SECRET",
         "] Starting recall for query: SECRET",
+        "SECRET] Starting recall for query: x",
+        "SECRET] Query: 'x",
     ],
 )
 @pytest.mark.parametrize("tags", ["", TAGS, ", tags=['a..., tags=b'] (any)"])
@@ -96,13 +104,44 @@ def test_recall_ids_tags_and_timings_are_kept(
             logger.removeFilter(f)
 
     assert caplog.messages == [
-        f"[RECALL u-0b7e-1-abc] Starting recall for query: {REDACTED}{TAGS}",
-        f"\n[RECALL u-0b7e-2-abc] Query: '{REDACTED}...' (budget=mid,"
+        f"[RECALL {RECALL_ID}] Starting recall for query: {REDACTED}{TAGS}",
+        f"\n[RECALL {RECALL_ID}] Query: '{REDACTED}...' (budget=mid,"
         f" max_tokens=4096{TAGS})\n"
         "  [1] Generate query embedding + temporal window: 0.012s\n"
         "  [1.5] Store-answered recall: 3 results in 0.040s",
-        f"[REFLECT u-0b7e-3-abc] Starting agentic reflect for query: {REDACTED}{TAGS}",
+        f"[REFLECT {REFLECT_ID}] Starting agentic reflect for query: {REDACTED}{TAGS}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("message", "kept"),
+    [
+        (
+            f"[RECALL {RECALL_ID}] Starting recall for query: SECRET",
+            f"[RECALL {RECALL_ID}] Starting recall for query: ",
+        ),
+        (
+            f"\n[RECALL {RECALL_ID}] Query: 'SECRET' (budget=mid)\n  [1] SECRET",
+            f"\n[RECALL {RECALL_ID}] Query: '",
+        ),
+    ],
+)
+def test_a_changed_format_is_redacted_whole_and_reported(
+    log_redaction: ModuleType,
+    caplog: pytest.LogCaptureFixture,
+    message: str,
+    kept: str,
+) -> None:
+    """A header the filter knows over a body it does not (an upgrade changed the
+    format) loses everything after the header, and the filter says so.
+    """
+    with caplog.at_level(logging.WARNING):
+        redacted = filtered(log_redaction, message)
+    assert redacted == kept + REDACTED
+    assert any(
+        r.levelno == logging.WARNING and "SECRET" not in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_other_messages_pass_unchanged(log_redaction: ModuleType) -> None:

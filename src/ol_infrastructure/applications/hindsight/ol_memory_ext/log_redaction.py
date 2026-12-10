@@ -9,8 +9,11 @@ and timings. It also covers the line reflect logs as it starts, but not the
 query and answer previews reflect logs later (``engine/reflect/agent.py``) or
 its timeout warning: the validator refuses reflect, so none of those run.
 
-The patterns match the engine's format strings, so a Hindsight upgrade that
-changes them silently stops the redaction. Check them on every upgrade.
+The patterns match the engine's format strings. When an upgrade changes the
+text after a header the filter knows, it drops everything after that header and
+logs a warning, so the line loses its timings but never shows the query. An
+upgrade that changes the headers themselves stops the redaction with no
+warning, so check them on every upgrade.
 
 It uses only the standard library, so the tests import it without Hindsight.
 """
@@ -23,17 +26,27 @@ ENGINE_LOGGER = "hindsight_api.engine.memory_engine"
 
 REDACTED = "(query redacted by ol_memory_ext)"
 
-# The start line: the recall id, "Starting recall for query: ", the preview and
-# "...", then ", tags=..." when the recall has tags. The match runs to the last
-# "..." that only the optional tags follow, so a query that itself contains "..."
-# or ", tags=" is still covered.
-_STARTING = re.compile(
-    r"(\] Starting (?:recall|agentic reflect) for query: ).*\.\.\.(?=(?:, tags=.*)?\Z)",
-    re.S,
+log = logging.getLogger(__name__)
+
+# The engine's id: the bank id's first 8 characters (which may hold "]"), a
+# millisecond counter and 6 hex digits.
+_ID = r"[^\n]{0,8}-\d+-[0-9a-f]{6}"
+_START_HEADER = (
+    rf"\[(?:RECALL|REFLECT) {_ID}\] Starting (?:recall|agentic reflect) for query: "
 )
-# The summary's first line: the recall id, "Query: '", the preview, then
-# "...' (budget=" and the budget. Timing lines follow it in the same message.
-_SUMMARY = re.compile(r"(\] Query: ').*(\.\.\.' \(budget=)", re.S)
+# The summary is a buffer of lines joined after a leading newline.
+_SUMMARY_HEADER = rf"\n\[RECALL {_ID}\] Query: '"
+
+# Every pattern is anchored at the start of the message, where the engine writes
+# the header, so header-like text inside a query or a tag is never taken for it.
+_HEADER = re.compile(rf"\A(?:{_START_HEADER}|{_SUMMARY_HEADER})")
+# The start line: the header, the preview and "...", then ", tags=..." when the
+# recall has tags. The match runs to the last "..." that only the optional tags
+# follow, so a query that itself contains "..." or ", tags=" is still covered.
+_STARTING = re.compile(rf"\A({_START_HEADER}).*\.\.\.(?=(?:, tags=.*)?\Z)", re.S)
+# The summary's first line: the header, the preview, then "...' (budget=" and the
+# budget. Timing lines follow it in the same message.
+_SUMMARY = re.compile(rf"\A({_SUMMARY_HEADER}).*(\.\.\.' \(budget=)", re.S)
 
 
 class RecallQueryRedactor(logging.Filter):
@@ -47,13 +60,23 @@ class RecallQueryRedactor(logging.Filter):
         :rtype: bool
         """
         message = record.getMessage()
-        if " for query: " not in message and "] Query: '" not in message:
+        header = _HEADER.match(message)
+        if header is None:
             return True
-        redacted = _STARTING.sub(rf"\g<1>{REDACTED}", message)
-        redacted = _SUMMARY.sub(rf"\g<1>{REDACTED}\g<2>", redacted)
-        if redacted != message:
-            record.msg = redacted
-            record.args = None
+        if header.group().startswith("\n"):
+            redacted, found = _SUMMARY.subn(rf"\g<1>{REDACTED}\g<2>", message)
+        else:
+            redacted, found = _STARTING.subn(rf"\g<1>{REDACTED}", message)
+        if not found:
+            # Never the message: it holds the query.
+            log.warning(
+                "A Hindsight recall line no longer matches ol_memory_ext's pattern,"
+                " so everything after its header was dropped. Update log_redaction"
+                " for this Hindsight version."
+            )
+            redacted = header.group() + REDACTED
+        record.msg = redacted
+        record.args = None
         return True
 
 
