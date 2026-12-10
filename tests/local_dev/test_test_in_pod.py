@@ -561,6 +561,7 @@ def test_a_signal_mid_run_deletes_the_pod(tmp_path, signum, code):
 
     assert run.returncode == code
     assert "Traceback" not in stderr
+    assert "interrupted; deleting pod test-wt-" in stderr
     assert "delete" in _calls(tmp_path)[-1]["args"]
 
 

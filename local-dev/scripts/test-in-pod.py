@@ -430,6 +430,10 @@ def _run_in_pod(
                 "pytest was killed, most likely for going over the pod's "
                 f"{limit['memory']} memory limit; run fewer workers (-n)"
             )
+    except (KeyboardInterrupt, SystemExit):
+        _log(f"interrupted; deleting pod {pod}")
+        raise
+    else:
         return code
     finally:
         subprocess.run(  # noqa: S603
