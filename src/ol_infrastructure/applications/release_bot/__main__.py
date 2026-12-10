@@ -13,7 +13,9 @@ Single replica: Socket Mode connections are not multiplexed.
 
 import json
 import re
+from datetime import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pulumi_aws as aws
 import pulumi_kubernetes as kubernetes
@@ -29,6 +31,7 @@ from bridge.settings.apps import (
 from bridge.settings.apps import repo_main_branch as app_repo_main_branch
 from bridge.settings.apps import slack_channel as app_slack_channel
 from bridge.settings.libraries import LIBRARIES, UNPUBLISHABLE_LIBRARIES
+from bridge.settings.security import NON_DEVELOPER_GITHUB_LOGINS, SECURITY_PILOT_REPOS
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.ol_types import AWSBase, BusinessUnit, Environment
@@ -190,6 +193,48 @@ if slack_user_overrides:
         )
         raise ValueError(msg)
 
+# The security fix owners job's own GitHub App (security_fix_owners.py), deliberately
+# not the shared ol-release-bot App above: that one can bypass branch protection
+# on every repo it's installed on. Optional, so this stack applies before an org
+# admin has created the App; the job stays off until all three are set.
+security_app_secrets = {
+    key: str(bot_secrets.get(f"security-fixes-github-app-{key}") or "")
+    for key in ("id", "installation-id", "private-key")
+}
+if any(security_app_secrets.values()) and not all(security_app_secrets.values()):
+    msg = (
+        "security-fixes-github-app-id, -installation-id and -private-key must be set "
+        "together, or none of them"
+    )
+    raise ValueError(msg)
+security_app_configured = all(security_app_secrets.values())
+# The security fix owners job's settings, from `release_bot:security_fix_owners_*`
+# in Pulumi.default.yaml (see security_fix_owners.Settings for what each does).
+# Unset keys fall back to the bot's own defaults. Checked here so a typo fails
+# `pulumi up` instead of being logged and ignored at boot.
+security_fix_owners_settings = {
+    env_name: value
+    for key, env_name in (
+        ("security_fix_owners_assign", "SECURITY_FIX_OWNERS_ASSIGN"),
+        ("security_fix_owners_run_at", "SECURITY_FIX_OWNERS_RUN_AT"),
+        ("security_fix_owners_timezone", "SECURITY_FIX_OWNERS_TIMEZONE"),
+        ("security_fix_owners_committer_days", "SECURITY_FIX_OWNERS_COMMITTER_DAYS"),
+    )
+    if (value := bot_config.get(key))
+}
+if security_fix_owners_settings.get(
+    "SECURITY_FIX_OWNERS_ASSIGN", "false"
+).lower() not in {"true", "false"}:
+    msg = 'release_bot:security_fix_owners_assign must be "true" or "false"'
+    raise ValueError(msg)
+if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
+    time.fromisoformat(security_fix_owners_settings["SECURITY_FIX_OWNERS_RUN_AT"])
+if "SECURITY_FIX_OWNERS_TIMEZONE" in security_fix_owners_settings:
+    ZoneInfo(security_fix_owners_settings["SECURITY_FIX_OWNERS_TIMEZONE"])
+if int(security_fix_owners_settings.get("SECURITY_FIX_OWNERS_COMMITTER_DAYS", 1)) < 1:
+    msg = "release_bot:security_fix_owners_committer_days must be at least 1"
+    raise ValueError(msg)
+
 resource_name = "release-bot-production"
 namespace = "operations"
 
@@ -223,6 +268,14 @@ bot_secret_data = {
     "github-app-id": str(github_app_id),
     "github-app-installation-id": str(github_app_installation_id),
     "github-app-private-key": github_app_private_key,
+    **(
+        {
+            f"security-fixes-github-app-{key}": value
+            for key, value in security_app_secrets.items()
+        }
+        if security_app_configured
+        else {}
+    ),
 }
 bot_secret = kubernetes.core.v1.Secret(
     "release-bot-secret-production",  # pragma: allowlist secret
@@ -324,6 +377,38 @@ bot_deployment = kubernetes.apps.v1.Deployment(
                             ),
                             _secret_env(
                                 "GITHUB_APP_PRIVATE_KEY", "github-app-private-key"
+                            ),
+                            *(
+                                [
+                                    _secret_env(
+                                        env_name, f"security-fixes-github-app-{key}"
+                                    )
+                                    for key, env_name in (
+                                        ("id", "SECURITY_FIXES_GITHUB_APP_ID"),
+                                        (
+                                            "installation-id",
+                                            "SECURITY_FIXES_GITHUB_APP_INSTALLATION_ID",
+                                        ),
+                                        (
+                                            "private-key",
+                                            "SECURITY_FIXES_GITHUB_APP_PRIVATE_KEY",
+                                        ),
+                                    )
+                                ]
+                                if security_app_configured
+                                else []
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="NON_DEVELOPER_GITHUB_LOGINS",
+                                value=json.dumps(list(NON_DEVELOPER_GITHUB_LOGINS)),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="SECURITY_FIXES_REPOS",
+                                value=json.dumps(list(SECURITY_PILOT_REPOS)),
+                            ),
+                            *(
+                                kubernetes.core.v1.EnvVarArgs(name=name, value=value)
+                                for name, value in security_fix_owners_settings.items()
                             ),
                             kubernetes.core.v1.EnvVarArgs(
                                 name="CONCOURSE_URL",

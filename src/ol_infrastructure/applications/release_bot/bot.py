@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
+import security_fix_owners
 import slack_channels
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
@@ -3086,6 +3087,44 @@ _POLLERS = {
     _RELEASE_PROGRESS_POLLER: _RELEASE_PROGRESS_POLL_SECONDS,
 }
 
+# Security fix owners (security_fix_owners.py, hq#14414). Added to _POLLERS
+# only when its own GitHub App is configured, so `/doof uptime` doesn't report
+# a job that was never started as overdue. The poll only checks whether the
+# day's pass is due; the pass itself runs once a weekday.
+_SECURITY_FIX_OWNERS_POLLER = "security-fix-owners"
+_SECURITY_FIX_OWNERS_POLL_SECONDS = 300
+
+
+async def _run_security_fix_owners(repos: list[str], settings) -> bool:
+    """Make sure every pilot repo's open fixes have owners; log what happened."""
+    results = await asyncio.to_thread(security_fix_owners.run_sync, repos, settings)
+    for line in security_fix_owners.summarize(results, assign=settings.assign):
+        log.info("Security fix owners: %s", line)
+    return not any(
+        result.error or result.assign_failures or result.comment_failures
+        for result in results
+    )
+
+
+async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
+    last_run: date | None = None
+    # The heartbeat reports the last real pass, not the idle polls around it,
+    # so a failed morning pass stays visible in `/doof uptime` all day.
+    last_ok = True
+    while True:
+        now = _now()
+        if security_fix_owners.is_due(now, last_run, settings):
+            # One attempt a day: a failed repo or PR is logged, and the next
+            # weekday's pass picks it up again.
+            last_run = now.astimezone(settings.timezone).date()
+            try:
+                last_ok = await _run_security_fix_owners(repos, settings)
+            except Exception:
+                log.exception("Security fix owners pass failed")
+                last_ok = False
+        _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (datetime.now(tz=UTC), last_ok)
+        await asyncio.sleep(_SECURITY_FIX_OWNERS_POLL_SECONDS)
+
 
 async def _report_unreachable_channels(app, repos) -> None:
     """Log configured channels the bot cannot post to, at boot.
@@ -3141,6 +3180,28 @@ async def _report_unusable_user_overrides(app) -> None:
         )
 
 
+def _start_security_fix_owners() -> None:
+    """Start the security fix owners poller if its own GitHub App is configured."""
+    if not security_fix_owners.is_configured():
+        log.info(
+            "Security fix owners job is off: SECURITY_FIXES_GITHUB_APP_* is not set"
+        )
+        return
+    repos = config.load_security_fixes_repos()
+    settings = security_fix_owners.load_settings()
+    log.info(
+        "Security fix owners job on for %s repo(s), weekdays at %s %s, "
+        "committers from the last %s days (%s)",
+        len(repos),
+        settings.run_at.strftime("%H:%M"),
+        settings.timezone.key,
+        settings.committer_days,
+        "assigning" if settings.assign else "dry run",
+    )
+    _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
+    asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006
+
+
 async def main():
     app, repos = create_app()
     # Channel reachability is checked across every registered app, including
@@ -3157,6 +3218,7 @@ async def main():
     )
     asyncio.create_task(_poll_ready_to_promote_loop(app, watched))  # noqa: RUF006
     asyncio.create_task(_poll_release_progress_loop(app, watched))  # noqa: RUF006
+    _start_security_fix_owners()
     handler = AsyncSocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     await handler.start_async()
 
