@@ -544,3 +544,26 @@ def test_team_members_skips_a_malformed_team_and_reads_the_rest(monkeypatch):
     assert [(e.repo, e.error) for e in errors] == [
         ("team odl-engineering", "ValueError")
     ]
+
+
+def test_repo_owners_lets_an_assignee_of_one_fix_fill_another(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    first = _issue(5, "Update x [SECURITY]", assignees=["alice"])
+    second = _issue(6, "Update y [SECURITY]", assignees=["bob"])
+    _issues_by_state(repo, [first, second])
+    repo.get_commits.return_value = []
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "bob"])
+
+    first.add_to_assignees.assert_called_once_with("bob")
+    second.add_to_assignees.assert_called_once_with("alice")
+    # The existing assignee isn't described as a team pick; the new one is.
+    (comment,) = first.create_comment.call_args.args
+    assert "@bob was picked at random" in comment
+    assert "@alice and @bob was" not in comment
+    assert [o.from_team for o in result.assignments[0].owners] == [False, True]
+
+
+def test_fallback_teams_ignores_a_malformed_value(monkeypatch):
+    monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", "mitodl/eng")
+    assert so.fallback_teams() == []

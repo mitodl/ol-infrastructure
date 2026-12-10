@@ -5,8 +5,8 @@ pilot repos, and nobody owns them, so they sit for weeks
 (mitodl/mitxonline#4058). Once a weekday this makes sure each one has two
 owners: people with commits on the repo's default branch in the last 90 days,
 bots and non-developers excluded, taken in turn. When a repo has fewer than
-two, random members of the fallback teams (odl-engineering and
-arbisoft-contractors) fill the gap. It assigns them on GitHub,
+two, random members of the fallback teams (FALLBACK_OWNER_TEAMS) fill the
+gap. It assigns them on GitHub,
 which notifies them, and comments on the PR saying why. The two are equal
 owners; there is no primary. It posts nothing to Slack; Slack is for fixes
 still open well after they were assigned, when Platform Engineering follows
@@ -85,7 +85,14 @@ def never_owner_logins() -> frozenset[str]:
 
 def fallback_teams() -> list[str]:
     """Return the `org/team-slug` teams that fill in for missing committers."""
-    return json.loads(os.environ.get("SECURITY_FIX_OWNER_TEAMS", "").strip() or "[]")
+    raw = os.environ.get("SECURITY_FIX_OWNER_TEAMS", "").strip() or "[]"
+    try:
+        teams = json.loads(raw)
+    except ValueError:
+        # Like load_settings: a bad value degrades to committers only.
+        log.warning("SECURITY_FIX_OWNER_TEAMS=%r is invalid; using no teams", raw)
+        return []
+    return teams
 
 
 @dataclass(frozen=True)
@@ -314,7 +321,7 @@ def pick_owners(
         for login in picked:
             counts[login] += 1
         owners = (
-            *(everyone.get(login) or Owner(login) for login in pr.assignees),
+            *(by_login.get(login) or Owner(login) for login in pr.assignees),
             *(everyone[login] for login in picked),
         )
         assignments.append(Assignment(pr, owners))
@@ -464,10 +471,14 @@ def _repo_owners_sync(
             )
             for pr in needing
         )
-        skip = {c.login for c in committers} | {
-            a for pr in needing for a in pr.assignees
-        }
-        fallback = _fallback_owners(repo, team, skip, slots, turns)
+        # Someone assigned to one fix can still fill another, so assignees
+        # aren't skipped here (pick_owners skips them per PR); fetch enough
+        # extra people to cover them.
+        assigned = {a for pr in needing for a in pr.assignees}
+        skip = {c.login for c in committers}
+        fallback = _fallback_owners(
+            repo, team, skip, slots + len(assigned & set(team)), turns
+        )
     planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
         result.assignments = planned
