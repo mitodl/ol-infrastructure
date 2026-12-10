@@ -296,6 +296,19 @@ def test_missing_deployment_exits_1_without_creating_a_pod(tmp_path):
     assert not [c for c in _calls(tmp_path) if "create" in c["args"]]
 
 
+def test_a_published_image_exits_1_without_creating_a_pod(tmp_path):
+    worktree = _git_repo(tmp_path / "wt")
+    published = json.dumps(DEPLOYMENT).replace(IMAGE, "mitodl/mitxonline-app:latest")
+
+    result = _run(
+        worktree, tmp_path, rules=[["get deployment", published, 0]], check=False
+    )
+
+    assert result.returncode == 1
+    assert "check out mitxonline" in result.stderr
+    assert not [c for c in _calls(tmp_path) if "create" in c["args"]]
+
+
 def test_sweep_drops_xdist_databases_of_gone_worktrees_only(tmp_path):
     worktree = _git_repo(tmp_path / "wt")
     live = test_in_pod.database_name(tmp_path / "live", "mitxonline")

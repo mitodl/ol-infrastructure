@@ -77,9 +77,7 @@ MAX_RUNS = int(os.environ.get("TEST_IN_POD_MAX_RUNS", "2"))
 POD_SCRIPT = """\
 set -e
 set -- pytest "$@"
-# A published image, which Tilt runs when the app has no local checkout, may
-# lack the test dependencies.
-if ! cmp -s uv.lock /src/uv.lock || ! command -v pytest >/dev/null; then
+if ! cmp -s uv.lock /src/uv.lock; then
     echo "test-in-pod: installing this worktree's dependencies" >&2
     uv sync --frozen --no-install-project
     set -- uv run --no-sync -- "$@"
@@ -468,6 +466,16 @@ def _run_worktree(repo: str, app: App, worktree: Path, state: Path, args: Args) 
         _log(
             f"could not read deployment/{app.deployment} in namespace "
             f"{app.namespace}; is {repo} enabled in Tilt? {_reason(error)}"
+        )
+        return 1
+    # Tilt tags the images it builds from a checkout `tilt-<hash>`. Without a
+    # checkout the Deployment runs a published image, which has no test
+    # dependencies.
+    if ":tilt-" not in image:
+        _log(
+            f"deployment/{app.deployment} runs the published image {image}; "
+            f"check out {repo} next to ol-infrastructure (or under "
+            "MITOL_WORKSPACE_ROOT) so Tilt builds its local-dev image"
         )
         return 1
     for signum in (signal.SIGTERM, signal.SIGHUP):
