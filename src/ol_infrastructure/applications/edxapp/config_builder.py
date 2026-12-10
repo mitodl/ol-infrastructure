@@ -446,7 +446,6 @@ def get_deployment_overrides(env_prefix: str) -> ConfigDict:
         "DEFAULT_SITE_THEME": env_prefix,  # "mitx" or "mitx-staging"
         "PLATFORM_NAME": "MITx Residential",
         "PLATFORM_DESCRIPTION": "MITx Residential",
-        "PRESS_EMAIL": "support@mitx.mit.edu",
         "MITX_REDIRECT_ENABLED": False,
         "EMAIL_HOST": "outgoing.mit.edu",
         "EMAIL_PORT": 587,
@@ -509,7 +508,6 @@ def get_deployment_overrides(env_prefix: str) -> ConfigDict:
             "DEFAULT_SITE_THEME": "xpro",
             "PLATFORM_NAME": "MIT xPRO",
             "PLATFORM_DESCRIPTION": "MIT xPRO",
-            "PRESS_EMAIL": "support@xpro.mit.edu",
             "MITX_REDIRECT_ENABLED": True,
             "MITX_REDIRECT_ALLOW_RE_LIST": [
                 "^/(admin|auth|logout|register|api|oauth2|user_api|heartbeat|login_refresh|c4x|xqueue|asset-v1:|assets/courseware/)",
@@ -572,7 +570,6 @@ def get_deployment_overrides(env_prefix: str) -> ConfigDict:
             "DEFAULT_SITE_THEME": "mitxonline",
             "PLATFORM_NAME": "MIT Learn",
             "PLATFORM_DESCRIPTION": "MIT Learn",
-            "PRESS_EMAIL": "support@mitxonline.mit.edu",
             "ENABLE_DATES_COURSE_APP": True,
             "MITX_REDIRECT_ENABLED": True,
             "MITX_REDIRECT_ALLOW_RE_LIST": [
