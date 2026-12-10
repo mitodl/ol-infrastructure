@@ -228,9 +228,14 @@ def test_the_root_domain_flows_into_hosts_and_env(tmp_path, monkeypatch):
     assert bindings.cors_frontend_origins == [
         "https://learn.mit.localhost",
         "https://lms.mit.localhost",
+        *(f"https://wt{n}.learn.mit.localhost" for n in range(1, 5)),
     ]
     env = _env(_one(mocks, DEPLOYMENT, "learn-ai-app"))
     assert env["MITOL_APP_BASE_URL"] == "https://ai.learn.mit.localhost"
+    # Login from a worktree frontend slot returns to the slot.
+    assert {f"wt{n}.learn.mit.localhost" for n in range(1, 5)} <= set(
+        json.loads(env["LOGIN_REDIRECT_ALLOWED_HOSTS"])
+    )
     # Every host in LOCAL_ENV_DEFAULTS is an f-string on the root domain; a
     # literal would pass the check above and point at the wrong cluster.
     secret = _secret_data(mocks)
@@ -449,7 +454,7 @@ def test_shared_plugins_omit_opentelemetry(tmp_path, monkeypatch):
     assert {"redirect", "cors", "prometheus"} <= names
 
 
-def test_the_gateway_allows_the_three_hosts_plus_learn_and_the_lms(
+def test_the_gateway_allows_the_three_hosts_plus_learn_its_slots_and_the_lms(
     tmp_path, monkeypatch
 ):
     mocks = _render(tmp_path, monkeypatch)
@@ -457,7 +462,9 @@ def test_the_gateway_allows_the_three_hosts_plus_learn_and_the_lms(
     (cors,) = [p for p in config["spec"]["plugins"] if p["name"] == "cors"]
     assert cors["config"]["allow_origins"] == (
         "https://ai-sandbox.learn.mit.test,https://ai.learn.mit.test,"
-        "https://api.learn.mit.test,https://learn.mit.test,https://lms.mit.test"
+        "https://api.learn.mit.test,https://learn.mit.test,https://lms.mit.test,"
+        "https://wt1.learn.mit.test,https://wt2.learn.mit.test,"
+        "https://wt3.learn.mit.test,https://wt4.learn.mit.test"
     )
 
 

@@ -286,7 +286,12 @@ def test_the_gateway_allows_the_origins_django_does(tmp_path, monkeypatch):
     mocks = _render(tmp_path, monkeypatch, root_domain="mit.localhost")
     config = _one(mocks, PLUGIN_CONFIG, "mitxonline-ol-shared-plugins")
     (cors,) = [p for p in config["spec"]["plugins"] if p["name"] == "cors"]
-    origins = "https://mitxonline.mit.localhost,https://learn.mit.localhost"
+    # wt1..wt4 are the mit-learn worktree frontend slots, which call
+    # /mitxonline/* on api.learn like learn.<root> does.
+    origins = (
+        "https://mitxonline.mit.localhost,https://learn.mit.localhost,"
+        + ",".join(f"https://wt{n}.learn.mit.localhost" for n in range(1, 5))
+    )
     assert cors["config"]["allow_origins"] == origins
     assert _env(_one(mocks, DEPLOYMENT, "mitxonline-app"))["CORS_ALLOWED_ORIGINS"] == (
         origins

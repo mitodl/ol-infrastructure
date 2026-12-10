@@ -1,0 +1,175 @@
+---
+# Four slots, wt1..wt4.learn.mit.test, each serving a mit-learn worktree's
+# frontend from a process on the developer's machine on port 3101..3104.
+# local-dev/scripts/frontend-slot.py claims a slot, builds the worktree and
+# runs its server; see "Frontend from a worktree" in local-dev/README.md.
+#
+# Same shape as ocw-hugo-dev.yaml, and for the same reason: an origin inside
+# .learn.mit.test can read mit-learn's csrftoken cookie and is sent the APISIX
+# session cookie, so login works. A slot with nothing listening returns 502.
+#
+# The routes carry the same plugins as mitlearn-nextjs-route (no OIDC on the
+# frontend host); tests/local_dev/test_frontend_slots.py pins that.
+apiVersion: apisix.apache.org/v2
+kind: ApisixTls
+metadata:
+  name: mitlearn-frontend-slots-tls
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  hosts:
+  - wt1.learn.mit.test
+  - wt2.learn.mit.test
+  - wt3.learn.mit.test
+  - wt4.learn.mit.test
+  secret:
+    name: local-dev-tls
+    namespace: mit-learn
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: mitlearn-frontend-wt1
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  # host.k3d.internal: see ocw-hugo-dev.yaml.
+  externalNodes:
+  - type: Domain
+    name: host.k3d.internal
+    port: 3101
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt1-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt1.learn.mit.test
+      paths:
+      - "/*"
+    upstreams:
+    - name: mitlearn-frontend-wt1
+    # next dev's HMR (frontend-slot.py --dev) runs over a websocket.
+    websocket: true
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: mitlearn-frontend-wt2
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  # host.k3d.internal: see ocw-hugo-dev.yaml.
+  externalNodes:
+  - type: Domain
+    name: host.k3d.internal
+    port: 3102
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt2-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt2.learn.mit.test
+      paths:
+      - "/*"
+    upstreams:
+    - name: mitlearn-frontend-wt2
+    # next dev's HMR (frontend-slot.py --dev) runs over a websocket.
+    websocket: true
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: mitlearn-frontend-wt3
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  # host.k3d.internal: see ocw-hugo-dev.yaml.
+  externalNodes:
+  - type: Domain
+    name: host.k3d.internal
+    port: 3103
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt3-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt3.learn.mit.test
+      paths:
+      - "/*"
+    upstreams:
+    - name: mitlearn-frontend-wt3
+    # next dev's HMR (frontend-slot.py --dev) runs over a websocket.
+    websocket: true
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: mitlearn-frontend-wt4
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  # host.k3d.internal: see ocw-hugo-dev.yaml.
+  externalNodes:
+  - type: Domain
+    name: host.k3d.internal
+    port: 3104
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt4-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt4.learn.mit.test
+      paths:
+      - "/*"
+    upstreams:
+    - name: mitlearn-frontend-wt4
+    # next dev's HMR (frontend-slot.py --dev) runs over a websocket.
+    websocket: true
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true

@@ -88,6 +88,7 @@ k8s_yaml_local([
 # so they have no business in mit-learn's config fingerprint.
 k8s_yaml_local([
     os.path.join(config.main_dir, "local-dev/apps/mit-learn/ocw-hugo-dev.yaml"),
+    os.path.join(config.main_dir, "local-dev/apps/mit-learn/frontend-slots.yaml"),
 ])
 
 # ─────────────────────────────────────────────────────────────
@@ -133,6 +134,21 @@ k8s_resource(
     labels=["mit-learn"],
     links=[
         link("https://ocw-dev.learn." + _rd, "OCW theme dev server (bare metal)"),
+    ],
+)
+
+k8s_resource(
+    new_name="mitlearn-frontend-slots",
+    objects=["mitlearn-frontend-slots-tls:apisixtls"]
+    + [
+        "mitlearn-frontend-wt%d%s" % (n, suffix)
+        for n in range(1, 5)
+        for suffix in (":apisixupstream", "-route:apisixroute")
+    ],
+    labels=["mit-learn"],
+    links=[
+        link("https://wt%d.learn.%s" % (n, _rd), "Worktree frontend slot %d" % n)
+        for n in range(1, 5)
     ],
 )
 
