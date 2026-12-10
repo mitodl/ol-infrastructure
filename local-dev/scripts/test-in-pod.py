@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["cyclopts>=4.4.0"]
 # ///
 """Run an app worktree's pytest suite in a short-lived pod in local-dev.
 
@@ -48,7 +48,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
-from typing import IO, Any, NamedTuple, cast
+from typing import IO, Annotated, Any, NamedTuple, cast
+
+import cyclopts
 
 DB_HOST = "local-pg-rw.local-infra.svc.cluster.local"
 # pragma: allowlist nextline secret
@@ -495,24 +497,27 @@ def _run_worktree(repo: str, app: App, worktree: Path, state: Path, args: Args) 
         return 130
 
 
-def _parse_args(argv: list[str]) -> Args | None:
-    """Split `-e KEY=VALUE ... -- pytest args` into overrides and pytest's args."""
-    overrides: dict[str, str] = {}
-    rest = list(argv)
-    while rest and rest[0] != "--":
-        if rest[0] != "-e" or len(rest) < 2 or "=" not in rest[1]:  # noqa: PLR2004
-            return None
-        key, value = rest[1].split("=", 1)
-        overrides[key] = value
-        rest = rest[2:]
-    return Args(overrides, rest[1:])
+app = cyclopts.App(help=__doc__)
 
 
-def main(argv: list[str]) -> int:
-    args = _parse_args(argv)
-    if args is None:
-        _log("usage: test-in-pod.py [-e KEY=VALUE ...] [-- pytest arguments...]")
+@app.default
+def run(
+    *pytest_args: str,
+    env: Annotated[tuple[str, ...], cyclopts.Parameter(name="-e")] = (),
+) -> int:
+    """Run the current worktree's tests in a pod.
+
+    Parameters
+    ----------
+    pytest_args
+        pytest's arguments, after `--`.
+    env
+        KEY=VALUE to set in the pod, over the script's own; repeatable.
+    """
+    if bad := [pair for pair in env if "=" not in pair]:
+        _log(f"-e takes KEY=VALUE, got {', '.join(bad)}")
         return 2
+    args = Args(dict(pair.split("=", 1) for pair in env), list(pytest_args))
     toplevel = _git("rev-parse", "--show-toplevel")
     if not toplevel:
         _log("run this from inside an app worktree")
@@ -534,6 +539,18 @@ def main(argv: list[str]) -> int:
             _log(f"another run from {worktree} is in progress")
             return 1
         return _run_worktree(repo, app, worktree, state, args)
+
+
+def main(argv: list[str]) -> int:
+    try:
+        code = app(
+            argv, exit_on_error=False, print_error=False, result_action="return_value"
+        )
+    except cyclopts.CycloptsError as error:
+        _log(f"{error} pytest's options go after --; see --help.")
+        return 2
+    # `--help` returns None.
+    return code or 0
 
 
 if __name__ == "__main__":
