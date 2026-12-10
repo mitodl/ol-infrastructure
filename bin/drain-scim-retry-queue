@@ -39,7 +39,8 @@ Safety rules, each of which skips or refuses rather than guesses:
 - Every deleted op is written to a JSONL export (mode 0600: ops carry names and
   emails) before it is deleted. A pass that stops part way still records its
   run and its finish time; one that was killed outright leaves a marker that
-  refuses further passes until someone has checked the export.
+  refuses further passes until someone has checked the export and run
+  ``clear-interrupted``.
 - One pass per provider at a time, through a lock file. The state is local to
   the machine running the script, so run it from one machine only.
 
@@ -784,6 +785,29 @@ def status() -> None:
 
 
 @app.command
+def clear_interrupted(provider_key: ProviderKey) -> None:
+    """Allow passes again after one was killed while deleting.
+
+    Also moves the last delete to now: a run that loaded the queue while the
+    killed pass was deleting would otherwise be counted against ops it never
+    saw.
+
+    :param provider_key: The remote provider whose pass was killed.
+    """
+    with _provider_lock(provider_key):
+        state = _read_state(provider_key)
+        if "interrupted_pass" not in state:
+            msg = f"no interrupted pass recorded for {provider_key}"
+            raise RuntimeError(msg)
+        del state["interrupted_pass"]
+        state["last_apply_finished"] = datetime.now(tz=UTC).isoformat()
+        _write_state(provider_key, state)
+    print(
+        f"cleared; runs whose first send is after {state['last_apply_finished']} count"
+    )
+
+
+@app.command
 def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
     """Delete the ops the latest rolled-back run of a provider completed.
 
@@ -806,7 +830,7 @@ def _drain(provider_key: ProviderKey, *, apply: bool) -> None:
         msg = (
             f"the pass for trace {interrupted} was killed while deleting; compare "
             f"{STATE_DIR / f'{provider_key}-deleted.jsonl'} with the queue, then "
-            f"remove interrupted_pass from {_state_path(provider_key)}"
+            f"run clear-interrupted {provider_key}"
         )
         raise RuntimeError(msg)
     now = datetime.now(tz=UTC)
