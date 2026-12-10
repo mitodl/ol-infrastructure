@@ -1,11 +1,16 @@
 """Tests for local-dev/scripts/frontend-slot.py."""
 
-import dataclasses
+import contextlib
 import importlib.util
-import json
+import os
+import signal
+import socket
+import ssl
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,8 +28,6 @@ def _load():
 
 
 frontend_slot = _load()
-GRACE = frontend_slot.GRACE_SECONDS
-NOW = 1_000_000.0
 
 
 def _git(path: Path, *args: str) -> None:
@@ -41,32 +44,43 @@ def _repo(path: Path, origin: str = "git@github.com:mitodl/mit-learn.git") -> Pa
     return path
 
 
-def _claim(
-    worktree: str,
-    claimed_at: float = NOW,
-    pid: int = 1,
-    started: str = "",
-    mode: str = "build",
-):
-    return frontend_slot.Claim(
-        worktree=worktree,
-        pid=pid,
-        started=started,
-        claimed_at=claimed_at,
-        build_id="b",
-        mode=mode,
+@pytest.fixture
+def slots(monkeypatch):
+    """Point the four slots at free ports on this machine's loopback."""
+    ports = {}
+    for name in frontend_slot.SLOTS:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            ports[name] = probe.getsockname()[1]
+    monkeypatch.setattr(frontend_slot, "SLOTS", ports)
+    monkeypatch.setattr(frontend_slot, "_bind_address", lambda: "127.0.0.1")
+    return ports
+
+
+def _listen(port: int) -> socket.socket:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", port))
+    listener.listen()
+    return listener
+
+
+@pytest.fixture
+def worktree(tmp_path, monkeypatch):
+    """Return a worktree that serve accepts, against a stand-in cluster."""
+    path = _repo(tmp_path / "wt")
+    (path / "node_modules/.bin").mkdir(parents=True)
+    (path / "node_modules/.bin/next").write_text("")
+    deployment: dict[str, Any] = {
+        "spec": {"template": {"spec": {"containers": [{"env": []}]}}}
+    }
+    monkeypatch.setattr(frontend_slot, "_worktree", lambda: path)
+    monkeypatch.setattr(
+        frontend_slot,
+        "_cluster_settings",
+        lambda: (deployment, "mit.test", tmp_path / "rootCA.pem"),
     )
-
-
-def _process(*argv: str) -> subprocess.Popen[bytes]:
-    """Start a process whose command line includes argv."""
-    return subprocess.Popen(  # noqa: S603
-        [sys.executable, "-c", "import time; time.sleep(30)", *argv]
-    )
-
-
-def _all_live(_claim) -> bool:
-    return True
+    monkeypatch.setattr(frontend_slot, "_exit_on_signals", lambda: None)
+    return path
 
 
 def test_build_id_is_stable_until_the_working_tree_changes(tmp_path):
@@ -89,63 +103,6 @@ def test_build_id_differs_between_worktrees_at_the_same_commit(tmp_path):
     assert frontend_slot.build_id(first) != frontend_slot.build_id(second)
 
 
-def test_a_worktree_gets_back_the_slot_it_holds():
-    claims = {"wt1": _claim("/other"), "wt3": _claim("/mine")}
-
-    slot, evict = frontend_slot.pick_slot(claims, "/mine", NOW, _all_live)
-
-    # Its running server is stopped before the new one starts.
-    assert (slot, evict) == ("wt3", claims["wt3"])
-
-
-def test_a_dead_claim_counts_as_free():
-    claims = {"wt1": _claim("/dead"), "wt2": _claim("/live")}
-
-    slot, evict = frontend_slot.pick_slot(
-        claims, "/new", NOW, lambda claim: claim.worktree != "/dead"
-    )
-
-    assert (slot, evict) == ("wt1", None)
-
-
-def test_when_all_are_held_the_oldest_claim_past_the_grace_period_is_taken():
-    claims = {
-        f"wt{n}": _claim(f"/wt{n}", claimed_at=NOW - GRACE - n) for n in range(1, 5)
-    }
-
-    slot, evict = frontend_slot.pick_slot(claims, "/new", NOW, _all_live)
-
-    assert (slot, evict) == ("wt4", claims["wt4"])
-
-
-def test_when_every_claim_is_recent_it_fails_naming_the_holders():
-    claims = {f"wt{n}": _claim(f"/wt{n}", claimed_at=NOW - 60) for n in range(1, 5)}
-
-    with pytest.raises(frontend_slot.SlotsBusyError) as busy:
-        frontend_slot.pick_slot(claims, "/new", NOW, _all_live)
-
-    assert "/wt2" in str(busy.value)
-    assert "wt2" in str(busy.value)
-
-
-def test_a_claim_is_live_only_while_its_pid_is_the_process_it_started(tmp_path):
-    server = _process("server.js")
-    try:
-        started = frontend_slot.process_start(server.pid)
-        assert frontend_slot.is_live(
-            _claim(str(tmp_path), pid=server.pid, started=started)
-        )
-        # The same pid and command line, but a process started at another
-        # time: the server died and its pid was reused.
-        reused = _claim(
-            str(tmp_path), pid=server.pid, started="Thu Jan  1 00:00:00 1970"
-        )
-        assert not frontend_slot.is_live(reused)
-    finally:
-        server.kill()
-        server.wait()
-
-
 def test_a_dev_server_listens_on_the_slots_address_only(tmp_path):
     command = frontend_slot.dev_command(tmp_path, "127.0.0.1", 3102)
 
@@ -153,60 +110,104 @@ def test_a_dev_server_listens_on_the_slots_address_only(tmp_path):
     # --hostname it listens on every interface.
     assert command[command.index("--hostname") + 1] == "127.0.0.1"
     assert command[command.index("--port") + 1] == "3102"
-    # How is_live recognises it.
-    assert "next dev" in " ".join(command)
 
 
-def test_a_building_claim_is_never_evicted():
-    claims = {
-        f"wt{n}": _claim(f"/wt{n}", claimed_at=NOW - GRACE - n) for n in range(1, 5)
-    }
-    # Stopping it would leave its build running and its server to come.
-    claims["wt4"].mode = "building"
+def test_list_shows_which_slots_are_free(slots, capsys):
+    with _listen(slots["wt2"]):
+        frontend_slot.list_slots()
 
-    slot, evict = frontend_slot.pick_slot(claims, "/new", NOW, _all_live)
-
-    assert (slot, evict) == ("wt3", claims["wt3"])
+    assert capsys.readouterr().out.splitlines() == [
+        f"{name}  :{port}  {'in use' if name == 'wt2' else 'free'}"
+        for name, port in slots.items()
+    ]
 
 
-def test_serving_again_while_this_worktree_builds_fails():
-    claims = {"wt2": _claim("/mine", mode="building")}
+@pytest.mark.usefixtures("worktree")
+def test_serve_refuses_a_slot_in_use_before_installing_anything(slots, monkeypatch):
+    ran = []
+    monkeypatch.setattr(frontend_slot, "_run", lambda command, *_: ran.append(command))
 
-    with pytest.raises(frontend_slot.SlotError, match="building"):
-        frontend_slot.pick_slot(claims, "/mine", NOW, _all_live)
+    with (
+        _listen(slots["wt1"]),
+        pytest.raises(frontend_slot.SlotError, match=r"wt1.*in use"),
+    ):
+        frontend_slot.serve("wt1")
+    assert not ran
 
 
-def test_stop_leaves_a_building_claim_alone(tmp_path):
-    builder = _process("frontend-slot")
-    state = tmp_path / "state"
-    slots = state / "ol-local-dev/slots/slots.json"
-    slots.parent.mkdir(parents=True)
-    claim = _claim(
-        str(tmp_path),
-        pid=builder.pid,
-        started=frontend_slot.process_start(builder.pid),
-        mode="building",
-    )
-    slots.write_text(json.dumps({"wt1": dataclasses.asdict(claim)}))
+def test_serve_refuses_a_slot_another_serve_took_during_its_build(
+    worktree, slots, monkeypatch
+):
+    taken = []
+
+    def build(*_):
+        taken.append(_listen(slots["wt1"]))
+        return worktree
+
+    def server(*_):
+        pytest.fail("started a server on a port in use")
+
+    monkeypatch.setattr(frontend_slot, "_run", lambda *_: None)
+    monkeypatch.setattr(frontend_slot, "_build", build)
+    monkeypatch.setattr(frontend_slot, "_serve", server)
     try:
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, str(SCRIPT), "stop", "--all"],
-            env={
-                "PATH": "/usr/bin:/bin",
-                "HOME": str(tmp_path),
-                "XDG_STATE_HOME": str(state),
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert builder.poll() is None
-        assert "wt1" in json.loads(slots.read_text())
-        assert "building" in result.stderr
+        with pytest.raises(frontend_slot.SlotError, match=r"wt1.*in use"):
+            frontend_slot.serve("wt1")
     finally:
-        builder.kill()
-        builder.wait()
+        for listener in taken:
+            listener.close()
+
+
+def test_readiness_fails_as_soon_as_the_server_exits():
+    server = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    server.wait()
+    started = time.monotonic()
+
+    with pytest.raises(frontend_slot.SlotError, match="exited with 3"):
+        frontend_slot._wait_ready(
+            "https://127.0.0.1:9/", "b", ssl.create_default_context(), server
+        )
+    assert time.monotonic() - started < 5
+
+
+# Imports the script, stands in a sleep for the server and reports its pid.
+SERVE_HARNESS = """
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("frontend_slot", sys.argv[1])
+slot = importlib.util.module_from_spec(spec)
+sys.modules["frontend_slot"] = slot
+spec.loader.exec_module(slot)
+def ready(server):
+    with open(sys.argv[2], "w") as out:
+        out.write(str(server.pid))
+slot._exit_on_signals()
+slot._serve([sys.executable, "-c", "import time; time.sleep(60)"], pathlib.Path(),
+            {}, ready)
+"""
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_stopping_serve_stops_its_server(tmp_path, signum):
+    pid_file = tmp_path / "pid"
+    serve = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", SERVE_HARNESS, str(SCRIPT), str(pid_file)]
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() or not pid_file.read_text():
+            assert time.monotonic() < deadline, "serve never started its server"
+            time.sleep(0.05)
+        server = int(pid_file.read_text())
+        serve.send_signal(signum)
+
+        assert serve.wait(timeout=15) == 128 + signum
+        with pytest.raises(ProcessLookupError):
+            os.kill(server, 0)
+    finally:
+        serve.kill()
+        if pid_file.exists() and pid_file.read_text():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("parent", ["dev", "my dev"])
@@ -218,7 +219,7 @@ def test_the_main_checkout_is_refused(tmp_path, parent):
     (main / "node_modules/.bin/next").write_text("")
 
     result = subprocess.run(  # noqa: S603
-        [sys.executable, str(SCRIPT), "serve"],
+        [sys.executable, str(SCRIPT), "serve", "wt1"],
         cwd=main,
         env={
             "PATH": "/usr/bin:/bin",
@@ -281,7 +282,7 @@ def test_a_worktree_without_node_modules_fails_before_touching_the_cluster(
     (bin_dir / "kubectl").chmod(0o755)
 
     result = subprocess.run(  # noqa: S603
-        [sys.executable, str(SCRIPT), "serve"],
+        [sys.executable, str(SCRIPT), "serve", "wt1"],
         cwd=worktree,
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",

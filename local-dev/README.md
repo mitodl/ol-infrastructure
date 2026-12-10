@@ -353,18 +353,16 @@ kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -
 `learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
 
 ```bash
-uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py serve   # prints the slot URL when it is ready
-uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list
-uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py stop    # this worktree's; or `stop wt2`, `stop --all`
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list        # which slots are free
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py serve wt2   # prints the slot URL when it is ready
 ```
 
-`serve` runs `yarn install --immutable`, builds the worktree with `next build` as the production image does, and starts the standalone server on the host in the background, with the environment of the cluster's `mitlearn-nextjs` Deployment. It reports the URL once the slot serves this worktree's build, so a slot never silently shows another checkout. Login works as on `learn.mit.test`. `--dev` runs `next dev` with hot reload instead of building.
+`serve` runs `yarn install --immutable`, builds the worktree with `next build` as the production image does, and starts the standalone server on the host with the environment of the cluster's `mitlearn-nextjs` Deployment. It prints the URL once the slot serves this worktree's build, so a slot never silently shows another checkout, then runs the server, with its output on stderr, until `serve` stops (Ctrl-C, SIGTERM or SIGHUP). Login works as on `learn.mit.test`. `--dev` runs `next dev` with hot reload instead of building.
 
-- **Slots.** A worktree that holds a slot gets the same one again. When all four are held, `serve` stops and takes the slot claimed longest ago, unless every claim is under 30 minutes old; then it fails, listing the holders. Servers keep running after the command exits, until stopped or evicted.
+- **Slots.** You pick the slot; `serve` refuses one whose port is in use, before installing anything and again after the build. A program outside local-dev holding a port shows that slot as in use; `lsof -nP -iTCP:3102 -sTCP:LISTEN` names it.
 - **Requirements.** The worktree needs `node_modules`: clone the main checkout's with `cp -Rc` when `yarn.lock` matches, or run `yarn install`. The four hostnames come from `setup.sh` (re-run it if `serve` says they don't resolve).
 - **Cost.** A build takes about a minute and peaks at about 7 GB; builds run one at a time across worktrees. A server holds 200–450 MB.
 - **Platforms.** Verified on macOS with OrbStack, where the server listens on 127.0.0.1. On Linux it listens on Docker's host-gateway address; Linux and WSL2 are unverified.
-- State and logs are in `${XDG_STATE_HOME:-~/.local/state}/ol-local-dev/slots/`.
 
 ### Connect to PostgreSQL directly
 
