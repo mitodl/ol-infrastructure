@@ -82,6 +82,10 @@ release_announce_channel = (
 # How long a release may sit cut-but-unfinished before the bot reports it in
 # Slack. Left unset the bot uses 16h; see _DEFAULT_STUCK_AFTER_HOURS in bot.py.
 release_stuck_after_hours = bot_config.get("release_stuck_after_hours")
+# Weekdays (Monday is 0) on which no release is finished, without an override.
+# Left unset the bot blocks Friday ("4"); "none" turns the automatic block off,
+# e.g. while introducing it or during a multi-app push.
+block_weekdays = bot_config.get("block_weekdays")
 
 # Derived from bridge.settings.apps -- the shared app registry also used by
 # the Concourse pipeline generator (k8s_apps/pipeline.py) -- so an app's repo,
@@ -353,6 +357,16 @@ bot_deployment = kubernetes.apps.v1.Deployment(
                                     )
                                 ]
                                 if release_announce_channel
+                                else []
+                            ),
+                            *(
+                                [
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="BLOCK_WEEKDAYS",
+                                        value=block_weekdays,
+                                    )
+                                ]
+                                if block_weekdays is not None
                                 else []
                             ),
                             *(

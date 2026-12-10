@@ -1,0 +1,89 @@
+import datetime as dt
+import json
+
+import blocks
+import pytest
+
+
+def test_parse_block_args():
+    assert blocks.parse_block_args("app") == ("app", None, "")
+    assert blocks.parse_block_args("app until 2026-12-20 why not") == (
+        "app",
+        dt.date(2026, 12, 20),
+        "why not",
+    )
+    assert blocks.parse_block_args("app because") == ("app", None, "because")
+    assert isinstance(blocks.parse_block_args("app until"), str)
+    assert isinstance(blocks.parse_block_args("app until 2026-13-45"), str)
+    assert isinstance(blocks.parse_block_args(""), str)
+
+
+def test_weekday_block_only_on_friday():
+    assert blocks.weekday_block("a", dt.date(2026, 12, 11)) is not None
+    assert blocks.weekday_block("a", dt.date(2026, 12, 10)) is None
+
+
+def test_manual_wins_and_expires():
+    manual = blocks.Block("a", "r", dt.date(2026, 12, 10), "U1", "manual")
+    friday = dt.date(2026, 12, 11)
+    assert blocks.active_block("a", manual, dt.date(2026, 12, 10)) is manual
+    assert blocks.active_block("a", manual, friday).source == "weekday"
+    assert blocks.active_block("a", manual, dt.date(2026, 12, 14)) is None
+
+
+def test_round_trip_and_garbage():
+    block = blocks.Block(
+        "a", "", dt.date(2026, 12, 10), "https://mit.slack.com/archives/C1/p1", "manual"
+    )
+    assert blocks.decode("a", blocks.encode(block)) == block
+    assert blocks.decode("a", "not json") is None
+
+
+def test_is_override():
+    assert blocks.is_override("  i\u2019m  SURE ")
+    assert not blocks.is_override("sure")
+
+
+@pytest.mark.parametrize("value", ["none", "off", "-1", "", "NONE"])
+def test_weekday_block_can_be_disabled(monkeypatch, value):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", value)
+    assert blocks.weekday_block("a", dt.date(2026, 12, 11)) is None
+
+
+def test_weekdays_can_be_a_list(monkeypatch):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", "4,5")
+    assert blocks.weekday_block("a", dt.date(2026, 12, 12)) is not None
+    assert blocks.weekday_block("a", dt.date(2026, 12, 10)) is None
+
+
+def test_reason_cannot_ping_or_link_in_slack():
+    block = blocks.Block("a", "<!channel> <http://x|y> &", None, "U1", "manual")
+    text = block.describe()
+    assert "<!channel>" not in text
+    assert "&lt;!channel&gt;" in text
+
+
+def test_github_rendering_has_the_link_but_not_the_reason():
+    link = "https://mit.slack.com/archives/C1/p2"
+    block = blocks.Block("a", "secret reason", None, link, "manual")
+    assert block.describe_plain() == f"no end date; details: {link}"
+
+
+def test_stored_block_holds_only_the_date_and_link():
+    link = "https://mit.slack.com/archives/C1/p2"
+    block = blocks.Block("a", "secret reason", dt.date(2026, 12, 20), link, "manual")
+    assert json.loads(blocks.encode(block)) == {"until": "2026-12-20", "link": link}
+
+
+@pytest.mark.parametrize(
+    "link", ["javascript:x", "https://evil.example/x", "https://a.slack.com/x|y>"]
+)
+def test_only_a_slack_link_is_read_from_a_stored_block(link):
+    stored = json.dumps({"until": None, "link": link})
+    assert blocks.decode("a", stored).link == ""
+
+
+@pytest.mark.parametrize("value", ["friday", "4;5", "7", "4,", "9"])
+def test_invalid_weekdays_keep_the_friday_block(monkeypatch, value):
+    monkeypatch.setenv("BLOCK_WEEKDAYS", value)
+    assert blocks.weekday_block("a", dt.date(2026, 12, 11)) is not None
