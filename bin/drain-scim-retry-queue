@@ -19,12 +19,16 @@ Safety rules, each of which skips or refuses rather than guesses:
 - Only a run that ended in "Failed to run scheduled task
   synchro-retry-task-<provider id>" on the same pod counts, so its own deletes
   are known to have rolled back.
-- Only a run whose first send came at least a minute after this script's last
+- Only a run whose first line came at least a minute after this script's last
   delete for the provider counts, and never a run it has already applied. Runs
   re-send the same ops, so two runs' counts must never be summed, and a run
   that loaded the queue while deletes were still going would be counted against
   a queue it never saw.
-- Refuses while a newer run for the provider is in progress.
+- Refuses when a newer run for the provider has sent ops since the failure,
+  checked again after the queue is read: a newer run that committed would have
+  removed ops this script then counts as a user's oldest.
+- Reads the run's whole trace window, since queued CREATEs can come before its
+  first "Starting update" line, and dates the run from its earliest line.
 - The run reads only ops below the provider's retryMaxAttempts, so ops at the
   cap are left out of each user's queue before counting.
 - A user is skipped if any op the run started for them did not succeed (other
@@ -95,9 +99,9 @@ STATE_DIR = Path.home() / ".local" / "state" / "drain-scim-retry-queue"
 RUN_TIMEOUT = timedelta(seconds=300)
 RUN_SLACK = timedelta(seconds=15)
 LOOKBACK = timedelta(hours=3)
-# A run loads the queue before its first send, and CREATEs log no send line, so
-# a run whose first send is this close after a delete may have loaded the queue
-# before the delete finished. Also absorbs skew between this machine and the pods.
+# A run loads the queue before its first logged line, so a run whose first line
+# is this close after a delete may have loaded the queue before the delete
+# finished. Also absorbs skew between this machine and the pods.
 RUN_START_MARGIN = timedelta(seconds=60)
 # Rolled-back runs send 1.4k-2.4k ops; the stray Timer-0 sends come singly.
 MIN_RUN_SENDS = 100
@@ -549,11 +553,23 @@ def _read_state(key: str) -> dict[str, Any]:
 
 
 def _write_state(key: str, state: dict[str, Any]) -> None:
-    """Replace the state file atomically, so a kill mid-write can't corrupt it."""
+    """Replace the state file atomically and durably before any delete relies on it."""
     path = _state_path(key)
     partial = path.with_suffix(".json.partial")
-    partial.write_text(json.dumps(state, indent=2) + "\n")
+    with partial.open("w") as handle:
+        handle.write(json.dumps(state, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     partial.replace(path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _last_apply(state: dict[str, Any]) -> datetime | None:
@@ -632,24 +648,13 @@ def _find_run(
         msg = f"no rolled-back {provider.name} run since {since:%Y-%m-%dT%H:%M:%SZ}"
         raise NoRunReadyError(msg)
     failed, pod = failures[-1]
+    _refuse_newer_run(loki, provider, failed, now)
 
-    # Timer-0 also sends a few single ops per pod outside the retry runs, each
-    # in its own trace, so a run is recognised as one trace with many sends.
-    sends = f'{KEYCLOAK_SELECTOR} |= "(Timer-0) Starting update of user" |= "at remote SCIM provider \'{provider.base_url}\'"'
-    newer = _sends_by_trace(loki.lines(sends, failed + timedelta(seconds=1), now))
-    if newer and max(len(times) for times in newer.values()) >= MIN_RUN_SENDS:
-        trace_id, times = max(newer.items(), key=lambda item: len(item[1]))
-        msg = (
-            f"a newer {provider.name} run (trace {trace_id}, {len(times)} sends from "
-            f"{times[0]:%H:%M:%SZ}) is in progress or ended without failing; "
-            "rerun after it ends"
-        )
-        raise NoRunReadyError(msg)
-
+    run_window_start = failed - RUN_TIMEOUT - RUN_SLACK
     window = _sends_by_trace(
         loki.lines(
-            sends.replace(KEYCLOAK_SELECTOR, f'{KEYCLOAK_SELECTOR} | pod="{pod}"'),
-            failed - RUN_TIMEOUT - RUN_SLACK,
+            _sends_query(provider, pod=pod),
+            run_window_start,
             failed,
         )
     )
@@ -677,23 +682,59 @@ def _find_run(
     if run.trace_id in applied:
         msg = f"latest run (trace {run.trace_id}) is already applied; nothing new"
         raise NoRunReadyError(msg)
-    if run.started < since + RUN_START_MARGIN:
-        msg = (
-            f"latest run's first send {run.started:%H:%M:%SZ} is not "
-            f"{RUN_START_MARGIN.seconds}s after the last delete; nothing new"
-        )
-        raise NoRunReadyError(msg)
 
-    for _, _, line in loki.lines(
+    # The whole run fits in the transaction timeout before its failure, and
+    # queued CREATEs can come before its first "Starting update" line, so read
+    # the trace from the start of that window, not from the first send.
+    for ts, _, line in loki.lines(
         f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "traceId={run.trace_id}"',
-        run.started - timedelta(seconds=1),
+        run_window_start,
         failed + timedelta(seconds=1),
     ):
+        run.started = min(run.started, ts)
         run.read_line(line, provider.base_url)
     if not run.sends:
         msg = f"trace {run.trace_id} has no sends"
         raise RuntimeError(msg)
+    if run.started < since + RUN_START_MARGIN:
+        msg = (
+            f"latest run's first line {run.started:%H:%M:%SZ} is not "
+            f"{RUN_START_MARGIN.seconds}s after the last delete; nothing new"
+        )
+        raise NoRunReadyError(msg)
     return run
+
+
+def _sends_query(provider: Provider, pod: str | None = None) -> str:
+    selector = f'{KEYCLOAK_SELECTOR} | pod="{pod}"' if pod else KEYCLOAK_SELECTOR
+    return (
+        f'{selector} |= "(Timer-0) Starting update of user" '
+        f"|= \"at remote SCIM provider '{provider.base_url}'\""
+    )
+
+
+def _refuse_newer_run(
+    loki: Loki, provider: Provider, failed: datetime, now: datetime
+) -> None:
+    """Refuse when any run has sent ops since the failed run's failure.
+
+    A newer run that commits deletes the ops it delivered, which would shift
+    every user's "oldest N" onto ops the failed run never sent. Timer-0 also
+    sends single ops outside the retry runs, each in its own trace, so any
+    trace with more than one send counts as a run.
+    """
+    newer = _sends_by_trace(
+        loki.lines(_sends_query(provider), failed + timedelta(seconds=1), now)
+    )
+    runs = {trace: times for trace, times in newer.items() if len(times) > 1}
+    if runs:
+        trace_id, times = max(runs.items(), key=lambda item: len(item[1]))
+        msg = (
+            f"a newer {provider.name} run (trace {trace_id}, {len(times)} sends from "
+            f"{times[0]:%H:%M:%SZ}) is in progress or ended without failing; "
+            "rerun after it ends"
+        )
+        raise NoRunReadyError(msg)
 
 
 @dataclass
@@ -807,7 +848,7 @@ def clear_interrupted(provider_key: ProviderKey) -> None:
         state["last_apply_finished"] = datetime.now(tz=UTC).isoformat()
         _write_state(provider_key, state)
     print(
-        f"cleared; runs whose first send is after {state['last_apply_finished']} count"
+        f"cleared; runs whose first line is after {state['last_apply_finished']} count"
     )
 
 
@@ -853,6 +894,9 @@ def _drain(provider_key: ProviderKey, *, apply: bool) -> None:
                 sorted(completed.items()),
             )
         )
+    # The plans read the live queue; a run that committed while they did would
+    # have removed ops they then counted as each user's oldest.
+    _refuse_newer_run(loki, provider, run.failed, datetime.now(tz=UTC))
     not_prefix = sorted(set(run.done) - set(completed))
     to_delete = [op for plan in plans for op in plan.to_delete]
     wedge = (
@@ -915,6 +959,9 @@ def _drain(provider_key: ProviderKey, *, apply: bool) -> None:
                     "delivered before the run crashed (ObjectDeletedException)"
                 )
             handle.write(json.dumps(record) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    _fsync_dir(STATE_DIR)
     # Recorded before deleting, so a pass that stops part way can't be applied
     # again to a queue it already shortened.
     state["applied_runs"].append(
