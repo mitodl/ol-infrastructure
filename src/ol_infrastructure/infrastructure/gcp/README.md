@@ -552,9 +552,9 @@ after this stack is deployed, by people who hold the Google-side roles:
    OCW has no BigQuery link, because PostHog holds its events from July 2026
    on, so the Data API is the only route for its GA4 numbers. Like Search Console, the API
    authorizes a user on the property, not a GCP IAM role. Someone with
-   Administrator on each property adds `dagster-loading-production` and
-   `dagster-loading-qa` (`@mitol01.iam.gserviceaccount.com`) as _Viewer_ in
-   GA4 Admin > Property access management.
+   Administrator on each property adds
+   `dagster-loading-production@mitol01.iam.gserviceaccount.com` as _Viewer_ in
+   GA4 Admin > Property access management. QA does not load this history.
 
 ## reCAPTCHA keys
 
