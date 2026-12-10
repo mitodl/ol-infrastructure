@@ -26,6 +26,11 @@ config:
       # The Search Analytics API, for the one-time backfill of the 16 months
       # Search Console keeps from before the bulk export started.
     - searchconsole.googleapis.com
+      # The GA4 Data API (runReport) and Admin API (a property's creation
+      # date), for the backfill of GA4 history from before an export, or with
+      # no export (OCW).
+    - analyticsdata.googleapis.com
+    - analyticsadmin.googleapis.com
       # These are what the PROVIDER needs in order to read the resource types
       # this stack manages, not what an application consumes. They must
       # already be enabled before the first apply can succeed -- a stack
