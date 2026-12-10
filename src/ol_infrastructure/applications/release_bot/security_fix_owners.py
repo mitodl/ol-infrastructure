@@ -4,7 +4,9 @@ Renovate opens `[SECURITY]` and lock file maintenance PRs in the Secure SDLC
 pilot repos, and nobody owns them, so they sit for weeks
 (mitodl/mitxonline#4058). Once a weekday this makes sure each one has two
 owners: people with commits on the repo's default branch in the last 90 days,
-bots and non-developers excluded, taken in turn. It assigns them on GitHub,
+bots and non-developers excluded, taken in turn. When a repo has fewer than
+two, random members of the fallback teams (odl-engineering and
+arbisoft-contractors) fill the gap. It assigns them on GitHub,
 which notifies them, and comments on the PR saying why. The two are equal
 owners; there is no primary. It posts nothing to Slack; Slack is for fixes
 still open well after they were assigned, when Platform Engineering follows
@@ -19,8 +21,8 @@ would assign, so the picks can be checked before anyone is assigned.
 
 Every setting is an env var with a default, set from the release bot's Pulumi
 config (`release_bot:security_fix_owners_*` in Pulumi.default.yaml); see
-`load_settings`. The repos and the non-developers are lists in
-bridge.settings.security_fix_owners.
+`load_settings`. The repos, the non-developers and the fallback teams are
+lists in bridge.settings.security_fix_owners.
 
 ITS OWN GITHUB APP, NOT ol-release-bot. ol-release-bot is an `always` bypass
 actor on `baseline-default-branch`: it can push straight to a default branch
@@ -28,7 +30,8 @@ on every repo it is installed on. This job needs every pilot repo, including
 libraries the release flow never touches, so reusing that App would extend
 the push path to all of them. Its key is also shared with every Concourse
 pipeline (`shared/github_app`). This App holds no bypass and only read access
-plus Issues write, which GitHub's App permissions docs list for adding
+plus Issues write and organization Members read (for the fallback teams),
+which GitHub's App permissions docs list for adding
 assignees (confirm on the live App before turning assigning on). Its
 credentials are the
 `SECURITY_FIXES_GITHUB_APP_*` env vars; without them the job does not start.
@@ -37,6 +40,7 @@ credentials are the
 import json
 import logging
 import os
+import random
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -77,6 +81,11 @@ def never_owner_logins() -> frozenset[str]:
     """Return the lowercased logins never picked: machine accounts, non-developers."""
     raw = os.environ.get("NON_DEVELOPER_GITHUB_LOGINS", "").strip() or "[]"
     return _MACHINE_ACCOUNTS | {login.strip().lower() for login in json.loads(raw)}
+
+
+def fallback_teams() -> list[str]:
+    """Return the `org/team-slug` teams that fill in for missing committers."""
+    return json.loads(os.environ.get("SECURITY_FIX_OWNER_TEAMS", "").strip() or "[]")
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,8 @@ class Owner:
     email: str | None = None
     # Commits in the window; the most active person goes first on a tie.
     commits: int = field(default=0, compare=False)
+    # Picked from a fallback team because the repo had too few committers.
+    from_team: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -267,35 +278,92 @@ def recent_committers(
 
 
 def pick_owners(
-    prs: list[FixPR], committers: list[Owner], turns: Counter[str]
+    prs: list[FixPR],
+    committers: list[Owner],
+    turns: Counter[str],
+    fallback: Iterable[Owner] = (),
 ) -> list[Assignment]:
     """Fill each PR up to two owners from the committers with the fewest turns.
 
     Existing assignees stay; only the missing slots are picked.
     Ties go to whoever committed most in the window, then by login, so a first
-    run starts with the people most active in the repo.
+    run starts with the people most active in the repo. Slots the committers
+    can't fill go to *fallback* people (already in random order), fewest
+    turns first.
 
     *prs* in the order they should be served (oldest first); *turns* counts
     how often each login is already an assignee on a recent fix PR. Every pick
     here counts as a turn too, so one run spreads its PRs across people.
     """
-    counts = Counter({c.login: turns.get(c.login, 0) for c in committers})
     by_login = {c.login: c for c in committers}
+    spares = {o.login: o for o in fallback if o.login not in by_login}
+    everyone = {**by_login, **spares}
+    counts = Counter({login: turns.get(login, 0) for login in everyone})
     assignments = []
     for pr in prs:
-        candidates = [login for login in by_login if login not in pr.assignees]
+        need = max(0, 2 - len(pr.assignees))
         picked = sorted(
-            candidates,
+            (login for login in by_login if login not in pr.assignees),
             key=lambda login: (counts[login], -by_login[login].commits, login.lower()),
-        )[: max(0, 2 - len(pr.assignees))]
+        )[:need]
+        # A stable sort keeps the random order among people with equal turns.
+        picked += sorted(
+            (login for login in spares if login not in pr.assignees),
+            key=lambda login: counts[login],
+        )[: need - len(picked)]
         for login in picked:
             counts[login] += 1
         owners = (
-            *(by_login.get(login) or Owner(login) for login in pr.assignees),
-            *(by_login[login] for login in picked),
+            *(everyone.get(login) or Owner(login) for login in pr.assignees),
+            *(everyone[login] for login in picked),
         )
         assignments.append(Assignment(pr, owners))
     return assignments
+
+
+def team_members(
+    teams: Iterable[str], excluded: frozenset[str]
+) -> tuple[list[str], list["RepoResult"]]:
+    """Return the fallback teams' members, and a failed result per unreadable team.
+
+    Bots and *excluded* logins are left out. Reading a team needs the App's
+    organization Members read permission.
+    """
+    members: dict[str, None] = {}
+    errors = []
+    for team in teams:
+        org, slug = team.split("/", 1)
+        try:
+            for user in (
+                _get_client().get_organization(org).get_team_by_slug(slug).get_members()
+            ):
+                if not _is_bot(user) and user.login.lower() not in excluded:
+                    members.setdefault(user.login)
+        except Exception as exc:
+            log.exception("Security fix owners: failed to read team %s", team)
+            status = getattr(exc, "status", None)
+            errors.append(
+                RepoResult(f"team {team}", error=f"{status or type(exc).__name__}")
+            )
+    return list(members), errors
+
+
+def _fallback_owners(
+    repo: Any, members: list[str], skip: set[str], slots: int
+) -> list[Owner]:
+    """Return up to *slots* random *members* who can be assigned in *repo*.
+
+    Members are checked one at a time, so a repo needing two people costs a
+    couple of calls rather than one per team member.
+    """
+    found: list[Owner] = []
+    # Picking people, not a secret, so the default generator is fine.
+    for login in random.sample(members, len(members)):
+        if len(found) == slots:
+            break
+        if login not in skip and repo.has_in_assignees(login):
+            found.append(Owner(login, from_team=True))
+    return found
 
 
 def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
@@ -317,11 +385,14 @@ def owner_comment(assignment: Assignment) -> str:
     )
 
 
-def _repo_owners_sync(repo_slug: str, now: datetime, settings: Settings) -> RepoResult:
+def _repo_owners_sync(
+    repo_slug: str, now: datetime, settings: Settings, team: list[str]
+) -> RepoResult:
     """Pick (and when assigning, set) owners for *repo_slug*'s open fixes.
 
     A fix with two or more assignees is left alone; one with fewer gets the
-    missing owners and a comment naming them.
+    missing owners and a comment naming them. *team* is the fallback teams'
+    members, used only when the repo has fewer than two committers.
     """
     since = now - timedelta(days=settings.committer_days)
     repo = _get_client().get_repo(repo_slug)
@@ -364,7 +435,23 @@ def _repo_owners_sync(repo_slug: str, now: datetime, settings: Settings) -> Repo
         )
         if repo.has_in_assignees(owner.login)
     ]
-    planned = pick_owners(needing, committers, turns)
+    fallback: list[Owner] = []
+    # With two or more committers every PR can be filled without the teams.
+    if len(committers) < 2:  # noqa: PLR2004
+        slots = sum(
+            max(
+                0,
+                2
+                - len(pr.assignees)
+                - sum(c.login not in pr.assignees for c in committers),
+            )
+            for pr in needing
+        )
+        skip = {c.login for c in committers} | {
+            a for pr in needing for a in pr.assignees
+        }
+        fallback = _fallback_owners(repo, team, skip, slots)
+    planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
         result.assignments = planned
         return result
@@ -394,10 +481,12 @@ def _repo_owners_sync(repo_slug: str, now: datetime, settings: Settings) -> Repo
     return result
 
 
-def repo_owners(repo_slug: str, now: datetime, settings: Settings) -> RepoResult:
+def repo_owners(
+    repo_slug: str, now: datetime, settings: Settings, team: list[str] | None = None
+) -> RepoResult:
     """Like `_repo_owners_sync`, but a failure to read the repo is reported."""
     try:
-        return _repo_owners_sync(repo_slug, now, settings)
+        return _repo_owners_sync(repo_slug, now, settings, team or [])
     except Exception as exc:
         # A repo the App isn't installed on 404s; report it rather than
         # dropping the repo silently.
@@ -408,7 +497,8 @@ def repo_owners(repo_slug: str, now: datetime, settings: Settings) -> RepoResult
 
 def run_sync(repos: Iterable[str], settings: Settings) -> list[RepoResult]:
     now = datetime.now(tz=UTC)
-    return [repo_owners(repo, now, settings) for repo in repos]
+    team, team_errors = team_members(fallback_teams(), never_owner_logins())
+    return [*team_errors, *(repo_owners(repo, now, settings, team) for repo in repos)]
 
 
 def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
@@ -429,16 +519,15 @@ def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
         for a in result.assignments:
             pr = f"{a.pr.repo}#{a.pr.number}"
             if not a.owners:
-                lines.append(
-                    f"{pr}: no owner, no assignable developer committed recently"
-                )
+                lines.append(f"{pr}: no owner, no assignable committer or team member")
                 continue
-            owners = ", ".join(
-                f"{o.login} (already assigned)"
-                if o.login in a.pr.assignees
-                else o.login
-                for o in a.owners
-            )
+            owners = ", ".join(_describe(o, a.pr) for o in a.owners)
             short = "" if len(a.owners) > 1 else "; no second developer to pick"
             lines.append(f"{pr}: {verb} {owners}{short}")
     return lines
+
+
+def _describe(owner: Owner, pr: FixPR) -> str:
+    if owner.login in pr.assignees:
+        return f"{owner.login} (already assigned)"
+    return f"{owner.login} (team fallback)" if owner.from_team else owner.login

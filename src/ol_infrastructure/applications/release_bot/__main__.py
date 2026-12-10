@@ -32,6 +32,7 @@ from bridge.settings.apps import repo_main_branch as app_repo_main_branch
 from bridge.settings.apps import slack_channel as app_slack_channel
 from bridge.settings.libraries import LIBRARIES, UNPUBLISHABLE_LIBRARIES
 from bridge.settings.security_fix_owners import (
+    FALLBACK_OWNER_TEAMS,
     NON_DEVELOPER_GITHUB_LOGINS,
     SECURITY_PILOT_REPOS,
 )
@@ -408,6 +409,10 @@ bot_deployment = kubernetes.apps.v1.Deployment(
                             kubernetes.core.v1.EnvVarArgs(
                                 name="NON_DEVELOPER_GITHUB_LOGINS",
                                 value=json.dumps(list(NON_DEVELOPER_GITHUB_LOGINS)),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="SECURITY_FIX_OWNER_TEAMS",
+                                value=json.dumps(list(FALLBACK_OWNER_TEAMS)),
                             ),
                             kubernetes.core.v1.EnvVarArgs(
                                 name="SECURITY_FIXES_REPOS",

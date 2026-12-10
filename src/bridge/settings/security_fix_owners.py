@@ -1,6 +1,6 @@
 """Who and what the release bot's security fix owners job covers (hq#14414).
 
-Consumed by the release bot's Pulumi stack, which passes both lists to the job
+Consumed by the release bot's Pulumi stack, which passes these lists to the job
 in security_fix_owners.py as env vars.
 """
 
@@ -8,7 +8,7 @@ from bridge.settings.github.team_members import DEVOPS
 
 #: Repos covered by the Secure SDLC pilot (https://github.com/mitodl/hq/issues/14407):
 #: the pilot apps plus the libraries they install. The job's GitHub App must be
-#: installed on each, or the repo shows as unreadable in its Slack post.
+#: installed on each, or the repo shows as unreadable in its logs.
 SECURITY_PILOT_REPOS: tuple[str, ...] = (
     "mitodl/mitxonline",
     "mitodl/mit-learn",
@@ -37,4 +37,12 @@ NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
     "salihabekiroglu",
     "skurchak",
     "steven-hatch",
+)
+
+#: Teams whose members fill in when a pilot repo has fewer than two developers
+#: with recent commits (`org/team-slug`). Picked at random, minus
+#: NON_DEVELOPER_GITHUB_LOGINS and anyone who can't be assigned in the repo.
+FALLBACK_OWNER_TEAMS: tuple[str, ...] = (
+    "mitodl/odl-engineering",
+    "mitodl/arbisoft-contractors",
 )
