@@ -55,6 +55,7 @@ _RENOVATE = "renovate[bot]"
 # for the next weekday.
 _RUN_WINDOW = timedelta(hours=1)
 _SATURDAY = 5
+_LATEST_RUN_AT = time(23, 0)
 _TRACKING_ISSUE = "https://github.com/mitodl/hq/issues/14414"
 # Machine accounts that GitHub types as ordinary users, so `_is_bot` can't
 # tell. People who commit but aren't developers come from
@@ -84,8 +85,7 @@ class Settings:
 
     # Assign on GitHub; otherwise a dry run that only logs its picks.
     assign: bool = False
-    # When the weekday pass runs, in `timezone`. Keep it before 23:00: the
-    # restart window (_RUN_WINDOW) ends at midnight.
+    # When the weekday pass runs, in `timezone`; see parse_run_at.
     run_at: time = time(9, 30)
     timezone: ZoneInfo = field(default_factory=lambda: ZoneInfo("America/New_York"))
     # How far back a commit makes someone a candidate owner, and how far back
@@ -122,10 +122,26 @@ def load_settings() -> Settings:
 
     return Settings(
         assign=parsed("ASSIGN", _true_or_false, defaults.assign),
-        run_at=parsed("RUN_AT", time.fromisoformat, defaults.run_at),
+        run_at=parsed("RUN_AT", parse_run_at, defaults.run_at),
         timezone=parsed("TIMEZONE", ZoneInfo, defaults.timezone),
         committer_days=parsed("COMMITTER_DAYS", _positive_int, defaults.committer_days),
     )
+
+
+def parse_run_at(raw: str) -> time:
+    """Parse an HH:MM run time, which must be before 23:00.
+
+    The pass runs within _RUN_WINDOW of this time on the same day, so a later
+    time would leave too short a window for the 5-minute poll to catch.
+    """
+    if len(raw) != len("HH:MM"):
+        msg = "must be HH:MM"
+        raise ValueError(msg)
+    run_at = time.fromisoformat(raw)
+    if run_at >= _LATEST_RUN_AT:
+        msg = "must be before 23:00"
+        raise ValueError(msg)
+    return run_at
 
 
 def _true_or_false(raw: str) -> bool:
@@ -159,7 +175,14 @@ def is_due(now: datetime, last_run: date | None, settings: Settings) -> bool:
 def _get_client() -> Github:
     global _client  # noqa: PLW0603
     if _client is None:
-        _client = Github(auth=github_client._build_auth(ENV_PREFIX), per_page=100)  # noqa: SLF001
+        # Same API override as github_client._get_client, so the whole bot
+        # talks to one GitHub.
+        base_url = os.environ.get("GITHUB_API_BASE_URL", "").strip()
+        _client = Github(
+            auth=github_client._build_auth(ENV_PREFIX),  # noqa: SLF001
+            per_page=100,
+            **({"base_url": base_url} if base_url else {}),
+        )
     return _client
 
 

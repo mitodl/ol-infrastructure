@@ -959,7 +959,15 @@ pipeline_params: dict[str, SimplePulumiParams] = {
         # the image. Accepted rather than adding a deploy-only path list for
         # one app: the cost is one redundant build per registry edit, and the
         # deploy that follows was going to happen anyway.
-        additional_watched_paths=["src/bridge/settings/apps.py"],
+        #
+        # The same goes for the security fix owners job's repo list and
+        # non-developer logins, which __main__.py passes in as env vars; the
+        # latter include team_members.DEVOPS.
+        additional_watched_paths=[
+            "src/bridge/settings/apps.py",
+            "src/bridge/settings/security_fix_owners.py",
+            "src/bridge/settings/github/team_members.py",
+        ],
         # __main__.py is a singleton (stack "default") and always creates the
         # ECR repository named "release-bot-production" regardless of stage.
         docker_image=DockerImageConfig(

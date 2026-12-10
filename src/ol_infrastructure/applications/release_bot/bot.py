@@ -3117,6 +3117,8 @@ async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
             # One attempt a day: a failed repo or PR is logged, and the next
             # weekday's pass picks it up again.
             last_run = now.astimezone(settings.timezone).date()
+            # Beat before the pass too, so a long pass doesn't read as overdue.
+            _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (_now(), last_ok)
             try:
                 last_ok = await _run_security_fix_owners(repos, settings)
             except Exception:

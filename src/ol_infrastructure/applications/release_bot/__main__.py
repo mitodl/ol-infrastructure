@@ -231,7 +231,11 @@ if security_fix_owners_settings.get(
     msg = 'release_bot:security_fix_owners_assign must be "true" or "false"'
     raise ValueError(msg)
 if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
-    time.fromisoformat(security_fix_owners_settings["SECURITY_FIX_OWNERS_RUN_AT"])
+    # Same rule as security_fix_owners.parse_run_at: HH:MM, before 23:00.
+    _run_at = security_fix_owners_settings["SECURITY_FIX_OWNERS_RUN_AT"]
+    if len(_run_at) != len("HH:MM") or time.fromisoformat(_run_at) >= time(23, 0):
+        msg = "release_bot:security_fix_owners_run_at must be HH:MM, before 23:00"
+        raise ValueError(msg)
 if "SECURITY_FIX_OWNERS_TIMEZONE" in security_fix_owners_settings:
     ZoneInfo(security_fix_owners_settings["SECURITY_FIX_OWNERS_TIMEZONE"])
 if int(security_fix_owners_settings.get("SECURITY_FIX_OWNERS_COMMITTER_DAYS", 1)) < 1:

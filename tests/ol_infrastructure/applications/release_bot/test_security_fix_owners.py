@@ -315,6 +315,8 @@ def test_load_settings_reads_each_env_var(monkeypatch):
     ("name", "value"),
     [
         ("RUN_AT", "9.30am"),
+        ("RUN_AT", "23:30"),
+        ("RUN_AT", "09:30:15"),
         ("TIMEZONE", "Mars/Olympus"),
         ("COMMITTER_DAYS", "0"),
         ("COMMITTER_DAYS", "ninety"),
@@ -382,3 +384,20 @@ def test_repo_owners_keeps_the_assignment_when_the_comment_fails(repo):
     assert so.summarize([result], assign=True)[0] == (
         "mitodl/repo#5: assigned, but couldn't comment (RuntimeError)"
     )
+
+
+def test_get_client_honours_the_api_base_url(monkeypatch):
+    seen = {}
+
+    class FakeGithub:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(so, "_client", None)
+    monkeypatch.setattr(so, "Github", FakeGithub)
+    monkeypatch.setattr(so.github_client, "_build_auth", lambda prefix: prefix)
+    monkeypatch.setenv("GITHUB_API_BASE_URL", "https://ghe.example/api/v3")
+    so._get_client()
+    assert seen["base_url"] == "https://ghe.example/api/v3"
+    assert seen["auth"] == "SECURITY_FIXES_GITHUB_APP"
+    monkeypatch.setattr(so, "_client", None)
