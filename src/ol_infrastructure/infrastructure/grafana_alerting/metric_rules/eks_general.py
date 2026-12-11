@@ -276,33 +276,6 @@ def create(
                     'sum by (cluster, namespace, statefulset) (kube_statefulset_replicas{cluster=~".*-(production)", namespace!="clickhouse"}) - sum by (cluster, namespace, statefulset) (kube_statefulset_status_replicas_ready{cluster=~".*-(production)", namespace!="clickhouse"}) > 0'
                 ),
             ),
-            # The StatefulSet counterpart of DeploymentUnavailableCritical: no
-            # replica ready at all. Rootly demotes StatefulSetReplicasMissingCritical
-            # to Medium (one pod short is usually a reschedule), so without this a
-            # workload moved from a Deployment to a StatefulSet stops paging when
-            # it is fully down. The value is the desired replica count. 10m like
-            # the Deployment rule, not the 20m above: that covers one pod waiting
-            # on an EBS reattach, and a single-replica StatefulSet with a volume
-            # (meilisearch) was fully down at most 8 minutes in the 90 days to
-            # 2026-12-11. Excluded: clickhouse has its own rule, starrocks is
-            # tiered notify and has its own FE quorum rules, and z2jh's
-            # user-placeholder pods exist to be preempted.
-            alerting.RuleGroupRuleArgs(
-                name="StatefulSetUnavailableCritical",
-                condition="C",
-                for_="10m",
-                no_data_state="OK",
-                exec_err_state="KeepLast",
-                labels={"severity": "critical"},
-                annotations={
-                    "description": "No replica of statefulset {{ $labels.statefulset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has been ready for 10 minutes."
-                },
-                datas=rd(
-                    'sum by (cluster, namespace, statefulset) (kube_statefulset_replicas{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) > 0'
-                    " and "
-                    'sum by (cluster, namespace, statefulset) (kube_statefulset_status_replicas_ready{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) == 0'
-                ),
-            ),
             # --- Node readiness ---
             # Fires when a node's Ready condition is false or unknown (the kubelet
             # stopped reporting) and nothing is removing the node. The value is 1.
@@ -904,6 +877,36 @@ def create(
                     "description": "KEDA trigger {{ $labels.metric_name }} on HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has read exactly 0 for 30 minutes. KEDA reports an empty Prometheus result as 0, so the trigger's query probably matches no series and the workload is scaling on its other triggers alone. Run the query from the ScaledObject against Mimir: an empty result means the metric or the route label it selects is gone."
                 },
                 datas=rd(KEDA_TRIGGER_ZERO_EXPR),
+            ),
+            # The StatefulSet counterpart of DeploymentUnavailableCritical: no
+            # replica ready at all. Rootly demotes StatefulSetReplicasMissingCritical
+            # to Medium (one pod short is usually a reschedule), so without this a
+            # workload moved from a Deployment to a StatefulSet stops paging when
+            # it is fully down. The value is the desired replica count. 10m like
+            # the Deployment rule, not the 20m of StatefulSetReplicasMissing*,
+            # which covers one pod waiting
+            # on an EBS reattach, and a single-replica StatefulSet with a volume
+            # (meilisearch) was fully down at most 8 minutes in the 90 days to
+            # 2026-12-11. Excluded: clickhouse has its own rule, starrocks is
+            # tiered notify and has its own FE quorum rules, and z2jh's
+            # user-placeholder pods exist to be preempted. Appended rather than
+            # placed beside the StatefulSet rules, for the uid reason given
+            # on KedaPrometheusTriggerReadsZero.
+            alerting.RuleGroupRuleArgs(
+                name="StatefulSetUnavailableCritical",
+                condition="C",
+                for_="10m",
+                no_data_state="OK",
+                exec_err_state="KeepLast",
+                labels={"severity": "critical"},
+                annotations={
+                    "description": "No replica of statefulset {{ $labels.statefulset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has been ready for 10 minutes."
+                },
+                datas=rd(
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_replicas{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) > 0'
+                    " and "
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_status_replicas_ready{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) == 0'
+                ),
             ),
         ],
         opts=resource_opts,
