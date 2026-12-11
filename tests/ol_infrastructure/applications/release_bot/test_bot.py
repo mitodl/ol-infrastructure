@@ -5881,6 +5881,7 @@ async def test_security_follow_ups_post_nothing_when_nothing_is_stuck(monkeypatc
     client.chat_postMessage.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("health")
 async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypatch):
     client = MagicMock()
     client.chat_postMessage = AsyncMock(side_effect=RuntimeError("channel_not_found"))
@@ -5895,6 +5896,7 @@ async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypat
     assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
 
 
+@pytest.mark.usefixtures("health")
 async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatch):
     result = bot.security_fix_owners.RepoResult(
         "mitodl/repo", follow_up_error="alerts: 403"
@@ -5916,3 +5918,55 @@ async def test_security_follow_ups_report_a_failed_mention_lookup(monkeypatch):
 
     assert await bot._post_security_follow_ups([_stuck_result()], settings) is False
     client.chat_postMessage.assert_not_awaited()
+
+
+@pytest.fixture
+def health(monkeypatch):
+    """Pin the day to a Monday and record health checks instead of reading GitHub."""
+    monday = datetime(2026, 12, 14, 15, 0, tzinfo=UTC)
+    monkeypatch.setattr(bot, "_now", lambda: monday)
+    calls = []
+
+    def run_sync(repos, stale_days):
+        calls.append((list(repos), stale_days))
+        return [
+            bot.renovate_health.HealthResult("mitodl/a", ["no Dependency Dashboard"])
+        ]
+
+    monkeypatch.setattr(bot.renovate_health, "run_sync", run_sync)
+    return calls
+
+
+async def test_renovate_health_runs_only_on_its_weekday(health):
+    settings = bot.security_fix_owners.Settings(health_weekday=3)  # Thursday
+
+    assert await bot._run_renovate_health(["mitodl/a"], settings) is True
+    assert health == []
+
+
+async def test_renovate_health_logs_in_a_dry_run(health, caplog):
+    settings = bot.security_fix_owners.Settings()
+
+    with caplog.at_level("INFO"):
+        assert await bot._run_renovate_health(["mitodl/a"], settings) is True
+
+    assert health == [(["mitodl/a"], 8)]
+    assert "Renovate health (not posted): • a: no Dependency Dashboard" in caplog.text
+
+
+@pytest.mark.usefixtures("health")
+async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+    monkeypatch.setattr(
+        bot.renovate_health,
+        "run_sync",
+        lambda *_: [bot.renovate_health.HealthResult("mitodl/a", error="403")],
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._run_renovate_health(["mitodl/a"], settings) is False
+    (call,) = client.chat_postMessage.await_args_list
+    assert "couldn't check it (403)" in call.kwargs["text"]

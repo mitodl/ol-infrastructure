@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
+import renovate_health
 import security_fix_owners
 import slack_channels
 import slack_users
@@ -3101,13 +3102,44 @@ async def _run_security_fix_owners(repos: list[str], settings) -> bool:
     for line in security_fix_owners.summarize(results, assign=settings.assign):
         log.info("Security fix owners: %s", line)
     posted = await _post_security_follow_ups(results, settings)
-    return posted and not any(
-        result.error
-        or result.assign_failures
-        or result.comment_failures
-        or result.follow_up_error
-        for result in results
+    healthy = await _run_renovate_health(repos, settings)
+    return (
+        posted
+        and healthy
+        and not any(
+            result.error
+            or result.assign_failures
+            or result.comment_failures
+            or result.follow_up_error
+            for result in results
+        )
     )
+
+
+async def _run_renovate_health(repos: list[str], settings) -> bool:
+    """On the health weekday, check Renovate in every repo and post any problems.
+
+    Returns False when a repo couldn't be checked or the post failed.
+    """
+    if _now().astimezone(settings.timezone).weekday() != settings.health_weekday:
+        return True
+    results = await asyncio.to_thread(
+        renovate_health.run_sync, repos, settings.stale_days
+    )
+    text = renovate_health.health_text(results)
+    if text is None:
+        log.info("Renovate health: every repo looks healthy")
+    elif not settings.post or _slack_app is None:
+        for line in text.splitlines():
+            log.info("Renovate health (not posted): %s", line)
+    else:
+        try:
+            channel = await slack_channels.resolve(_slack_app.client, settings.channel)
+            await _slack_app.client.chat_postMessage(channel=channel, text=text)
+        except Exception:
+            log.exception("Failed to post Renovate health to %s", settings.channel)
+            return False
+    return not any(result.error for result in results)
 
 
 async def _post_security_follow_ups(results, settings) -> bool:

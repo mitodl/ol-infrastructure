@@ -129,6 +129,10 @@ class Settings:
     critical_follow_up_days: int = 4
     # Days a Critical or High alert can stay open with no fix PR.
     alert_days: int = 7
+    # The weekday (0 = Monday) the pass also runs the Renovate health check.
+    health_weekday: int = 0
+    # Days without Renovate activity before the health check flags a repo.
+    stale_days: int = 8
 
 
 def load_settings() -> Settings:
@@ -170,7 +174,21 @@ def load_settings() -> Settings:
             "CRITICAL_FOLLOW_UP_DAYS", _positive_int, defaults.critical_follow_up_days
         ),
         alert_days=parsed("ALERT_DAYS", _positive_int, defaults.alert_days),
+        health_weekday=parsed("HEALTH_WEEKDAY", parse_weekday, defaults.health_weekday),
+        stale_days=parsed("STALE_DAYS", _positive_int, defaults.stale_days),
     )
+
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday")
+
+
+def parse_weekday(raw: str) -> int:
+    """Parse a weekday name; the pass only runs Monday to Friday."""
+    try:
+        return _WEEKDAYS.index(raw.lower())
+    except ValueError:
+        msg = f"must be one of {', '.join(_WEEKDAYS)}"
+        raise ValueError(msg) from None
 
 
 def parse_run_at(raw: str) -> time:
