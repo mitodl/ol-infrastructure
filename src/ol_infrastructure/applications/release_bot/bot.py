@@ -3122,15 +3122,15 @@ async def _post_security_follow_ups(results, settings) -> bool:
         for line in (text or "").splitlines():
             log.info("Security fix follow-ups (not posted): %s", line)
         return True
-    logins = {login for r in results for f in r.follow_ups for login in f.pr.assignees}
-    mentions = {
-        login: await slack_users.mention(_slack_app.client, login)
-        for login in sorted(logins)
-    }
-    text = security_fix_owners.follow_up_text(results, mentions, now)
-    if text is None:
+    if security_fix_owners.follow_up_text(results, {}, now) is None:
         return True
+    logins = {login for r in results for f in r.follow_ups for login in f.pr.assignees}
     try:
+        mentions = {
+            login: await slack_users.mention(_slack_app.client, login)
+            for login in sorted(logins)
+        }
+        text = security_fix_owners.follow_up_text(results, mentions, now) or ""
         channel = await slack_channels.resolve(_slack_app.client, settings.channel)
         await _slack_app.client.chat_postMessage(channel=channel, text=text)
     except Exception:

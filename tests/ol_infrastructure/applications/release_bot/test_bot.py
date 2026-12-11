@@ -5903,3 +5903,16 @@ async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatc
     settings = bot.security_fix_owners.Settings()
 
     assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+async def test_security_follow_ups_report_a_failed_mention_lookup(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    monkeypatch.setattr(
+        bot.slack_users, "mention", AsyncMock(side_effect=RuntimeError("ratelimited"))
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._post_security_follow_ups([_stuck_result()], settings) is False
+    client.chat_postMessage.assert_not_awaited()

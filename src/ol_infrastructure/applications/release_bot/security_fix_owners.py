@@ -266,13 +266,17 @@ class Assignment:
 
 @dataclass(frozen=True)
 class FollowUp:
-    """An open fix whose owners were assigned long enough ago to follow up."""
+    """An open fix due a follow-up: its owners have had long enough, or it
+    fixes an urgent alert and has no owners (or no readable assignment).
+    """
 
     pr: FixPR
-    # When the first of its current owners was assigned.
-    assigned_at: datetime
+    # When the first of its current owners was assigned; None when unknown.
+    assigned_at: datetime | None
     # The highest severity among the open alerts it fixes; None when none match.
     severity: str | None = None
+    # When the first alert of that severity was reported.
+    reported_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -520,6 +524,59 @@ def _assigned_at(issue: Any) -> datetime | None:
     )
 
 
+def _follow_up(
+    issue: Any, repo_slug: str, alerts: list[Any], now: datetime, settings: Settings
+) -> tuple[FollowUp | None, str | None]:
+    """Return *issue*'s follow-up if it is due, and a read error if any."""
+    error = None
+    fixed = [a for a in alerts if fixes_alert(issue.title, a)]
+    severity = _highest(_severity(a) for a in fixed)
+    reported_at = min(
+        (a.created_at for a in fixed if _severity(a) == severity), default=None
+    )
+    assigned_at = None
+    if issue.assignees:
+        try:
+            assigned_at = _assigned_at(issue)
+        except Exception as exc:
+            log.exception("Security fix owners: no assignment time for %s", issue)
+            error = f"#{issue.number}: {type(exc).__name__}"
+        else:
+            if assigned_at is None:
+                error = f"#{issue.number}: no assignment found"
+    if assigned_at is None:
+        # No owners, or none readable. Its alert counts as having a fix
+        # PR, so an urgent one is followed up here on the alert's clock,
+        # or it would appear in neither list.
+        days = (
+            settings.critical_follow_up_days
+            if severity == "critical"
+            else settings.alert_days
+        )
+        due = (
+            severity in _URGENT
+            and reported_at is not None
+            and now - reported_at >= timedelta(days=days)
+        )
+    elif severity == "critical" and reported_at is not None:
+        # VM-4 counts a Critical fix's 7 days from the report, so a late
+        # assignment doesn't push the follow-up past the deadline.
+        start = min(assigned_at, reported_at)
+        due = now - start >= timedelta(days=settings.critical_follow_up_days)
+    else:
+        due = now - assigned_at >= timedelta(days=settings.follow_up_days)
+    if not due:
+        return None, error
+    pr = FixPR(
+        repo_slug,
+        issue.number,
+        issue.title,
+        issue.html_url,
+        tuple(user.login for user in issue.assignees),
+    )
+    return FollowUp(pr, assigned_at, severity, reported_at), error
+
+
 def _stuck(
     repo: Any,
     repo_slug: str,
@@ -543,39 +600,10 @@ def _stuck(
         alerts = []
     follow_ups = []
     for issue in open_fixes:
-        if not issue.assignees:
-            continue
-        try:
-            assigned_at = _assigned_at(issue)
-        except Exception as exc:
-            log.exception("Security fix owners: no assignment time for %s", issue)
-            error = f"#{issue.number}: {type(exc).__name__}"
-            continue
-        if assigned_at is None:
-            # Has owners but no visible assignment: report it, don't drop it.
-            error = f"#{issue.number}: no assignment found"
-            continue
-        fixed = [a for a in alerts if fixes_alert(issue.title, a)]
-        severity = _highest(_severity(a) for a in fixed)
-        if severity == "critical":
-            # VM-4 counts a Critical fix's 7 days from the report, so a late
-            # assignment doesn't push the follow-up past the deadline.
-            start = min(
-                assigned_at,
-                *(a.created_at for a in fixed if _severity(a) == "critical"),
-            )
-            due = now - start >= timedelta(days=settings.critical_follow_up_days)
-        else:
-            due = now - assigned_at >= timedelta(days=settings.follow_up_days)
-        if due:
-            pr = FixPR(
-                repo_slug,
-                issue.number,
-                issue.title,
-                issue.html_url,
-                tuple(user.login for user in issue.assignees),
-            )
-            follow_ups.append(FollowUp(pr, assigned_at, severity))
+        follow_up, issue_error = _follow_up(issue, repo_slug, alerts, now, settings)
+        error = issue_error or error
+        if follow_up is not None:
+            follow_ups.append(follow_up)
     by_package: dict[str, list[Any]] = {}
     for alert in alerts:
         days = (
@@ -799,20 +827,30 @@ def follow_up_text(
     it is shown as plain text.
     """
     follow_ups = sorted(
-        (f for r in results for f in r.follow_ups), key=lambda f: f.assigned_at
+        (f for r in results for f in r.follow_ups),
+        key=lambda f: f.assigned_at or f.reported_at or now,
     )
     unfixed = sorted((a for r in results for a in r.unfixed), key=lambda a: a.oldest)
     if not follow_ups and not unfixed:
         return None
     lines = [f"*Security fixes that need a follow-up* (<{_TRACKING_ISSUE}|hq#14414>)"]
     if follow_ups:
-        lines.append("Still open after their owners were assigned:")
+        lines.append("Fix PRs still open past their follow-up date:")
         for f in follow_ups:
             owners = ", ".join(mentions.get(o, f"`{o}`") for o in f.pr.assignees)
             severity = f" ({f.severity})" if f.severity else ""
+            if f.assigned_at is not None:
+                status = f"owners {owners}, first assigned {_ago(now - f.assigned_at)}"
+            else:
+                who = (
+                    f"owners {owners}, assignment date unknown"
+                    if owners
+                    else ("no owners")
+                )
+                reported = _ago(now - f.reported_at) if f.reported_at else "unknown"
+                status = f"{who}, alert reported {reported}"
             lines.append(
-                f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: "
-                f"owners {owners}, first assigned {_ago(now - f.assigned_at)}"
+                f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: {status}"
             )
     if unfixed:
         lines.append("Critical or High alerts with no fix PR:")

@@ -252,11 +252,12 @@ if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
 if "SECURITY_FIX_OWNERS_TIMEZONE" in security_fix_owners_settings:
     ZoneInfo(security_fix_owners_settings["SECURITY_FIX_OWNERS_TIMEZONE"])
 for _days in ("COMMITTER", "FOLLOW_UP", "CRITICAL_FOLLOW_UP", "ALERT"):
-    if (
-        int(security_fix_owners_settings.get(f"SECURITY_FIX_OWNERS_{_days}_DAYS", 1))
-        < 1
-    ):
-        msg = f"release_bot:security_fix_owners_{_days.lower()}_days must be at least 1"
+    _value = security_fix_owners_settings.get(f"SECURITY_FIX_OWNERS_{_days}_DAYS", "1")
+    if not _value.isdigit() or int(_value) < 1:
+        msg = (
+            f"release_bot:security_fix_owners_{_days.lower()}_days must be a whole "
+            f"number of at least 1, not {_value!r}"
+        )
         raise ValueError(msg)
 
 resource_name = "release-bot-production"

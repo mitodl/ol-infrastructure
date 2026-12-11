@@ -782,7 +782,7 @@ def test_follow_up_text_lists_stuck_fixes_then_unfixed_alerts():
     assert text.splitlines() == [
         "*Security fixes that need a follow-up* "
         "(<https://github.com/mitodl/hq/issues/14414|hq#14414>)",
-        "Still open after their owners were assigned:",
+        "Fix PRs still open past their follow-up date:",
         "• <https://x/9|other#9>: owners `carol`, first assigned 8 days ago",
         "• <https://x/4|repo#4> (critical): owners <@U1>, `bob`, first assigned "
         "3 days ago",
@@ -864,3 +864,48 @@ def test_follow_up_text_says_one_day():
         "mitodl/repo", follow_ups=[so.FollowUp(pr, NOW - timedelta(days=1))]
     )
     assert "first assigned 1 day ago" in so.follow_up_text([result], {}, NOW)
+
+
+def test_repo_owners_follows_up_an_urgent_fix_that_has_no_owners(repo):
+    """Its alert counts as having a fix PR, so it must show up here instead."""
+    critical = _issue(4, "Update dependency tar [SECURITY]")
+    high = _issue(5, "Update dependency ws [SECURITY]")
+    medium = _issue(6, "Update dependency pyyaml [SECURITY]")
+    young = _issue(7, "Update dependency vite [SECURITY]")
+    _issues_by_state(repo, [critical, high, medium, young])
+    repo.get_commits.return_value = []
+    repo.get_dependabot_alerts.return_value = [
+        _alert("tar", "critical", days_ago=4),
+        _alert("ws", "high", days_ago=7),
+        _alert("pyyaml", "medium", days_ago=30),
+        _alert("vite", "high", days_ago=6),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [(f.pr.number, f.assigned_at, f.severity) for f in result.follow_ups] == [
+        (4, None, "critical"),
+        (5, None, "high"),
+    ]
+    assert result.unfixed == []
+    assert result.follow_up_error is None
+
+
+def test_follow_up_text_for_a_fix_with_no_owners():
+    pr = so.FixPR("mitodl/repo", 4, "Update tar", "https://x/4")
+    unknown = so.FixPR("mitodl/repo", 5, "Update ws", "https://x/5", ("al",))
+    result = so.RepoResult(
+        "mitodl/repo",
+        follow_ups=[
+            so.FollowUp(pr, None, "critical", NOW - timedelta(days=5)),
+            so.FollowUp(unknown, None, "high", NOW - timedelta(days=8)),
+        ],
+    )
+
+    lines = so.follow_up_text([result], {}, NOW).splitlines()
+
+    assert lines[2:] == [
+        "• <https://x/5|repo#5> (high): owners `al`, assignment date unknown, "
+        "alert reported 8 days ago",
+        "• <https://x/4|repo#4> (critical): no owners, alert reported 5 days ago",
+    ]
