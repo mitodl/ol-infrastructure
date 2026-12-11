@@ -16,22 +16,17 @@ initialisation, so the lookups here only resolve once Keycloak is up with the
 SPI options from identity_core.py and the olapps realm exists.
 """
 
-from typing import Any
-
 import pulumi_keycloak as keycloak
 from pulumi import ResourceOptions
 
 from bridge.lib.magic_numbers import DEFAULT_WSGI_PORT
 from ol_infrastructure.applications.mitxonline import definition as mitxonline
-from ol_infrastructure.providers.keycloak_scim import (
-    ScimAuthentication,
-    ScimRemoteProvider,
-    ScimRemoteProviderSpec,
-    ScimServiceProviderConfig,
-    ScimServiceProviderSpec,
-    ScimUserAttribute,
+from ol_infrastructure.providers.keycloak_scim import ScimRemoteProvider
+from ol_infrastructure.substructure.keycloak.scim import (
+    create_scim_config_manager,
+    create_scim_service_provider_config,
+    remote_provider_spec,
 )
-from ol_infrastructure.substructure.keycloak.scim import create_scim_config_manager
 
 LEARN_SCIM_BASE_URL = "http://mitlearn-webapp.mit-learn.svc.cluster.local:8060/scim/v2"
 # mitxonline's application_config sets import_nginx_config=False and no
@@ -41,59 +36,6 @@ MITXONLINE_SCIM_BASE_URL = (
     f"http://{mitxonline.WEBAPP_SERVICE_NAME}.{mitxonline.NAMESPACE}"
     f".svc.cluster.local:{DEFAULT_WSGI_PORT}/scim/v2"
 )
-
-# Each provider's capability flags and custom User-schema mappings, the same as
-# the Production provider for that app (substructure/keycloak/
-# Pulumi.Production.yaml), so local-dev sends the request shapes Production
-# does. Every flag is declared, off ones included, because loading the default
-# configuration resets undeclared ones to RFC defaults. Production's mitxonline
-# provider sends bulk requests on Learn's limits but no sort parameters, and
-# maps fullName but not emailOptIn.
-COMMON_CAPABILITIES: dict[str, Any] = {
-    # Keep failed pushes queued, so a target that was down while Tilt rebuilt
-    # it still receives them. Without an interval the plugin's retry task
-    # throws a NullPointerException and never replays the queue.
-    "replay_on_failure": True,
-    "retry_interval_in_seconds": 3600,
-    "filter_supported": True,
-    "filter_max_results": 50,
-    "patch_supported": True,
-    "etag_supported": False,
-    "change_password_supported": False,
-}
-LEARN_PROVIDER: dict[str, Any] = {
-    **COMMON_CAPABILITIES,
-    "sort_supported": True,
-    "bulk_supported": True,
-    "bulk_max_operations": 100,
-    "bulk_max_payload_size": 1048576,
-    "user_attributes": [
-        ScimUserAttribute(
-            name="fullName", type="string", custom_attribute_name="fullName"
-        ),
-        ScimUserAttribute(
-            name="emailOptIn", type="integer", custom_attribute_name="emailOptIn"
-        ),
-    ],
-}
-# Operations mitol.scim puts in one /Users/Bulk request: its
-# MITOL_SCIM_KEYCLOAK_BULK_OPERATIONS_COUNT default, which no deployed stack
-# overrides. The inbound server has to accept that many, or scim_sync of more
-# than the plugin's default 15 users gets a 500.
-MITOL_SCIM_BULK_OPERATIONS = 250
-
-MITXONLINE_PROVIDER: dict[str, Any] = {
-    **COMMON_CAPABILITIES,
-    "sort_supported": False,
-    "bulk_supported": True,
-    "bulk_max_operations": 100,
-    "bulk_max_payload_size": 1048576,
-    "user_attributes": [
-        ScimUserAttribute(
-            name="fullName", type="string", custom_attribute_name="fullName"
-        ),
-    ],
-}
 
 
 def create_scim_remote_providers(  # noqa: PLR0913
@@ -131,41 +73,32 @@ def create_scim_remote_providers(  # noqa: PLR0913
         keycloak_provider, [realm_name], depends_on=[realm]
     )
 
-    # The realm's inbound SCIM server, which mitxonline's scim_sync calls as
-    # ol-mitxonline-client. On a new realm it is inactive and admits no client
-    # until saved. No deployed stack manages the deployed realms' configs.
+    # The realm's inbound SCIM server, with the deployed stacks' settings. On a
+    # new realm it is inactive and admits no client until saved. It admits only
+    # ol-mitxonline-client, which mitxonline's scim_sync calls as: the deployed
+    # list's ol-mitlearn-client exists locally only when mit-learn is enabled.
     # Unlike the providers below, not gated on enabled_apps: it targets nothing.
-    ScimServiceProviderConfig(
-        f"{realm_name}-scim-service-provider-config",
-        keycloak_url=keycloak_url,
-        client_id=scim_client.client_id,
-        client_secret=scim_client.client_secret,
-        spec=ScimServiceProviderSpec(
-            realm=realm_name,
-            active=True,
-            bulk_max_operations=MITOL_SCIM_BULK_OPERATIONS,
-        ),
-        authorized_clients=[mitxonline_client.client_id],
-        opts=ResourceOptions(depends_on=[*role_grants, realm]),
+    create_scim_service_provider_config(
+        realm_name,
+        keycloak_url,
+        scim_client,
+        depends_on=[*role_grants, realm],
+        authorized_clients=[mitxonline_client],
     )
 
     # Keyed by the app name the Tiltfile uses, so enabled_apps gates them.
+    # Each provider gets the deployed stacks' settings for it (replay included,
+    # so a target that was down while Tilt rebuilt it still receives pushes).
     targets = {
-        "mit-learn": (
-            "ol-learn-scim",
-            LEARN_SCIM_BASE_URL,
-            learn_scim_token,
-            LEARN_PROVIDER,
-        ),
+        "mit-learn": ("ol-learn-scim", LEARN_SCIM_BASE_URL, learn_scim_token),
         "mitxonline": (
             "ol-mitxonline-scim",
             MITXONLINE_SCIM_BASE_URL,
             mitxonline_scim_token,
-            MITXONLINE_PROVIDER,
         ),
     }
 
-    for app, (name, base_url, token, provider) in targets.items():
+    for app, (name, base_url, token) in targets.items():
         if app not in set(enabled_apps):
             continue
         ScimRemoteProvider(
@@ -173,18 +106,16 @@ def create_scim_remote_providers(  # noqa: PLR0913
             keycloak_url=keycloak_url,
             client_id=scim_client.client_id,
             client_secret=scim_client.client_secret,
-            spec=ScimRemoteProviderSpec(
-                realm=realm_name,
-                name=name,
-                base_url=base_url,
-                enabled=True,
-                authentication_list=[
-                    ScimAuthentication(
-                        authentication_type="BEARER",
-                        authentication_token=token,
-                    )
-                ],
-                **provider,
+            spec=remote_provider_spec(
+                {
+                    "realm": realm_name,
+                    "name": name,
+                    "base_url": base_url,
+                    "enabled": True,
+                    "authentication_list": [
+                        {"authentication_type": "BEARER", "authentication_token": token}
+                    ],
+                }
             ),
             opts=ResourceOptions(depends_on=[*role_grants, realm]),
         )

@@ -111,6 +111,7 @@ class ScimRemoteProviderSpec(BaseModel):
     send_local_id_in_request: bool | None = None
     send_external_id_as_id_in_request: bool | None = None
     use_lower_case_in_filter_comparators: bool | None = None
+    table_list_strategy: str | None = None
     replay_on_failure: bool | None = None
     retry_interval_in_seconds: int | None = None
     retry_max_attempts: int | None = None

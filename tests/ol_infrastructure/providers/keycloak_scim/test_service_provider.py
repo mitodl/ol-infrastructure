@@ -9,8 +9,11 @@ from ol_infrastructure.providers.keycloak_scim import service_provider
 from ol_infrastructure.providers.keycloak_scim.service_provider import (
     READ_ONLY_ATTRIBUTES,
     SERVICE_PROVIDER_CONFIG_SCHEMA,
+    ScimBulkConfig,
+    ScimFilterConfig,
     ScimServiceProviderConfigProvider,
     ScimServiceProviderSpec,
+    ScimSupported,
 )
 from tests.ol_infrastructure.providers.keycloak_scim.fakes import FakeResponse
 
@@ -185,10 +188,23 @@ def test_read_reports_authorized_clients_and_diff_ignores_their_order(backend):
     ).changes
 
 
+def test_a_replaced_client_rewrites_the_list_in_the_same_apply():
+    """Its clientId is unchanged, so only its new internal id shows the change."""
+    olds = {
+        **_props(authorized_clients=["ol-mitxonline-client"]),
+        "authorized_client_ids": ["old-uuid"],
+    }
+    news = {**olds, "authorized_client_ids": ["new-uuid"]}
+    provider = ScimServiceProviderConfigProvider()
+
+    assert provider.diff("olapps-config", olds, news).changes
+    assert not provider.diff("olapps-config", olds, dict(olds)).changes
+
+
 def test_the_bulk_limit_is_set_inside_the_live_bulk_object(backend):
     props = _props()
     props["spec"] = ScimServiceProviderSpec(
-        realm="olapps", active=True, bulk_max_operations=250
+        realm="olapps", active=True, bulk=ScimBulkConfig(max_operations=250)
     ).to_scim()
     provider = ScimServiceProviderConfigProvider()
 
@@ -207,6 +223,23 @@ def test_the_bulk_limit_is_set_inside_the_live_bulk_object(backend):
 def test_an_undeclared_bulk_limit_is_not_sent():
     assert ScimServiceProviderSpec(realm="olapps", active=True).to_scim() == {
         "active": True
+    }
+
+
+def test_attributes_render_in_the_plugins_camel_case():
+    spec = ScimServiceProviderSpec(
+        realm="olapps",
+        active=True,
+        filter_=ScimFilterConfig(max_filter_depth=1000),
+        change_password=ScimSupported(supported=True),
+        use_default_values_on_request=True,
+    )
+
+    assert spec.to_scim() == {
+        "active": True,
+        "filter": {"maxFilterDepth": 1000},
+        "changePassword": {"supported": True},
+        "useDefaultValuesOnRequest": True,
     }
 
 

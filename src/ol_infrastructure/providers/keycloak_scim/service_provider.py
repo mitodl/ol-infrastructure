@@ -29,7 +29,8 @@ from typing import Any
 import pulumi
 import requests
 from pulumi import dynamic
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from ol_infrastructure.providers.http import raise_for_status_with_body
 from ol_infrastructure.providers.keycloak_scim.remote_provider import (
@@ -52,26 +53,84 @@ REALM_INFOS_SCHEMA = "urn:goldfish:params:scim:schemas:core:2.0:KeycloakRealmInf
 READ_ONLY_ATTRIBUTES = ("meta", REALM_INFOS_SCHEMA)
 
 
-class ScimServiceProviderSpec(BaseModel):
+class _ScimAttributes(BaseModel):
+    """Attributes named in the plugin's camelCase; ``None`` leaves one unmanaged."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="forbid"
+    )
+
+
+class ScimSupported(_ScimAttributes):
+    """A capability that is only switched on or off."""
+
+    supported: bool
+
+
+class ScimBulkConfig(_ScimAttributes):
+    """The server's /Bulk endpoint."""
+
+    supported: bool | None = None
+    # Most operations the server accepts in one bulk request; it answers a
+    # larger one with a 500. The plugin's default is 15.
+    max_operations: int | None = None
+    max_payload_size: int | None = None
+    support_bulk_get: bool | None = None
+    return_resources_enabled: bool | None = None
+    return_resources_by_default: bool | None = None
+
+
+class ScimFilterConfig(_ScimAttributes):
+    """Filtered list requests."""
+
+    supported: bool | None = None
+    max_results: int | None = None
+    max_filter_depth: int | None = None
+
+
+class ScimPatchConfig(_ScimAttributes):
+    """PATCH requests, including the plugin's client-specific workarounds."""
+
+    supported: bool | None = None
+    ignore_unknown_attributes: bool | None = None
+    patch_return_resources: bool | None = None
+    activate_ms_azure_complex_simple_value_workaround: bool | None = None
+    activate_ms_azure_filter_workaround: bool | None = None
+    activate_ms_azure_value_sub_attribute_workaround: bool | None = None
+    activate_sails_point_workaround: bool | None = None
+
+
+class ScimServiceProviderSpec(_ScimAttributes):
     """Declared attributes of a realm's inbound SCIM server.
 
     Only these attributes are managed; every other one keeps its live value, as
-    do those left as ``None``.
+    do those left as ``None``. ``userStorageProviderInUse`` is not declarable:
+    it reports whether the realm federates users rather than configuring the
+    server.
     """
-
-    model_config = ConfigDict(extra="forbid")
 
     realm: str
     active: bool
-    # Most operations the server accepts in one bulk request; it answers a
-    # larger one with a 500. The plugin's default is 15.
-    bulk_max_operations: int | None = None
+    bulk: ScimBulkConfig | None = None
+    filter_: ScimFilterConfig | None = Field(default=None, alias="filter")
+    patch: ScimPatchConfig | None = None
+    sort: ScimSupported | None = None
+    etag: ScimSupported | None = None
+    change_password: ScimSupported | None = None
+    case_insensitive_validation: bool | None = None
+    ignore_required_attribute_on_response: bool | None = None
+    ignore_required_extension_on_response: bool | None = None
+    # Restricts which users and groups an authorized client may change; it
+    # does not admit unlisted clients (see the module docstring).
+    limit_client_access: bool | None = None
+    use_default_values_on_request: bool | None = None
+    use_default_values_on_response: bool | None = None
+    use_organizations: bool | None = None
+    table_list_strategy: str | None = None
 
     def to_scim(self) -> dict[str, Any]:
-        scim: dict[str, Any] = {"active": self.active}
-        if self.bulk_max_operations is not None:
-            scim["bulk"] = {"maxOperations": self.bulk_max_operations}
-        return scim
+        """Render the declared attributes as a config fragment."""
+        return self.model_dump(by_alias=True, exclude_none=True, exclude={"realm"})
 
 
 def _endpoint(props: dict[str, Any]) -> str:
@@ -177,10 +236,11 @@ class ScimServiceProviderConfigProvider(dynamic.ResourceProvider):
             if _olds.get(key) != _news.get(key)
         ]
         # The plugin's order is not the declared order.
-        if _sorted(_olds.get("authorized_clients")) != _sorted(
-            _news.get("authorized_clients")
-        ):
-            changed.append("authorized_clients")
+        changed.extend(
+            key
+            for key in ("authorized_clients", "authorized_client_ids")
+            if _sorted(_olds.get(key)) != _sorted(_news.get(key))
+        )
         return dynamic.DiffResult(changes=bool(changed), replaces=replaces)
 
     def update(
@@ -209,6 +269,10 @@ class ScimServiceProviderConfig(dynamic.Resource):
     :param authorized_clients: clientIds in the realm allowed to call its SCIM
         endpoints, replacing the live list. ``None`` leaves the list unmanaged.
         Passing a client resource's ``client_id`` orders this after the client.
+    :param authorized_client_ids: The same clients' internal ids (their
+        resources' ``id``). Never sent; a change, which a replaced client
+        causes, rewrites the list in the same apply. Without it the plugin
+        keeps the replaced client's old id, rejecting the new client.
     :param opts: Resource options.
     """
 
@@ -220,6 +284,7 @@ class ScimServiceProviderConfig(dynamic.Resource):
         client_secret: pulumi.Input[str],
         spec: ScimServiceProviderSpec,
         authorized_clients: Sequence[pulumi.Input[str]] | None = None,
+        authorized_client_ids: Sequence[pulumi.Input[str]] | None = None,
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__(
@@ -235,6 +300,11 @@ class ScimServiceProviderConfig(dynamic.Resource):
                     None
                     if authorized_clients is None
                     else pulumi.Output.all(*authorized_clients)
+                ),
+                "authorized_client_ids": (
+                    None
+                    if authorized_client_ids is None
+                    else pulumi.Output.all(*authorized_client_ids)
                 ),
             },
             pulumi.ResourceOptions.merge(
