@@ -589,14 +589,20 @@ def test_fallback_teams_ignores_a_malformed_value(monkeypatch, value):
     assert so.fallback_teams() == []
 
 
-def _alert(
-    package, severity="high", days_ago=10, relationship="direct", ecosystem="npm"
+def _alert(  # noqa: PLR0913
+    package,
+    severity="high",
+    days_ago=10,
+    relationship="direct",
+    ecosystem="npm",
+    manifest="yarn.lock",
 ):
     return SimpleNamespace(
         security_advisory=SimpleNamespace(severity=severity),
         dependency=SimpleNamespace(
             package=SimpleNamespace(name=package, ecosystem=ecosystem),
             relationship=relationship,
+            manifest_path=manifest,
         ),
         created_at=NOW - timedelta(days=days_ago),
     )
@@ -647,6 +653,12 @@ def test_load_settings_reads_the_follow_up_settings(monkeypatch):
         ("Lock file maintenance", _alert("ws", relationship="transitive"), True),
         ("Lock file maintenance", _alert("ws", relationship="unknown"), True),
         ("Lock file maintenance", _alert("ws", relationship="direct"), False),
+        # The refresh touches yarn.lock only, not the alert's lock file.
+        (
+            "Lock file maintenance",
+            _alert("idna", relationship="transitive", manifest="uv.lock"),
+            False,
+        ),
         (
             "Update dependency python-multipart [SECURITY]",
             _alert("python_multipart", ecosystem="pip"),
@@ -660,7 +672,7 @@ def test_load_settings_reads_the_follow_up_settings(monkeypatch):
     ],
 )
 def test_fixes_alert(title, alert, fixes):
-    assert so.fixes_alert(title, alert) is fixes
+    assert so.fixes_alert(title, alert, frozenset({"yarn.lock"})) is fixes
 
 
 def test_repo_owners_follows_up_a_fix_a_week_after_its_owners_were_assigned(repo):
@@ -715,19 +727,26 @@ def test_repo_owners_reports_old_urgent_alerts_with_no_fix_pr(repo):
             _issue(5, "Lock file maintenance", assignees=["a", "b"]),
         ],
     )
+    # The lock refresh changes uv.lock only.
+    repo.get_pull.return_value.get_files.return_value = [
+        SimpleNamespace(filename="uv.lock")
+    ]
     repo.get_dependabot_alerts.return_value = [
         _alert("ws", "high", days_ago=9),
         _alert("ws", "critical", days_ago=30),
         _alert("pyyaml", "medium", days_ago=30),  # not Critical or High
         _alert("vite", "high", days_ago=3),  # too recent
         _alert("next", "critical", days_ago=30),  # has a fix PR
-        _alert("tar", "high", days_ago=30, relationship="transitive"),  # lock refresh
+        _alert("idna", "high", 30, "transitive", "pip", "uv.lock"),  # lock refresh
+        _alert("tar", "high", days_ago=30, relationship="transitive"),  # yarn.lock
     ]
 
     result = so.repo_owners("mitodl/repo", NOW, DRY)
 
-    assert result.unfixed == [
-        so.UnfixedAlert("mitodl/repo", "ws", "critical", 2, NOW - timedelta(days=30))
+    repo.get_pull.assert_called_once_with(5)
+    assert [(a.package, a.severity, a.count) for a in result.unfixed] == [
+        ("tar", "high", 1),
+        ("ws", "critical", 2),
     ]
 
 
@@ -909,3 +928,17 @@ def test_follow_up_text_for_a_fix_with_no_owners():
         "alert reported 8 days ago",
         "• <https://x/4|repo#4> (critical): no owners, alert reported 5 days ago",
     ]
+
+
+def test_repo_owners_reports_alerts_when_a_lock_refresh_cannot_be_read(repo):
+    lock = _issue(5, "Lock file maintenance", assignees=["a", "b"])
+    _issues_by_state(repo, [_assigned(lock, ("a", 1))])
+    repo.get_pull.side_effect = type("E", (Exception,), {"status": 502})()
+    repo.get_dependabot_alerts.return_value = [
+        _alert("tar", "high", days_ago=30, relationship="transitive")
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert result.follow_up_error == "#5: 502"
+    assert [a.package for a in result.unfixed] == ["tar"]

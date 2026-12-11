@@ -460,23 +460,27 @@ def _highest(severities: Iterable[str]) -> str | None:
     return max(severities, key=_SEVERITIES.index, default=None)
 
 
-def fixes_alert(title: str, alert: Any) -> bool:
+def fixes_alert(title: str, alert: Any, changed: frozenset[str] = frozenset()) -> bool:
     """Return whether the fix PR titled *title* fixes *alert*.
 
     Renovate names the package in a fix's title ("Update dependency tar to
     v7.5.2 [SECURITY]"). Lock file maintenance names none, but it is what
-    updates indirect dependencies, so it counts for every alert that isn't on
-    a direct one.
+    updates indirect dependencies, so it counts for an alert that isn't on a
+    direct one, when the PR's *changed* files include the alert's lock file: a
+    refresh of uv.lock does nothing for an alert in yarn.lock.
     """
-    # shortcut: assumes a lock refresh fixes every indirect alert, so one held
-    # back by a version cap reads as having a fix; read the PR's diff if that
-    # turns out to hide stuck alerts.
+    # shortcut: assumes a lock refresh that touches the alert's lock file fixes
+    # it, so one held back by a version cap reads as having a fix; read the
+    # PR's diff if that turns out to hide stuck alerts.
     # shortcut: a grouped fix ("Update all non-major dependencies") names no
     # package, so its alerts read as having no fix PR; match on the PR's
     # changed files if Renovate groups security updates.
     title = title.lower()
     if "lock file maintenance" in title:
-        return alert.dependency.relationship != "direct"
+        return (
+            alert.dependency.relationship != "direct"
+            and alert.dependency.manifest_path in changed
+        )
     package = alert.dependency.package
     if package.ecosystem != "pip":
         return package.name.lower() in title.split()
@@ -524,12 +528,37 @@ def _assigned_at(issue: Any) -> datetime | None:
     )
 
 
-def _follow_up(
-    issue: Any, repo_slug: str, alerts: list[Any], now: datetime, settings: Settings
-) -> tuple[FollowUp | None, str | None]:
-    """Return *issue*'s follow-up if it is due, and a read error if any."""
+def _alerts_fixed(
+    repo: Any, open_fixes: list[Any], alerts: list[Any]
+) -> tuple[dict[int, list[Any]], str | None]:
+    """Return the alerts each open fix fixes, by PR number, and a read error."""
     error = None
-    fixed = [a for a in alerts if fixes_alert(issue.title, a)]
+    fixed = {}
+    for issue in open_fixes:
+        changed: frozenset[str] = frozenset()
+        if alerts and "lock file maintenance" in issue.title.lower():
+            try:
+                pr = repo.get_pull(issue.number)
+                changed = frozenset(f.filename for f in pr.get_files())
+            except Exception as exc:
+                # Counted as fixing nothing, so its alerts still get reported.
+                log.exception("Security fix owners: no changed files for %s", issue)
+                status = getattr(exc, "status", None) or type(exc).__name__
+                error = f"#{issue.number}: {status}"
+        fixed[issue.number] = [
+            a for a in alerts if fixes_alert(issue.title, a, changed)
+        ]
+    return fixed, error
+
+
+def _follow_up(
+    issue: Any, repo_slug: str, fixed: list[Any], now: datetime, settings: Settings
+) -> tuple[FollowUp | None, str | None]:
+    """Return *issue*'s follow-up if it is due, and a read error if any.
+
+    *fixed* is the open alerts it fixes.
+    """
+    error = None
     severity = _highest(_severity(a) for a in fixed)
     reported_at = min(
         (a.created_at for a in fixed if _severity(a) == severity), default=None
@@ -598,9 +627,14 @@ def _stuck(
         log.exception("Security fix owners: failed to read alerts for %s", repo_slug)
         error = f"alerts: {getattr(exc, 'status', None) or type(exc).__name__}"
         alerts = []
+    fixed, files_error = _alerts_fixed(repo, open_fixes, alerts)
+    error = files_error or error
+    covered = {id(alert) for group in fixed.values() for alert in group}
     follow_ups = []
     for issue in open_fixes:
-        follow_up, issue_error = _follow_up(issue, repo_slug, alerts, now, settings)
+        follow_up, issue_error = _follow_up(
+            issue, repo_slug, fixed[issue.number], now, settings
+        )
         error = issue_error or error
         if follow_up is not None:
             follow_ups.append(follow_up)
@@ -614,7 +648,7 @@ def _stuck(
         if (
             _severity(alert) in _URGENT
             and now - alert.created_at >= timedelta(days=days)
-            and not any(fixes_alert(issue.title, alert) for issue in open_fixes)
+            and id(alert) not in covered
         ):
             by_package.setdefault(alert.dependency.package.name, []).append(alert)
     unfixed = [
