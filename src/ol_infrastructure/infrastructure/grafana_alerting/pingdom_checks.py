@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
-from pulumi import Config, Input, ResourceOptions, log
+from pulumi import Input, ResourceOptions
 from pulumi.dynamic import (
     CreateResult,
     ReadResult,
@@ -64,8 +64,47 @@ class _PingdomCheckProvider(ResourceProvider):
             "paused": props.get("paused", False),
         }
 
+    def _existing_check_id(self, props: dict[str, Any]) -> str | None:
+        """Return the ID of the live check with this name, if there is one."""
+        r = requests.get(
+            f"{_API_BASE}/checks",
+            headers=self._auth(props),
+            timeout=_REQUEST_TIMEOUT,
+        )
+        r.raise_for_status()
+        matches = [c["id"] for c in r.json()["checks"] if c["name"] == props["name"]]
+        if len(matches) > 1:
+            msg = (
+                f"{len(matches)} Pingdom checks are named {props['name']!r} "
+                f"(IDs {matches}); delete the duplicates before applying"
+            )
+            raise ValueError(msg)
+        return str(matches[0]) if matches else None
+
+    def _put(self, check_id: str, props: dict[str, Any]) -> None:
+        body = self._body(props)
+        body.pop("type", None)
+        r = requests.put(
+            f"{_API_BASE}/checks/{check_id}",
+            headers=self._auth(props),
+            json=body,
+            timeout=_REQUEST_TIMEOUT,
+        )
+        r.raise_for_status()
+
     def create(self, props: dict[str, Any]) -> CreateResult:
-        """Create a new Pingdom check and return its numeric ID as the resource ID."""
+        """Adopt the live check with this name, or create one if none exists.
+
+        `pulumi import` cannot adopt a Python dynamic resource (ADR 0010), so
+        adoption happens here: an existing check is updated in place and its ID
+        recorded in state. This also makes a create that Pingdom completed but
+        Pulumi recorded as failed safe to retry, since the retry finds the check.
+        """
+        if existing_id := self._existing_check_id(props):
+            self._put(existing_id, props)
+            return CreateResult(
+                id_=existing_id, outs={**props, "check_id": existing_id}
+            )
         r = requests.post(
             f"{_API_BASE}/checks",
             headers=self._auth(props),
@@ -92,15 +131,7 @@ class _PingdomCheckProvider(ResourceProvider):
         self, id_: str, _olds: dict[str, Any], news: dict[str, Any]
     ) -> UpdateResult:
         """Update an existing Pingdom check. Type cannot be changed after creation."""
-        body = self._body(news)
-        body.pop("type", None)
-        r = requests.put(
-            f"{_API_BASE}/checks/{id_}",
-            headers=self._auth(news),
-            json=body,
-            timeout=_REQUEST_TIMEOUT,
-        )
-        r.raise_for_status()
+        self._put(id_, news)
         return UpdateResult(outs={**news, "check_id": id_})
 
     def delete(self, id_: str, props: dict[str, Any]) -> None:
@@ -513,30 +544,13 @@ _CHECKS: list[_SMCheck] = [
 
 
 def create(api_token: Input[str], integration_ids: list[int]) -> None:
-    """Create all Pingdom HTTP uptime checks.
+    """Declare all Pingdom HTTP uptime checks.
 
-    The 39 checks below already exist, live and correctly configured, in the
-    production Pingdom account -- but are NOT tracked in this stack's Pulumi
-    state (see docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md for
-    why `pulumi import` cannot be used to fix this). Registering them against
-    a stack that has none of them in state would attempt to create 39
-    duplicates. Requiring an explicit opt-in here prevents that from
-    happening as a side effect of an unrelated `pulumi up` -- by skipping
-    registration entirely (rather than raising) so the rest of the stack
-    remains manageable without opting in to Pingdom changes on every run.
+    A check with no state entry is matched to the live check of the same name
+    (see `_PingdomCheckProvider.create`), so the checks that predate Pulumi
+    state are adopted rather than duplicated. Check names must therefore be
+    unique across the Pingdom account.
     """
-    if not Config().get_bool("allow_pingdom_apply"):
-        log.warn(
-            "Pingdom checks are live in Pingdom but unmanaged in Pulumi "
-            "state -- see docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-"
-            "state.md. Skipping Pingdom resource registration this run to "
-            "avoid creating 39 duplicate checks. Read that ADR, then set "
-            "`pulumi config set allow_pingdom_apply true` if you intend to "
-            "manage Pingdom checks in this run (e.g. to add a single new "
-            "check with --target)."
-        )
-        return
-
     for check in _CHECKS:
         parsed = urlparse(check.target)
         host = parsed.hostname

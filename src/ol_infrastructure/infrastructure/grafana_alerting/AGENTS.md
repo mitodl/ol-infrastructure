@@ -459,23 +459,22 @@ with no integration at all: no uptime check reached Rootly from then until
 After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
 confirm `integrationids` holds the value.
 
-Each `_PingdomCheck` resource calls `POST /checks` on create, `PUT /checks/{id}`
-on update, and `DELETE /checks/{id}` on destroy. The Pingdom check ID is stored
-as the Pulumi resource ID in state, so `pulumi refresh` detects drift if a check
-is manually changed or deleted in the Pingdom UI — **in principle**. In practice,
-the 39 checks currently live in the production Pingdom account are **not**
-tracked in Pulumi state at all; see
-[docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md](../../../../docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md)
-for why (`pulumi import` cannot adopt Python dynamic-provider resources) and
-what the options are for fixing it properly.
+Each `_PingdomCheck` resource calls `PUT /checks/{id}` on update and
+`DELETE /checks/{id}` on destroy. On create it first lists the account's checks
+and, if one already has the same name, updates that check in place and records
+its ID in state; it only calls `POST /checks` when no check has the name, and it
+fails if more than one does. That is how the checks created before Pulumi
+tracked them get into state: `pulumi import` cannot adopt a Python
+dynamic-provider resource (see
+[docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md](../../../../docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md)),
+so the first `pulumi up` adopts them by name instead. Check names (`job`) must
+therefore be unique across the whole Pingdom account, including checks this
+module does not declare (`test_pingdom_checks.py` covers the declared ones).
 
-Because of that gap, `pingdom_checks.create()` skips registering any of the 39
-checks (logging a warning instead) unless `pulumi config set
-allow_pingdom_apply true` has been set on the stack — a plain `pulumi up`
-would otherwise try to create all 39 checks again, producing real duplicates
-in Pingdom. This is a skip, not a hard failure, so the rest of the stack
-(rule groups, contact points, notification policy) stays fully manageable
-without opting in. Read the ADR above before setting that flag.
+The checks deploy through the `grafana-alerting` simple_pulumi pipeline like the
+rest of this stack, Production only. `read()` returns the inputs unchanged, so
+`pulumi refresh` does not detect a check edited in the Pingdom UI; the next
+`pulumi up` overwrites such edits only if the declared inputs changed.
 
 ### Adding a new Pingdom check
 
@@ -483,14 +482,13 @@ Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. The
 `resource_name` must be unique and follow the pattern `<service>-<env>-http`.
 Set `alert_sensitivity="high"` for production services and `"low"` for
 QA/RC/staging. Set `paused=True` if the target is known to be down at creation
-time.
+time. The account's plan allows 50 uptime checks: `GET /api/3.1/credits`
+reports `defaultchecklimit` and the free slots as `availabledefaultchecks`
+(8 on 2026-12-11; `availablechecks` counts extra purchased slots and reads 0).
 
-Until ADR 0010 is resolved, creating it through Pulumi is unreliable: `create()`
-has repeatedly reported failure while the check was nonetheless created
-correctly in Pingdom (see the ADR's Issue 2). After running `pulumi up
---target <urn>` for the new check, always verify directly against the Pingdom
-API (`GET /api/3.1/checks`) that exactly one new check appeared before trusting
-Pulumi's own reported result.
+During the July 2026 migration `create()` sometimes reported failure while the
+check was created in Pingdom (the ADR's Issue 2). Because create now matches
+by name, re-running the deploy adopts such a check instead of duplicating it.
 
 ---
 
