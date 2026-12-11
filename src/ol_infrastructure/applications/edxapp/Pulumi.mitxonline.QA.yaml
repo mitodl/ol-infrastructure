@@ -80,6 +80,18 @@ config:
   edxapp:edx_forum_secrets:
     secure: v1:IqXRArQveCV+9lkE:cRaraFuN2dDmI29PD4QifOU7MrRFdszOoaUb7o3pDJordt4TSjw8fIxldWfMzNhZRLC+NS291DorO1IuN6ASdCbt5d53aMvHVt+3hA6wyuI11OFjk7U=
   edxapp:elb_healthcheck_interval: "30"
+  # Daily deletion of courses the e2e Concourse jobs create here (see
+  # e2e_course_cleanup.py). Starts in dry-run mode: read the job's log, then set
+  # dry_run to false. max_courses drains the backlog over a few nights.
+  edxapp:e2e_course_cleanup:
+    expected_cms_base: studio.courses.rc.learn.mit.edu
+    schedule: "0 4 * * *"
+    retention_hours: 72
+    max_courses: 500
+    dry_run: true
+    keep:
+    # The e2e job's COURSE_KEY (e2e.py), imported by hand and kept.
+    - course-v1:E2E+DemoX+DemoCourse
   edxapp:enable_courseware_index: "true"
   edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:

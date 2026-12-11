@@ -338,6 +338,9 @@ extend_exclude = [
   "src/ol_infrastructure/substructure/open_metadata/scripts/",
   "src/ol_infrastructure/applications/open_metadata/scripts/",
   "src/ol_infrastructure/applications/superset/superset_config\\.py",
+  # Sent to a CMS Django shell by the e2e course-cleanup CronJob; imports
+  # edx-platform (cms, common, openedx, xmodule) inside run().
+  "src/ol_infrastructure/applications/edxapp/e2e_course_cleanup_script\\.py",
   "src/ol_infrastructure/applications/jupyterhub/dynamicImageConfig\\.py",
   # Runs in marimo single-user pods from a postStart hook; tomlkit comes with
   # marimo there.
