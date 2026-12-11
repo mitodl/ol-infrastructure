@@ -143,7 +143,7 @@ repos:
     - src/ol_infrastructure/infrastructure/gcp/legacy-credential-baseline.json
 - repo: https://github.com/astral-sh/ruff-pre-commit
     # Ruff version.
-  rev: "v0.17.6"
+  rev: "v0.17.7"
   hooks:
   - id: ruff-format
   - id: ruff-check
