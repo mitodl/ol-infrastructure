@@ -177,7 +177,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
                         else None,
                     },
                     "dbtUpdateDescriptions": True,
-                    # A table with no owner still takes the one its dbt node
+                    # A table with no owner, its own or inherited from its
+                    # schema or database, still takes the one its dbt node
                     # declares (meta.openmetadata.owner): the dataModel write
                     # carries it over.  True would also replace an existing
                     # owner, but in 2.1.1 that owner patch erases every column
