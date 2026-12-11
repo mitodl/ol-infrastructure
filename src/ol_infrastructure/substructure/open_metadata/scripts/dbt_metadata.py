@@ -177,12 +177,15 @@ with tempfile.TemporaryDirectory() as tmpdir:
                         else None,
                     },
                     "dbtUpdateDescriptions": True,
-                    # A table with no owner takes the one its dbt node declares
-                    # (meta.openmetadata.owner) whatever this is set to.  True
-                    # also replaces an existing owner on a model's table, so
-                    # one set in the UI lasts until the next run.  A source's
-                    # table is never overwritten.
-                    "dbtUpdateOwners": True,
+                    # A table with no owner still takes the one its dbt node
+                    # declares (meta.openmetadata.owner): the dataModel write
+                    # carries it over.  True would also replace an existing
+                    # owner, but in 2.1.1 that owner patch erases every column
+                    # tag.  It replaces /columns from a copy of the table
+                    # fetched without tags whenever the column ordinals differ,
+                    # and the Glue ingestion leaves them null every morning, so
+                    # glossary terms and PII labels were deleted daily.
+                    "dbtUpdateOwners": False,
                     "includeTags": True,
                     "schemaFilterPattern": {"includes": _SCHEMA_INCLUDES},
                 }
