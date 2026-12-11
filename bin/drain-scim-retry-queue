@@ -1,0 +1,1038 @@
+#!/usr/bin/env python
+"""Commit, on scim-for-keycloak's behalf, the queued operations a retry run applied.
+
+scim-for-keycloak's retry task loads a remote provider's whole pending queue
+and replays it inside one Keycloak transaction. Once the queue holds more ops
+than fit in the 300s transaction timeout, every run sends its first ~1.4k-2.4k
+ops, gets a 200 for each, and then rolls back: the dequeue deletes are lost and
+the next run sends the same ops again. Nothing about the ops is failing; only
+the commit is.
+
+This reads the most recent rolled-back run of one provider from Loki, counts
+the ops it completed for each user, and deletes that many of the user's oldest
+queued ops, which is exactly the delete the run's own commit would have made.
+When the remaining queue fits in one run, the plugin's runs commit by
+themselves and this has nothing left to do.
+
+Safety rules, each of which skips or refuses rather than guesses:
+
+- Only a run that ended in "Failed to run scheduled task
+  synchro-retry-task-<provider id>" on the same pod counts, so its own deletes
+  are known to have rolled back.
+- Only a run whose first line came at least a minute after this script's last
+  delete for the provider counts, and never a run it has already applied. Runs
+  re-send the same ops, so two runs' counts must never be summed, and a run
+  that loaded the queue while deletes were still going would be counted against
+  a queue it never saw.
+- Refuses when a newer run for the provider has sent ops since the failure,
+  checked again after the queue is read: a newer run that committed would have
+  removed ops this script then counts as a user's oldest.
+- Reads the run's whole trace window, since queued CREATEs can come before its
+  first "Starting update" line, and dates the run from its earliest line.
+- The run reads only ops below the provider's retryMaxAttempts, so ops at the
+  cap are left out of each user's queue before counting.
+- A user is skipped if any op the run started for them did not succeed (other
+  than the run's final, in-flight op), or if their oldest queued ops are not
+  USERS ops of the same types, in the same order, as the ops the run completed.
+- A run can also end in a plugin crash (ObjectDeletedException) when one of a
+  user's ops succeeds and a later one fails in the same run. Every later run
+  dies at that user, so the ops the run delivered to that user are deleted
+  along with the other completed ops. The op that failed stays queued: on the
+  next run it is the user's first op, so its failure only bumps its retry
+  counter. Any other crash shape stops with an error.
+- Every deleted op is written to a JSONL export (mode 0600: ops carry names and
+  emails) before it is deleted. A pass that stops part way still records its
+  run and its finish time; one that was killed outright leaves a marker that
+  refuses further passes until someone has checked the export and run
+  ``clear-interrupted``.
+- One pass per provider at a time, through a lock file. The state is local to
+  the machine running the script, so run it from one machine only.
+
+Credentials come from production Vault (``vault login`` first, token in
+``~/.vault-token`` or ``VAULT_TOKEN``) and a Grafana token in ``GRAFANA_TOKEN``
+that can query the production Loki datasource.
+
+Usage:
+    uv run python bin/drain-scim-retry-queue status
+    uv run python bin/drain-scim-retry-queue drain mitxonline
+    uv run python bin/drain-scim-retry-queue drain mitxonline --apply
+    uv run python bin/drain-scim-retry-queue loop mitxonline learn
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+import cyclopts
+import httpx2
+import hvac
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
+
+app = cyclopts.App(help=__doc__)
+
+VAULT_ADDR = "https://vault-production.odl.mit.edu"
+SCIM_ADMIN_VAULT_PATH = "secret-operations/keycloak/scim-config-manager"
+USER_ADMIN_VAULT_PATH = "secret-operations/sso/mitlearn-admin"
+USER_REALM = "olapps"
+GRAFANA_URL = "https://mitolproduction.grafana.net"
+LOKI_DATASOURCE_UID = "grafanacloud-logs"
+KEYCLOAK_SELECTOR = '{namespace="keycloak", container="keycloak"}'
+LOKI_PAGE_LIMIT = 5000
+STATE_DIR = Path.home() / ".local" / "state" / "drain-scim-retry-queue"
+
+# The plugin's cluster lock and Keycloak's default transaction timeout are both
+# 300s; a rolled-back run spans that, plus a little logging slack.
+RUN_TIMEOUT = timedelta(seconds=300)
+RUN_SLACK = timedelta(seconds=15)
+LOOKBACK = timedelta(hours=3)
+# A run loads the queue before its first logged line, so a run whose first line
+# is this close after a delete may have loaded the queue before the delete
+# finished. Also absorbs skew between this machine and the pods.
+RUN_START_MARGIN = timedelta(seconds=60)
+# Rolled-back runs send 1.4k-2.4k ops; the stray Timer-0 sends come singly.
+MIN_RUN_SENDS = 100
+# A plugin crash logs its cause, and its last send, within milliseconds of the ERROR.
+CRASH_CAUSE_WINDOW = timedelta(seconds=5)
+REQUEST_TIMEOUT_SECONDS = 60
+LOOKUP_WORKERS = 8
+TRANSPORT_ATTEMPTS = 3
+TRANSPORT_BACKOFF_SECONDS = 5
+HTTP_UNAUTHORIZED = 401
+HTTP_NOT_FOUND = 404
+# Distinct from 1 (any error) so a loop can tell "wait for the next run" apart.
+EXIT_NO_RUN_READY = 3
+SCIM_CONTENT_TYPE = "application/scim+json"
+
+ProviderKey = Literal["mitxonline", "learn"]
+OpKind = Literal["UPDATE", "CREATE"]
+
+
+@dataclass(frozen=True)
+class Provider:
+    """A remote SCIM provider as Production declares it."""
+
+    name: str
+    base_url: str
+
+
+PROVIDERS: dict[str, Provider] = {
+    "mitxonline": Provider(
+        "ol-mitxonline-scim", "https://api.mitxonline.mit.edu/scim/v2"
+    ),
+    "learn": Provider("ol-learn-scim", "https://api.learn.mit.edu/scim/v2"),
+}
+
+TRACE_RE = re.compile(r"traceId=([0-9a-f]{32})")
+START_RE = re.compile(
+    r"\(Timer-0\) Starting update of user '(.+?)' at remote SCIM provider '(.+?)'\s*$"
+)
+DIRECT_OK_RE = re.compile(
+    r"\(Timer-0\) Successfully updated user '(.+?)' at remote SCIM provider "
+    r"'(.+?)/Users'\. Response status: 200\s*$"
+)
+LOOKUP_OK_RE = re.compile(
+    r"\(Timer-0\) Successfully updated user '(.+?)' on remote system\.\s*$"
+)
+# A queued CREATE logs no "Starting update" line. Its first line depends on the
+# path UserSynchronizer.synchronizeUser takes: "Trying to fetch" after a 409 to
+# the POST, "Fetching ... was successful" when a mapping already exists (it is
+# logged by updateUser whether or not anything was fetched, e.g. when an earlier
+# op in the same uncommitted run stored the mapping), or "Successfully created".
+CREATE_ENTRY_RE = re.compile(
+    r"\(Timer-0\) (?:Trying to fetch externalId of remote User|"
+    r"Fetching the externalId of user) '(.+?)'"
+)
+CREATED_RE = re.compile(
+    r"\(Timer-0\) Successfully created user '(.+?)' at remote SCIM provider '(.+?)'"
+)
+FAILED_RE = re.compile(
+    r"\(Timer-0\) (?:Failed to (?:create|update) user|"
+    r"Cannot fetch externalId for user|Failed to fetch externalId for user|"
+    r"Was not able to retrieve user) '(.+?)'"
+)
+
+
+class NoRunReadyError(Exception):
+    """No rolled-back run can be used yet; try again after the next one."""
+
+
+def _send(
+    client: httpx2.Client, method: str, url: str, **kwargs: Any
+) -> httpx2.Response:
+    """Send a request, retrying transport errors (DNS, connect, timeouts)."""
+    for attempt in range(TRANSPORT_ATTEMPTS):
+        try:
+            return client.request(method, url, **kwargs)
+        except httpx2.TransportError:
+            if attempt == TRANSPORT_ATTEMPTS - 1:
+                raise
+            time.sleep(TRANSPORT_BACKOFF_SECONDS * (attempt + 1))
+    msg = "unreachable"
+    raise AssertionError(msg)
+
+
+def _vault_secret(client: hvac.Client, path: str) -> dict[str, str]:
+    return client.read(path)["data"]
+
+
+class TokenSession:
+    """client_credentials session that refreshes its token on a 401."""
+
+    def __init__(
+        self, token_url: str, client_id: str, client_secret: str, accept: str
+    ) -> None:
+        """Fetch a first token so a bad credential fails before any work."""
+        self.token_url = token_url
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.accept = accept
+        self.client = httpx2.Client(
+            verify=CERTIFI_SSL_CONTEXT, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        self._token = self._fetch_token()
+
+    def _fetch_token(self) -> str:
+        response = self.client.post(
+            self.token_url,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            },
+        )
+        response.raise_for_status()
+        return response.json()["access_token"]
+
+    def request(
+        self, method: str, url: str, *, allow: tuple[int, ...] = (), **kwargs: Any
+    ) -> httpx2.Response:
+        """Send a request, retrying once with a new token on a 401.
+
+        :param allow: Error statuses to return instead of raising.
+        :raises RuntimeError: On any other error status, with the body.
+        """
+        for attempt in range(2):
+            response = _send(
+                self.client,
+                method,
+                url,
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Accept": self.accept,
+                },
+                **kwargs,
+            )
+            if response.status_code != HTTP_UNAUTHORIZED or attempt:
+                break
+            self._token = self._fetch_token()
+        if response.is_error and response.status_code not in allow:
+            msg = f"{method} {url} -> {response.status_code}: {response.text[:500]}"
+            raise RuntimeError(msg)
+        return response
+
+
+class Keycloak:
+    """The SCIM admin backend and the olapps user lookup."""
+
+    def __init__(self) -> None:
+        """Read both service accounts from Vault and authenticate them."""
+        vault = hvac.Client(url=os.environ.get("VAULT_ADDR", VAULT_ADDR))
+        scim_admin = _vault_secret(vault, SCIM_ADMIN_VAULT_PATH)
+        user_admin = _vault_secret(vault, USER_ADMIN_VAULT_PATH)
+        self.url = scim_admin["url"].rstrip("/")
+        self.backend = (
+            f"{self.url}/realms/{scim_admin['auth_realm']}/scim/admin/backend/scim/v2"
+        )
+        self.scim = TokenSession(
+            f"{self.url}/realms/{scim_admin['auth_realm']}/protocol/openid-connect/token",
+            scim_admin["client_id"],
+            scim_admin["client_secret"],
+            SCIM_CONTENT_TYPE,
+        )
+        self.users = TokenSession(
+            f"{user_admin['url'].rstrip('/')}/protocol/openid-connect/token",
+            user_admin["client_id"],
+            user_admin["client_secret"],
+            "application/json",
+        )
+
+    def provider_config(self, provider: Provider) -> dict[str, Any]:
+        """Find the provider's live config; its id names its retry task."""
+        page = self.scim.request(
+            "GET", f"{self.backend}/RemoteScimProviderConfig"
+        ).json()
+        matches = [
+            resource
+            for resource in page["Resources"]
+            if resource["name"] == provider.name
+            and resource["baseUrl"].rstrip("/") == provider.base_url
+        ]
+        if len(matches) != 1:
+            msg = f"expected one remote provider {provider.name}, found {len(matches)}"
+            raise RuntimeError(msg)
+        return matches[0]
+
+    def provider_id(self, provider: Provider) -> str:
+        """Find the provider's id, which names its retry task."""
+        return self.provider_config(provider)["id"]
+
+    def queue_size(self, provider: Provider) -> int:
+        """Count the provider's pending ops."""
+        response = self.scim.request(
+            "GET",
+            f"{self.backend}/PendingRemoteOperations",
+            params={"filter": f'remoteProvider.name eq "{provider.name}"', "count": 1},
+        )
+        return response.json()["totalResults"]
+
+    def user_id(self, username: str) -> str | None:
+        """Resolve a username from the run's log lines to a Keycloak user id."""
+        response = self.users.request(
+            "GET",
+            f"{self.url}/admin/realms/{USER_REALM}/users",
+            params={
+                "username": username,
+                "exact": "true",
+                "briefRepresentation": "true",
+            },
+        )
+        users = response.json()
+        return users[0]["id"] if len(users) == 1 else None
+
+    def user_ops(
+        self, provider: Provider, provider_id: str, user_id: str, max_attempts: int
+    ) -> list[dict[str, Any]]:
+        """List the user's pending ops a retry run sends, oldest (lowest id) first.
+
+        The retry task reads the ops with retryCounter below the provider's
+        retryMaxAttempts, ordered by id, so this is what the run sent and in
+        that order.
+        """
+        ops: list[dict[str, Any]] = []
+        total = 1
+        while len(ops) < total:
+            page = self.scim.request(
+                "GET",
+                f"{self.backend}/PendingRemoteOperations",
+                params={
+                    "filter": (
+                        f'resourceId eq "{user_id}" and remoteProvider.name eq "{provider.name}"'
+                    ),
+                    "count": 100,
+                    "startIndex": len(ops) + 1,
+                },
+            ).json()
+            resources = page.get("Resources", [])
+            if not resources:
+                break
+            ops.extend(resources)
+            total = page["totalResults"]
+        if len({op["id"] for op in ops}) != len(ops):
+            msg = f"PendingRemoteOperations paging repeated an id for user {user_id}"
+            raise RuntimeError(msg)
+        for op in ops:
+            if op["remoteProvider"]["id"] != provider_id or op["resourceId"] != user_id:
+                msg = f"filter returned an op outside {provider.name}/{user_id}: {op['id']}"
+                raise RuntimeError(msg)
+        return sorted(
+            (op for op in ops if op["retryCounter"] < max_attempts),
+            key=lambda op: int(op["id"]),
+        )
+
+    def delete_op(self, op_id: str) -> None:
+        """Delete one pending op.
+
+        A 404 means it is already gone, e.g. a retried DELETE whose first
+        attempt reached the server.
+        """
+        self.scim.request(
+            "DELETE",
+            f"{self.backend}/PendingRemoteOperations/{op_id}",
+            allow=(HTTP_NOT_FOUND,),
+        )
+
+
+def _entry_key(ts: int, labels: dict[str, str], line: str) -> tuple[int, str, str]:
+    return ts, json.dumps(labels, sort_keys=True), line
+
+
+class Loki:
+    """Loki queries through the Grafana datasource proxy."""
+
+    def __init__(self) -> None:
+        """Authenticate with GRAFANA_TOKEN."""
+        self.client = httpx2.Client(
+            base_url=f"{GRAFANA_URL}/api/datasources/proxy/uid/{LOKI_DATASOURCE_UID}",
+            headers={"Authorization": f"Bearer {os.environ['GRAFANA_TOKEN']}"},
+            verify=CERTIFI_SSL_CONTEXT,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+
+    def lines(
+        self, query: str, start: datetime, end: datetime
+    ) -> Iterator[tuple[datetime, dict[str, str], str]]:
+        """Yield (timestamp, labels, line) oldest first, paging past the entry limit.
+
+        A page that fills up may end part way through the lines sharing its
+        last timestamp, so the next page starts at that timestamp and skips the
+        lines already yielded there.
+        """
+        start_ns = int(start.timestamp() * 1e9)
+        end_ns = int(end.timestamp() * 1e9)
+        seen_at_start: set[tuple[int, str, str]] = set()
+        while True:
+            response = _send(
+                self.client,
+                "GET",
+                "/loki/api/v1/query_range",
+                params={
+                    "query": query,
+                    "start": start_ns,
+                    "end": end_ns,
+                    "limit": LOKI_PAGE_LIMIT,
+                    "direction": "forward",
+                },
+            )
+            response.raise_for_status()
+            entries = sorted(
+                (
+                    (int(ts), stream["stream"], line)
+                    for stream in response.json()["data"]["result"]
+                    for ts, line in stream["values"]
+                ),
+                key=lambda entry: entry[0],
+            )
+            for ts, labels, line in entries:
+                if _entry_key(ts, labels, line) in seen_at_start:
+                    continue
+                yield datetime.fromtimestamp(ts / 1e9, tz=UTC), labels, line
+            if len(entries) < LOKI_PAGE_LIMIT:
+                return
+            last_ns = entries[-1][0]
+            if last_ns == start_ns:
+                msg = f"over {LOKI_PAGE_LIMIT} Loki lines share timestamp {last_ns}"
+                raise RuntimeError(msg)
+            start_ns = last_ns
+            seen_at_start = {
+                _entry_key(ts, labels, line)
+                for ts, labels, line in entries
+                if ts == last_ns
+            }
+
+
+@dataclass
+class Run:
+    """One rolled-back retry run and what it sent per user."""
+
+    pod: str
+    trace_id: str
+    started: datetime
+    failed: datetime
+    # Per user, the kind of each op the run completed, in the order sent.
+    done: dict[str, list[OpKind]] = field(default_factory=dict)
+    open_op: dict[str, OpKind] = field(default_factory=dict)
+    failed_users: set[str] = field(default_factory=set)
+    sends: int = 0
+    sent: Counter[str] = field(default_factory=Counter)
+    last_opened_user: str = ""
+    last_failed_user: str = ""
+    # Set when the run died on the plugin's ObjectDeletedException, not the timeout.
+    crashed: bool = False
+
+    def start(self, user: str, kind: OpKind) -> None:
+        """Record the start of an op; an op still open for the user failed."""
+        if user in self.open_op:
+            self.failed_users.add(user)
+        self.open_op[user] = kind
+        self.done.setdefault(user, [])
+        self.last_opened_user = user
+        self.sends += 1
+        self.sent[user] += 1
+
+    def wedge_user(self) -> str:
+        """Return the user whose failed op crashed the run.
+
+        In UserUpdateRetryHandler, a success for a user removes the op entity,
+        and a later failure for the same user in the same run merges that
+        removed entity to bump its retry counter. Hibernate throws
+        ObjectDeletedException, the whole run rolls back, and every later run
+        dies at the same user, so the queue stops draining until that user's
+        ops are gone.
+        """
+        user = self.last_failed_user
+        if not (
+            user
+            and user == self.last_opened_user
+            and self.done.get(user)
+            and user not in self.open_op
+        ):
+            msg = (
+                f"trace {self.trace_id} crashed without the known pattern "
+                f"(a success then a failure for the same user as the last send); "
+                f"last failed {user!r}, last sent {self.last_opened_user!r}"
+            )
+            raise RuntimeError(msg)
+        return user
+
+    def succeed(self, user: str) -> None:
+        """Close the user's open op as completed.
+
+        A success with no open op means a log sequence this parser does not
+        know, so the user's op count cannot be trusted and the user is skipped.
+        """
+        if user not in self.open_op:
+            self.failed_users.add(user)
+            self.done.setdefault(user, [])
+            return
+        self.done[user].append(self.open_op.pop(user))
+
+    def read_line(self, line: str, base_url: str) -> None:
+        """Apply one log line of the run's trace.
+
+        :param line: The log line.
+        :param base_url: The provider's SCIM base URL, which every send must use.
+        """
+        if match := START_RE.search(line):
+            user, sent_to = match.groups()
+            if sent_to.rstrip("/") != base_url:
+                msg = f"trace {self.trace_id} also sends to {sent_to}"
+                raise RuntimeError(msg)
+            self.start(user, "UPDATE")
+        elif match := CREATE_ENTRY_RE.search(line):
+            if match.group(1) not in self.open_op:
+                self.start(match.group(1), "CREATE")
+        elif match := CREATED_RE.search(line):
+            if match.group(1) not in self.open_op:
+                self.start(match.group(1), "CREATE")
+            self.succeed(match.group(1))
+        elif match := FAILED_RE.search(line):
+            self.failed_users.add(match.group(1))
+            self.open_op.pop(match.group(1), None)
+            self.last_failed_user = match.group(1)
+        elif (match := DIRECT_OK_RE.search(line)) or (
+            match := LOOKUP_OK_RE.search(line)
+        ):
+            self.succeed(match.group(1))
+
+    def completed(self) -> dict[str, list[OpKind]]:
+        """Users whose completed ops are a prefix of their queue, with the kinds.
+
+        The run's final op may still have been in flight at the timeout; any
+        other op left open, or followed by another op, failed, which means the
+        user's completed ops are not their oldest ones, so the user is left out.
+        """
+        unfinished = set(self.open_op) - {self.last_opened_user}
+        return {
+            user: kinds
+            for user, kinds in self.done.items()
+            if kinds and user not in self.failed_users | unfinished
+        }
+
+
+def _state_path(key: str) -> Path:
+    return STATE_DIR / f"{key}.json"
+
+
+def _read_state(key: str) -> dict[str, Any]:
+    path = _state_path(key)
+    return json.loads(path.read_text()) if path.exists() else {"applied_runs": []}
+
+
+def _write_state(key: str, state: dict[str, Any]) -> None:
+    """Replace the state file atomically and durably before any delete relies on it."""
+    path = _state_path(key)
+    partial = path.with_suffix(".json.partial")
+    with partial.open("w") as handle:
+        handle.write(json.dumps(state, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    partial.replace(path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _last_apply(state: dict[str, Any]) -> datetime | None:
+    finished = state.get("last_apply_finished")
+    return datetime.fromisoformat(finished) if finished else None
+
+
+@contextmanager
+def _provider_lock(key: str) -> Iterator[None]:
+    """Hold this machine's lock for one provider's queue, or refuse."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE_DIR / f"{key}.lock").open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            msg = f"another pass for {key} is running on this machine"
+            raise RuntimeError(msg) from None
+        yield
+
+
+def _sends_by_trace(
+    lines: Iterator[tuple[datetime, dict[str, str], str]],
+) -> dict[str, list[datetime]]:
+    by_trace: dict[str, list[datetime]] = {}
+    for ts, _, line in lines:
+        if match := TRACE_RE.search(line):
+            by_trace.setdefault(match.group(1), []).append(ts)
+    return by_trace
+
+
+def _crashed_trace(loki: Loki, pod: str, failed: datetime) -> str | None:
+    """Return the trace a run was in when it crashed, or None for a timeout.
+
+    The ERROR line carries no trace id, so the crashed trace is the last traced
+    Timer-0 line on the pod before it: Timer-0 runs one task at a time.
+    """
+    crash = loki.lines(
+        f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "ObjectDeletedException"',
+        failed,
+        failed + CRASH_CAUSE_WINDOW,
+    )
+    if next(crash, None) is None:
+        return None
+    before = [
+        match.group(1)
+        for _, _, line in loki.lines(
+            f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "(Timer-0)" |~ "traceId=[0-9a-f]{{32}}"',
+            failed - CRASH_CAUSE_WINDOW,
+            failed,
+        )
+        if (match := TRACE_RE.search(line))
+    ]
+    if not before:
+        msg = f"no traced Timer-0 line on {pod} before the crash at {failed:%H:%M:%SZ}"
+        raise RuntimeError(msg)
+    return before[-1]
+
+
+def _find_run(
+    loki: Loki,
+    provider: Provider,
+    provider_id: str,
+    since: datetime,
+    now: datetime,
+    applied: set[str],
+) -> Run:
+    failures = [
+        (ts, labels["pod"])
+        for ts, labels, _ in loki.lines(
+            f'{KEYCLOAK_SELECTOR} |= "Failed to run scheduled task synchro-retry-task-{provider_id}"',
+            since,
+            now,
+        )
+    ]
+    if not failures:
+        msg = f"no rolled-back {provider.name} run since {since:%Y-%m-%dT%H:%M:%SZ}"
+        raise NoRunReadyError(msg)
+    failed, pod = failures[-1]
+    _refuse_newer_run(loki, provider, failed, now)
+
+    run_window_start = failed - RUN_TIMEOUT - RUN_SLACK
+    window = _sends_by_trace(
+        loki.lines(
+            _sends_query(provider, pod=pod),
+            run_window_start,
+            failed,
+        )
+    )
+    crashed_trace = _crashed_trace(loki, pod, failed)
+    if crashed_trace:
+        trace_id, times = crashed_trace, window.get(crashed_trace, [])
+        if not times:
+            msg = f"crashed trace {trace_id} has no {provider.name} sends"
+            raise RuntimeError(msg)
+    else:
+        if not window:
+            msg = f"no {provider.name} sends on {pod} before the failure at {failed:%H:%M:%SZ}"
+            raise NoRunReadyError(msg)
+        trace_id, times = max(window.items(), key=lambda item: len(item[1]))
+        if len(times) < MIN_RUN_SENDS:
+            msg = f"busiest trace before the failure has only {len(times)} sends"
+            raise NoRunReadyError(msg)
+    run = Run(
+        pod=pod,
+        trace_id=trace_id,
+        started=times[0],
+        failed=failed,
+        crashed=crashed_trace is not None,
+    )
+    if run.trace_id in applied:
+        msg = f"latest run (trace {run.trace_id}) is already applied; nothing new"
+        raise NoRunReadyError(msg)
+
+    # The whole run fits in the transaction timeout before its failure, and
+    # queued CREATEs can come before its first "Starting update" line, so read
+    # the trace from the start of that window, not from the first send.
+    for ts, _, line in loki.lines(
+        f'{KEYCLOAK_SELECTOR} | pod="{pod}" |= "traceId={run.trace_id}"',
+        run_window_start,
+        failed + timedelta(seconds=1),
+    ):
+        run.started = min(run.started, ts)
+        run.read_line(line, provider.base_url)
+    if not run.sends:
+        msg = f"trace {run.trace_id} has no sends"
+        raise RuntimeError(msg)
+    if run.started < since + RUN_START_MARGIN:
+        msg = (
+            f"latest run's first line {run.started:%H:%M:%SZ} is not "
+            f"{RUN_START_MARGIN.seconds}s after the last delete; nothing new"
+        )
+        raise NoRunReadyError(msg)
+    return run
+
+
+def _sends_query(provider: Provider, pod: str | None = None) -> str:
+    selector = f'{KEYCLOAK_SELECTOR} | pod="{pod}"' if pod else KEYCLOAK_SELECTOR
+    return (
+        f'{selector} |= "(Timer-0) Starting update of user" '
+        f"|= \"at remote SCIM provider '{provider.base_url}'\""
+    )
+
+
+def _refuse_newer_run(
+    loki: Loki, provider: Provider, failed: datetime, now: datetime
+) -> None:
+    """Refuse when any run has sent ops since the failed run's failure.
+
+    A newer run that commits deletes the ops it delivered, which would shift
+    every user's "oldest N" onto ops the failed run never sent. Timer-0 also
+    sends single ops outside the retry runs, each in its own trace, so any
+    trace with more than one send counts as a run.
+    """
+    newer = _sends_by_trace(
+        loki.lines(_sends_query(provider), failed + timedelta(seconds=1), now)
+    )
+    runs = {trace: times for trace, times in newer.items() if len(times) > 1}
+    if runs:
+        trace_id, times = max(runs.items(), key=lambda item: len(item[1]))
+        msg = (
+            f"a newer {provider.name} run (trace {trace_id}, {len(times)} sends from "
+            f"{times[0]:%H:%M:%SZ}) is in progress or ended without failing; "
+            "rerun after it ends"
+        )
+        raise NoRunReadyError(msg)
+
+
+@dataclass
+class UserPlan:
+    """What to delete for one user, or why the user is skipped."""
+
+    username: str
+    completed: list[OpKind]
+    user_id: str | None = None
+    ops: list[dict[str, Any]] = field(default_factory=list)
+    skip: str | None = None
+
+    @property
+    def to_delete(self) -> list[dict[str, Any]]:
+        """The user's oldest ops, one per op the run completed."""
+        return [] if self.skip else self.ops[: len(self.completed)]
+
+
+def _plan_user(
+    keycloak: Keycloak,
+    provider: Provider,
+    provider_id: str,
+    max_attempts: int,
+    plan: UserPlan,
+) -> UserPlan:
+    plan.user_id = keycloak.user_id(plan.username)
+    if plan.user_id is None:
+        plan.skip = "no unique Keycloak user with this username"
+        return plan
+    plan.ops = keycloak.user_ops(provider, provider_id, plan.user_id, max_attempts)
+    oldest = plan.ops[: len(plan.completed)]
+    if len(oldest) < len(plan.completed):
+        plan.skip = "run completed more ops than are queued"
+    elif any(op["resourceAssignment"] != "USERS" for op in oldest):
+        plan.skip = "an op to delete is not a USERS op"
+    elif [op["operationType"] for op in oldest] != plan.completed:
+        plan.skip = "oldest ops' types differ from the run's completed ops"
+    return plan
+
+
+def _plan_wedge(
+    keycloak: Keycloak,
+    provider: Provider,
+    provider_id: str,
+    max_attempts: int,
+    run: Run,
+) -> list[dict[str, Any]]:
+    """Return the ops the run delivered to the user it crashed on.
+
+    Those got a 200 the rollback cannot undo. The op that failed is kept: once
+    the delivered ops are gone it is the user's first op, so a failure no
+    longer follows a success for the same user and only bumps its retry
+    counter. The failure line carries no status, so it may be a transient 5xx
+    that a later run delivers.
+    """
+    user = run.wedge_user()
+    delivered = run.done[user]
+    if run.sent[user] != len(delivered) + 1:
+        msg = (
+            f"crashing user {user}: the run sent {run.sent[user]} ops and "
+            f"delivered {len(delivered)}, not all but the last"
+        )
+        raise RuntimeError(msg)
+    user_id = keycloak.user_id(user)
+    if user_id is None:
+        msg = f"crashing user {user} has no unique Keycloak user"
+        raise RuntimeError(msg)
+    ops = keycloak.user_ops(provider, provider_id, user_id, max_attempts)
+    sent = ops[: run.sent[user]]
+    if len(sent) < run.sent[user] or any(
+        op["resourceAssignment"] != "USERS" for op in sent
+    ):
+        msg = f"crashing user {user}: queue does not hold the {run.sent[user]} USERS ops the run sent"
+        raise RuntimeError(msg)
+    if [op["operationType"] for op in sent[: len(delivered)]] != delivered:
+        msg = f"crashing user {user}: oldest ops' types differ from the delivered ops"
+        raise RuntimeError(msg)
+    return sent[: len(delivered)]
+
+
+@app.command
+def status() -> None:
+    """Show each provider's queue size and this script's last delete."""
+    keycloak = Keycloak()
+    for key, provider in PROVIDERS.items():
+        state = _read_state(key)
+        print(
+            f"{key}: {provider.name} id={keycloak.provider_id(provider)} "
+            f"queued={keycloak.queue_size(provider)} "
+            f"last_apply_finished={state.get('last_apply_finished')} "
+            f"passes={len(state['applied_runs'])}"
+        )
+
+
+@app.command
+def clear_interrupted(provider_key: ProviderKey) -> None:
+    """Allow passes again after one was killed while deleting.
+
+    Also moves the last delete to now: a run that loaded the queue while the
+    killed pass was deleting would otherwise be counted against ops it never
+    saw.
+
+    :param provider_key: The remote provider whose pass was killed.
+    """
+    with _provider_lock(provider_key):
+        state = _read_state(provider_key)
+        if "interrupted_pass" not in state:
+            msg = f"no interrupted pass recorded for {provider_key}"
+            raise RuntimeError(msg)
+        del state["interrupted_pass"]
+        state["last_apply_finished"] = datetime.now(tz=UTC).isoformat()
+        _write_state(provider_key, state)
+    print(
+        f"cleared; runs whose first line is after {state['last_apply_finished']} count"
+    )
+
+
+@app.command
+def drain(provider_key: ProviderKey, *, apply: bool = False) -> None:
+    """Delete the ops the latest rolled-back run of a provider completed.
+
+    :param provider_key: Which remote provider's queue to drain.
+    :param apply: Delete the ops. Without it, only print the plan.
+    """
+    with _provider_lock(provider_key):
+        _drain(provider_key, apply=apply)
+
+
+def _drain(provider_key: ProviderKey, *, apply: bool) -> None:
+    provider = PROVIDERS[provider_key]
+    keycloak = Keycloak()
+    loki = Loki()
+    config = keycloak.provider_config(provider)
+    provider_id = config["id"]
+    max_attempts = config["retryMaxAttempts"]
+    state = _read_state(provider_key)
+    if interrupted := state.get("interrupted_pass"):
+        msg = (
+            f"the pass for trace {interrupted} was killed while deleting; compare "
+            f"{STATE_DIR / f'{provider_key}-deleted.jsonl'} with the queue, then "
+            f"run clear-interrupted {provider_key}"
+        )
+        raise RuntimeError(msg)
+    now = datetime.now(tz=UTC)
+    since = max(filter(None, [_last_apply(state), now - LOOKBACK]))
+    applied = {applied_run["trace_id"] for applied_run in state["applied_runs"]}
+    run = _find_run(loki, provider, provider_id, since, now, applied)
+    queued_before = keycloak.queue_size(provider)
+
+    completed = run.completed()
+    with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
+        plans = list(
+            pool.map(
+                lambda item: _plan_user(
+                    keycloak, provider, provider_id, max_attempts, UserPlan(*item)
+                ),
+                sorted(completed.items()),
+            )
+        )
+    # The plans read the live queue; a run that committed while they did would
+    # have removed ops they then counted as each user's oldest.
+    _refuse_newer_run(loki, provider, run.failed, datetime.now(tz=UTC))
+    not_prefix = sorted(set(run.done) - set(completed))
+    to_delete = [op for plan in plans for op in plan.to_delete]
+    wedge = (
+        _plan_wedge(keycloak, provider, provider_id, max_attempts, run)
+        if run.crashed
+        else []
+    )
+    wedge_ids = {op["id"] for op in wedge}
+    if wedge_ids & {op["id"] for op in to_delete}:
+        msg = f"wedge ops of {run.wedge_user()} overlap the completed ops"
+        raise RuntimeError(msg)
+    to_delete += wedge
+    skipped = [plan for plan in plans if plan.skip]
+    ops_by_type = Counter(
+        f"{op['operationType']} {(op.get('operationData') or {}).get('path', '-')}"
+        for op in to_delete
+    )
+
+    print(f"provider          {provider.name} ({provider_id})")
+    print(f"run               {run.pod} trace {run.trace_id}")
+    print(
+        f"                  {run.started:%Y-%m-%dT%H:%M:%SZ} -> failed {run.failed:%H:%M:%SZ}"
+    )
+    completed_kinds = Counter(kind for kinds in run.done.values() for kind in kinds)
+    print(f"sends / completed {run.sends} / {dict(completed_kinds)}")
+    print(
+        f"users             {len(run.done)} sent, {len(completed)} with a completed prefix"
+    )
+    print(f"queued now        {queued_before}")
+    print(
+        f"to delete         {len(to_delete)} ops for {len(plans) - len(skipped)} users"
+    )
+    for op_type, count in ops_by_type.most_common():
+        print(f"                  {count:6d}  {op_type}")
+    print(
+        f"skipped users     {len(skipped)} planned + {len(not_prefix)} with a failed op"
+    )
+    for reason, count in Counter(plan.skip for plan in skipped).most_common():
+        print(f"                  {count:6d}  {reason}")
+    if not_prefix:
+        print(f"                  failed-op users, e.g. {not_prefix[:5]}")
+    if run.crashed:
+        paths = [(op.get("operationData") or {}).get("path", "-") for op in wedge]
+        print(
+            f"crashed on        {run.wedge_user()}: deleting the {len(wedge)} ops "
+            f"the run delivered to them ({', '.join(paths)}); the failed op stays"
+        )
+
+    if not apply:
+        print("dry run: nothing deleted")
+        return
+
+    export = STATE_DIR / f"{provider_key}-deleted.jsonl"
+    export.touch(mode=0o600)
+    with export.open("a") as handle:
+        for op in to_delete:
+            record = {"run_trace_id": run.trace_id, "op": op}
+            if op["id"] in wedge_ids:
+                record["reason"] = (
+                    "delivered before the run crashed (ObjectDeletedException)"
+                )
+            handle.write(json.dumps(record) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    _fsync_dir(STATE_DIR)
+    # Recorded before deleting, so a pass that stops part way can't be applied
+    # again to a queue it already shortened.
+    state["applied_runs"].append(
+        {
+            "pod": run.pod,
+            "trace_id": run.trace_id,
+            "started": run.started.isoformat(),
+            "deleted": len(to_delete),
+        }
+    )
+    state["interrupted_pass"] = run.trace_id
+    _write_state(provider_key, state)
+    try:
+        with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as pool:
+            list(pool.map(keycloak.delete_op, [op["id"] for op in to_delete]))
+    finally:
+        # Also after a failed delete: a run that loaded the queue before now
+        # may have seen some of these ops, so it must not be counted.
+        state["last_apply_finished"] = datetime.now(tz=UTC).isoformat()
+        del state["interrupted_pass"]
+        _write_state(provider_key, state)
+    print(
+        f"deleted {len(to_delete)} ops; export {export}; queued now {keycloak.queue_size(provider)}"
+    )
+
+
+@app.command
+def loop(
+    *provider_keys: ProviderKey,
+    interval_minutes: int = 15,
+    done_below: int = 1000,
+    max_hours: int = 72,
+) -> None:
+    """Apply a drain pass for each provider every interval until all are done.
+
+    A provider is done once its queue is below ``done_below``, small enough
+    that the plugin's own retry run finishes inside the transaction timeout and
+    commits. Waiting for the next rolled-back run is normal; any other error
+    stops the loop.
+
+    :param provider_keys: Remote providers whose queues to drain.
+    :param interval_minutes: Minutes between rounds.
+    :param done_below: Queue size at which a provider needs no more passes.
+    :param max_hours: Stop after this long whatever the queues hold.
+    """
+    active = list(dict.fromkeys(provider_keys))
+    deadline = time.monotonic() + max_hours * 3600
+    while active and time.monotonic() < deadline:
+        for provider_key in active:
+            print(f"=== {datetime.now(tz=UTC):%Y-%m-%dT%H:%M:%SZ} {provider_key}")
+            try:
+                drain(provider_key, apply=True)
+            except NoRunReadyError as waiting:
+                print(f"waiting: {waiting}")
+            sys.stdout.flush()
+        keycloak = Keycloak()
+        for provider_key in list(active):
+            queued = keycloak.queue_size(PROVIDERS[provider_key])
+            print(f"{provider_key} queued {queued}")
+            if queued < done_below:
+                print(f"{provider_key} is below {done_below}; its runs commit now")
+                active.remove(provider_key)
+        sys.stdout.flush()
+        if active:
+            time.sleep(interval_minutes * 60)
+    print("done" if not active else f"stopped after {max_hours}h; still {active}")
+
+
+if __name__ == "__main__":
+    try:
+        app()
+    except NoRunReadyError as waiting:
+        print(waiting)
+        sys.exit(EXIT_NO_RUN_READY)
