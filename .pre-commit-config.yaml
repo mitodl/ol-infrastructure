@@ -28,7 +28,7 @@ repos:
     entry: ty check
     language: python
     additional_dependencies:
-    - ty==1.1.0
+    - ty==1.4.0
     - pydantic>2.10
     - types-PyYAML
     - types-requests
