@@ -7,10 +7,9 @@ config:
   hindsight:alert_tier: ticket
   hindsight:api_cpu: 500m
   hindsight:api_memory: 1Gi
-  # The HPA scales between these on CPU. Keep (api_max_replicas + 1) *
+  # The HPA scales between these on CPU. Keep api_max_replicas *
   # (db_pool_max_size + 5) under the database's max_connections (181 on
-  # db.t4g.small), leaving room for the forget job and RDS. The + 1 is
-  # the pod draining during a rollout.
+  # db.t4g.small), leaving room for the forget job and RDS.
   hindsight:api_max_replicas: "4"
   hindsight:api_min_replicas: "2"
   # Keycloak client id -> the app name stamped on that client's writes.
