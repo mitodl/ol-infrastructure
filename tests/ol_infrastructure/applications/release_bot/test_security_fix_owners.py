@@ -589,11 +589,14 @@ def test_fallback_teams_ignores_a_malformed_value(monkeypatch, value):
     assert so.fallback_teams() == []
 
 
-def _alert(package, severity="high", days_ago=10, relationship="direct"):
+def _alert(
+    package, severity="high", days_ago=10, relationship="direct", ecosystem="npm"
+):
     return SimpleNamespace(
         security_advisory=SimpleNamespace(severity=severity),
         dependency=SimpleNamespace(
-            package=SimpleNamespace(name=package), relationship=relationship
+            package=SimpleNamespace(name=package, ecosystem=ecosystem),
+            relationship=relationship,
         ),
         created_at=NOW - timedelta(days=days_ago),
     )
@@ -634,6 +637,7 @@ def test_load_settings_reads_the_follow_up_settings(monkeypatch):
     ("title", "alert", "fixes"),
     [
         ("Update dependency tar to v7.5.2 [SECURITY]", _alert("tar"), True),
+        ("Update dependency lodash-merge [SECURITY]", _alert("lodash.merge"), False),
         (
             "chore(deps): update dependency gitpython [security]",
             _alert("GitPython"),
@@ -645,10 +649,14 @@ def test_load_settings_reads_the_follow_up_settings(monkeypatch):
         ("Lock file maintenance", _alert("ws", relationship="direct"), False),
         (
             "Update dependency python-multipart [SECURITY]",
-            _alert("python_multipart"),
+            _alert("python_multipart", ecosystem="pip"),
             True,
         ),
-        ("Update dependency zope.interface [SECURITY]", _alert("zope-interface"), True),
+        (
+            "Update dependency zope.interface [SECURITY]",
+            _alert("zope-interface", ecosystem="pip"),
+            True,
+        ),
     ],
 )
 def test_fixes_alert(title, alert, fixes):
@@ -675,6 +683,7 @@ def test_repo_owners_follows_up_a_fix_a_week_after_its_owners_were_assigned(repo
     unassigned.requester.graphql_query.assert_not_called()
     (query, variables) = due.requester.graphql_query.call_args.args
     assert "ASSIGNED_EVENT" in query
+    assert "... on Bot { login }" in query  # a bot assignee still counts
     assert variables == {"id": due.node_id}
 
 
@@ -800,8 +809,8 @@ def test_repo_owners_counts_a_critical_fix_from_its_report(repo):
 def test_repo_owners_reports_a_critical_alert_with_no_fix_pr_sooner(repo):
     _issues_by_state(repo, [])
     repo.get_dependabot_alerts.return_value = [
-        _alert("chromadb", "critical", days_ago=2),
-        _alert("ws", "high", days_ago=2),
+        _alert("chromadb", "critical", days_ago=4),
+        _alert("ws", "high", days_ago=4),
     ]
 
     result = so.repo_owners("mitodl/repo", NOW, DRY)
@@ -837,3 +846,21 @@ def test_repo_owners_assigns_even_when_follow_ups_fail(repo):
     assert result.error is None
     assert result.follow_up_error == "AttributeError"
     fix.add_to_assignees.assert_called_once_with("alice", "bob")
+
+
+def test_repo_owners_gives_a_critical_fix_four_days_from_its_report(repo):
+    fix = _assigned(
+        _issue(4, "Update dependency tar [SECURITY]", assignees=["a"]), ("a", 1)
+    )
+    _issues_by_state(repo, [fix])
+    repo.get_dependabot_alerts.return_value = [_alert("tar", "critical", days_ago=3)]
+
+    assert so.repo_owners("mitodl/repo", NOW, DRY).follow_ups == []
+
+
+def test_follow_up_text_says_one_day():
+    pr = so.FixPR("mitodl/repo", 4, "Update tar", "https://x/4", ("al",))
+    result = so.RepoResult(
+        "mitodl/repo", follow_ups=[so.FollowUp(pr, NOW - timedelta(days=1))]
+    )
+    assert "first assigned 1 day ago" in so.follow_up_text([result], {}, NOW)

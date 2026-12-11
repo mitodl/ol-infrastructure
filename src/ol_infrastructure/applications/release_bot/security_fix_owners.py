@@ -12,9 +12,11 @@ owners; there is no primary.
 
 Assigning posts nothing to Slack. Slack gets one post per pass, to the
 follow-up channel, only when something is stuck: fixes still open
-`follow_up_days` after their owners were assigned (`critical_follow_up_days`
-for a Critical one), and Critical or High Dependabot alerts with no fix PR
-`alert_days` after they opened. Platform Engineering follows up from there.
+`follow_up_days` after their owners were assigned, and High alerts with no
+fix PR `alert_days` after they opened. Anything Critical, with or without a
+fix PR, is due `critical_follow_up_days` after it was reported, so the post
+lands before VM-4's 7-day deadline even when the fix was assigned late.
+Platform Engineering follows up from there.
 
 "In turn" needs no stored state. Every assignee on a Renovate fix PR from the
 same window counts as one turn, and the person with the fewest turns goes
@@ -121,8 +123,10 @@ class Settings:
     channel: str = "devops-warnings"
     # Days after its owners were assigned that an open fix gets a follow-up.
     follow_up_days: int = 7
-    # The same for a Critical fix, sooner: VM-4 gives those 7 days from the report.
-    critical_follow_up_days: int = 2
+    # Days after a Critical alert was reported (or its fix assigned, if
+    # earlier) that it gets a follow-up. VM-4's deadline is 7 days from the
+    # report; 4 keeps a weekend from pushing the weekday post past it.
+    critical_follow_up_days: int = 4
     # Days a Critical or High alert can stay open with no fix PR.
     alert_days: int = 7
 
@@ -469,12 +473,13 @@ def fixes_alert(title: str, alert: Any) -> bool:
     title = title.lower()
     if "lock file maintenance" in title:
         return alert.dependency.relationship != "direct"
-    return _package_key(alert.dependency.package.name) in {
-        _package_key(word) for word in title.split()
-    }
+    package = alert.dependency.package
+    if package.ecosystem != "pip":
+        return package.name.lower() in title.split()
+    return _pypi_key(package.name) in {_pypi_key(word) for word in title.split()}
 
 
-def _package_key(name: str) -> str:
+def _pypi_key(name: str) -> str:
     """Return *name* lowercased with `_` and `.` as `-`, as PyPI compares names."""
     return name.lower().replace("_", "-").replace(".", "-")
 
@@ -490,7 +495,7 @@ query($id: ID!) {
         nodes {
           ... on AssignedEvent {
             createdAt
-            assignee { ... on User { login } }
+            assignee { ... on User { login } ... on Bot { login } }
           }
         }
       }
@@ -807,8 +812,7 @@ def follow_up_text(
             severity = f" ({f.severity})" if f.severity else ""
             lines.append(
                 f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: "
-                f"owners {owners}, first assigned "
-                f"{(now - f.assigned_at).days} days ago"
+                f"owners {owners}, first assigned {_ago(now - f.assigned_at)}"
             )
     if unfixed:
         lines.append("Critical or High alerts with no fix PR:")
@@ -820,9 +824,13 @@ def follow_up_text(
             alerts = "alert" if a.count == 1 else "alerts"
             lines.append(
                 f"• <{url}|{_short(a.repo)} {a.package}> ({a.severity}, "
-                f"{a.count} {alerts}): oldest opened {(now - a.oldest).days} days ago"
+                f"{a.count} {alerts}): oldest opened {_ago(now - a.oldest)}"
             )
     return "\n".join(lines)
+
+
+def _ago(age: timedelta) -> str:
+    return "1 day ago" if age.days == 1 else f"{age.days} days ago"
 
 
 def _short(repo: str) -> str:
