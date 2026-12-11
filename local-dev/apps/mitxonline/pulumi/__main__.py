@@ -29,8 +29,13 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.local_dev_program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
@@ -326,6 +331,28 @@ OLApplicationK8s(
             partial(start_after_live_update, environ=os.environ),
         ],
     ),
+)
+
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. It also covers the frontend host, which Fastly terminates deployed,
+# and the Open edX login gate's host.
+OLCertManagerCert(
+    f"mitxonline-cert-manager-certificate-{ENV_SUFFIX}",
+    cert_config=OLCertManagerCertConfig(
+        application_name="mitxonline",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        dest_secret_name="mitxonline-tls-pair",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[
+            bindings.hostnames.api,
+            bindings.hostnames.frontend,
+            openedx_login_gate.lms_host,
+        ],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
+    opts=opts,
 )
 
 # The gateway routes, built as the deployed __main__.py builds them.

@@ -312,10 +312,14 @@ In dependency order:
   `GatewayClass`, `Gateway`, the `identity-header-strip` global rule, and
   `pluginAttrs.redirect.https_port`. Install Gateway API CRDs at
   `GATEWAY_API_VERSION`.
-- cert-manager. Add a CA `ClusterIssuer` backed by the mkcert root and let
-  `OLCertManagerCert` take the issuer name. Apps then request certificates
-  the way they do deployed, and the wildcard Secret copied into every
-  namespace goes away.
+- cert-manager. Add a CA `ClusterIssuer` and let `OLCertManagerCert` take the
+  issuer name. Apps then request certificates the way they do deployed, and
+  the wildcard Secret copied into every namespace goes away once the
+  hand-written apps move to programs. The issuer's key sits in the cluster,
+  so it is not mkcert's root (unconstrained, and its `pathlen:0` rules out
+  a constrained intermediate) but a local-dev root that `setup.sh` creates,
+  name constrained to the root domain and `svc.cluster.local` and limited
+  to TLS usages; mkcert trusts it and issues the wildcard from it.
 - Keycloak. Same operator version and CR apiVersion. Parametrize
   `create_olapps_realm` so the local realm is the deployed realm with Mailpit
   SMTP and local hostnames, and retire `local-dev/infra/modules/keycloak.py`.

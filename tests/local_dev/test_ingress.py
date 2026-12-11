@@ -14,6 +14,8 @@ from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     gateway_spec,
     identity_header_strip_rule_spec,
 )
+from ol_infrastructure.lib.local_dev_ca import LocalCA
+from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
 
 # Python 3.14+ compatibility, as test_mitxonline_program.py does.
 try:
@@ -73,6 +75,7 @@ def _render(
             apisix_version=APISIX_CHART_VERSION,
             trusted_ca_secret=trusted_ca,
             trusted_ca_checksum="abc",
+            local_ca=LocalCA(cert_pem="cert", key_pem="key"),
         )
         return pulumi.Output.from_input(None)
 
@@ -151,3 +154,24 @@ def test_gateway_and_global_rule_match_deployed(monkeypatch):
     assert gateway["metadata"] == {"name": "apisix", "namespace": "operations"}
     assert rule["spec"] == identity_header_strip_rule_spec()
     assert rule["metadata"]["name"] == "identity-header-strip"
+
+
+def test_the_local_ca_issuer_signs_with_the_root_in_cert_managers_namespace(
+    monkeypatch,
+):
+    resources = _render(monkeypatch)
+
+    issuer = resources[
+        ("kubernetes:cert-manager.io/v1:ClusterIssuer", "local-dev-ca-cluster-issuer")
+    ]
+    secret = resources[("kubernetes:core/v1:Secret", "local-dev-ca")]
+    cert_manager = resources[("kubernetes:helm.sh/v3:Release", "cert-manager")]
+    assert issuer["metadata"]["name"] == LOCAL_CA_ISSUER
+    # cert-manager reads a ClusterIssuer's Secret from the namespace it runs in.
+    assert secret["metadata"] == {
+        "name": issuer["spec"]["ca"]["secretName"],
+        "namespace": cert_manager["namespace"],
+    }
+    assert secret["type"] == "kubernetes.io/tls"
+    # The key reaches the state file only encrypted.
+    assert secret["stringData"][pulumi.runtime.rpc._special_sig_key]

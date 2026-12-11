@@ -83,7 +83,7 @@ Install all tools listed above **inside WSL** (not on Windows), then note these 
 - **Docker Desktop WSL integration:** Settings → Resources → WSL Integration → enable your distro. The k3d cluster runs inside WSL; Docker Desktop forwards `127.0.0.1` to Windows so browsers can reach it.
 - **`/etc/hosts` persistence:** WSL regenerates `/etc/hosts` by default on every restart. `setup.sh` adds `generateHosts = false` to `/etc/wsl.conf` automatically. If it does, run `wsl --shutdown` in Windows PowerShell then reopen your terminal before proceeding.
 - **Windows hosts file:** Your Windows browser resolves DNS from `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/etc/hosts`. `setup.sh` attempts to update the Windows hosts file automatically; if it cannot (the file requires Windows admin elevation), it prints the entries and an `Add-Content` PowerShell command to paste into an elevated terminal.
-- **TLS trust on Windows:** The mkcert root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
+- **TLS trust on Windows:** The local-dev root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
 
 ---
 
@@ -436,7 +436,7 @@ Every service hostname derives from the `LOCAL_DEV_ROOT_DOMAIN` environment vari
 
 `tilt up` fails immediately if `sso.ol.<root_domain>` does not resolve, whether through DNS or `/etc/hosts`.
 
-After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificate's SANs cover one root domain, so requests to hostnames outside it fail at the TLS layer. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's env map (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`, `nextjs:env_vars`), passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
+After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificates' SANs cover one root domain, and so does local-dev's root CA: it is name constrained to the root domain, so `setup.sh` replaces it (removing the old one from your trust stores) and the core stack refuses to run until you have. On WSL, also run the two `certutil` commands it prints, which remove the old root from Windows and add the new one. Every checkout shares the one root, so run `setup.sh --skip-hosts` in each other checkout you use too, to copy it there. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's env map (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`, `nextjs:env_vars`), passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
 
 ### Log retention
 
@@ -594,11 +594,12 @@ How it works, and what else the stack file controls:
 
 Moving from an `app-env.local.yaml` to the stack file: a `configmaps/app-env.local.yaml` for any of these apps is no longer read. Move its `data:` entries under the app's env key in `Pulumi.Dev.yaml` and delete the old file; until you do, the apply log names its keys. A cluster that still runs one of these apps from its old YAML manifests also needs a one-time cleanup, and switching back to an older branch needs a `tilt down` first:
 
+- One-time step after pulling the change that moved certificates to cert-manager: run `./local-dev/scripts/setup.sh --skip-hosts`, then `./local-dev/scripts/stop.sh`, then `./local-dev/scripts/start.sh`. The core stack stops with a message naming the `setup.sh` command until you run it. `setup.sh` creates local-dev's own root CA in `~/.local/share/ol-local-dev/ca` (one for all your checkouts), trusts it, and reissues the wildcard certificate from it; on WSL, run the `certutil` command it prints again, since Windows needs the new root too. The stop and start recreate every app, including the ones rendered by Pulumi programs: the new root changes none of their Deployments, so nothing else restarts them, and an app that loaded the old root at startup keeps it until its pods are replaced. The mkcert default root it used before stays trusted; remove it with `mkcert -uninstall` if nothing else of yours uses it. The apply removes the `mitxonline-tls`, `learnai-tls` and `ol-analytics-api-tls` ApisixTls objects that the apps' Tiltfiles used to apply.
 - One-time step for a cluster that still runs mitxonline from YAML manifests (`mitxonline-webapp`): run `tilt down --context local-dev` before pulling. `pulumi-app-apply.sh mitxonline up` refuses to run while the old objects exist, since Pulumi adopts none of them.
 - Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline`, `learn-ai`, `ol-analytics-api` or `mit-learn-nextjs`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
 - One-time step for a cluster that still runs learn-ai from YAML manifests (`learnai-webapp`): run `tilt down` before pulling, or the apply stops and prints the `kubectl delete` that removes the leftovers. If Tilt was running when you pulled, run `tilt trigger learnai-sandbox`, then `tilt trigger learn-ai-app`: `learnai-sandbox` is a manual resource, so its Deployment, Service and route count as leftovers until it is re-applied with its new label. Move `configmaps/app-env.local.yaml` under `learn_ai:env_vars` as above; `ai.learn` then asks for one login, because its gateway cookie is `learn_ai_apisix_session_dev`.
 - One-time step for a cluster that still runs mit-learn-nextjs from YAML manifests: the same `tilt down` before pulling, or the apply stops on the leftover Deployment and Service `mitlearn-nextjs` and prints the `kubectl delete`. The old ConfigMaps (`mitlearn-nextjs-env`, `-env-analytics`, `-env-local`) are no longer read; delete them with `kubectl --context local-dev -n mit-learn delete cm mitlearn-nextjs-env mitlearn-nextjs-env-analytics mitlearn-nextjs-env-local --ignore-not-found`. Move `configmaps/app-env.local.yaml` under `nextjs:env_vars`.
-- One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, or `https://analytics.learn.mit.test` loses its certificate, run `tilt trigger ol-analytics-api-tls` and `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
+- One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, run `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
 
 #### YAML-applied apps: the override ConfigMap
 
@@ -1257,7 +1258,7 @@ before switching it on, particularly if you already run several apps.
 Sign in as `root` with the password in `local-dev/apps/gitlab/secrets.yaml`.
 
 Publishing from ocw-studio to this instance works because Concourse's resource
-containers are given the local mkcert CA (`CONCOURSE_CERTS_DIR` in
+containers are given the local-dev root CA (`CONCOURSE_CERTS_DIR` in
 `local-dev/apps/ocw-studio/concourse.yaml`). Without it the git resource
 cannot verify a certificate issued for `*.<root domain>` and every clone
 fails. Note that this covers resource containers only, which is what checks
@@ -1549,10 +1550,10 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi stack output --stack local-dev.apps-infra.Dev
 ### TLS certificate not trusted
 
 ```bash
-mkcert -install   # Install the mkcert root CA into your OS trust store
+CAROOT="${XDG_DATA_HOME:-$HOME/.local/share}/ol-local-dev/ca" mkcert -install   # Install local-dev's root CA into your OS trust store
 ```
 
-Then restart your browser. The cert was generated with the correct wildcard SANs but the root CA must be in your OS trust store.
+Then restart your browser. Without `CAROOT`, mkcert installs its own default root, which local-dev no longer issues from. If that directory is missing, run `./local-dev/scripts/setup.sh --skip-hosts` instead.
 
 ### App pods stuck in `ImagePullBackOff` with `number of layers and diffIDs don't match`
 
@@ -1824,7 +1825,7 @@ Your Windows browser reads `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/
 
 ### TLS certificate not trusted in Windows browser
 
-The mkcert root CA is installed in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
+`setup.sh` installs local-dev's root CA in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
 
 ```powershell
 certutil -addstore Root '<path printed by setup.sh>'

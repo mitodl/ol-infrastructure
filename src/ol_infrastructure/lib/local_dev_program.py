@@ -24,10 +24,14 @@ ROOT_DOMAIN_DEFAULT = "mit.test"
 # Deployment's immutable selector, so changing it replaces every Deployment on
 # every developer's cluster.
 MANAGED_BY_LABEL = {"ol.mit.edu/managed-by": "local-dev-pulumi"}
-# Public roots plus the mkcert root, so pods trust both public endpoints and
+# Public roots plus the local-dev root, so pods trust both public endpoints and
 # local TLS. The core stack writes this ConfigMap into every app namespace
 # (CA_BUNDLE_CONFIGMAP in local-dev/infra/modules/tls.py).
 CA_BUNDLE_CONFIGMAP = "local-dev-ca-bundle"
+# The cert-manager ClusterIssuer the core stack creates in place of the deployed
+# clusters' Let's Encrypt ones (local-dev/infra/modules/ingress.py). Pass it to
+# OLCertManagerCertConfig as issuer_name, with issuer_kind="ClusterIssuer".
+LOCAL_CA_ISSUER = "local-dev-ca"
 CA_BUNDLE_DIR = "/etc/ssl/local-dev"
 CA_BUNDLE_FILE = f"{CA_BUNDLE_DIR}/ca-certificates.crt"
 # Pulumi waits for a Deployment's pods and a Service's endpoints, which is pod

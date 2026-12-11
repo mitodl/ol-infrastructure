@@ -46,7 +46,7 @@ In `local-dev/infra/modules/database.py`, add to the `postInitSQL` list:
 
 ### 3. Register the namespace (TLS secret comes with it)
 
-Add `"my-app"` to the `APP_NAMESPACES` tuple in `local-dev/infra/modules/namespaces.py`. `tls.py` reads the same list through `app_namespaces_for()`, so the `local-dev-tls` Secret, the mkcert CA ConfigMap and the `local-dev-ca-bundle` ConfigMap appear in the new namespace automatically.
+Add `"my-app"` to the `APP_NAMESPACES` tuple in `local-dev/infra/modules/namespaces.py`. `tls.py` reads the same list through `app_namespaces_for()`, so the `local-dev-tls` Secret, the local-dev root CA ConfigMap and the `local-dev-ca-bundle` ConfigMap appear in the new namespace automatically.
 
 If the app calls local hostnames over HTTPS, mount `local-dev-ca-bundle` as a directory at `/etc/ssl/local-dev` and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to `/etc/ssl/local-dev/ca-certificates.crt` (or `NODE_EXTRA_CA_CERTS` for Node). In a Pulumi program that is an entry in `extra_volumes` and `extra_volume_mounts`, as in `local-dev/apps/mitxonline/pulumi/__main__.py`. Don't copy the `ca-bundle-merge` init container from the older manifests; see "Trusting local TLS from pods" in [ARCHITECTURE.md](ARCHITECTURE.md#design-decisions).
 

@@ -78,6 +78,14 @@ up)
     # and Pulumi adopts nothing. ApisixTls is not in the list, so hand-written
     # ones pass; objects Tilt applies beside the program on purpose (learn-ai's
     # sandbox) carry ol.mit.edu/yaml-by-design, which the selector excludes.
+    #
+    # Added 2026-12: the ApisixTls these programs' apisix-tls.yaml applied
+    # until their certificates came from cert-manager. On a cluster where
+    # Tilt wasn't running when they left the Tiltfile, they stay, and APISIX
+    # gets two certificates for each host. Remove once every cluster is past
+    # it (by 2027-03).
+    kubectl_ delete apisixtls mitxonline-tls learnai-tls ol-analytics-api-tls \
+        --ignore-not-found 1>&2
     # Migration shim: needed while apps still move from Tilt YAML to a Pulumi
     # program. Remove it 60 days after the last app moves.
     legacy="deploy,svc,secret,cm,apisixroute,apisixpluginconfig -l app.kubernetes.io/managed-by=tilt,!ol.mit.edu/yaml-by-design$app_selector"
