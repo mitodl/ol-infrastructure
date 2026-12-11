@@ -39,7 +39,6 @@ config:
   - preview-rc.xpro.mit.edu
   - studio-backend.rc.learn.mit.edu
   - studio-backend.rc.xpro.mit.edu
-  - tika-platform-qa.ol.mit.edu
   - tika-qa.ol.mit.edu
   - video-rc.odl.mit.edu
   - xpro-rc.odl.mit.edu
@@ -66,7 +65,6 @@ config:
   - odl-video-service
   - paypal-adapter
   - tika
-  - tika-platform
   - xpro
   - xpro-openedx
   eks:nodegroups:
