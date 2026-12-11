@@ -5,6 +5,10 @@ what broke CI on 2026-09-08: an ordinary read and a full-text (`search()`)
 read fail independently, so a probe that only does the former reports healthy
 while every BM25 caller is being refused. See `SEARCH_PROBE_QUERY` below.
 
+It then reads index state (omnigraph 0.18): `council`'s own index status on
+`main`, and the server's `/readyz` counts for every graph it serves. See
+WHICH INDEX STATES FAIL THE PROBE below.
+
 Carved out of tk-observability-for-shared-witan-service-ad3dba item 1
 (tk-an-authenticated-synthetic-probe-for-council-to--e89d8f). Two alert rules
 already cover a lost `council` graph from opposite directions —
@@ -49,6 +53,41 @@ The whole point is to exercise the same wire contract every real caller uses
 without depending on `witan_core` being installed — installing it here would
 turn this ConfigMap back into an image-build problem. The query text below is
 deliberately trivial and read-only.
+
+WHICH INDEX STATES FAIL THE PROBE
+
+omnigraph reports each declared index as `current`, `missing`, `lagging`,
+`incompatible`, `unbuildable` or `unsupported` (upstream
+docs/user/operations/index-status.md at v0.18.0). Answers are the same in
+every state except one: an `incompatible` full-text index refuses the search.
+The others only cost a scan. So `incompatible` is the only state that fails
+the probe, read two ways:
+
+- `council`, by name (`GET /graphs/council/index-status?branch=main`, gated by
+  the `read` the probe already holds). Each failing index is named with
+  omnigraph's own message, which carries the remedy. It is read before the
+  queries, so an incompatible `Memory.content` index is named rather than
+  reported only as the search query's 409.
+- Every served graph, by count (`GET /readyz` `index_counts`, unauthenticated
+  and nameless). That covers code-bridge and the per-repo code graphs without
+  granting this identity anything on them.
+
+The other states are logged, so a trend is visible, and fail nothing:
+
+- `missing` is routine. An index build skips an empty table (empty reads
+  `current`), and nothing builds in the background, so the first write to a
+  type that was empty at the last build leaves its indexes `missing` until the
+  next maintenance window's `optimize`. Observed on 0.18.0: a council built
+  with only Memory rows, then one Topic row, reports all five Topic indexes
+  `missing`. A new schema type and a newly indexed code graph do the same.
+- `lagging` is the steady state of a full-text index: it covers only the rows
+  present when it was built, and every later write leaves it `lagging` until
+  `index rebuild --kind full-text` runs. The 2026-12-11 maintenance windows
+  reported full-text indexes pending a rebuild on written tables in all three
+  environments.
+- `/readyz` drops `index_counts` while any served graph's index read fails,
+  and the probe logs `server_indexes=unreported` and passes. Persistently
+  unreported counts are worth a look (see the runbook).
 """
 
 from __future__ import annotations
@@ -145,6 +184,15 @@ SUPPORTED_HTTP_API_CONTRACTS = ("0.14", "0.13")
 #: the same reason.
 HEALTHZ_PATH = "/healthz"
 
+#: The probed graph's index report, and the server-wide counts. One GET each,
+#: after the queries.
+INDEX_STATUS_PATH = "/graphs/{graph_id}/index-status?branch=main"
+READYZ_PATH = "/readyz"
+INDEX_CHECK_CALLS = 2
+
+#: See WHICH INDEX STATES FAIL THE PROBE in the module docstring.
+FAILING_INDEX_STATES = ("incompatible",)
+
 #: Budget for everything in a run that is not an HTTP call: pod scheduling,
 #: image pull, interpreter start. Generous on purpose — the deadline below is
 #: a backstop for a wedged run, not a policy on slow nodes.
@@ -158,9 +206,9 @@ PROBE_STARTUP_BUDGET_SECONDS = 30
 #: halved the startup headroom instead of widening the deadline. Adding a
 #: third probe to PROBE_QUERIES now moves this on its own.
 #:
-#: One HTTP call per query plus the contract discovery before them:
-#: currently (1 + 2) * 15 + 30 = 75.
-PROBE_HTTP_CALLS = 1 + len(PROBE_QUERIES)
+#: One HTTP call per query, the contract discovery before them and the index
+#: checks after: currently (1 + 2 + 2) * 15 + 30 = 105.
+PROBE_HTTP_CALLS = 1 + len(PROBE_QUERIES) + INDEX_CHECK_CALLS
 PROBE_ACTIVE_DEADLINE_SECONDS = (
     PROBE_HTTP_CALLS * HTTP_TIMEOUT_SECONDS + PROBE_STARTUP_BUDGET_SECONDS
 )
@@ -258,6 +306,24 @@ def run_probe(
             HTTP_API_CONTRACT_HEADER: contract,
         },
     )
+    status, parsed = _send(request, contract)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("rows"), list):
+        msg = (
+            f"POST {url} returned HTTP {status} with an unexpected body shape "
+            f"('rows' missing or not a list): {parsed!r}"
+        )
+        raise ProbeError(msg)
+    return parsed
+
+
+def _send(request: urllib.request.Request, contract: str) -> tuple[int, Any]:
+    """Send ``request`` and return its status and decoded JSON body.
+
+    :raises ProbeError: for an unreachable server, a non-2xx answer, a 2xx not
+        stamped with ``contract``, or a body that is not JSON.
+    """
+    method = request.get_method()
+    url = request.full_url
     try:
         with urllib.request.urlopen(  # noqa: S310 - server_addr is our own config
             request, timeout=HTTP_TIMEOUT_SECONDS
@@ -275,7 +341,7 @@ def run_probe(
             # so either it changed contract between the two calls or something
             # between the two rewrote the header.
             msg = (
-                f"POST {url} failed: the server refused "
+                f"{method} {url} failed: the server refused "
                 f"{HTTP_API_CONTRACT_HEADER}: {contract}, which its "
                 f"{HEALTHZ_PATH} announced moments earlier (HTTP {exc.code} "
                 f"{detail}). A server that changed contract mid-run clears on "
@@ -283,10 +349,10 @@ def run_probe(
                 "announces needs looking at."
             )
             raise ProbeError(msg) from exc
-        msg = f"POST {url} failed: HTTP {exc.code} {detail}"
+        msg = f"{method} {url} failed: HTTP {exc.code} {detail}"
         raise ProbeError(msg) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise ProbeError(_unreachable(request.get_method(), url, exc)) from exc
+        raise ProbeError(_unreachable(method, url, exc)) from exc
 
     # The server stamps its contract on every response. A response stamped
     # with anything else, or with nothing, came from something other than the
@@ -294,26 +360,108 @@ def run_probe(
     # the body looks like.
     if stamped != [contract]:
         msg = (
-            f"POST {url} returned HTTP {status} stamped "
+            f"{method} {url} returned HTTP {status} stamped "
             f"{HTTP_API_CONTRACT_HEADER}: {_stamps(stamped)}, not {contract}"
         )
         raise ProbeError(msg)
 
     try:
-        parsed = json.loads(body)
+        return status, json.loads(body)
     except json.JSONDecodeError as exc:
         msg = (
-            f"POST {url} returned HTTP {status} with a non-JSON body "
+            f"{method} {url} returned HTTP {status} with a non-JSON body "
             f"({body[:200]!r}): {exc}"
         )
         raise ProbeError(msg) from exc
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("rows"), list):
+
+
+def _count_states(states: list[str]) -> dict[str, int]:
+    """Count index states, in first-seen order."""
+    counts: dict[str, int] = {}
+    for state in states:
+        counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def check_graph_indexes(
+    server_addr: str, graph_id: str, token: str, *, contract: str
+) -> dict[str, int]:
+    """Read ``graph_id``'s index status on ``main`` and return counts by state.
+
+    :raises ProbeError: when an index is in a state of
+        :data:`FAILING_INDEX_STATES`, naming each such index with omnigraph's
+        message, or when the report is not the shape 0.18 sends.
+    """
+    path = INDEX_STATUS_PATH.format(graph_id=graph_id)
+    url = f"{server_addr.rstrip('/')}{path}"
+    request = urllib.request.Request(  # noqa: S310 - server_addr is our own config
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            HTTP_API_CONTRACT_HEADER: contract,
+        },
+    )
+    status, report = _send(request, contract)
+    indexes = report.get("indexes") if isinstance(report, dict) else None
+    if not isinstance(indexes, list) or not all(
+        isinstance(index, dict) and isinstance(index.get("state"), str)
+        for index in indexes
+    ):
         msg = (
-            f"POST {url} returned HTTP {status} with an unexpected body shape "
-            f"('rows' missing or not a list): {parsed!r}"
+            f"GET {url} returned HTTP {status} with an unexpected body shape "
+            f"('indexes' missing, or an entry without a state): {report!r}"
         )
         raise ProbeError(msg)
-    return parsed
+    failing = [
+        f"{index.get('type_key')}.{index.get('property')} "
+        f"{index.get('kind')} {index['state']}: {index.get('message')}"
+        for index in indexes
+        if index["state"] in FAILING_INDEX_STATES
+    ]
+    if failing:
+        msg = f"{graph_id} indexes on main need work: " + "; ".join(failing)
+        raise ProbeError(msg)
+    return _count_states([index["state"] for index in indexes])
+
+
+def check_server_indexes(server_addr: str, *, contract: str) -> dict[str, int]:
+    """Read ``/readyz``'s index counts over every served graph's ``main``.
+
+    Returns no counts while the server has not reported them yet: it fills
+    them in from a background probe after startup.
+
+    :raises ProbeError: when a state of :data:`FAILING_INDEX_STATES` counts
+        above zero, or when ``/readyz`` refuses.
+    """
+    url = f"{server_addr.rstrip('/')}{READYZ_PATH}"
+    request = urllib.request.Request(  # noqa: S310 - server_addr is our own config
+        url, headers={HTTP_API_CONTRACT_HEADER: contract}
+    )
+    status, readyz = _send(request, contract)
+    counts = readyz.get("index_counts") if isinstance(readyz, dict) else None
+    if counts is None:
+        return {}
+    if not isinstance(counts, dict) or not all(
+        isinstance(value, int) for value in counts.values()
+    ):
+        msg = f"GET {url} returned HTTP {status} with index_counts {counts!r}"
+        raise ProbeError(msg)
+    failing = {
+        state: counts[state]
+        for state in FAILING_INDEX_STATES
+        if counts.get(state, 0) > 0
+    }
+    if failing:
+        msg = (
+            f"{READYZ_PATH} counts "
+            + ", ".join(f"{count} {state}" for state, count in failing.items())
+            + " index(es) over the served graphs' main, and an incompatible "
+            "full-text index refuses every search on its graph. Find the graph "
+            "with `omnigraph index status --graph <id> --json` and run "
+            "`omnigraph index rebuild --kind full-text` on it."
+        )
+        raise ProbeError(msg)
+    return counts
 
 
 def _row_count(result: dict[str, Any]) -> int:
@@ -346,6 +494,9 @@ def main() -> int:
         # enforcing twice, just a fact the type checker cannot see through
         # the comprehension above.
         contract = discover_contract(cast(str, server_addr))
+        graph_indexes = check_graph_indexes(
+            cast(str, server_addr), graph_id, cast(str, token), contract=contract
+        )
         counts = {
             label: _row_count(
                 run_probe(
@@ -358,6 +509,7 @@ def main() -> int:
             )
             for label, query in PROBE_QUERIES
         }
+        server_indexes = check_server_indexes(cast(str, server_addr), contract=contract)
     except ProbeError as exc:
         # Not `.exception()`: `exc` is already a fully-formatted, known
         # failure message (a classified HTTP/JSON condition), not an
@@ -366,12 +518,20 @@ def main() -> int:
         return 1
 
     LOG.info(
-        "council-health probe OK: graph=%s contract=%s %s",
+        "council-health probe OK: graph=%s contract=%s %s "
+        "graph_indexes=%s server_indexes=%s",
         graph_id,
         contract,
         " ".join(f"{label}_row_count={count}" for label, count in counts.items()),
+        _format_counts(graph_indexes),
+        _format_counts(server_indexes),
     )
     return 0
+
+
+def _format_counts(counts: dict[str, int]) -> str:
+    """Render index-state counts for the log line, or say there were none."""
+    return ",".join(f"{state}:{n}" for state, n in counts.items()) or "unreported"
 
 
 if __name__ == "__main__":

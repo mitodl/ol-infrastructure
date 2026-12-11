@@ -16,16 +16,76 @@ import pytest
 
 from ol_infrastructure.applications.omnigraph.scripts.check_council_health import (
     HTTP_TIMEOUT_SECONDS,
+    INDEX_CHECK_CALLS,
     PROBE_ACTIVE_DEADLINE_SECONDS,
     PROBE_HTTP_CALLS,
     PROBE_QUERIES,
     PROBE_STARTUP_BUDGET_SECONDS,
     SEARCH_PROBE_QUERY,
     ProbeError,
+    check_graph_indexes,
+    check_server_indexes,
     discover_contract,
     main,
     run_probe,
 )
+
+INDEX_STATUS = "/graphs/council/index-status?branch=main"
+
+
+def _index(state: str, prop: str = "content", **extra: Any) -> dict[str, Any]:
+    """One row of a 0.18.0 index-status report."""
+    return {
+        "type_key": "node:Memory",
+        "property": prop,
+        "kind": "full_text",
+        "state": state,
+        **extra,
+    }
+
+
+#: Council's indexes in the shape the 0.18.0 server reported on 2026-12-11: a
+#: written table's full-text index lagging, the rest current, one edge index
+#: unsupported. The probe must pass them.
+HEALTHY_INDEXES: list[dict[str, Any]] = [
+    _index("current", "@id", kind="btree"),
+    _index(
+        "lagging",
+        reason="uncovered_entities",
+        remedy="full_text_rebuild",
+        message=(
+            "entities written since the index was built are read by a scan; "
+            "run `omnigraph index rebuild --kind full-text`"
+        ),
+    ),
+    {
+        "type_key": "edge:Supersedes",
+        "property": "confidence",
+        "kind": "btree",
+        "state": "unsupported",
+    },
+]
+
+
+def _index_status(indexes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Wrap ``indexes`` in a 0.18.0 index-status report."""
+    return {"graph_branch": "main", "graph_manifest_version": 29, "indexes": indexes}
+
+
+#: QA's /readyz index_counts on 2026-12-11.
+HEALTHY_INDEX_COUNTS: dict[str, int] = {
+    "current": 631,
+    "missing": 0,
+    "lagging": 328,
+    "incompatible": 0,
+    "unbuildable": 0,
+    "unsupported": 6,
+}
+
+
+def _readyz(index_counts: dict[str, int]) -> dict[str, Any]:
+    """QA's /readyz on 2026-12-11, trimmed, with ``index_counts``."""
+    return {"ready": True, "status": "serving", "index_counts": index_counts}
 
 
 class _RouteTable(Protocol):
@@ -33,9 +93,14 @@ class _RouteTable(Protocol):
 
 
 class _StubHandler(BaseHTTPRequestHandler):
-    """Serves whatever ``routes`` maps the path to: (status, body)."""
+    """Serves whatever ``routes`` maps the path to: (status, body).
+
+    GETs fall back to ``get_routes``, which the fixture fills with a healthy
+    index report and /readyz, so a test about the queries needs only routes.
+    """
 
     routes: ClassVar[_RouteTable] = {}
+    get_routes: ClassVar[dict[str, tuple[int, Any]]] = {}
     #: Every request this handler has served, for tests that assert on how the
     #: probe called out rather than only on what came back.
     requests: ClassVar[list[dict[str, Any]]] = []
@@ -57,6 +122,18 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def do_GET(self):
+        self.__class__.requests.append(
+            {
+                "method": "GET",
+                "path": self.path,
+                "authorization": self.headers.get("Authorization"),
+                "http_api": self.headers.get_all("Omnigraph-Http-Api"),
+            }
+        )
+        fallback = self.get_routes.get(self.path, (404, {"error": "not found"}))
+        self._respond(*self.routes.get(self.path, fallback))
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         raw_body = self.rfile.read(length) if length else b""
@@ -69,7 +146,9 @@ class _StubHandler(BaseHTTPRequestHandler):
                 "body": json.loads(raw_body) if raw_body else None,
             }
         )
-        status, body = self.routes.get(self.path, (404, {"error": "not found"}))
+        self._respond(*self.routes.get(self.path, (404, {"error": "not found"})))
+
+    def _respond(self, status: int, body: Any) -> None:
         payload = body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(status)
         self._send_stamp()
@@ -94,6 +173,10 @@ def stub_server():
     )
     thread.start()
     _StubHandler.routes = {}
+    _StubHandler.get_routes = {
+        INDEX_STATUS: (200, _index_status(HEALTHY_INDEXES)),
+        "/readyz": (200, _readyz(HEALTHY_INDEX_COUNTS)),
+    }
     _StubHandler.requests = []
     _StubHandler.stamp = "0.14"
     yield server, f"http://127.0.0.1:{server.server_port}"
@@ -339,15 +422,19 @@ def test_main_succeeds_end_to_end(stub_server, monkeypatch):
     monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
 
     assert main() == 0
-    # The contract first, then TWO queries, not one: the ordinary read and the
-    # full-text read are separate failure modes and the probe has to exercise
-    # both.
-    healthz, ordinary, search = _StubHandler.requests
+    # The contract first, then council's index report (so an incompatible
+    # index is named before the search query's 409 can end the run), then TWO
+    # queries, not one: the ordinary read and the full-text read are separate
+    # failure modes and the probe has to exercise both. Then the server's
+    # counts over every graph.
+    healthz, index_status, ordinary, search, readyz = _StubHandler.requests
     assert (healthz["method"], healthz["path"]) == ("HEAD", "/healthz")
+    assert (index_status["method"], index_status["path"]) == ("GET", INDEX_STATUS)
     assert ordinary["path"] == "/graphs/council/query"
     assert search["path"] == "/graphs/council/query"
     assert "search(" not in ordinary["body"]["query"]
     assert search["body"]["query"] == SEARCH_PROBE_QUERY
+    assert (readyz["method"], readyz["path"]) == ("GET", "/readyz")
 
 
 @pytest.mark.parametrize("contract", ["0.13", "0.14"])
@@ -451,7 +538,7 @@ def test_active_deadline_is_derived_from_the_probe_query_list():
     the deadline instead of eating that headroom. The contract discovery
     before the queries is one more call.
     """
-    assert len(PROBE_QUERIES) + 1 == PROBE_HTTP_CALLS
+    assert len(PROBE_QUERIES) + 1 + INDEX_CHECK_CALLS == PROBE_HTTP_CALLS
     assert (
         PROBE_HTTP_CALLS * HTTP_TIMEOUT_SECONDS + PROBE_STARTUP_BUDGET_SECONDS
     ) == PROBE_ACTIVE_DEADLINE_SECONDS
@@ -468,3 +555,235 @@ def test_probe_queries_covers_both_read_paths():
     ordinary, search = (query for _, query in PROBE_QUERIES)
     assert "search(" not in ordinary
     assert "search(" in search
+
+
+def test_the_index_report_is_read_as_the_probe_with_its_contract(stub_server):
+    """The route is gated by `read` on `main`, which svc-witan-probe holds."""
+    _, base = stub_server
+
+    counts = check_graph_indexes(
+        base, "council", "t", contract="0.14"
+    )  # pragma: allowlist secret
+
+    assert counts == {"current": 1, "lagging": 1, "unsupported": 1}
+    [seen] = _StubHandler.requests
+    assert seen["path"] == INDEX_STATUS
+    assert seen["authorization"] == "Bearer t"
+    assert seen["http_api"] == ["0.14"]
+
+
+INCOMPATIBLE_MESSAGE = (
+    "full-text index 'content_idx' requires rebuild: run omnigraph "
+    "index rebuild --kind full-text"
+)
+
+
+def test_an_incompatible_index_fails_the_probe_by_name(
+    stub_server, monkeypatch, caplog
+):
+    """The failure names the index and carries omnigraph's own remedy, so the
+    person paged does not have to run `index status` to learn what broke. The
+    queries answer here, so only the index report can fail the run.
+    """
+    _, base = stub_server
+    report = _index_status(
+        [
+            *HEALTHY_INDEXES,
+            _index(
+                "incompatible",
+                "title",
+                reason="full_text_index_rebuild_required",
+                message=INCOMPATIBLE_MESSAGE,
+            ),
+        ]
+    )
+    _StubHandler.get_routes[INDEX_STATUS] = (200, report)
+    _StubHandler.routes = {"/graphs/council/query": (200, {"rows": [], "row_count": 0})}
+    named = f"node:Memory.title full_text incompatible: {INCOMPATIBLE_MESSAGE}"
+
+    with pytest.raises(ProbeError) as excinfo:
+        check_graph_indexes(
+            base, "council", "t", contract="0.14"
+        )  # pragma: allowlist secret
+    assert named in str(excinfo.value)
+    assert "node:Memory.content" not in str(excinfo.value)  # lagging, not named
+
+    monkeypatch.setenv("OMNIGRAPH_SERVER_ADDR", base)
+    monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", "t")  # pragma: allowlist secret
+    monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
+    with caplog.at_level("ERROR", logger="check-council-health"):
+        assert main() == 1
+    assert named in caplog.text
+
+
+def test_an_incompatible_content_index_is_named_before_the_search_refuses(
+    stub_server, monkeypatch, caplog
+):
+    """The search query hits `Memory.content`. Were the report read after the
+    queries, its 409 would end the run and the index would go unnamed.
+    """
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (
+        200,
+        _index_status(
+            [_index("incompatible", "content", message=INCOMPATIBLE_MESSAGE)]
+        ),
+    )
+    _StubHandler.routes = {
+        "/graphs/council/query": (
+            409,
+            {"error": INCOMPATIBLE_MESSAGE, "code": "full_text_index_rebuild_required"},
+        )
+    }
+    monkeypatch.setenv("OMNIGRAPH_SERVER_ADDR", base)
+    monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", "t")  # pragma: allowlist secret
+    monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
+
+    with caplog.at_level("ERROR", logger="check-council-health"):
+        assert main() == 1
+    assert "node:Memory.content full_text incompatible" in caplog.text
+    assert not [r for r in _StubHandler.requests if r["method"] == "POST"]
+
+
+@pytest.mark.parametrize("state", ["missing", "lagging", "unbuildable", "unsupported"])
+def test_index_states_that_only_cost_a_scan_pass(stub_server, state):
+    """Answers are the same in these states. A full-text index reads `lagging`
+    after every write until it is rebuilt, which is its steady state. A type
+    that was empty at the last build reads `missing` after its first write
+    until the next maintenance window's `optimize` (observed on 0.18.0).
+    """
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (
+        200,
+        _index_status([_index(state)]),
+    )
+
+    assert check_graph_indexes(
+        base, "council", "t", contract="0.14"
+    ) == {  # pragma: allowlist secret
+        state: 1
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"graph_branch": "main"},
+        {"indexes": "none"},
+        {"indexes": [{"type_key": "node:Memory"}]},
+        "<html>not json</html>",
+    ],
+    ids=["no-indexes", "indexes-not-a-list", "entry-without-state", "html"],
+)
+def test_an_index_report_of_the_wrong_shape_fails_the_probe(stub_server, body):
+    """A report the probe cannot read is not a clean report."""
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (200, body)
+
+    with pytest.raises(ProbeError, match="body"):
+        check_graph_indexes(
+            base, "council", "t", contract="0.14"
+        )  # pragma: allowlist secret
+
+
+def test_a_refused_index_report_fails_the_probe(stub_server):
+    """A 0.17 server has no such route; the probe ships with the 0.18 tier."""
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (404, {"error": "not found"})
+
+    with pytest.raises(ProbeError, match=r"GET .*index-status.* HTTP 404"):
+        check_graph_indexes(
+            base, "council", "t", contract="0.14"
+        )  # pragma: allowlist secret
+
+
+def test_readyz_counts_are_read_without_the_probe_token(stub_server):
+    """/readyz is public; the token has no business on it."""
+    _, base = stub_server
+
+    assert check_server_indexes(base, contract="0.14") == HEALTHY_INDEX_COUNTS
+    [seen] = _StubHandler.requests
+    assert (seen["method"], seen["path"]) == ("GET", "/readyz")
+    assert seen["authorization"] is None
+
+
+def test_an_incompatible_index_on_any_served_graph_fails_the_probe(
+    stub_server, monkeypatch, caplog
+):
+    """A code graph's refused search is an outage the council report can't
+    see, and this identity has no read on the code graphs to look by name.
+    """
+    _, base = stub_server
+    counts = {**HEALTHY_INDEX_COUNTS, "incompatible": 2}
+    _StubHandler.get_routes["/readyz"] = (200, _readyz(counts))
+    _StubHandler.routes = {"/graphs/council/query": (200, {"rows": [], "row_count": 0})}
+
+    with pytest.raises(ProbeError, match=r"counts 2 incompatible index"):
+        check_server_indexes(base, contract="0.14")
+
+    monkeypatch.setenv("OMNIGRAPH_SERVER_ADDR", base)
+    monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", "t")  # pragma: allowlist secret
+    monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
+    with caplog.at_level("ERROR", logger="check-council-health"):
+        assert main() == 1
+    assert "counts 2 incompatible index" in caplog.text
+
+
+def test_a_readyz_that_is_not_serving_fails_the_probe(stub_server):
+    """503 while loading or draining. The Service has no endpoints then, so
+    the queries would have failed first; this only names it if they did not.
+    """
+    _, base = stub_server
+    _StubHandler.get_routes["/readyz"] = (503, {"ready": False, "status": "loading"})
+
+    with pytest.raises(ProbeError, match=r"GET .*/readyz failed: HTTP 503"):
+        check_server_indexes(base, contract="0.14")
+
+
+def test_a_readyz_stamped_with_another_contract_fails_the_probe(stub_server):
+    _, base = stub_server
+
+    with pytest.raises(ProbeError, match=r"/readyz returned HTTP 200 stamped"):
+        check_server_indexes(base, contract="0.13")
+
+
+def test_readyz_counts_that_are_not_integers_fail_the_probe(stub_server):
+    _, base = stub_server
+    body = _readyz(HEALTHY_INDEX_COUNTS)
+    body["index_counts"] = {**HEALTHY_INDEX_COUNTS, "incompatible": "2"}
+    _StubHandler.get_routes["/readyz"] = (200, body)
+
+    with pytest.raises(ProbeError, match="with index_counts"):
+        check_server_indexes(base, contract="0.14")
+
+
+def test_missing_indexes_on_other_graphs_pass(stub_server):
+    """A code graph indexed for the first time reads `missing` until the next
+    maintenance window builds it: a scan, not an outage.
+    """
+    _, base = stub_server
+    counts = {**HEALTHY_INDEX_COUNTS, "missing": 9, "unbuildable": 1}
+    _StubHandler.get_routes["/readyz"] = (200, _readyz(counts))
+
+    assert check_server_indexes(base, contract="0.14") == counts
+
+
+def test_readyz_without_counts_yet_passes(stub_server):
+    """The server fills index_counts from a background probe after startup."""
+    _, base = stub_server
+    _StubHandler.get_routes["/readyz"] = (200, {"ready": True, "status": "serving"})
+
+    assert check_server_indexes(base, contract="0.14") == {}
+
+
+def test_main_logs_both_index_summaries(stub_server, monkeypatch, caplog):
+    _, base = stub_server
+    _StubHandler.routes = {"/graphs/council/query": (200, {"rows": [], "row_count": 0})}
+    monkeypatch.setenv("OMNIGRAPH_SERVER_ADDR", base)
+    monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", "t")  # pragma: allowlist secret
+    monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
+
+    with caplog.at_level("INFO", logger="check-council-health"):
+        assert main() == 0
+    assert "graph_indexes=current:1,lagging:1,unsupported:1" in caplog.text
+    assert "server_indexes=current:631,missing:0,lagging:328" in caplog.text

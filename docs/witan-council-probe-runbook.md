@@ -39,6 +39,28 @@ at a passing run every 15 minutes. It deliberately does not assert on the
 number of hits: an empty result is a legitimate answer, and the failure mode
 here is a refusal, not a wrong result.
 
+It also checks index state (omnigraph 0.18), and fails only on an index that
+is `incompatible`, the one state in which searches are refused. Before the two
+reads it reads `council`'s index status on `main`, naming each incompatible
+index with omnigraph's own remedy. After them it reads `/readyz`'s
+`index_counts` over every served graph, which covers code-bridge and the
+per-repo code graphs without this identity holding anything on them. The other
+states leave answers the same (reads of the uncovered rows scan) and fail
+nothing. `missing` follows the first write to a type that was empty at the
+last index build, until the next maintenance window's `optimize` builds it.
+`lagging` follows every write to a full-text index until
+`omnigraph index rebuild --kind full-text` runs. The OK line logs both sets of
+counts (`graph_indexes=…`, `server_indexes=…`). `server_indexes=unreported`
+means `/readyz` had no counts, which it drops while any served graph's index
+read fails; if it persists across runs, an incompatible index on a code graph
+would go unseen, so check the server log.
+
+When it fails on an index, run the remedy the message names against that
+graph, with the server stopped the way the maintenance window stops it
+(`--claim` and `--as svc-witan-admin`, then force-unlock the lock id the
+command prints). For a `/readyz` failure, find the graph with
+`omnigraph index status --graph <id> --json` first.
+
 **It needs no new alert rule.** A failing run *is* the signal:
 `WitanScheduledJobNeverSucceeded` and `eks_general.py`'s `WorkloadJobFailed*`
 already alert on a failing CronJob, and the CronJob's name is in
