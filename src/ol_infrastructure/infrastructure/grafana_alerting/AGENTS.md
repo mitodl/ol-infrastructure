@@ -428,6 +428,22 @@ only** to avoid creating duplicate checks across CI/QA/Production stacks.
 - **Production checks** (`alert_sensitivity="high"`): 2 probe regions (NA + EU), 1-minute polling
 - **Non-production checks** (`alert_sensitivity="low"`): 1 probe region (NA), 1–5 minute polling
 
+Checks labelled `env: production` carry `pingdom_integration_ids`, which is the
+Pingdom webhook into Rootly's "Pingdom" alert source; every other check carries
+none. That source pages on anything whose payload is not
+`importance_level: LOW`, and uptime checks have no API field that sets it, so an
+integration on a QA or RC check would page the on-call.
+
+The integration ID must be one Pingdom accepts on `PUT /checks/{id}`. The value
+originally in the secret (`12483531`) is rejected with `Invalid parameter value
+'integrationids'`, and every check the migration created on 2026-07-20 ended up
+with no integration at all: no uptime check paged from then until 2026-12-11,
+including through a 3.5-hour xPro production outage. Pingdom's API has no
+endpoint that lists integrations, so `142907` was chosen because the
+`MITx production login` transaction check carries it and its alerts reach Rootly.
+After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
+confirm `integrationids` holds the value.
+
 Each `_PingdomCheck` resource calls `POST /checks` on create, `PUT /checks/{id}`
 on update, and `DELETE /checks/{id}` on destroy. The Pingdom check ID is stored
 as the Pulumi resource ID in state, so `pulumi refresh` detects drift if a check
@@ -530,7 +546,7 @@ slack_notifications_devops_warnings: <slack-webhook-url>  # required; used by de
 
 # Production only (Pingdom checks run from production stack only):
 pingdom_api_token: <pingdom-api-token>
-pingdom_integration_ids: [<integration-id>, ...]  # Pingdom integration IDs for alert routing
+pingdom_integration_ids: [<integration-id>, ...]  # attached to env=production checks only; the Rootly webhook
 ```
 
 ---
