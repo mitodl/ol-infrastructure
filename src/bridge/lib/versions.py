@@ -236,7 +236,7 @@ ALLOY_VERSION = "v1.22.1"
 GRAFANA_VERSION = "13.4.0"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
 # renovate: datasource=docker depName=hindsight-api packageName=ghcr.io/vectorize-io/hindsight-api
-HINDSIGHT_VERSION = "1.3.1-slim"
+HINDSIGHT_VERSION = "1.3.2-slim"
 # The stock uv image the Hindsight forget job runs its locked script on.
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
 UV_IMAGE_TAG = "0.13.14-python3.13-trixie-slim"
