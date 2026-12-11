@@ -42,8 +42,7 @@ HOSTS=(
     # ocw-hugo-themes dev server, run on the host and fronted by APISIX so it
     # has an origin inside .learn.${ROOT_DOMAIN} (see apps/mit-learn/ocw-hugo-dev.yaml)
     "ocw-dev.learn.${ROOT_DOMAIN}"
-    # mit-learn worktree frontend slots, served from the host
-    # (see apps/mit-learn/frontend-slots.yaml)
+    # mit-learn worktree frontend slots (see apps/mit-learn/frontend-slots.yaml)
     "wt1.learn.${ROOT_DOMAIN}"
     "wt2.learn.${ROOT_DOMAIN}"
     "wt3.learn.${ROOT_DOMAIN}"

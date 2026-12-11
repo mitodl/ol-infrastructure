@@ -8,14 +8,16 @@
 Run from inside a mit-learn worktree:
 
     uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py list
-    uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py serve wtN [--dev]
+    uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py serve wtN
+    uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py stop wtN
 
-`list` shows which of the four slots (local-dev/apps/mit-learn/frontend-slots.yaml)
-are free. `serve` builds the worktree with `next build`, starts the standalone
-server on the slot's host port and prints the slot URL once it serves this
-build. The server gets the environment of the cluster's `mitlearn-nextjs`
-Deployment, so it talks to the shared mit-learn backend. `--dev` runs
-`next dev` instead of building. The server runs until `serve` is stopped.
+Each slot (local-dev/apps/mit-learn/frontend-slots.yaml) is served by a pod
+started from the image and environment of the cluster's `mitlearn-nextjs`
+Deployment, so it talks to the shared mit-learn backend. `serve` copies the
+worktree into the slot's pod, builds it with `next build`, restarts the
+standalone server and prints the slot URL once it serves this build. The pod
+stays up after `serve` returns, keeping its build cache for the next `serve`,
+until `stop` deletes it.
 """
 
 import fcntl
@@ -23,26 +25,111 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal, cast
 
 import cyclopts
 
 KUBECTL = ["kubectl", "--context", "local-dev"]
-SLOTS = {f"wt{n}": 3100 + n for n in range(1, 5)}
-READY_SECONDS = {"build": 120, "dev": 600}
-STOP_SECONDS = 10
+NAMESPACE = "mit-learn"
+SLOTS = ("wt1", "wt2", "wt3", "wt4")
+SLOT_LABEL = "ol-local-dev/frontend-slot"
+WORKTREE = "ol-local-dev/worktree"
+BUILD = "ol-local-dev/build"
+SPEC = "ol-local-dev/spec"
+APP = "/app"
+SERVER = f"{APP}/frontends/main/.next/standalone/frontends/main/server.js"
+READY_SECONDS = 120
+REQUEST_SECONDS = 30.0
+# A cold build peaks at about 5.5 GiB (cgroup memory.peak) and is OOM-killed
+# under 5 GiB. The request stays small: a slot only needs the memory while it
+# builds, and builds never overlap.
+MEMORY_LIMIT = "8Gi"
+
+# The pod's main process: runs the standalone server while a build is in
+# place (SERVING exists), so `kubectl logs` shows the server's output.
+SERVING = "/tmp/slot-serving"  # noqa: S108
+SERVER_PID = "/tmp/slot-server.pid"  # noqa: S108
+POD_MAIN = f"""\
+trap 'kill "$(cat {SERVER_PID} 2>/dev/null)" 2>/dev/null; exit 0' TERM
+while :; do
+    if [ -f {SERVING} ]; then
+        node {SERVER} &
+        echo $! > {SERVER_PID}
+        wait $!
+    fi
+    sleep 1
+done
+"""
+# POD_MAIN checks SERVING once a second, so after removing it, a server it was
+# about to start has its pid written within that second.
+STOP_SERVER = f"""\
+rm -f {SERVING}
+sleep 1.2
+pid=$(cat {SERVER_PID} 2>/dev/null) || exit 0
+kill "$pid" 2>/dev/null || exit 0
+waited=0
+while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge 50 ]; then kill -9 "$pid" 2>/dev/null; fi
+    sleep 0.2
+    waited=$((waited + 1))
+done
+"""
+# Empties the directory given as $1 apart from installed dependencies (every
+# node_modules, yarn's cache and install state) and Turbopack's build cache.
+# The image carries the source it was built from and the pod keeps the last
+# worktree's, so a copy that only added files would serve files the worktree
+# doesn't have.
+CLEAR = """\
+set -e
+cd "$1"
+find . \\( -name node_modules -o -path ./.yarn/cache \\
+    -o -path ./frontends/main/.next/cache \\) -prune \\
+    -o ! -type d ! -path ./.yarn/install-state.gz -exec rm -f {} +
+find . \\( -name node_modules -o -path ./.yarn/cache \\
+    -o -path ./frontends/main/.next/cache \\) -prune -o -type d -print \\
+    | sort -r | while IFS= read -r dir; do rmdir "$dir" 2>/dev/null || :; done
+"""
+# Runs "$@" in its own process group and kills the group when stdin closes,
+# which is what a `kubectl exec -i` stream does when its caller dies, even
+# from SIGKILL. Without it, an interrupted build would keep running in the
+# pod, outside the build lock.
+#
+# The group comes from setsid: `set -m` would do it, but busybox sh turns job
+# control off without a tty. Without job control, sh also gives a background
+# job /dev/null for stdin, so the watcher reads the caller's stdin through
+# fd 3.
+TIED = """\
+exec 3<&0
+setsid "$@" 3<&- &
+command=$!
+( cat <&3 > /dev/null; kill -s TERM -- "-$command" 2>/dev/null ) > /dev/null 2>&1 &
+watcher=$!
+set +e
+wait "$command"
+code=$?
+kill "$watcher" 2>/dev/null
+exit "$code"
+"""
+# Assembles the standalone server the way Dockerfile.web's runner stage does.
+ASSEMBLE = """\
+set -e
+cd /app/frontends/main
+target=.next/standalone/frontends/main
+rm -rf "$target/.next/static" "$target/public"
+cp -R .next/static "$target/.next/static"
+cp -R public "$target/public"
+"""
 
 app = cyclopts.App(help=__doc__)
 
@@ -89,30 +176,131 @@ def build_id(worktree: Path) -> str:
     return f"wt-{digest.hexdigest()[:16]}"
 
 
-def dev_command(worktree: Path, bind: str, port: int) -> list[str]:
-    """Return the `next dev` command for a slot.
+def source_files(worktree: Path) -> list[str]:
+    """Return the worktree's tracked and untracked, non-ignored files."""
+    listed = _git(worktree, "ls-files", "-z", "-co", "--exclude-standard")
+    # Files deleted from the working tree are still listed as tracked.
+    return [
+        path for path in listed.split("\0") if path and os.path.lexists(worktree / path)
+    ]
 
-    next dev reads its port from PORT but has no environment variable for the
-    address, so it is passed here; without it, it listens on every interface.
-    """
-    next_bin = str(worktree / "node_modules/.bin/next")
-    return [next_bin, "dev", "--hostname", bind, "--port", str(port)]
+
+def pod_name(slot: str) -> str:
+    return f"mitlearn-frontend-{slot}"
 
 
-def server_env(
-    deployment: dict[str, Any], slot: str, root_domain: str, bind: str, ca: Path
-) -> dict[str, str]:
-    """Return the Deployment's environment, pointed at the slot."""
-    container = deployment["spec"]["template"]["spec"]["containers"][0]
-    env = {e["name"]: e["value"] for e in container.get("env", []) if "value" in e}
-    # generateBuildId prefers it over GIT_REF.
-    env.pop("NEXT_PUBLIC_VERSION", None)
-    return env | {
-        "NEXT_PUBLIC_ORIGIN": f"https://{slot}.learn.{root_domain}",
-        "PORT": str(SLOTS[slot]),
-        "HOSTNAME": bind,
-        "NODE_EXTRA_CA_CERTS": str(ca),
+def pod_manifest(
+    deployment: dict[str, Any], slot: str, root_domain: str, worktree: Path
+) -> dict[str, Any]:
+    """Return the slot's pod: the Deployment's image and environment, at the slot."""
+    template = deployment["spec"]["template"]["spec"]
+    source = template["containers"][0]
+    if ":tilt-" not in source["image"]:
+        # Without a mit-learn checkout, Tilt runs the published production
+        # image, which has neither node_modules nor yarn's cache.
+        message = (
+            f"deployment/mitlearn-nextjs runs the published image {source['image']}; "
+            "slots need the image Tilt builds from a mit-learn checkout"
+        )
+        raise SlotError(message)
+    origin = f"https://{slot}.learn.{root_domain}"
+    env = [
+        {"name": "NEXT_PUBLIC_ORIGIN", "value": origin}
+        if e["name"] == "NEXT_PUBLIC_ORIGIN"
+        else e
+        for e in source.get("env", [])
+        # generateBuildId prefers it over GIT_REF.
+        if e["name"] not in {"NEXT_PUBLIC_VERSION", "NODE_ENV", "TZ"}
+    ]
+    # The image's local-dev stage sets NODE_ENV=development; TZ is what
+    # Dockerfile.web's runner stage sets.
+    env += [{"name": "NODE_ENV", "value": "production"}, {"name": "TZ", "value": "UTC"}]
+    spec = {
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 5,
+        "volumes": template.get("volumes", []),
+        "containers": [
+            {
+                "name": "nextjs",
+                "image": source["image"],
+                "command": ["sh", "-c", POD_MAIN],
+                # The image's WORKDIR is under /app, which CLEAR empties.
+                "workingDir": APP,
+                "env": env,
+                "ports": [{"containerPort": 3000, "name": "http"}],
+                "volumeMounts": source.get("volumeMounts", []),
+                "resources": {
+                    "requests": {"cpu": "100m", "memory": "512Mi"},
+                    "limits": {"memory": MEMORY_LIMIT},
+                },
+            }
+        ],
     }
+    fingerprint = hashlib.sha1(
+        json.dumps(spec, sort_keys=True).encode(), usedforsecurity=False
+    ).hexdigest()[:16]
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": pod_name(slot),
+            "namespace": NAMESPACE,
+            "labels": {SLOT_LABEL: slot},
+            "annotations": {WORKTREE: str(worktree), SPEC: fingerprint},
+        },
+        "spec": spec,
+    }
+
+
+def pod_action(
+    pod: dict[str, Any] | None, manifest: dict[str, Any]
+) -> Literal["create", "reuse", "replace"]:
+    """Decide what serve does with a slot's existing pod."""
+    if pod is None:
+        return "create"
+    annotations = pod["metadata"].get("annotations", {})
+    wanted = manifest["metadata"]["annotations"]
+    if annotations.get(WORKTREE) != wanted[WORKTREE]:
+        slot = manifest["metadata"]["labels"][SLOT_LABEL]
+        message = (
+            f"{slot} serves {annotations.get(WORKTREE)}; pick another slot "
+            f"(`list` shows them) or free it with `stop {slot}`"
+        )
+        raise SlotError(message)
+    if (
+        annotations.get(SPEC) != wanted[SPEC]
+        or pod["status"].get("phase") != "Running"
+        or "deletionTimestamp" in pod["metadata"]
+    ):
+        return "replace"
+    return "reuse"
+
+
+def wait_ready(url: str, build: str, context: ssl.SSLContext, seconds: float) -> None:
+    """Wait until the URL serves the build."""
+    deadline = time.monotonic() + seconds
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(  # noqa: S310
+                url, context=context, timeout=REQUEST_SECONDS
+            ) as response:
+                body = response.read().decode(errors="replace")
+            if build in body:
+                return
+            last = f"{url} does not serve build {build}"
+        except urllib.error.URLError as error:
+            last = f"{url}: {error.reason}"
+            if isinstance(error.reason, socket.gaierror):
+                host = url.split("/")[2]
+                message = f"{host} does not resolve; run local-dev/scripts/setup.sh"
+                raise SlotError(message) from error
+        except TimeoutError:
+            # urlopen wraps timeouts before the response, not while reading it.
+            last = f"{url}: timed out reading the response"
+        time.sleep(1)
+    message = f"not ready after {seconds:g}s: {last}"
+    raise SlotError(message)
 
 
 def _state_dir() -> Path:
@@ -123,61 +311,73 @@ def _state_dir() -> Path:
 
 
 @contextmanager
-def _locked(name: str) -> Iterator[None]:
+def _locked(name: str) -> Generator[None]:
     with (_state_dir() / name).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
 
-def _kubectl_json(*args: str) -> dict[str, Any]:
-    out = subprocess.run(  # noqa: S603
-        [*KUBECTL, *args, "-o", "json"],
+def _kubectl(*args: str, stdin: str | None = None) -> str:
+    return subprocess.run(  # noqa: S603
+        [*KUBECTL, "-n", NAMESPACE, *args],
+        input=stdin,
         capture_output=True,
         text=True,
         check=True,
-        stdin=subprocess.DEVNULL,
+        stdin=None if stdin is not None else subprocess.DEVNULL,
     ).stdout
-    return json.loads(out)
 
 
-def _bind_address() -> str:
-    """Return the address a slot server listens on, which APISIX must reach.
+def _slot_pods() -> list[dict[str, Any]]:
+    return json.loads(_kubectl("get", "pods", "-l", SLOT_LABEL, "-o", "json"))["items"]
 
-    On macOS, OrbStack and Docker Desktop forward host.k3d.internal to the
-    Mac's loopback, so the server stays off the network. On Linux it is the
-    Docker host-gateway address the core stack gives host.k3d.internal.
+
+def _get_pod(slot: str) -> dict[str, Any] | None:
+    found = _kubectl(
+        "get", "pod", pod_name(slot), "--ignore-not-found", "-o", "json"
+    ).strip()
+    return json.loads(found) if found else None
+
+
+def _exec(pod: str, script: str, *args: str) -> None:
+    """Run a shell script in the pod, tied to this process (see TIED).
+
+    Its output goes to stderr; stdout carries only the slot URL.
     """
-    if sys.platform == "darwin":
-        return "127.0.0.1"
-    configmap = _kubectl_json("-n", "kube-system", "get", "configmap", "coredns-custom")
-    found = re.search(r"IN A ([0-9.]+)", configmap["data"].get("hostk3d.server", ""))
-    if not found:
-        message = "kube-system/coredns-custom has no host.k3d.internal address"
-        raise SlotError(message)
-    return found.group(1)
-
-
-def _in_use(bind: str, port: int) -> bool:
-    """Whether something listens on the port at the address a slot server uses."""
-    with socket.socket() as probe:
-        probe.settimeout(0.5)
-        return probe.connect_ex((bind, port)) == 0
-
-
-def _check_free(slot: str, bind: str) -> None:
-    if _in_use(bind, SLOTS[slot]):
-        message = f"{slot} (port {SLOTS[slot]}) is in use; `list` shows the free slots"
+    command = [*KUBECTL, "-n", NAMESPACE, "exec", "-i", pod, "--"]
+    tied = subprocess.Popen(  # noqa: S603
+        [*command, "sh", "-c", TIED, "sh", "sh", "-c", script, "sh", *args],
+        stdin=subprocess.PIPE,
+        stdout=sys.stderr,
+    )
+    try:
+        code = tied.wait()
+    finally:
+        # Closing stdin stops the command in the pod if it is still running.
+        cast(IO[bytes], tied.stdin).close()
+        tied.wait()
+    if code:
+        message = f"`{script.splitlines()[-1].strip()}` failed in {pod} ({code})"
         raise SlotError(message)
 
 
-def _exit_on_signals() -> None:
-    """Make SIGTERM and SIGHUP exit like Ctrl-C does, running cleanup."""
-
-    def leave(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
-
-    for signum in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, leave)
+def _copy(worktree: Path, pod: str) -> None:
+    """Stream the worktree's files into the pod's /app."""
+    copy = subprocess.Popen(  # noqa: S603
+        [*KUBECTL, "-n", NAMESPACE, "exec", "-i", pod, "--", "tar", "-x", "-C", APP],
+        stdin=subprocess.PIPE,
+    )
+    pipe = cast(IO[bytes], copy.stdin)  # set by stdin=PIPE
+    try:
+        with tarfile.open(fileobj=pipe, mode="w|") as tar:
+            for path in source_files(worktree):
+                tar.add(worktree / path, arcname=path, recursive=False)
+        pipe.close()
+    except BrokenPipeError:
+        # kubectl exec has failed; its exit code and stderr say why.
+        pass
+    if copy.wait():
+        raise subprocess.CalledProcessError(copy.returncode, copy.args)
 
 
 def _worktree() -> Path:
@@ -199,136 +399,32 @@ def _worktree() -> Path:
     ):
         message = "run this from inside a mit-learn worktree"
         raise SlotError(message, 2)
-    git_dirs = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    if git_dirs[0] == git_dirs[1]:
-        # Tilt builds and serves the main checkout, and a yarn install there
-        # can restart what it serves.
-        message = f"{toplevel} is the main checkout; run this from a worktree"
-        raise SlotError(message, 2)
     return Path(toplevel).resolve()
 
 
-def _run(command: list[str], cwd: Path, env: dict[str, str]) -> None:
-    if subprocess.run(  # noqa: S603
-        command,
-        cwd=cwd,
-        env=env,
-        # stdout carries only the slot URL.
-        stdout=sys.stderr,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    ).returncode:
-        message = f"`{' '.join(command)}` failed"
+def _local_ca() -> Path:
+    """Return local-dev's root CA, which setup.sh keeps per user."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    ca = data_home / "ol-local-dev/ca/rootCA.pem"
+    if not ca.exists():
+        message = f"{ca} does not exist; run local-dev/scripts/setup.sh"
         raise SlotError(message)
+    return ca
 
 
-def _build(worktree: Path, build: str) -> Path:
-    """Run `next build` and assemble the standalone server as Dockerfile.web does."""
-    main = worktree / "frontends/main"
-    env = {k: v for k, v in os.environ.items() if k != "NEXT_PUBLIC_VERSION"}
-    env |= {"NODE_ENV": "production", "NEXT_BUILD_CI": "1", "GIT_REF": build}
-    _log(f"building {worktree} as {build}")
-    with _locked("build.lock"):
-        _run(["yarn", "build"], main, env)
-    standalone = main / ".next/standalone"
-    target = standalone / "frontends/main"
-    for source, dest in (
-        (main / ".next/static", target / ".next/static"),
-        (main / "public", target / "public"),
-    ):
-        shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(source, dest)
-    return standalone
+def _cluster_settings() -> tuple[dict[str, Any], str]:
+    """Return the mitlearn-nextjs Deployment and the root domain.
 
-
-def _wait_ready(
-    url: str,
-    build: str | None,
-    context: ssl.SSLContext,
-    server: subprocess.Popen[bytes],
-) -> None:
-    """Wait until the URL serves the build (any page, for `next dev`)."""
-    seconds = READY_SECONDS["dev" if build is None else "build"]
-    deadline = time.monotonic() + seconds
-    last = ""
-    while time.monotonic() < deadline:
-        if (code := server.poll()) is not None:
-            message = f"the server exited with {code}"
-            raise SlotError(message)
-        try:
-            with urllib.request.urlopen(url, context=context, timeout=30) as response:  # noqa: S310
-                body = response.read().decode(errors="replace")
-            if build is None or build in body:
-                return
-            last = f"{url} does not serve build {build}"
-        except urllib.error.URLError as error:
-            last = f"{url}: {error.reason}"
-            if isinstance(error.reason, socket.gaierror):
-                host = url.split("/")[2]
-                message = f"{host} does not resolve; run local-dev/scripts/setup.sh"
-                raise SlotError(message) from error
-        time.sleep(1)
-    message = f"not ready after {seconds}s: {last}"
-    raise SlotError(message)
-
-
-def _serve(
-    command: list[str],
-    cwd: Path,
-    env: dict[str, str],
-    ready: Callable[[subprocess.Popen[bytes]], None],
-) -> None:
-    """Run the server until it exits or this script is stopped."""
-    # In this script's process group, so Ctrl-C reaches it too. next dev kills
-    # its own child when it gets SIGTERM.
-    server = subprocess.Popen(  # noqa: S603
-        command, cwd=cwd, env=env, stdout=sys.stderr, stdin=subprocess.DEVNULL
-    )
-    try:
-        ready(server)
-        _log("serving until stopped (Ctrl-C)")
-        code = server.wait()
-    finally:
-        if server.poll() is None:
-            server.terminate()
-            try:
-                server.wait(STOP_SECONDS)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait()
-    message = f"the server exited with {code}"
-    raise SlotError(message)
-
-
-def _cluster_settings() -> tuple[dict[str, Any], str, Path]:
-    """Return the mitlearn-nextjs Deployment, the root domain and the local CA.
-
-    Fails when the slot hosts don't resolve, before anything is built.
+    Fails when the slot hosts don't resolve, before anything is copied.
     """
-    deployment = _kubectl_json(
-        "-n", "mit-learn", "get", "deployment", "mitlearn-nextjs"
+    deployment = json.loads(
+        _kubectl("get", "deployment", "mitlearn-nextjs", "-o", "json")
     )
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     origin = next(
         e["value"] for e in container["env"] if e["name"] == "NEXT_PUBLIC_ORIGIN"
     )
     root_domain = origin.split("://")[1].removeprefix("learn.")
-    ca = (
-        Path(
-            subprocess.run(
-                ["mkcert", "-CAROOT"],  # noqa: S607
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-        )
-        / "rootCA.pem"
-    )
     try:
         socket.getaddrinfo(f"wt1.learn.{root_domain}", 443)
     except socket.gaierror as error:
@@ -337,58 +433,80 @@ def _cluster_settings() -> tuple[dict[str, Any], str, Path]:
             "local-dev/scripts/setup.sh to add the slots to /etc/hosts"
         )
         raise SlotError(message) from error
-    return deployment, root_domain, ca
+    return deployment, root_domain
+
+
+def _start_pod(manifest: dict[str, Any], action: str) -> None:
+    name = manifest["metadata"]["name"]
+    if action == "replace":
+        _log(f"replacing {name}")
+        _kubectl("delete", "pod", name, "--wait=true")
+    if action in {"create", "replace"}:
+        _kubectl("apply", "-f", "-", stdin=json.dumps(manifest))
+    _kubectl("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s")
 
 
 @app.command
-def serve(slot: Literal["wt1", "wt2", "wt3", "wt4"], *, dev: bool = False) -> None:
-    """Build this worktree and serve it in a slot until stopped (--dev: `next dev`)."""
-    _exit_on_signals()
+def serve(slot: Literal["wt1", "wt2", "wt3", "wt4"]) -> None:
+    """Build this worktree in the slot's pod and serve it there."""
     worktree = _worktree()
-    if not (worktree / "node_modules/.bin/next").exists():
-        message = (
-            f"{worktree} has no node_modules; run `yarn install` there first "
-            "(or clone the main checkout's with `cp -Rc` when yarn.lock matches)"
-        )
-        raise SlotError(message, 2)
-    deployment, root_domain, ca = _cluster_settings()
-    bind = _bind_address()
-    _check_free(slot, bind)
-
-    # node_modules cloned from another checkout, or left from an older commit,
-    # would otherwise run this worktree against other versions.
-    _run(["yarn", "install", "--immutable"], worktree, dict(os.environ))
-    env = server_env(deployment, slot, root_domain, bind, ca)
-    base = {
-        k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ
-    }
-    build: str | None
-    if dev:
-        build = None
-        command = dev_command(worktree, bind, SLOTS[slot])
-        cwd = worktree / "frontends/main"
-        env |= {"NODE_ENV": "development"}
-    else:
-        build = build_id(worktree)
-        command, cwd = ["node", "frontends/main/server.js"], _build(worktree, build)
-        env |= {"NODE_ENV": "production"}
+    ca = _local_ca()
+    deployment, root_domain = _cluster_settings()
+    manifest = pod_manifest(deployment, slot, root_domain, worktree)
+    pod = pod_name(slot)
     url = f"https://{slot}.learn.{root_domain}/"
+    build = build_id(worktree)
+    # A second serve of the slot waits here, then sees who holds it, instead of
+    # emptying /app under this one's build or creating the pod alongside it.
+    with _locked(f"{slot}.lock"):
+        _start_pod(manifest, pod_action(_get_pod(slot), manifest))
+        # Until this build serves, `list` says the slot isn't built.
+        _kubectl("annotate", "pod", pod, f"{BUILD}-")
+        _log(f"copying {worktree} into {pod}")
+        _exec(pod, STOP_SERVER)
+        _exec(pod, CLEAR, APP)
+        _copy(worktree, pod)
+        _exec(pod, f"cd {APP} && yarn install --immutable")
+        with _locked("build.lock"):
+            _log(f"building {worktree} as {build}")
+            # One static-generation worker: Next otherwise starts one per core
+            # less one (os.cpus() sees the node's cores, not the pod's), and
+            # each adds about 270 MB. CIRCLE_NODE_TOTAL is the only setting for
+            # it outside next.config.js.
+            _exec(
+                pod,
+                f"cd {APP}/frontends/main && "
+                f"env NEXT_BUILD_CI=1 CIRCLE_NODE_TOTAL=2 GIT_REF={build} yarn build",
+            )
+        _exec(pod, f"{ASSEMBLE}touch {SERVING}")
+        context = ssl.create_default_context(cafile=str(ca))
+        wait_ready(url, build, context, READY_SECONDS)
+        _kubectl("annotate", "pod", pod, "--overwrite", f"{BUILD}={build}")
+    _log(
+        f"serving; `kubectl {' '.join(KUBECTL[1:])} -n {NAMESPACE} logs {pod}` shows it"
+    )
+    print(url, flush=True)  # noqa: T201
 
-    def ready(server: subprocess.Popen[bytes]) -> None:
-        _wait_ready(url, build, ssl.create_default_context(cafile=str(ca)), server)
-        print(url, flush=True)  # noqa: T201
 
-    # Another serve may have started in the slot while this one built.
-    _check_free(slot, bind)
-    _serve(command, cwd, base | env | {"TZ": "UTC"}, ready)
+@app.command
+def stop(slot: Literal["wt1", "wt2", "wt3", "wt4"]) -> None:
+    """Delete the slot's pod, and with it its build cache."""
+    _kubectl("delete", "pod", pod_name(slot), "--ignore-not-found", "--wait=false")
 
 
 @app.command(name="list")
 def list_slots() -> None:
-    """Show which slots are free."""
-    bind = _bind_address()
-    for slot, port in SLOTS.items():
-        print(f"{slot}  :{port}  {'in use' if _in_use(bind, port) else 'free'}")  # noqa: T201
+    """Show which worktree each slot serves."""
+    held = {pod["metadata"]["labels"][SLOT_LABEL]: pod for pod in _slot_pods()}
+    for slot in SLOTS:
+        pod = held.get(slot)
+        if pod is None:
+            print(f"{slot}  free")  # noqa: T201
+            continue
+        annotations = pod["metadata"].get("annotations", {})
+        build = annotations.get(BUILD, "not built")
+        phase = pod["status"].get("phase")
+        print(f"{slot}  {annotations.get(WORKTREE)}  {build}  {phase}")  # noqa: T201
 
 
 def main(argv: list[str]) -> int:
@@ -401,7 +519,7 @@ def main(argv: list[str]) -> int:
     except KeyboardInterrupt:
         return 130
     except subprocess.CalledProcessError as error:
-        command = " ".join(map(str, error.cmd[:6]))
+        command = " ".join(map(str, error.cmd[:8]))
         _log(f"{command} failed: {(error.stderr or '').strip()}")
         return 1
     return 0

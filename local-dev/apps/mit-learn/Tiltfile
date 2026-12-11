@@ -143,7 +143,7 @@ k8s_resource(
     + [
         "mitlearn-frontend-wt%d%s" % (n, suffix)
         for n in range(1, 5)
-        for suffix in (":apisixupstream", "-route:apisixroute")
+        for suffix in (":service", "-route:apisixroute")
     ],
     labels=["mit-learn"],
     links=[

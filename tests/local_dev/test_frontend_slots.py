@@ -13,7 +13,7 @@ NEXTJS_ROUTES = REPO / "local-dev/apps/mit-learn-nextjs/apisix-routes.yaml"
 APP_ENV = REPO / "local-dev/apps/mit-learn/configmaps/app-env.yaml"
 API_ROUTES = REPO / "local-dev/apps/mit-learn/apisix-routes.yaml"
 SETUP = REPO / "local-dev/scripts/setup.sh"
-HOSTS = {f"wt{n}.learn.mit.test": 3100 + n for n in range(1, 5)}
+HOSTS = {f"wt{n}.learn.mit.test": f"wt{n}" for n in range(1, 5)}
 
 
 def _docs(path: Path) -> list[dict[str, Any]]:
@@ -32,18 +32,21 @@ def _rules(path: Path) -> list[dict[str, Any]]:
     ]
 
 
-def test_each_slot_host_reaches_its_port_on_the_host():
-    upstreams = {
-        doc["metadata"]["name"]: doc["spec"]["externalNodes"]
-        for doc in _of_kind(SLOTS, "ApisixUpstream")
+def test_each_slot_host_reaches_its_slots_pod():
+    services = {
+        doc["metadata"]["name"]: doc["spec"] for doc in _of_kind(SLOTS, "Service")
     }
     served = {}
     for rule in _rules(SLOTS):
         (host,) = rule["match"]["hosts"]
-        (upstream,) = rule["upstreams"]
-        (node,) = upstreams[upstream["name"]]
-        assert node["name"] == "host.k3d.internal"
-        served[host] = node["port"]
+        (backend,) = rule["backends"]
+        service = services[backend["serviceName"]]
+        (port,) = service["ports"]
+        assert backend["servicePort"] == port["port"]
+        # The standalone server's port in the slot pod.
+        assert port["targetPort"] == 3000
+        # frontend-slot.py labels each slot's pod this way.
+        served[host] = service["selector"]["ol-local-dev/frontend-slot"]
 
     assert served == HOSTS
     (tls,) = _of_kind(SLOTS, "ApisixTls")
