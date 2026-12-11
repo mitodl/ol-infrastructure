@@ -208,6 +208,40 @@ if stack_info.env_suffix in ("qa", "production"):
         ),
         opts=ResourceOptions(delete_before_replace=True),
     )
+    # Write key for the ml code location's projection of the platform's Learn
+    # embeddings. It can write the platform's own collections and nothing else, so
+    # the projection cannot touch the collections Learn serves from. The collections
+    # are created once by an admin (ol-data-platform bin/qdrant-platform-collections.py),
+    # since a collection-scoped key cannot create one. Same base as Learn's
+    # QDRANT_COLLECTION_NAME and dagster's LEARN_QDRANT_COLLECTION_BASE.
+    qdrant_platform_collection_base = f"mitlearn-{stack_info.env_suffix}"
+    qdrant_dagster_platform_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
+        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}",
+        cluster_id=qdrant_cluster_id,
+        name=f"dagster-platform-collections-{stack_info.env_suffix}",
+        collection_access_rules=[
+            qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
+                access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
+                collection_name=f"{qdrant_platform_collection_base}.{collection}",
+            )
+            for collection in ("platform_content_files", "platform_topics")
+        ],
+        opts=ResourceOptions(
+            provider=qdrant_provider,
+            additional_secret_outputs=["key"],
+        ),
+    )
+    vault.generic.Secret(
+        f"mitlearn-qdrant-dagster-platform-vault-secret-{stack_info.env_suffix}",
+        path="secret-data/pipelines/qdrant_platform",
+        data_json=Output.json_dumps(
+            {
+                "host": qdrant_cloud_stack.require_output("cluster_url"),
+                "api_key": qdrant_dagster_platform_api_key.key,
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
 mitodl_zone_id = dns_stack.require_output("odl_zone_id")
 learn_zone_id = dns_stack.require_output("learn")["id"]
 
