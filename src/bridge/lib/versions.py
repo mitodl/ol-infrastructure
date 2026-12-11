@@ -198,7 +198,7 @@ MCP_CONTEXT7_VERSION = "4.9.2"
 # AWS's official SigV4 proxy image, the stdio bridge to the managed AWS MCP Server
 # endpoint. Image tags track the PyPI package (mcp-proxy-for-aws) one-for-one.
 # renovate: datasource=docker depName=mcp-proxy-for-aws packageName=public.ecr.aws/mcp-proxy-for-aws/mcp-proxy-for-aws
-MCP_PROXY_FOR_AWS_VERSION = "2.0.0"
+MCP_PROXY_FOR_AWS_VERSION = "2.0.1"
 
 # Local-dev only (local-dev/infra). Deployed environments use a managed service
 # or nothing in these places; everything local-dev shares with a deployed stack
