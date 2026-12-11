@@ -136,7 +136,7 @@ PROMETHEUS_OPERATOR_CRD_VERSION = "v0.95.2"
 # renovate: datasource=github-tags depName=keycloak-k8s-resources packageName=keycloak/keycloak-k8s-resources
 KEYCLOAK_OPERATOR_CRD_VERSION = "26.8.2"
 # renovate: datasource=helm depName=jupyterhub packageName=jupyterhub registryUrl=https://hub.jupyter.org/helm-chart
-JUPYTERHUB_CHART_VERSION = "4.4.5"
+JUPYTERHUB_CHART_VERSION = "4.5.0"
 # renovate: datasource=github-releases depName=marimo-operator packageName=marimo-team/marimo-operator
 MARIMO_OPERATOR_VERSION = "v0.3.0"
 # Tags are YYYY.MM.DD.<run>.<attempt> from ol-data-platform's
