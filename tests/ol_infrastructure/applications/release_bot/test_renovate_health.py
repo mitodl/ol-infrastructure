@@ -50,6 +50,7 @@ def _issue(title, *, updated_days_ago=1, body=None, number=1):
         body=body,
         html_url=f"https://github.com/mitodl/repo/issues/{number}",
         updated_at=NOW - timedelta(days=updated_days_ago),
+        created_at=NOW - timedelta(days=updated_days_ago),
     )
 
 
@@ -68,10 +69,28 @@ def repo(monkeypatch):
     repo.has_issues = True
     repo.get_contents.side_effect = type("E", (Exception,), {"status": 404})()
     repo.get_dependabot_alerts.return_value = []
+    _branches(repo)
     client = MagicMock()
     client.get_repo.return_value = repo
     monkeypatch.setattr(so, "_get_client", lambda: client)
     return repo
+
+
+def _branches(repo, *commits):
+    """Give *repo* renovate/ branch heads, each an (author, days ago) pair."""
+    nodes = [
+        {
+            "target": {
+                "committedDate": (NOW - timedelta(days=days)).isoformat(),
+                "author": {"name": author},
+            }
+        }
+        for author, days in commits
+    ]
+    repo.requester.graphql_query.return_value = (
+        {},
+        {"data": {"repository": {"refs": {"nodes": nodes}}}},
+    )
 
 
 def _renovate_issues(repo, *, recent, open_issues):
@@ -129,7 +148,9 @@ def test_check_repo_flags_each_problem(repo):
         repo,
         recent=[_issue("Update x", updated_days_ago=9)],
         open_issues=[
-            _issue("Dependency Dashboard", body=DASHBOARD, number=2),
+            _issue(
+                "Dependency Dashboard", body=DASHBOARD, number=2, updated_days_ago=9
+            ),
             _issue("Action Required: Fix Renovate Configuration", number=3),
         ],
     )
@@ -169,8 +190,8 @@ def test_check_repo_is_quiet_when_renovate_is_healthy(repo):
 def test_check_repo_without_issues_reads_prs_and_says_why(repo):
     repo.has_issues = False
     repo.get_pulls.return_value = [
-        SimpleNamespace(user=_user, updated_at=NOW - timedelta(days=1))
-        for _user in (SimpleNamespace(login="alice"), SimpleNamespace(login="x"))
+        SimpleNamespace(user=_user, created_at=NOW - timedelta(days=1))
+        for _user in (SimpleNamespace(login="alice"), None)
     ]
 
     result = rh.check_repo("mitodl/repo", NOW, 8)
@@ -189,7 +210,7 @@ def test_check_repo_flags_a_missing_dashboard(repo):
 
 def test_check_repo_reports_a_failure_instead_of_raising(repo):
     repo.get_issues.side_effect = type("E", (Exception,), {"status": 403})()
-    assert rh.check_repo("mitodl/repo", NOW, 8).error == "activity: 403; issues: 403"
+    assert rh.check_repo("mitodl/repo", NOW, 8).error == "issues: 403; activity: 403"
 
 
 def test_check_repo_reports_an_unreadable_repo(monkeypatch):
@@ -229,7 +250,9 @@ def test_one_failing_check_keeps_the_others_findings(repo):
     _renovate_issues(
         repo,
         recent=[_issue("Update x", updated_days_ago=20)],
-        open_issues=[_issue("Dependency Dashboard", body=DASHBOARD)],
+        open_issues=[
+            _issue("Dependency Dashboard", body=DASHBOARD, updated_days_ago=20)
+        ],
     )
     repo.get_dependabot_alerts.side_effect = type("E", (Exception,), {"status": 403})()
     repo.get_contents.side_effect = None
@@ -263,3 +286,31 @@ def test_disabled_in_config_catches_the_whole_repo_and_manager_rules():
 def test_managed_files_tolerates_heading_case_and_missing_counts():
     body = "## Detected dependencies\n<details><summary>package.json</summary>"
     assert rh.managed_files(body) == {"package.json"}
+
+
+def test_activity_ignores_people_and_counts_renovates_own_commits(repo):
+    """A comment on an old PR doesn't count; a Renovate rebase does."""
+    old_pr = _issue("Update x", updated_days_ago=0)
+    old_pr.created_at = NOW - timedelta(days=30)
+    _renovate_issues(repo, recent=[old_pr], open_issues=[])
+    _branches(repo, ("autofix-ci[bot]", 0), ("renovate[bot]", 12))
+
+    assert (
+        "no Renovate activity for 12 days"
+        in rh.check_repo("mitodl/repo", NOW, 8).problems
+    )
+    (query, variables) = repo.requester.graphql_query.call_args.args
+    assert 'refPrefix: "refs/heads/renovate/"' in query
+    assert variables == {"owner": "mitodl", "name": "repo"}
+
+    _branches(repo, ("renovate[bot]", 2))
+    assert rh.check_repo("mitodl/repo", NOW, 8).problems == ["no Dependency Dashboard"]
+
+
+def test_activity_counts_a_dashboard_renovate_rewrote_with_nothing_to_push(repo):
+    old_pr = _issue("Update x", updated_days_ago=30)
+    dashboard = _issue("Dependency Dashboard", body="", updated_days_ago=1)
+    _renovate_issues(repo, recent=[old_pr], open_issues=[dashboard])
+    _branches(repo, ("renovate[bot]", 9))
+
+    assert rh.check_repo("mitodl/repo", NOW, 8).problems == []

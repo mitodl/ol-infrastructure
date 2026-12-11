@@ -251,6 +251,8 @@ if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
     if len(_run_at) != len("HH:MM") or time.fromisoformat(_run_at) >= time(23, 0):
         msg = "release_bot:security_fix_owners_run_at must be HH:MM, before 23:00"
         raise ValueError(msg)
+# Same rule as security_fix_owners.parse_weekday: Monday to Friday. Repeated
+# because the bot's image holds only release_bot/*.py and this runs outside it.
 if security_fix_owners_settings.get(
     "SECURITY_FIX_OWNERS_HEALTH_WEEKDAY", "monday"
 ).lower() not in {"monday", "tuesday", "wednesday", "thursday", "friday"}:

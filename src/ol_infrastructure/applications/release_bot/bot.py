@@ -17,6 +17,7 @@ import github_client as github
 import renovate_health
 import security_fix_owners
 import slack_channels
+import slack_text
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
@@ -138,11 +139,6 @@ def _describe_in_flight(in_flight: dict[str, Any]) -> str:
     return f"<{in_flight['url']}|{in_flight['version']}>{when}"
 
 
-def _slack_escape(text: str) -> str:
-    """Escape the three characters Slack mrkdwn treats as control syntax."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
     """Render one unreleased commit as a Slack bullet.
 
@@ -158,7 +154,7 @@ def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
         ref = f"<{commit['url']}|{commit['sha'][:8]}>"
     else:
         ref = f"`{commit['sha'][:8]}`"
-    return f"• {ref} {_slack_escape(title)} — {_slack_escape(commit['author'])}"
+    return f"• {ref} {slack_text.escape(title)} — {slack_text.escape(commit['author'])}"
 
 
 def _omitted_note(omitted: int | None) -> str | None:
@@ -231,7 +227,7 @@ def _resolve_app(repos, app_name, subcommand=None):
     """
     if app_name not in repos:
         if app_name or subcommand is None:
-            problem = f"Unknown app `{_slack_escape(app_name)}`."
+            problem = f"Unknown app `{slack_text.escape(app_name)}`."
         else:
             problem = f"`/doof {subcommand}` needs an app."
         hint = f"\n{_usage_hint(repos, subcommand)}" if subcommand else ""
@@ -267,7 +263,7 @@ async def _cmd_release(repos, ack, respond, command, context):
         if len(options) != 2 or options[0].lower() != _SUPERSEDE:  # noqa: PLR2004
             await _refuse(
                 respond,
-                f"Unrecognised option `{_slack_escape(' '.join(options))}`. "
+                f"Unrecognised option `{slack_text.escape(' '.join(options))}`. "
                 f"{_usage_hint(repos, 'release')}\n"
                 f"To replace a release that is already in flight, add "
                 f"`{_SUPERSEDE} <version>` naming it.",
@@ -304,7 +300,7 @@ async def _guard_release_start(
     if in_flight and supersede != in_flight["version"]:
         version = in_flight["version"]
         changed = (
-            f"You confirmed `{_slack_escape(supersede)}`, but that is not what is "
+            f"You confirmed `{slack_text.escape(supersede)}`, but that is not what is "
             "in flight now. "
             if supersede is not None
             else ""
@@ -534,7 +530,7 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     if issue is None:
         status = "✅ no open release"
     else:
-        issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
+        issue_text = f"<{issue['url']}|{slack_text.escape(issue['title'])}>"
         checked, total = github.checklist_status(issue["body"])
         # A gate with no checklist items (an infrastructure-only gate whose
         # changes list no pull requests) would read "0/0 checked": noise.
@@ -728,7 +724,7 @@ async def _promote(  # noqa: PLR0913
         text = (
             f"⚠️ <@{user}> promoted `{app_name}` {issue['title']} with "
             f"{len(unchecked)} unchecked box(es), skipping the checklist: "
-            f"{_slack_escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
+            f"{slack_text.escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
         )
         await respond(text)
         await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
@@ -1683,7 +1679,7 @@ async def _cmd_hotfix(repos, ack, respond, command, context):
         if not refs:
             problem = "`/doof hotfix` needs the commit to hotfix."
         else:
-            names = ", ".join(f"`{_slack_escape(ref)}`" for ref in bad)
+            names = ", ".join(f"`{slack_text.escape(ref)}`" for ref in bad)
             verb = "is not a commit SHA" if len(bad) == 1 else "are not commit SHAs"
             problem = f"{names} {verb}."
         await _refuse(respond, f"{problem}\n{_usage_hint(repos, 'hotfix')}")
@@ -2250,7 +2246,7 @@ def _attribution(command: dict[str, Any], context: dict[str, Any] | None) -> str
     # Escape after cutting, or the cut lands mid-entity. The echo is whatever
     # someone typed and it goes inside a code span, so a backtick in it would
     # close the span and let the rest render as mrkdwn.
-    invocation = _slack_escape(invocation).replace("`", "'")
+    invocation = slack_text.escape(invocation).replace("`", "'")
     return f"<@{user}> requested `{invocation}`"
 
 

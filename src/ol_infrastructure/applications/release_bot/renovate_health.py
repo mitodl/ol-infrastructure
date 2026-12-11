@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import security_fix_owners as owners
+import slack_text
 
 log = logging.getLogger(__name__)
 
@@ -61,13 +62,9 @@ _MANIFESTS = {
 }
 
 
-def _text(raw: object) -> str:
-    """Escape repo-sourced text for Slack, as bot._slack_escape does.
-
-    Dashboard bodies and config files are editable by anyone with write access
-    to a repo, so a `<!channel>` or a fake link in them must reach Slack inert.
-    """
-    return str(raw).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+# Dashboard bodies and config files are editable by anyone with write access to
+# a repo, so a `<!channel>` or a fake link in them must reach Slack inert.
+_text = slack_text.escape
 
 
 def _code(raw: object) -> str:
@@ -87,20 +84,64 @@ def _renovate_issues(repo: Any, **filters: Any) -> list[Any]:
     return list(repo.get_issues(creator=_RENOVATE, **filters))
 
 
-def last_activity(repo: Any) -> datetime | None:
-    """Return when Renovate last opened or updated a PR or issue in *repo*."""
+# Renovate's own branch commits: humans comment on and label Renovate PRs,
+# which moves their updated_at, but Renovate alone rebases its branches.
+_BRANCHES_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    refs(refPrefix: "refs/heads/renovate/", first: 50,
+         orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
+      nodes { target { ... on Commit { committedDate author { name } } } }
+    }
+  }
+}
+"""
+
+
+def last_activity(
+    repo: Any, repo_slug: str, dashboard_updated: datetime | None = None
+) -> datetime | None:
+    """Return when Renovate itself last did something in *repo*.
+
+    The latest of its newest commit on a `renovate/*` branch (it rewrites them
+    on every rebase), the creation of its newest PR or issue, and the last
+    update to its dashboard (which it rewrites whenever an update's state
+    changes, even with nothing to push). None of these moves when a person
+    comments on or labels an old Renovate PR.
+    """
+    # shortcut: a person ticking a dashboard checkbox also updates it; if
+    # Renovate is stalled it won't act on the tick, so the repo is flagged
+    # again stale_days later.
+    owner, name = repo_slug.split("/", 1)
+    _, data = repo.requester.graphql_query(
+        _BRANCHES_QUERY, {"owner": owner, "name": name}
+    )
+    refs = (data["data"]["repository"] or {}).get("refs") or {}
+    # shortcut: a person pushing to a renovate/ branch with "renovate" in their
+    # git name would count; nobody does that today.
+    commits = [
+        datetime.fromisoformat(node["target"]["committedDate"])
+        for node in refs.get("nodes", [])
+        if "renovate" in ((node["target"] or {}).get("author") or {}).get("name", "")
+    ]
+    dashboard = [dashboard_updated] if dashboard_updated else []
+    return max([*commits[:1], *_newest_created(repo), *dashboard], default=None)
+
+
+def _newest_created(repo: Any) -> list[datetime]:
+    """Return the creation time of Renovate's newest PR or issue, if any."""
     if repo.has_issues:
         for issue in repo.get_issues(
-            creator=_RENOVATE, state="all", sort="updated", direction="desc"
+            creator=_RENOVATE, state="all", sort="created", direction="desc"
         ):
-            return issue.updated_at
-        return None
-    # With issues off the issues API refuses, so look at PRs instead.
-    pulls = repo.get_pulls(state="all", sort="updated", direction="desc")
+            return [issue.created_at]
+        return []
+    # With issues off the issues API refuses, so look at recent PRs instead.
+    pulls = repo.get_pulls(state="all", sort="created", direction="desc")
     for pr in pulls[:100]:
         if pr.user is not None and pr.user.login == _RENOVATE:
-            return pr.updated_at
-    return None
+            return [pr.created_at]
+    return []
 
 
 def dashboard_problems(body: str) -> list[str]:
@@ -200,8 +241,14 @@ def _config_problems(repo: Any) -> list[str]:
     return []
 
 
-def _activity_problems(repo: Any, now: datetime, stale_days: int) -> list[str]:
-    last = last_activity(repo)
+def _activity_problems(
+    repo: Any,
+    repo_slug: str,
+    now: datetime,
+    stale_days: int,
+    dashboard_updated: datetime | None,
+) -> list[str]:
+    last = last_activity(repo, repo_slug, dashboard_updated)
     if last is None:
         return ["Renovate has never opened a PR here"]
     if now - last >= timedelta(days=stale_days):
@@ -237,46 +284,50 @@ def _check_sync(repo_slug: str, now: datetime, stale_days: int) -> HealthResult:
     result = HealthResult(repo_slug)
     errors = []
 
-    def run(name: str, check: Any) -> None:
+    def run(name: str, check: Any) -> list[str]:
         try:
-            result.problems.extend(check())
+            return check()
         except Exception as exc:
             log.exception("Renovate health: %s check failed for %s", name, repo_slug)
-            errors.append(
-                f"{name}: {getattr(exc, 'status', None) or type(exc).__name__}"
-            )
+            status = getattr(exc, "status", None) or type(exc).__name__
+            errors.append(f"{name}: {status}")
+            return []
 
-    run("activity", lambda: _activity_problems(repo, now, stale_days))
-    if not repo.has_issues:
-        result.problems.append(
-            "issues are turned off, so Renovate has no dashboard or config-error issue"
-        )
-    else:
-        dashboard: list[Any] = []
+    dashboard: list[Any] = []
 
-        def issue_problems() -> list[str]:
-            issues = _renovate_issues(repo, state="open")
-            dashboard.extend(
-                i for i in issues if "dependency dashboard" in i.title.lower()
-            )
-            found = [] if dashboard else ["no Dependency Dashboard"]
-            found += [
-                f"config error: <{i.html_url}|#{i.number}>"
-                for i in issues
-                if "renovate configuration" in i.title.lower()
-            ]
-            if dashboard:
-                found += [
-                    f"dashboard: {problem}"
-                    for problem in dashboard_problems(dashboard[0].body or "")
-                ]
-            return found
-
-        run("issues", issue_problems)
+    def issue_problems() -> list[str]:
+        issues = _renovate_issues(repo, state="open")
+        dashboard.extend(i for i in issues if "dependency dashboard" in i.title.lower())
+        found = [] if dashboard else ["no Dependency Dashboard"]
+        found += [
+            f"config error: <{i.html_url}|#{i.number}>"
+            for i in issues
+            if "renovate configuration" in i.title.lower()
+        ]
         if dashboard:
-            managed = managed_files(dashboard[0].body or "")
-            run("alerts", lambda: _unmanaged_alerts(repo, managed))
-    run("config", lambda: _config_problems(repo))
+            found += [
+                f"dashboard: {problem}"
+                for problem in dashboard_problems(dashboard[0].body or "")
+            ]
+        return found
+
+    if repo.has_issues:
+        found = run("issues", issue_problems)
+    else:
+        found = [
+            "issues are turned off, so Renovate has no dashboard or config-error issue"
+        ]
+    # The dashboard's last update is one of the activity signals, so read it first.
+    updated = dashboard[0].updated_at if dashboard else None
+    result.problems += run(
+        "activity",
+        lambda: _activity_problems(repo, repo_slug, now, stale_days, updated),
+    )
+    result.problems += found
+    if dashboard:
+        managed = managed_files(dashboard[0].body or "")
+        result.problems += run("alerts", lambda: _unmanaged_alerts(repo, managed))
+    result.problems += run("config", lambda: _config_problems(repo))
     result.error = "; ".join(errors) or None
     return result
 
