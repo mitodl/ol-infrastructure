@@ -100,13 +100,15 @@ _SCHEMA_FILE = f"schema-{GRAVITINO_SCHEMA_VERSION}-postgresql.sql"
 # Gravitino only creates its own schema on H2, and the upstream file cannot be
 # rerun (bare CREATE INDEX statements), hence the to_regclass guard. The app
 # role has CREATEDB, which is what lets this run without a superuser.
+# CNPG 1.31+ revokes CONNECT on `postgres` from PUBLIC, so createdb must not
+# fall back to it as the maintenance database.
 _DATABASE_SCRIPT = f"""#!/bin/sh
 set -eu
 
 for database in {GRAVITINO_DATABASE} {ICEBERG_DATABASE}; do
     if [ -z "$(psql -tAc "SELECT 1 FROM pg_database WHERE datname = '${{database}}'")" ]; then
         echo "==> creating database: ${{database}}"
-        createdb "${{database}}"
+        createdb --maintenance-db=app "${{database}}"
     fi
 done
 
