@@ -73,7 +73,13 @@ class _PingdomCheckProvider(ResourceProvider):
             timeout=_REQUEST_TIMEOUT,
         )
         r.raise_for_status()
-        matches = [c["id"] for c in r.json()["checks"] if c["name"] == props["name"]]
+        listing = r.json()
+        checks, total = listing["checks"], listing["counts"]["total"]
+        if len(checks) != total:
+            # A partial listing would miss the live check and POST a duplicate.
+            msg = f"GET /checks returned {len(checks)} of {total} checks"
+            raise ValueError(msg)
+        matches = [c["id"] for c in checks if c["name"] == props["name"]]
         if len(matches) > 1:
             msg = (
                 f"{len(matches)} Pingdom checks are named {props['name']!r} "

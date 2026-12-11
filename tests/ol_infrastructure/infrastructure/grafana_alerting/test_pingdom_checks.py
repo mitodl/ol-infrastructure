@@ -36,8 +36,24 @@ def _response(payload: dict[str, Any]) -> MagicMock:
     return response
 
 
-def _listing(*checks: tuple[int, str]) -> MagicMock:
-    return _response({"checks": [{"id": i, "name": n} for i, n in checks]})
+def _listing(*checks: tuple[int, str], total: int | None = None) -> MagicMock:
+    return _response(
+        {
+            "checks": [{"id": i, "name": n} for i, n in checks],
+            "counts": {"total": len(checks) if total is None else total},
+        }
+    )
+
+
+def test_create_refuses_a_truncated_listing() -> None:
+    with patch.object(pingdom_checks, "requests") as requests:
+        requests.get.return_value = _listing((14553655, "xPro Production"), total=60)
+        requests.post.return_value = _response({"check": {"id": 99}})
+        with pytest.raises(ValueError, match="1 of 60"):
+            _PingdomCheckProvider().create(PROPS)
+
+    requests.put.assert_not_called()
+    requests.post.assert_not_called()
 
 
 def test_create_adopts_the_live_check_with_the_same_name() -> None:
