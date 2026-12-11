@@ -316,10 +316,10 @@ Python tests need the app's environment (database, settings), so run them inside
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-webapp -c app -- pytest main/envs_test.py
 ```
 
-Frontend (jest) tests don't need the cluster at all — run them from your mit-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
+Frontend (jest) tests don't need the cluster at all — run them from your learn-frontend checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
-cd ../mit-learn && yarn test useToggle   # the argument is a jest pattern
+cd ../learn-frontend && yarn test useToggle   # the argument is a jest pattern
 ```
 
 No host toolchain? The dev container has everything installed — run them there instead:
@@ -1604,7 +1604,7 @@ If `k3d-registry.localhost` has that address, run `docker stop k3d-registry.loca
 
 The Next.js build needs ~4 GB of memory. If it OOMs:
 - Increase the Docker VM memory allocation (see [Prerequisites](#prerequisites))
-- Or skip the build: with no `mit-learn` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image (and the published backend image) instead of building
+- Or skip the build: with no `learn-frontend` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image instead of building it (and with no `mit-learn` checkout, the published backend image)
 
 ### Image push retries forever on the last layer
 

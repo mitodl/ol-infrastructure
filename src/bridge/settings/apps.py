@@ -54,10 +54,10 @@ class AppRegistration:
         ahead of the first ``## `` line, which in a file managed by another
         tool lands between that tool's anchor and its heading and duplicates
         the release. ``ol-analytics-api`` does this -- scriv collects
-        hand-written fragments during the version bump. An app that shares a
-        repo with another registered app (``mit-learn-nextjs``) must also set
-        it False until the two have separate changelogs, or both flows would
-        write the one file.
+        hand-written fragments during the version bump. Two registered apps
+        sharing one repo would also have to set it False, or both flows would
+        write the one file; none does since mit-learn-nextjs moved to
+        ``mitodl/learn-frontend``.
     :param release_kind: What a release of this app ships. ``"k8s"`` builds a
         container image and deploys it with the app's Pulumi stacks. ``"tag"``
         deploys nothing: its consumers check the repository out at a tag. RC
@@ -86,14 +86,13 @@ APPS: dict[str, AppRegistration] = {
         release_resource_workflow=True,
     ),
     "mit-learn": AppRegistration(slack_channel="product-mit-learn"),
-    # mit-learn-nextjs shares mit-learn's repo *and* Slack channel -- they are
-    # independently versioned pipelines/release issues (different issue_prefix,
-    # different checklists) that both draw from the same commit history, so
-    # the same channel will see two separate "ready to promote" notifications
-    # for a change that touches both frontend and backend. Not reconciled
-    # into a single release flow here; flagging as a known wrinkle.
+    # The MIT Learn frontend, split out of mit-learn into its own repository
+    # (https://github.com/mitodl/hq/discussions/14733). It keeps mit-learn's
+    # Slack channel; the release bot names the app in every message.
     "mit-learn-nextjs": AppRegistration(
-        github_repo="mitodl/mit-learn", slack_channel="product-mit-learn"
+        github_repo="mitodl/learn-frontend",
+        slack_channel="product-mit-learn",
+        release_resource_workflow=True,
     ),
     "mitxonline": AppRegistration(
         slack_channel="product-mitx-online", release_resource_workflow=True
@@ -248,8 +247,8 @@ def release_workflow_repos() -> frozenset[str]:
     installed on. Narrow this to opted-in apps once the rollout finishes -- by then
     the two sets are the same and the over-grant is free to drop.
 
-    Deduplicated, because two app entries can share one repo -- ``mit-learn`` and
-    ``mit-learn-nextjs`` are independently versioned pipelines over the same
-    ``mitodl/mit-learn`` history.
+    Deduplicated, because two app entries could share one repo, as ``mit-learn``
+    and ``mit-learn-nextjs`` did until the frontend moved to
+    ``mitodl/learn-frontend``.
     """
     return frozenset(github_repo(app_name) for app_name in APPS)

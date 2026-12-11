@@ -9,8 +9,9 @@
 # allowedDevOrigins from NEXT_PUBLIC_ORIGIN, so the dev server accepts HMR
 # requests proxied through learn.<root-domain>.
 #
-# The build context is the mit-learn repo root (needed for yarn workspaces).
-# When the sibling mit-learn repo is not checked out, Tilt uses the prebuilt
+# The build context is the learn-frontend repo root (needed for yarn
+# workspaces); the frontend moved there from mit-learn with the same layout.
+# When the sibling learn-frontend repo is not checked out, Tilt uses the prebuilt
 # DockerHub image (mitodl/mit-learn-nextjs-app, latest or the prebuilt_tags
 # pin) without a local build; that image is the production `runner` stage (no
 # hot reload).
@@ -18,7 +19,7 @@
 load("../../tiltlib.star", "k8s_yaml_local", "current_root_domain", "prebuilt_image_tags_env")
 
 workspace_root = os.environ.get("MITOL_WORKSPACE_ROOT", config.main_dir + "/..")
-APP_DIR = os.path.join(workspace_root, "mit-learn")
+APP_DIR = os.path.join(workspace_root, "learn-frontend")
 IMAGE = 'mitodl/mit-learn-nextjs-app'
 DEPLOY_NAME = 'mitlearn-nextjs'
 PROGRAM_DIR = os.path.join(config.main_dir, 'local-dev/apps/mit-learn-nextjs/pulumi')

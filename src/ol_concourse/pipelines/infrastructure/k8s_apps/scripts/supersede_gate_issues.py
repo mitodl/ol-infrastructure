@@ -42,9 +42,10 @@ jobs interleave, either this check or the abandon job's own issue put then
 sees the issue.
 
 Only issues whose whole title is one of the two gate shapes are touched, the
-same match ``assert_gate_names_deploy.py`` uses. ``mit-learn`` and
-``mit-learn-nextjs`` share a repository, and a prefix match would close the
-other app's issues. Pull requests never match. An issue the gate consumed is
+same match ``assert_gate_names_deploy.py`` uses. Two apps can share a
+repository (``mit-learn`` and ``mit-learn-nextjs`` did until the frontend moved
+to ``mitodl/learn-frontend``), and a prefix match would close the other app's
+issues. Pull requests never match. An issue the gate consumed is
 never touched: it is labelled ``ops:consumed`` and keeps its gate title, so it
 is excluded by that label (one consumed before the label existed was renamed
 ``[CONSUMED #n]...`` and fails the title match).

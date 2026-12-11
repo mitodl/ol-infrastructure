@@ -21,6 +21,7 @@ config:
     # graph nobody queries.
   - https://github.com/mitodl/ol-infrastructure
   - https://github.com/mitodl/mit-learn
+  - https://github.com/mitodl/learn-frontend
   - https://github.com/mitodl/mitxonline
   - https://github.com/mitodl/ol-data-platform
   - https://github.com/mitodl/agent-kit
