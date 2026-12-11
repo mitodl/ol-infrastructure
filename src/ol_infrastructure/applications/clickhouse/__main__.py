@@ -2052,7 +2052,8 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
         ),
         policy_types=["Ingress"],
         ingress=[
-            # Allow same-namespace traffic (Keeper, operator, admin)
+            # Same-namespace traffic: replicas to each other (9009 part
+            # fetches, 9000 cluster queries) and the backup CronJob.
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
                 from_=[
                     kubernetes.networking.v1.NetworkPolicyPeerArgs(
@@ -2063,6 +2064,24 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
                         )
                     )
                 ],
+            ),
+            # The Altinity operator runs in kube-system. It and its
+            # metrics-exporter sidecar query every replica over HTTP on 8123
+            # (as clickhouse_operator, whose networks are the operator pod
+            # IP); without this, reconciles and the exporter stop once
+            # NetworkPolicy is enforced.
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"kubernetes.io/metadata.name": "kube-system"},
+                        ),
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"app": "clickhouse-operator"},
+                        ),
+                    )
+                ],
+                ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=8123)],
             ),
             # Allow HTTP + Native from LLMOps namespaces
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
@@ -2092,12 +2111,9 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
             ),
             # Allow Prometheus scraping from Alloy, which runs in the `grafana`
             # namespace (this used to name `monitoring`, where nothing runs).
-            #
-            # NetworkPolicy is not enforced on the data clusters today
-            # (amazon-vpc-cni enable-network-policy-controller: "false"), so
-            # none of these rules restrict anything yet. They are kept
-            # accurate so that turning enforcement on does not cut off
-            # scraping or clients.
+            # The data clusters enforce NetworkPolicy once
+            # eks:enable_network_policy is on for them, so a client missing
+            # from these rules is refused.
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
                 from_=[
                     kubernetes.networking.v1.NetworkPolicyPeerArgs(
