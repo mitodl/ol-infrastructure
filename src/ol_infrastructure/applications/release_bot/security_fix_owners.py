@@ -8,16 +8,21 @@ bots and non-developers excluded, taken in turn. When a repo has fewer than
 two, random members of the fallback teams (FALLBACK_OWNER_TEAMS) fill the
 gap. It assigns them on GitHub,
 which notifies them, and comments on the PR saying why. The two are equal
-owners; there is no primary. It posts nothing to Slack; Slack is for fixes
-still open well after they were assigned, when Platform Engineering follows
-up with both.
+owners; there is no primary.
+
+Assigning posts nothing to Slack. Slack gets one post per pass, to the
+follow-up channel, only when something is stuck: fixes still open
+`follow_up_days` after their owners were assigned (`critical_follow_up_days`
+for a Critical one), and Critical or High Dependabot alerts with no fix PR
+`alert_days` after they opened. Platform Engineering follows up from there.
 
 "In turn" needs no stored state. Every assignee on a Renovate fix PR from the
 same window counts as one turn, and the person with the fewest turns goes
 next. A restart or a missed day therefore picks up where it left off.
 
 DRY RUN UNLESS `SECURITY_FIX_OWNERS_ASSIGN=true`. A dry run only logs what it
-would assign, so the picks can be checked before anyone is assigned.
+would assign, so the picks can be checked before anyone is assigned. Likewise
+the follow-up post is only logged unless `SECURITY_FIX_OWNERS_POST=true`.
 
 Every setting is an env var with a default, set from the release bot's Pulumi
 config (`release_bot:security_fix_owners_*` in Pulumi.default.yaml); see
@@ -42,10 +47,11 @@ import logging
 import os
 import random
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import github_client
@@ -109,6 +115,16 @@ class Settings:
     # How far back a commit makes someone a candidate owner, and how far back
     # assignments count as turns.
     committer_days: int = 90
+    # Post the follow-ups to Slack; otherwise only log what would be posted.
+    post: bool = False
+    # Where follow-ups go: a channel name or id the bot can post to.
+    channel: str = "devops-warnings"
+    # Days after its owners were assigned that an open fix gets a follow-up.
+    follow_up_days: int = 7
+    # The same for a Critical fix, sooner: VM-4 gives those 7 days from the report.
+    critical_follow_up_days: int = 2
+    # Days a Critical or High alert can stay open with no fix PR.
+    alert_days: int = 7
 
 
 def load_settings() -> Settings:
@@ -143,6 +159,13 @@ def load_settings() -> Settings:
         run_at=parsed("RUN_AT", parse_run_at, defaults.run_at),
         timezone=parsed("TIMEZONE", ZoneInfo, defaults.timezone),
         committer_days=parsed("COMMITTER_DAYS", _positive_int, defaults.committer_days),
+        post=parsed("POST", _true_or_false, defaults.post),
+        channel=env("CHANNEL") or defaults.channel,
+        follow_up_days=parsed("FOLLOW_UP_DAYS", _positive_int, defaults.follow_up_days),
+        critical_follow_up_days=parsed(
+            "CRITICAL_FOLLOW_UP_DAYS", _positive_int, defaults.critical_follow_up_days
+        ),
+        alert_days=parsed("ALERT_DAYS", _positive_int, defaults.alert_days),
     )
 
 
@@ -237,12 +260,41 @@ class Assignment:
         return [o.login for o in self.owners if o.login not in self.pr.assignees]
 
 
+@dataclass(frozen=True)
+class FollowUp:
+    """An open fix whose owners were assigned long enough ago to follow up."""
+
+    pr: FixPR
+    # When the first of its current owners was assigned.
+    assigned_at: datetime
+    # The highest severity among the open alerts it fixes; None when none match.
+    severity: str | None = None
+
+
+@dataclass(frozen=True)
+class UnfixedAlert:
+    """A package's open Critical or High alerts in a repo, with no fix PR."""
+
+    repo: str
+    package: str
+    severity: str
+    count: int
+    # When the oldest of these alerts was opened.
+    oldest: datetime
+
+
 @dataclass
 class RepoResult:
     repo: str
     assignments: list[Assignment] = field(default_factory=list)
     # Reading the repo failed, so it has no assignments.
     error: str | None = None
+    follow_ups: list[FollowUp] = field(default_factory=list)
+    unfixed: list[UnfixedAlert] = field(default_factory=list)
+    # Reading alerts or a fix's assignment history failed, so the follow-ups
+    # may be incomplete (e.g. without alerts every fix waits the full
+    # follow_up_days); the owner assignments are unaffected.
+    follow_up_error: str | None = None
     # Assigning failed for these PRs (with the HTTP status); left out of
     # `assignments`, which then lists only what actually happened.
     assign_failures: list[tuple[FixPR, str]] = field(default_factory=list)
@@ -388,6 +440,140 @@ def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
     ]
 
 
+_SEVERITIES = ("low", "medium", "high", "critical")
+_URGENT = frozenset({"high", "critical"})
+
+
+def _severity(alert: Any) -> str:
+    return alert.security_advisory.severity.lower()
+
+
+def _highest(severities: Iterable[str]) -> str | None:
+    return max(severities, key=_SEVERITIES.index, default=None)
+
+
+def fixes_alert(title: str, alert: Any) -> bool:
+    """Return whether the fix PR titled *title* fixes *alert*.
+
+    Renovate names the package in a fix's title ("Update dependency tar to
+    v7.5.2 [SECURITY]"). Lock file maintenance names none, but it is what
+    updates indirect dependencies, so it counts for every alert that isn't on
+    a direct one.
+    """
+    # shortcut: assumes a lock refresh fixes every indirect alert, so one held
+    # back by a version cap reads as having a fix; read the PR's diff if that
+    # turns out to hide stuck alerts.
+    title = title.lower()
+    if "lock file maintenance" in title:
+        return alert.dependency.relationship != "direct"
+    return alert.dependency.package.name.lower() in title.split()
+
+
+# REST's issue events drop the oldest events on a busy PR (a Renovate PR
+# rebased hundreds of times loses its `assigned` event), so ask GraphQL for
+# assignments only.
+_ASSIGNED_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      timelineItems(itemTypes: [ASSIGNED_EVENT], last: 100) {
+        nodes {
+          ... on AssignedEvent {
+            createdAt
+            assignee { ... on User { login } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _assigned_at(issue: Any) -> datetime | None:
+    """Return when the first of *issue*'s current assignees was assigned."""
+    current = {user.login for user in issue.assignees}
+    _, data = issue.requester.graphql_query(_ASSIGNED_QUERY, {"id": issue.node_id})
+    node = data["data"]["node"] or {}
+    return min(
+        (
+            datetime.fromisoformat(item["createdAt"])
+            for item in node.get("timelineItems", {}).get("nodes", [])
+            if (item.get("assignee") or {}).get("login") in current
+        ),
+        default=None,
+    )
+
+
+def _stuck(
+    repo: Any,
+    repo_slug: str,
+    open_fixes: list[Any],
+    now: datetime,
+    settings: Settings,
+) -> tuple[list[FollowUp], list[UnfixedAlert], str | None]:
+    """Return the fixes due a follow-up and the alerts with no fix PR.
+
+    Also the last read error, if any. Without alerts every assigned fix still
+    gets its follow-up, on the non-Critical schedule; a fix whose assignment
+    history can't be read is left out.
+    """
+    error = None
+    try:
+        alerts = list(repo.get_dependabot_alerts(state="open"))
+    except Exception as exc:
+        log.exception("Security fix owners: failed to read alerts for %s", repo_slug)
+        error = f"alerts: {getattr(exc, 'status', None) or type(exc).__name__}"
+        alerts = []
+    follow_ups = []
+    for issue in open_fixes:
+        if not issue.assignees:
+            continue
+        try:
+            assigned_at = _assigned_at(issue)
+        except Exception as exc:
+            log.exception("Security fix owners: no assignment time for %s", issue)
+            error = f"#{issue.number}: {type(exc).__name__}"
+            continue
+        if assigned_at is None:
+            continue
+        severity = _highest(_severity(a) for a in alerts if fixes_alert(issue.title, a))
+        days = (
+            settings.critical_follow_up_days
+            if severity == "critical"
+            else settings.follow_up_days
+        )
+        if now - assigned_at >= timedelta(days=days):
+            pr = FixPR(
+                repo_slug,
+                issue.number,
+                issue.title,
+                issue.html_url,
+                tuple(user.login for user in issue.assignees),
+            )
+            follow_ups.append(FollowUp(pr, assigned_at, severity))
+    cutoff = now - timedelta(days=settings.alert_days)
+    by_package: dict[str, list[Any]] = {}
+    for alert in alerts:
+        if (
+            _severity(alert) in _URGENT
+            and alert.created_at <= cutoff
+            and not any(fixes_alert(issue.title, alert) for issue in open_fixes)
+        ):
+            by_package.setdefault(alert.dependency.package.name, []).append(alert)
+    unfixed = [
+        UnfixedAlert(
+            repo_slug,
+            package,
+            _highest(_severity(a) for a in group) or "high",
+            len(group),
+            min(a.created_at for a in group),
+        )
+        for package, group in sorted(by_package.items())
+    ]
+    return follow_ups, unfixed, error
+
+
 def owner_comment(assignment: Assignment) -> str:
     """Return the PR comment telling the owners why they were assigned."""
     names, verb = _names(assignment.owners)
@@ -425,9 +611,10 @@ def _repo_owners_sync(
     # Open fixes are read without a date filter: `since` is "updated since",
     # and a fix nobody has touched for 90 days is the one most in need of an
     # owner. Turns come from the window only.
+    open_fixes = _renovate_fixes(repo, state="open")
     issues = {
         issue.number: issue
-        for issue in _renovate_fixes(repo, state="open")
+        for issue in open_fixes
         if len(issue.assignees) < 2  # noqa: PLR2004
     }
     needing = sorted(
@@ -444,6 +631,10 @@ def _repo_owners_sync(
         key=lambda pr: pr.number,
     )
     result = RepoResult(repo_slug)
+    # Before assigning, so a fix assigned in this pass isn't due a follow-up.
+    result.follow_ups, result.unfixed, result.follow_up_error = _stuck(
+        repo, repo_slug, open_fixes, now, settings
+    )
     if not needing:
         return result
     turns: Counter[str] = Counter(
@@ -538,6 +729,9 @@ def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
     for result in results:
         if result.error:
             lines.append(f"{result.repo}: couldn't read it ({result.error})")
+        if result.follow_up_error:
+            error = result.follow_up_error
+            lines.append(f"{result.repo}: follow-ups may be incomplete ({error})")
         lines.extend(
             f"{pr.repo}#{pr.number}: couldn't assign owners ({status})"
             for pr, status in result.assign_failures
@@ -561,3 +755,47 @@ def _describe(owner: Owner, pr: FixPR) -> str:
     if owner.login in pr.assignees:
         return f"{owner.login} (already assigned)"
     return f"{owner.login} (team fallback)" if owner.from_team else owner.login
+
+
+def follow_up_text(
+    results: list[RepoResult], mentions: Mapping[str, str], now: datetime
+) -> str | None:
+    """Return the Slack post for stuck fixes and unfixed alerts, or None.
+
+    *mentions* maps a GitHub login to its Slack mention; a login missing from
+    it is shown as plain text.
+    """
+    follow_ups = sorted(
+        (f for r in results for f in r.follow_ups), key=lambda f: f.assigned_at
+    )
+    unfixed = sorted((a for r in results for a in r.unfixed), key=lambda a: a.oldest)
+    if not follow_ups and not unfixed:
+        return None
+    lines = [f"*Security fixes that need a follow-up* (<{_TRACKING_ISSUE}|hq#14414>)"]
+    if follow_ups:
+        lines.append("Still open after their owners were assigned:")
+        for f in follow_ups:
+            owners = ", ".join(mentions.get(o, f"`{o}`") for o in f.pr.assignees)
+            severity = f" ({f.severity})" if f.severity else ""
+            lines.append(
+                f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: "
+                f"{(now - f.assigned_at).days} days since {owners} "
+                f"{'was' if len(f.pr.assignees) == 1 else 'were'} assigned"
+            )
+    if unfixed:
+        lines.append("Critical or High alerts with no fix PR:")
+        for a in unfixed:
+            url = (
+                f"https://github.com/{a.repo}/security/dependabot"
+                f"?q=is%3Aopen+package%3A{quote(a.package)}"
+            )
+            alerts = "alert" if a.count == 1 else "alerts"
+            lines.append(
+                f"• <{url}|{_short(a.repo)} {a.package}> ({a.severity}, "
+                f"{a.count} {alerts}): oldest opened {(now - a.oldest).days} days ago"
+            )
+    return "\n".join(lines)
+
+
+def _short(repo: str) -> str:
+    return repo.removeprefix("mitodl/")

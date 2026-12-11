@@ -33,6 +33,11 @@ def _issue(number, title, *, state="open", assignees=(), is_pr=True):
     issue.html_url = f"https://github.com/mitodl/repo/pull/{number}"
     issue.assignees = [_user(a) for a in assignees]
     issue.pull_request = object() if is_pr else None
+    # No assignment history unless a test gives it one (see _assigned).
+    issue.requester.graphql_query.return_value = (
+        {},
+        {"data": {"node": {"timelineItems": {"nodes": []}}}},
+    )
     return issue
 
 
@@ -315,7 +320,17 @@ def test_summarize_one_line_per_pr_and_failure():
 
 
 def test_load_settings_defaults(monkeypatch):
-    for name in ("ASSIGN", "RUN_AT", "TIMEZONE", "COMMITTER_DAYS"):
+    for name in (
+        "ASSIGN",
+        "RUN_AT",
+        "TIMEZONE",
+        "COMMITTER_DAYS",
+        "POST",
+        "CHANNEL",
+        "FOLLOW_UP_DAYS",
+        "CRITICAL_FOLLOW_UP_DAYS",
+        "ALERT_DAYS",
+    ):
         monkeypatch.delenv(f"SECURITY_FIX_OWNERS_{name}", raising=False)
     assert so.load_settings() == so.Settings()
 
@@ -340,6 +355,10 @@ def test_load_settings_reads_each_env_var(monkeypatch):
         ("COMMITTER_DAYS", "0"),
         ("COMMITTER_DAYS", "ninety"),
         ("ASSIGN", "yes"),
+        ("POST", "yes"),
+        ("FOLLOW_UP_DAYS", "0"),
+        ("CRITICAL_FOLLOW_UP_DAYS", "two"),
+        ("ALERT_DAYS", "-1"),
     ],
 )
 def test_load_settings_falls_back_on_a_bad_value(monkeypatch, name, value):
@@ -568,3 +587,191 @@ def test_repo_owners_lets_an_assignee_of_one_fix_fill_another(repo, monkeypatch)
 def test_fallback_teams_ignores_a_malformed_value(monkeypatch, value):
     monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", value)
     assert so.fallback_teams() == []
+
+
+def _alert(package, severity="high", days_ago=10, relationship="direct"):
+    return SimpleNamespace(
+        security_advisory=SimpleNamespace(severity=severity),
+        dependency=SimpleNamespace(
+            package=SimpleNamespace(name=package), relationship=relationship
+        ),
+        created_at=NOW - timedelta(days=days_ago),
+    )
+
+
+def _assigned(issue, *events):
+    """Give *issue* `assigned` events, each a (login, days ago) pair."""
+    nodes = [
+        {
+            "createdAt": (NOW - timedelta(days=days)).isoformat(),
+            "assignee": {"login": u},
+        }
+        for u, days in events
+    ]
+    issue.requester.graphql_query.return_value = (
+        {},
+        {"data": {"node": {"timelineItems": {"nodes": nodes}}}},
+    )
+    return issue
+
+
+def test_load_settings_reads_the_follow_up_settings(monkeypatch):
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_POST", "true")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_CHANNEL", "C0123")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_FOLLOW_UP_DAYS", "5")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_CRITICAL_FOLLOW_UP_DAYS", "1")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_ALERT_DAYS", "3")
+    assert so.load_settings() == so.Settings(
+        post=True,
+        channel="C0123",
+        follow_up_days=5,
+        critical_follow_up_days=1,
+        alert_days=3,
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "alert", "fixes"),
+    [
+        ("Update dependency tar to v7.5.2 [SECURITY]", _alert("tar"), True),
+        (
+            "chore(deps): update dependency gitpython [security]",
+            _alert("GitPython"),
+            True,
+        ),
+        ("Update dependency tarball to v2 [SECURITY]", _alert("tar"), False),
+        ("Lock file maintenance", _alert("ws", relationship="transitive"), True),
+        ("Lock file maintenance", _alert("ws", relationship="unknown"), True),
+        ("Lock file maintenance", _alert("ws", relationship="direct"), False),
+    ],
+)
+def test_fixes_alert(title, alert, fixes):
+    assert so.fixes_alert(title, alert) is fixes
+
+
+def test_repo_owners_follows_up_a_fix_a_week_after_its_owners_were_assigned(repo):
+    due = _assigned(
+        _issue(4, "Update x [SECURITY]", assignees=["alice", "bob"]),
+        ("carol", 20),  # unassigned since, so not counted
+        ("alice", 8),
+        ("bob", 3),
+    )
+    recent = _assigned(_issue(5, "Update y [SECURITY]", assignees=["bob"]), ("bob", 6))
+    unassigned = _issue(6, "Update z [SECURITY]")
+    _issues_by_state(repo, [due, recent, unassigned])
+    repo.get_commits.return_value = []
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [
+        (f.pr.number, f.pr.assignees, f.assigned_at) for f in result.follow_ups
+    ] == [(4, ("alice", "bob"), NOW - timedelta(days=8))]
+    unassigned.requester.graphql_query.assert_not_called()
+    (query, variables) = due.requester.graphql_query.call_args.args
+    assert "ASSIGNED_EVENT" in query
+    assert variables == {"id": due.node_id}
+
+
+def test_repo_owners_follows_up_a_critical_fix_sooner(repo):
+    critical = _assigned(
+        _issue(4, "Update dependency tar [SECURITY]", assignees=["a"]), ("a", 2)
+    )
+    high = _assigned(
+        _issue(5, "Update dependency ws [SECURITY]", assignees=["a"]), ("a", 2)
+    )
+    _issues_by_state(repo, [critical, high])
+    repo.get_dependabot_alerts.return_value = [
+        _alert("tar", "critical"),
+        _alert("tar", "medium"),
+        _alert("ws", "high"),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [(f.pr.number, f.severity) for f in result.follow_ups] == [(4, "critical")]
+    repo.get_dependabot_alerts.assert_called_once_with(state="open")
+
+
+def test_repo_owners_reports_old_urgent_alerts_with_no_fix_pr(repo):
+    _issues_by_state(
+        repo,
+        [
+            _issue(4, "Update dependency next [SECURITY]", assignees=["a", "b"]),
+            _issue(5, "Lock file maintenance", assignees=["a", "b"]),
+        ],
+    )
+    repo.get_dependabot_alerts.return_value = [
+        _alert("ws", "high", days_ago=9),
+        _alert("ws", "critical", days_ago=30),
+        _alert("pyyaml", "medium", days_ago=30),  # not Critical or High
+        _alert("vite", "high", days_ago=3),  # too recent
+        _alert("next", "critical", days_ago=30),  # has a fix PR
+        _alert("tar", "high", days_ago=30, relationship="transitive"),  # lock refresh
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert result.unfixed == [
+        so.UnfixedAlert("mitodl/repo", "ws", "critical", 2, NOW - timedelta(days=30))
+    ]
+
+
+def test_repo_owners_still_follows_up_when_alerts_cannot_be_read(repo):
+    fix = _assigned(_issue(4, "Update x [SECURITY]", assignees=["a", "b"]), ("a", 7))
+    _issues_by_state(repo, [fix])
+    repo.get_dependabot_alerts.side_effect = type("E", (Exception,), {"status": 403})()
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert result.error is None
+    assert result.follow_up_error == "alerts: 403"
+    assert [(f.pr.number, f.severity) for f in result.follow_ups] == [(4, None)]
+    assert "mitodl/repo: follow-ups may be incomplete (alerts: 403)" in so.summarize(
+        [result], assign=False
+    )
+
+
+def test_repo_owners_still_assigns_when_an_assignment_history_fails(repo):
+    broken = _issue(4, "Update x [SECURITY]", assignees=["alice"])
+    broken.requester.graphql_query.side_effect = RuntimeError("timeout")
+    _issues_by_state(repo, [broken])
+    repo.get_commits.return_value = [_commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    assert result.error is None
+    assert result.follow_up_error == "#4: RuntimeError"
+    broken.add_to_assignees.assert_called_once_with("bob")
+
+
+def test_follow_up_text_is_none_when_nothing_is_stuck():
+    assert so.follow_up_text([so.RepoResult("mitodl/repo")], {}, NOW) is None
+
+
+def test_follow_up_text_lists_stuck_fixes_then_unfixed_alerts():
+    pr = so.FixPR("mitodl/repo", 4, "Update tar", "https://x/4", ("alice", "bob"))
+    lone = so.FixPR("mitodl/other", 9, "Update ws", "https://x/9", ("carol",))
+    result = so.RepoResult(
+        "mitodl/repo",
+        follow_ups=[
+            so.FollowUp(pr, NOW - timedelta(days=3), "critical"),
+            so.FollowUp(lone, NOW - timedelta(days=8)),
+        ],
+        unfixed=[
+            so.UnfixedAlert("mitodl/repo", "@scope/pkg", "high", 1, NOW - timedelta(9))
+        ],
+    )
+
+    text = so.follow_up_text([result], {"alice": "<@U1>"}, NOW)
+
+    assert text.splitlines() == [
+        "*Security fixes that need a follow-up* "
+        "(<https://github.com/mitodl/hq/issues/14414|hq#14414>)",
+        "Still open after their owners were assigned:",
+        "• <https://x/9|other#9>: 8 days since `carol` was assigned",
+        "• <https://x/4|repo#4> (critical): 3 days since <@U1>, `bob` were assigned",
+        "Critical or High alerts with no fix PR:",
+        "• <https://github.com/mitodl/repo/security/dependabot"
+        "?q=is%3Aopen+package%3A%40scope/pkg|repo @scope/pkg> (high, 1 alert): "
+        "oldest opened 9 days ago",
+    ]

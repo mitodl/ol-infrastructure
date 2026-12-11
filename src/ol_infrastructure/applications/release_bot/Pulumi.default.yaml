@@ -10,5 +10,14 @@ config:
   release_bot:security_fix_owners_timezone: America/New_York
   # Days of commits that make someone a candidate owner.
   release_bot:security_fix_owners_committer_days: "90"
+  # Follow-ups: one post per pass listing fixes still open this many days
+  # after their owners were assigned (Critical sooner), and Critical or High
+  # alerts with no fix PR this many days after they opened. "false" only logs
+  # the post.
+  release_bot:security_fix_owners_post: "false"
+  release_bot:security_fix_owners_channel: devops-warnings
+  release_bot:security_fix_owners_follow_up_days: "7"
+  release_bot:security_fix_owners_critical_follow_up_days: "2"
+  release_bot:security_fix_owners_alert_days: "7"
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG8fw3M8Hlc3o1k8H6ZZVBIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMIZ4r8lx++C0NH8NsAgEQgDs/gJacFqyotzBvtEp4j4JpwUl4z0UNeikxGbVMJqRT5uGRWANdwOc6rNSRALNH0KUzqLBsWiBwikc9GQ==

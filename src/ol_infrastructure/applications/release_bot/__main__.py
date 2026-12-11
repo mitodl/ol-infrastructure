@@ -223,14 +223,26 @@ security_fix_owners_settings = {
         ("security_fix_owners_run_at", "SECURITY_FIX_OWNERS_RUN_AT"),
         ("security_fix_owners_timezone", "SECURITY_FIX_OWNERS_TIMEZONE"),
         ("security_fix_owners_committer_days", "SECURITY_FIX_OWNERS_COMMITTER_DAYS"),
+        ("security_fix_owners_post", "SECURITY_FIX_OWNERS_POST"),
+        ("security_fix_owners_channel", "SECURITY_FIX_OWNERS_CHANNEL"),
+        ("security_fix_owners_follow_up_days", "SECURITY_FIX_OWNERS_FOLLOW_UP_DAYS"),
+        (
+            "security_fix_owners_critical_follow_up_days",
+            "SECURITY_FIX_OWNERS_CRITICAL_FOLLOW_UP_DAYS",
+        ),
+        ("security_fix_owners_alert_days", "SECURITY_FIX_OWNERS_ALERT_DAYS"),
     )
     if (value := bot_config.get(key))
 }
-if security_fix_owners_settings.get(
-    "SECURITY_FIX_OWNERS_ASSIGN", "false"
-).lower() not in {"true", "false"}:
-    msg = 'release_bot:security_fix_owners_assign must be "true" or "false"'
-    raise ValueError(msg)
+for _switch in ("ASSIGN", "POST"):
+    if security_fix_owners_settings.get(
+        f"SECURITY_FIX_OWNERS_{_switch}", "false"
+    ).lower() not in {"true", "false"}:
+        msg = (
+            f"release_bot:security_fix_owners_{_switch.lower()} must be "
+            '"true" or "false"'
+        )
+        raise ValueError(msg)
 if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
     # Same rule as security_fix_owners.parse_run_at: HH:MM, before 23:00.
     _run_at = security_fix_owners_settings["SECURITY_FIX_OWNERS_RUN_AT"]
@@ -239,9 +251,13 @@ if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
         raise ValueError(msg)
 if "SECURITY_FIX_OWNERS_TIMEZONE" in security_fix_owners_settings:
     ZoneInfo(security_fix_owners_settings["SECURITY_FIX_OWNERS_TIMEZONE"])
-if int(security_fix_owners_settings.get("SECURITY_FIX_OWNERS_COMMITTER_DAYS", 1)) < 1:
-    msg = "release_bot:security_fix_owners_committer_days must be at least 1"
-    raise ValueError(msg)
+for _days in ("COMMITTER", "FOLLOW_UP", "CRITICAL_FOLLOW_UP", "ALERT"):
+    if (
+        int(security_fix_owners_settings.get(f"SECURITY_FIX_OWNERS_{_days}_DAYS", 1))
+        < 1
+    ):
+        msg = f"release_bot:security_fix_owners_{_days.lower()}_days must be at least 1"
+        raise ValueError(msg)
 
 resource_name = "release-bot-production"
 namespace = "operations"
