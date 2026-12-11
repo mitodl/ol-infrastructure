@@ -58,6 +58,20 @@ _MANIFESTS = {
 }
 
 
+def _text(raw: object) -> str:
+    """Escape repo-sourced text for Slack, as bot._slack_escape does.
+
+    Dashboard bodies and config files are editable by anyone with write access
+    to a repo, so a `<!channel>` or a fake link in them must reach Slack inert.
+    """
+    return str(raw).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _code(raw: object) -> str:
+    """Return *raw* as a Slack code span that a backtick in it can't close."""
+    return f"`{_text(raw).replace('`', "'")}`"
+
+
 @dataclass
 class HealthResult:
     repo: str
@@ -101,7 +115,7 @@ def dashboard_problems(body: str) -> list[str]:
             section = line[3:].strip().lower()
         elif section == "repository problems" and text.startswith("- "):
             if not any(expected in text for expected in _EXPECTED_WARNINGS):
-                found.append(text[2:].strip())
+                found.append(_text(text[2:].strip()))
         elif section == "rate-limited" and "[security]" in text.lower():
             held += 1
     if held:
@@ -136,12 +150,18 @@ def is_managed(lock_file: str, ecosystem: str, managed: set[str]) -> bool | None
 def disabled_in_config(config: dict[str, Any]) -> list[str]:
     """Return the top-level settings a Renovate config turns off entirely."""
     off = [
-        f"`{key}`"
+        _code(key)
         for key, value in config.items()
         if isinstance(value, dict) and value.get("enabled") is False
     ]
     if "enabledManagers" in config:
-        off.append(f"every manager but {', '.join(config['enabledManagers'])}")
+        managers = config["enabledManagers"]
+        kept = (
+            ", ".join(_code(m) for m in managers)
+            if isinstance(managers, list)
+            else "an unreadable list"
+        )
+        off.append(f"every manager but {kept}")
     return off
 
 
@@ -172,7 +192,7 @@ def _unmanaged_alerts(repo: Any, managed: set[str]) -> list[str]:
             )
             total = sum(severities.values())
             problems.append(
-                f"Renovate doesn't manage `{lock_file}`, which has {total} open "
+                f"Renovate doesn't manage {_code(lock_file)}, which has {total} open "
                 f"{'alert' if total == 1 else 'alerts'} ({counts}); "
                 "is its manager turned off?"
             )

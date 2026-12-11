@@ -121,7 +121,7 @@ def test_disabled_in_config():
         "packageRules": [{"matchPackageNames": ["x"], "enabled": False}],
         "enabledManagers": ["pep621"],
     }
-    assert rh.disabled_in_config(config) == ["`npm`", "every manager but pep621"]
+    assert rh.disabled_in_config(config) == ["`npm`", "every manager but `pep621`"]
 
 
 def test_check_repo_flags_each_problem(repo):
@@ -204,3 +204,15 @@ def test_health_text():
         "• c: couldn't check it (403)",
     ]
     assert rh.health_text([rh.HealthResult("mitodl/b")]) is None
+
+
+def test_repo_text_reaches_slack_inert():
+    body = "## Repository Problems\n\n - <!channel> see <https://evil|here> & `x`\n"
+    assert rh.dashboard_problems(body) == [
+        "&lt;!channel&gt; see &lt;https://evil|here&gt; &amp; `x`"
+    ]
+    config = {"<!here>`": {"enabled": False}, "enabledManagers": ["a>b"]}
+    assert rh.disabled_in_config(config) == [
+        "`&lt;!here&gt;'`",
+        "every manager but `a&gt;b`",
+    ]
