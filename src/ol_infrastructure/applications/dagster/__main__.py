@@ -357,6 +357,12 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            # Every statement that grants PutObject grants this too.
+            # ol-orchestrate's FileObjectIOManager writes through an fsspec
+            # transaction, so s3fs uses a multipart upload for every file and
+            # aborts it when a copy fails, and when it commits an empty file
+            # (mitodl/ol-data-platform#3736).
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": [
@@ -370,6 +376,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": ["arn:aws:s3:::mitx-etl*", "arn:aws:s3:::mitx-etl*/*"],
@@ -380,6 +387,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
             # Lets Dagster (and operational scripts running as this role) restore
             # objects that have aged into S3 Intelligent-Tiering's archive access
@@ -399,6 +407,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::ol-warehouse-results-{stack_info.env_suffix}",
@@ -412,6 +421,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject",
         ],
         "Resource": [
@@ -426,6 +436,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject*",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::{bucket_name}" for bucket_name in dagster_pipeline_buckets
