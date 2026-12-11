@@ -192,10 +192,12 @@ path "secret-xpro/mongodb-forum" {
   capabilities = ["read"]
 }
 # X-Access-Token for the Tika service, needed by the openedx code location's
-# course_document_text asset. This flat path is the canonical one: the tika
-# stack writes it from the same `x_access_token` SOPS value it inlines as
-# `expected` in the APISIX serverless-pre-function guarding
-# tika-production.ol.mit.edu, so a token read here always matches the gateway.
+# course_document_text asset and the OCW and Canvas dlt sources. This flat path
+# is the canonical one: the tika stack writes it from the same `x_access_token`
+# SOPS value it inlines as `expected` in the APISIX serverless-pre-function
+# guarding both tika-<env>.ol.mit.edu (MIT Learn's) and
+# tika-platform-<env>.ol.mit.edu (the platform's, which Dagster calls), so a
+# token read here always matches the gateway.
 # Do not point a consumer at secret-operations/{production,rc}-apps/tika/
 # access-token -- tika_server_policy.hcl still grants those legacy env-scoped
 # paths, but applications/tika/__main__.py stopped writing them, so a reader
