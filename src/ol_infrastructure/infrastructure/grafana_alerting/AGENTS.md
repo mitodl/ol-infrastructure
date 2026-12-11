@@ -459,8 +459,8 @@ with no integration at all: no uptime check reached Rootly from then until
 After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
 confirm `integrationids` holds the value.
 
-Each `_PingdomCheck` resource calls `PUT /checks/{id}` on update and
-`DELETE /checks/{id}` on destroy. On create it first lists the account's checks
+Each `_PingdomCheck` resource calls `PUT /checks/{id}` on update and never
+deletes a check (see below). On create it first lists the account's checks
 and, if one already has the same name, updates that check in place and records
 its ID in state; it only calls `POST /checks` when no check has the name, and it
 fails if more than one does. That is how the checks created before Pulumi
@@ -470,9 +470,24 @@ dynamic-provider resource (see
 so the first `pulumi up` adopts them by name instead. Check names (`job`) must
 therefore be unique across the whole Pingdom account, including checks this
 module does not declare (`test_pingdom_checks.py` covers the declared ones).
-The Pulumi resource name is derived from `job` (`_resource_name()`) rather than
-set separately: a Pulumi rename that kept the Pingdom name would adopt the
-check under the new URN, then delete it when the old URN is removed.
+
+Adopting by name means that when a resource's URN changes (a different
+`_resource_name()`, a parent, a type), the new URN adopts the same check ID
+the old URN holds, and Pulumi deletes the old URN after creating the new one.
+A real delete there would remove every check the refactor touched, so
+`_PingdomCheck` sets `retain_on_delete` and the provider has no `delete()`:
+Pulumi drops the old URN from state and the check keeps running. The Pulumi
+resource name is derived from `job`, and `test_resource_names_are_pinned` fails
+if `_resource_name()` changes, since that would show every check as a create
+plus a delete in the preview.
+
+### Removing a Pingdom check
+
+Removing an `_SMCheck` (or `pulumi destroy`) only drops the check from Pulumi
+state. Delete it in Pingdom afterwards, in the UI or with `DELETE
+/api/3.1/checks/{id}`: otherwise it keeps running, a production check keeps
+paging Rootly once its target is gone, and it holds one of the plan's check
+slots.
 
 The checks deploy through the `grafana-alerting` simple_pulumi pipeline like the
 rest of this stack, Production only. `read()` returns the inputs unchanged, so
@@ -482,9 +497,12 @@ rest of this stack, Production only. `read()` returns the inputs unchanged, so
 ### Adding a new Pingdom check
 
 Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. Its
-`job` is the Pingdom check name. Changing a `job` later creates a check under
-the new name and deletes the old one. Set `alert_sensitivity="high"` for production services and `"low"` for
-QA/RC/staging. Set `paused=True` if the target is known to be down at creation
+`job` is the Pingdom check name. Changing a `job` later depends on the new
+name: one that leaves `_resource_name()` unchanged (e.g. a change of case)
+renames the check in place; a new name matching another live check adopts that check;
+any other new name creates a check, and the old one stays in Pingdom until it
+is deleted by hand (see above). Set `alert_sensitivity="high"` for production
+services and `"low"` for QA/RC/staging. Set `paused=True` if the target is known to be down at creation
 time. The account's plan allows 50 uptime checks: `GET /api/3.1/credits`
 reports `defaultchecklimit` and the free slots as `availabledefaultchecks`
 (8 on 2026-12-11; `availablechecks` counts extra purchased slots and reads 0).

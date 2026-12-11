@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pulumi import ResourceOptions
 
 from ol_infrastructure.infrastructure.grafana_alerting import pingdom_checks
 from ol_infrastructure.infrastructure.grafana_alerting.pingdom_checks import (
@@ -88,6 +89,36 @@ def test_declared_check_names_are_unique() -> None:
 def test_resource_names_are_unique() -> None:
     names = [pingdom_checks._resource_name(c.job) for c in pingdom_checks._CHECKS]
     assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize(
+    ("job", "resource_name"),
+    [
+        ("Airbyte QA", "airbyte-qa-pingdom"),
+        ("SSO Production - Apps Realm", "sso-production-apps-realm-pingdom"),
+        ("MITx Online Open edX Production", "mitx-online-open-edx-production-pingdom"),
+    ],
+)
+def test_resource_names_are_pinned(job: str, resource_name: str) -> None:
+    assert pingdom_checks._resource_name(job) == resource_name
+
+
+def test_checks_are_never_deleted_from_pingdom() -> None:
+    assert "delete" not in vars(_PingdomCheckProvider)
+    with patch.object(pingdom_checks.Resource, "__init__", return_value=None) as init:
+        pingdom_checks._PingdomCheck(
+            "airbyte-qa-pingdom",
+            api_token="token",
+            name="Airbyte QA",
+            host="airbyte-qa.odl.mit.edu",
+            url="/api/v1/health",
+            resolution=1,
+            probe_filters=["region:NA"],
+            tags=["qa", "airbyte"],
+            integrationids=[],
+            opts=ResourceOptions(retain_on_delete=False),
+        )
+    assert init.call_args.args[3].retain_on_delete is True
 
 
 def test_only_production_checks_carry_integrations() -> None:

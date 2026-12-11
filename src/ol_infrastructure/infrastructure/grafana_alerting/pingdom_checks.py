@@ -135,20 +135,17 @@ class _PingdomCheckProvider(ResourceProvider):
         self._put(id_, news)
         return UpdateResult(outs={**news, "check_id": id_})
 
-    def delete(self, id_: str, props: dict[str, Any]) -> None:
-        """Delete the Pingdom check. A 404 means it is already gone."""
-        r = requests.delete(
-            f"{_API_BASE}/checks/{id_}",
-            headers=self._auth(props),
-            timeout=_REQUEST_TIMEOUT,
-        )
-        if r.status_code == _HTTP_NOT_FOUND:
-            return
-        r.raise_for_status()
-
 
 class _PingdomCheck(Resource):
-    """A single Pingdom HTTP uptime check as a Pulumi resource."""
+    """A single Pingdom HTTP uptime check as a Pulumi resource.
+
+    Pulumi never deletes a check (`retain_on_delete`, and the provider has no
+    `delete()`). `create()` adopts by name, so any URN change (a renamed
+    resource, a new parent or type) leaves two URNs holding one check ID, and
+    Pulumi creates the new URN before deleting the old one: a real delete would
+    remove the check the new URN had just adopted. Removing an `_SMCheck` drops
+    it from state only; delete the check in Pingdom by hand.
+    """
 
     def __init__(  # noqa: PLR0913
         self,
@@ -180,16 +177,16 @@ class _PingdomCheck(Resource):
                 "paused": paused,
                 "check_id": None,
             },
-            opts,
+            ResourceOptions.merge(opts, ResourceOptions(retain_on_delete=True)),
         )
 
 
 def _resource_name(job: str) -> str:
     """Derive the Pulumi resource name from the Pingdom check name.
 
-    `create()` adopts a live check by name, so a Pulumi rename that kept the
-    Pingdom name would adopt the check under the new URN and then delete it
-    under the old one. Deriving one from the other leaves no such rename.
+    Changing this function renames every URN at once; `retain_on_delete` keeps
+    that from deleting the checks, but the preview still shows each one as a
+    create plus a delete. `test_resource_names_are_pinned` holds it in place.
     """
     return re.sub(r"[^a-z0-9]+", "-", job.lower()).strip("-") + "-pingdom"
 
