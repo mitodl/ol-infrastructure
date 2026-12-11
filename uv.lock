@@ -1575,7 +1575,7 @@ requires-dist = [
     { name = "pulumi-command", specifier = ">=1.0,<2" },
     { name = "pulumi-consul", specifier = ">=3.5.0,<4" },
     { name = "pulumi-eks", specifier = ">=4,<5" },
-    { name = "pulumi-fastly", specifier = ">=12,<13" },
+    { name = "pulumi-fastly", specifier = ">=13,<14" },
     { name = "pulumi-gcp", specifier = ">=10.1,<11" },
     { name = "pulumi-github", specifier = ">=6.0.0,<7" },
     { name = "pulumi-keycloak", specifier = ">=6.14.0,<7" },
@@ -2050,16 +2050,16 @@ wheels = [
 
 [[package]]
 name = "pulumi-fastly"
-version = "12.8.2"
+version = "13.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pulumi" },
     { name = "semver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/90/1f/5bb4db83fffe450e1f510f8388e799fdaa1423ad254ee62ff7a97c983706/pulumi_fastly-12.8.2.tar.gz", hash = "sha256:609b1098a815ebb96e655085928bbb6201e00d0ca089da1c86935119e690a354", size = 270193, upload-time = "2026-10-28T10:57:46.328Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/56/e9/bda23f1db5606ec309637847fcf093de941c3e080e56596a282374e6b4a4/pulumi_fastly-13.1.0.tar.gz", hash = "sha256:bd0e99bbe0531f898b9528a0c6c29997562acbbd54052c69b112f291933d9a21", size = 285203, upload-time = "2026-12-04T03:46:49.977Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/5a/db356d70a16d5b80dce61e7bdc8fdfd80974feac6d8792fca6243537f198/pulumi_fastly-12.8.2-py3-none-any.whl", hash = "sha256:425c945abafa33a4fa1522083e0c2c1eeef2d4f034b746ed32ba1f93dedd810b", size = 411443, upload-time = "2026-10-28T10:57:44.526Z" },
+    { url = "https://files.pythonhosted.org/packages/55/ad/3dd6c287c3b976338ef13ccc0ee6c2ebb49f6d79a00d37e9958981cced96/pulumi_fastly-13.1.0-py3-none-any.whl", hash = "sha256:b32976e0ad1b1acac040824d8e82cff8b43ba0f6c7e269ba7cf76fc7e9bb9333", size = 436226, upload-time = "2026-12-04T03:46:48.706Z" },
 ]
 
 [[package]]
