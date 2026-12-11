@@ -635,8 +635,11 @@ HTTP_HEADERS = {"X-Frame-Options": "ALLOWALL"}
 
 
 LOG_RETENTION_DAYS = 180
-# Rows deleted per minute, so a backlog clears in batches the database absorbs.
-LOG_PRUNE_MAX_ROWS_PER_RUN = 10_000
+# Rows deleted per hourly run. Production logged about 6,800 rows a day in the 180
+# days to 2026-12-11, so this keeps up and clears a backlog in batches the
+# database absorbs. logs has no index on dttm, so each run scans the table for
+# rows past retention, which is why it runs hourly and not every minute.
+LOG_PRUNE_MAX_ROWS_PER_RUN = 50_000
 
 
 class CeleryConfig:  # pylint: disable=too-few-public-methods
@@ -670,7 +673,7 @@ class CeleryConfig:  # pylint: disable=too-few-public-methods
         # that text cut out, so Superset itself needs only recent rows.
         "prune_logs": {
             "task": "prune_logs",
-            "schedule": crontab(minute="*", hour="*"),
+            "schedule": crontab(minute=30, hour="*"),
             "kwargs": {
                 "retention_period_days": LOG_RETENTION_DAYS,
                 "max_rows_per_run": LOG_PRUNE_MAX_ROWS_PER_RUN,
