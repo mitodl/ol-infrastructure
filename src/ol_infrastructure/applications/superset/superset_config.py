@@ -634,6 +634,11 @@ ENABLE_CORS = True
 HTTP_HEADERS = {"X-Frame-Options": "ALLOWALL"}
 
 
+LOG_RETENTION_DAYS = 180
+# Rows deleted per minute, so a backlog clears in batches the database absorbs.
+LOG_PRUNE_MAX_ROWS_PER_RUN = 10_000
+
+
 class CeleryConfig:  # pylint: disable=too-few-public-methods
     # Build redis URLs from env (REDIS_HOST/PORT provided by chart, REDIS_TOKEN from
     # env)
@@ -659,6 +664,17 @@ class CeleryConfig:  # pylint: disable=too-few-public-methods
         "reports.prune_log": {
             "task": "reports.prune_log",
             "schedule": crontab(minute=0, hour=0),
+        },
+        # The logs table keeps filter values, including learner emails typed into
+        # lookups. ol-data-platform loads it into the warehouse append-only, with
+        # that text cut out, so Superset itself needs only recent rows.
+        "prune_logs": {
+            "task": "prune_logs",
+            "schedule": crontab(minute="*", hour="*"),
+            "kwargs": {
+                "retention_period_days": LOG_RETENTION_DAYS,
+                "max_rows_per_run": LOG_PRUNE_MAX_ROWS_PER_RUN,
+            },
         },
     }
 
