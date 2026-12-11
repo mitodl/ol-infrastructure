@@ -34,7 +34,7 @@ jobs:
         persist-credentials: false   # ADAPT: private repositories delete this block (contract §3.1)
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951   # v10.4.2
       with:
-        version: "0.13.11"
+        version: "0.13.13"
     - name: Install prek from uv.lock
       run: |
         uv sync --frozen --only-group prek
