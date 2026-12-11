@@ -135,6 +135,7 @@ cluster_stack.require_output("namespaces").apply(
 
 keycloak_issuer = hindsight_config.require("keycloak_issuer")
 alert_tier = AlertTier(hindsight_config.require("alert_tier"))
+forget_alert_tier = AlertTier(hindsight_config.require("forget_alert_tier"))
 embeddings_metering = hindsight_config.require_bool("embeddings_metering")
 
 ################################
@@ -642,7 +643,7 @@ create_forget_job(
     stack_info=stack_info,
     namespace=NAMESPACE,
     k8s_app_labels=k8s_app_labels,
-    alert_tier=alert_tier,
+    alert_tier=forget_alert_tier,
     vault_address=Config("vault").require("address"),
     vault_auth_endpoint=cluster_stack.require_output("vault_auth_endpoint"),
     db_mount=hindsight_db_vault_backend.db_mount.path,

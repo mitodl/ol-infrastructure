@@ -4,7 +4,10 @@ encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwHMToGORRNtpDFN8d
 config:
   hindsight:admin_clients:
   - ol-memory-admin-client
-  hindsight:alert_tier: ticket
+  # Learner memory is user-facing in learn-ai and mit-learn. A failed daily
+  # forget run is retried by the next one, so it waits for business hours.
+  hindsight:alert_tier: page
+  hindsight:forget_alert_tier: notify
   hindsight:api_cpu: 500m
   hindsight:api_memory: 1Gi
   # The HPA scales between these on CPU. Keep api_max_replicas *

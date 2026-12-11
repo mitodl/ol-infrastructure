@@ -5,6 +5,7 @@ config:
   hindsight:admin_clients:
   - ol-memory-admin-client
   hindsight:alert_tier: ticket
+  hindsight:forget_alert_tier: ticket
   hindsight:api_cpu: 500m
   hindsight:api_memory: 1Gi
   # The HPA scales between these on CPU. Keep api_max_replicas *
