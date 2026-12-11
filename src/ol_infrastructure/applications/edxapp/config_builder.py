@@ -138,9 +138,9 @@ def build_base_general_config() -> ConfigDict:
         # matches HIGH_MEM_CELERY_TERMINATION_GRACE_PERIOD_SECONDS in
         # k8s_resources.py rather than being tuned tighter for the default queues.
         #
-        # kombu's Redis transport defaults socket_timeout and socket_connect_timeout
-        # to None, overriding redis-py's own timeouts, so a task publish to a broker
-        # that accepts the connection and never replies blocks forever. The web
+        # kombu's Redis transport passes socket_timeout and socket_connect_timeout
+        # of None to redis-py unless they are set here, so a task publish to a
+        # broker that accepts the connection and never replies blocks forever. The web
         # processes publish tasks inline (e.g. every problem submission), and a
         # Granian request thread stuck that way is never reclaimed, so each one
         # permanently removes a thread from the worker
