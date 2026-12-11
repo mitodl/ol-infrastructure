@@ -12,7 +12,8 @@
 `src/ol_infrastructure/infrastructure/grafana_alerting/pingdom_checks.py` manages 39 Pingdom
 uptime checks through a **Pulumi dynamic provider** (`pulumi.dynamic.Resource` /
 `ResourceProvider`) — a Python class (`_PingdomCheckProvider`) whose `create()`, `read()`,
-`update()`, and `delete()` methods call the Pingdom v3 REST API directly via `requests`. This
+`update()`, and `delete()` methods call the Pingdom v3 REST API directly via `requests` (as of
+July 2026; `delete()` was removed under Option E below). This
 runs only from the Production Pulumi stack, since Pingdom checks are account-wide.
 
 All 39 checks were successfully migrated from legacy, manually-created Pingdom checks to this
