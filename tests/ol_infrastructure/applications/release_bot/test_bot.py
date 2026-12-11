@@ -5866,7 +5866,7 @@ async def test_security_follow_ups_post_once_with_mentions(monkeypatch):
 
     (call,) = client.chat_postMessage.await_args_list
     assert call.kwargs["channel"] == "C9"
-    assert "<@U1> was assigned" in call.kwargs["text"]
+    assert "owners <@U1>, first assigned 9 days ago" in call.kwargs["text"]
     bot.slack_channels.resolve.assert_awaited_once_with(client, "devops-warnings")
 
 

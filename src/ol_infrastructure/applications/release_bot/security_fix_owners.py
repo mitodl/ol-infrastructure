@@ -463,10 +463,20 @@ def fixes_alert(title: str, alert: Any) -> bool:
     # shortcut: assumes a lock refresh fixes every indirect alert, so one held
     # back by a version cap reads as having a fix; read the PR's diff if that
     # turns out to hide stuck alerts.
+    # shortcut: a grouped fix ("Update all non-major dependencies") names no
+    # package, so its alerts read as having no fix PR; match on the PR's
+    # changed files if Renovate groups security updates.
     title = title.lower()
     if "lock file maintenance" in title:
         return alert.dependency.relationship != "direct"
-    return alert.dependency.package.name.lower() in title.split()
+    return _package_key(alert.dependency.package.name) in {
+        _package_key(word) for word in title.split()
+    }
+
+
+def _package_key(name: str) -> str:
+    """Return *name* lowercased with `_` and `.` as `-`, as PyPI compares names."""
+    return name.lower().replace("_", "-").replace(".", "-")
 
 
 # REST's issue events drop the oldest events on a busy PR (a Renovate PR
@@ -516,7 +526,8 @@ def _stuck(
 
     Also the last read error, if any. Without alerts every assigned fix still
     gets its follow-up, on the non-Critical schedule; a fix whose assignment
-    history can't be read is left out.
+    history can't be read is left out and reported. A Critical alert, with or
+    without a fix PR, is due `critical_follow_up_days` after it was reported.
     """
     error = None
     try:
@@ -536,14 +547,22 @@ def _stuck(
             error = f"#{issue.number}: {type(exc).__name__}"
             continue
         if assigned_at is None:
+            # Has owners but no visible assignment: report it, don't drop it.
+            error = f"#{issue.number}: no assignment found"
             continue
-        severity = _highest(_severity(a) for a in alerts if fixes_alert(issue.title, a))
-        days = (
-            settings.critical_follow_up_days
-            if severity == "critical"
-            else settings.follow_up_days
-        )
-        if now - assigned_at >= timedelta(days=days):
+        fixed = [a for a in alerts if fixes_alert(issue.title, a)]
+        severity = _highest(_severity(a) for a in fixed)
+        if severity == "critical":
+            # VM-4 counts a Critical fix's 7 days from the report, so a late
+            # assignment doesn't push the follow-up past the deadline.
+            start = min(
+                assigned_at,
+                *(a.created_at for a in fixed if _severity(a) == "critical"),
+            )
+            due = now - start >= timedelta(days=settings.critical_follow_up_days)
+        else:
+            due = now - assigned_at >= timedelta(days=settings.follow_up_days)
+        if due:
             pr = FixPR(
                 repo_slug,
                 issue.number,
@@ -552,12 +571,16 @@ def _stuck(
                 tuple(user.login for user in issue.assignees),
             )
             follow_ups.append(FollowUp(pr, assigned_at, severity))
-    cutoff = now - timedelta(days=settings.alert_days)
     by_package: dict[str, list[Any]] = {}
     for alert in alerts:
+        days = (
+            min(settings.alert_days, settings.critical_follow_up_days)
+            if _severity(alert) == "critical"
+            else settings.alert_days
+        )
         if (
             _severity(alert) in _URGENT
-            and alert.created_at <= cutoff
+            and now - alert.created_at >= timedelta(days=days)
             and not any(fixes_alert(issue.title, alert) for issue in open_fixes)
         ):
             by_package.setdefault(alert.dependency.package.name, []).append(alert)
@@ -632,9 +655,14 @@ def _repo_owners_sync(
     )
     result = RepoResult(repo_slug)
     # Before assigning, so a fix assigned in this pass isn't due a follow-up.
-    result.follow_ups, result.unfixed, result.follow_up_error = _stuck(
-        repo, repo_slug, open_fixes, now, settings
-    )
+    try:
+        result.follow_ups, result.unfixed, result.follow_up_error = _stuck(
+            repo, repo_slug, open_fixes, now, settings
+        )
+    except Exception as exc:
+        # Follow-ups must never cost a fix its owners.
+        log.exception("Security fix owners: follow-ups failed for %s", repo_slug)
+        result.follow_up_error = type(exc).__name__
     if not needing:
         return result
     turns: Counter[str] = Counter(
@@ -779,8 +807,8 @@ def follow_up_text(
             severity = f" ({f.severity})" if f.severity else ""
             lines.append(
                 f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: "
-                f"{(now - f.assigned_at).days} days since {owners} "
-                f"{'was' if len(f.pr.assignees) == 1 else 'were'} assigned"
+                f"owners {owners}, first assigned "
+                f"{(now - f.assigned_at).days} days ago"
             )
     if unfixed:
         lines.append("Critical or High alerts with no fix PR:")

@@ -643,6 +643,12 @@ def test_load_settings_reads_the_follow_up_settings(monkeypatch):
         ("Lock file maintenance", _alert("ws", relationship="transitive"), True),
         ("Lock file maintenance", _alert("ws", relationship="unknown"), True),
         ("Lock file maintenance", _alert("ws", relationship="direct"), False),
+        (
+            "Update dependency python-multipart [SECURITY]",
+            _alert("python_multipart"),
+            True,
+        ),
+        ("Update dependency zope.interface [SECURITY]", _alert("zope-interface"), True),
     ],
 )
 def test_fixes_alert(title, alert, fixes):
@@ -768,10 +774,66 @@ def test_follow_up_text_lists_stuck_fixes_then_unfixed_alerts():
         "*Security fixes that need a follow-up* "
         "(<https://github.com/mitodl/hq/issues/14414|hq#14414>)",
         "Still open after their owners were assigned:",
-        "• <https://x/9|other#9>: 8 days since `carol` was assigned",
-        "• <https://x/4|repo#4> (critical): 3 days since <@U1>, `bob` were assigned",
+        "• <https://x/9|other#9>: owners `carol`, first assigned 8 days ago",
+        "• <https://x/4|repo#4> (critical): owners <@U1>, `bob`, first assigned "
+        "3 days ago",
         "Critical or High alerts with no fix PR:",
         "• <https://github.com/mitodl/repo/security/dependabot"
         "?q=is%3Aopen+package%3A%40scope/pkg|repo @scope/pkg> (high, 1 alert): "
         "oldest opened 9 days ago",
     ]
+
+
+def test_repo_owners_counts_a_critical_fix_from_its_report(repo):
+    """A Critical alert reported 5 days ago, assigned today: due already."""
+    fix = _assigned(
+        _issue(4, "Update dependency tar [SECURITY]", assignees=["a"]), ("a", 0)
+    )
+    _issues_by_state(repo, [fix])
+    repo.get_dependabot_alerts.return_value = [_alert("tar", "critical", days_ago=5)]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [(f.pr.number, f.severity) for f in result.follow_ups] == [(4, "critical")]
+
+
+def test_repo_owners_reports_a_critical_alert_with_no_fix_pr_sooner(repo):
+    _issues_by_state(repo, [])
+    repo.get_dependabot_alerts.return_value = [
+        _alert("chromadb", "critical", days_ago=2),
+        _alert("ws", "high", days_ago=2),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [(a.package, a.severity) for a in result.unfixed] == [
+        ("chromadb", "critical")
+    ]
+
+
+def test_repo_owners_reports_an_assigned_fix_with_no_assignment_found(repo):
+    _issues_by_state(repo, [_issue(4, "Update x [SECURITY]", assignees=["a", "b"])])
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert result.follow_ups == []
+    assert result.follow_up_error == "#4: no assignment found"
+
+
+def test_repo_owners_assigns_even_when_follow_ups_fail(repo):
+    fix = _issue(4, "Update x [SECURITY]")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+    # An alert missing its dependency breaks the follow-up code.
+    repo.get_dependabot_alerts.return_value = [
+        SimpleNamespace(
+            security_advisory=SimpleNamespace(severity="high"),
+            created_at=NOW - timedelta(days=30),
+        )
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN)
+
+    assert result.error is None
+    assert result.follow_up_error == "AttributeError"
+    fix.add_to_assignees.assert_called_once_with("alice", "bob")
