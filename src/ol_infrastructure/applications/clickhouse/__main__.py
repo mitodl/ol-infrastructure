@@ -195,6 +195,10 @@ INTERSERVER_CREDENTIALS_XML = dedent(f"""\
       </interserver_http_credentials>
     </clickhouse>
 """)
+# Key in the clickhouse-interserver-credentials Secret and the Vault KV
+# `credentials` entry holding the `default` cluster's secret; see
+# cluster_secret_enabled.
+CLUSTER_SECRET_KEY = "cluster_secret"  # noqa: S105  # pragma: allowlist secret
 CLICKHOUSE_LOOPBACK_NETWORKS = ("127.0.0.1", "::1")
 # Names the operator derives its per-host Services from: chi-<chi>-<cluster>-
 # <shard>-<replica> and chk-<chk>-<cluster>-<shard>-<replica>.
@@ -650,6 +654,7 @@ def _create_clickhouse_installation(  # noqa: PLR0913
     users_secret_name: str,
     interserver_secret_name: str,
     interserver_credentials_enabled: bool,
+    cluster_secret_enabled: bool,
     client_networks: "Output[list[str]]",
     irsa_role_arn: "Output[str]",
     keeper_installation: "Output[kubernetes.apiextensions.CustomResource]",
@@ -933,6 +938,20 @@ def _create_clickhouse_installation(  # noqa: PLR0913
                                 "shardsCount": 1,
                                 "replicasCount": ch_replicas,
                             },
+                            **(
+                                {
+                                    "secret": {
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": interserver_secret_name,
+                                                "key": CLUSTER_SECRET_KEY,
+                                            }
+                                        }
+                                    }
+                                }
+                                if cluster_secret_enabled
+                                else {}
+                            ),
                         }
                     ],
                     "files": {
@@ -1186,22 +1205,62 @@ opik_password = _require_password(
 _XML_SPECIAL_CHARACTERS = frozenset("<>&'\"")
 
 
-def _require_xml_safe(password: str) -> str:
-    if _XML_SPECIAL_CHARACTERS.intersection(password):
-        msg = (
-            "clickhouse:interserver_password must not contain any of "
-            f"{''.join(sorted(_XML_SPECIAL_CHARACTERS))}"
-        )
-        raise ValueError(msg)
-    return password
+def _require_xml_safe_secret(key: str) -> Output[str]:
+    def _check(value: str) -> str:
+        if _XML_SPECIAL_CHARACTERS.intersection(value):
+            msg = (
+                f"clickhouse:{key} must not contain any of "
+                f"{''.join(sorted(_XML_SPECIAL_CHARACTERS))}"
+            )
+            raise ValueError(msg)
+        return value
+
+    return clickhouse_config.require_secret(key).apply(_check)
 
 
-interserver_password = clickhouse_config.require_secret("interserver_password").apply(
-    _require_xml_safe
-)
+interserver_password = _require_xml_safe_secret("interserver_password")
 # Second step of the interserver credentials rollout (INTERSERVER_CREDENTIALS_XML).
 interserver_credentials_enabled = clickhouse_config.require_bool(
     "interserver_credentials_enabled"
+)
+# Gives the `default` cluster a shared secret, so cluster()/clusterAllReplicas()
+# run on the other replicas as the initial user under that user's own grants,
+# instead of as the passwordless `default` user. That has to be live before
+# `default` gets a password, or every cluster query fails auth. Distributed DDL
+# (ON CLUSTER) does not go through these connections and is unaffected.
+#
+# The peer trusts whatever initial user and client address the caller sends
+# once the hash of the secret checks out, and does not check that the caller is
+# a cluster member. So the secret is as good as every user's password, admin's
+# included, from anywhere that reaches 9000. The connections are plaintext 9000,
+# so a sniffed query exposes a hash an attacker can brute-force offline: use a
+# long random value (48 alphanumerics), not the operator's `auto` secret, which
+# is 10 to 20 letters.
+#
+# The operator adds it to every server pod as CLICKHOUSE_INTERNODE_CLUSTER_SECRET
+# and renders <secret from_env=...> into remote_servers for `default` and its
+# generated all-replicated/all-sharded/all-clusters clusters, in the shared configd
+# ConfigMap. Its restart check (IsConfigurationChangeRequiresReboot) does not
+# look at clusters, so the pod template change rolls each replica as a plain
+# StatefulSet update. The ConfigMap reaches every pod first; on a pod that has
+# not restarted yet the variable is unset, the server resolves the secret to
+# empty and keeps connecting as `default`. Until the roll finishes, a cluster
+# query started on a restarted replica fails on a peer that has not restarted
+# (Code 516, "Interserver authentication failed (no salt/cluster secret)"); the
+# reverse direction still works. Don't flip it while a cutover backfill or
+# anything else that fans out across replicas is running.
+#
+# VSO adds the key to clickhouse-interserver-credentials after Pulumi has moved
+# on, so the first apply targets the KV secret and the VaultStaticSecret, then
+# applies the rest once the key is there; a replica restarted before then fails
+# with CreateContainerConfigError until VSO catches up.
+#
+# Pods read the variable only at start, so changing clickhouse:cluster_secret
+# means restarting every replica; fan-out between replicas holding different
+# values fails in both directions until they all have.
+cluster_secret_enabled = clickhouse_config.require_bool("cluster_secret_enabled")
+cluster_secret = (
+    _require_xml_safe_secret("cluster_secret") if cluster_secret_enabled else None
 )
 # Turns on the server's 8443 and 9440 listeners. Rolled out in two applies,
 # like the interserver credentials, because the settings and the certificate
@@ -1465,6 +1524,7 @@ clickhouse_credentials_kv = vault.kv.SecretV2(
         admin=admin_password,
         opik=opik_password,
         interserver=interserver_password,
+        **({CLUSTER_SECRET_KEY: cluster_secret} if cluster_secret is not None else {}),
         # password_double_sha1_hex is SHA1 of the raw SHA1 digest, not of its
         # hex, so unlike the sha256sum templates below it is computed here
         # and only the hash is stored. Vault's database connection config
@@ -1534,8 +1594,9 @@ users_secret = OLVaultK8SSecret(
     ),
 )
 
-# Plaintext on purpose: the server reads it as the interserver password, not as
-# a user's hash. Kept out of clickhouse-users, whose keys are hashes only.
+# Plaintext on purpose: the server reads these as the interserver password and
+# the `default` cluster's secret, not as a user's hash. Kept out of
+# clickhouse-users, whose keys are hashes only.
 interserver_secret_name = (
     "clickhouse-interserver-credentials"  # pragma: allowlist secret  # noqa: S105
 )
@@ -1551,7 +1612,18 @@ interserver_secret = OLVaultK8SSecret(
         mount=clickhouse_vault_kv_path,
         mount_type="kv-v2",
         path="credentials",
-        templates={"password": '{{- get .Secrets "interserver" -}}'},
+        templates={
+            "password": '{{- get .Secrets "interserver" -}}',
+            **(
+                {
+                    CLUSTER_SECRET_KEY: (
+                        f'{{{{- get .Secrets "{CLUSTER_SECRET_KEY}" -}}}}'
+                    )
+                }
+                if cluster_secret_enabled
+                else {}
+            ),
+        },
         refresh_after="1h",
         vaultauth=clickhouse_app.vault_k8s_resources.auth_name,
     ),
@@ -1743,6 +1815,7 @@ clickhouse_installation = _create_clickhouse_installation(
     users_secret_name=users_secret_name,
     interserver_secret_name=interserver_secret_name,
     interserver_credentials_enabled=interserver_credentials_enabled,
+    cluster_secret_enabled=cluster_secret_enabled,
     client_networks=data_pod_subnet_cidrs,
     irsa_role_arn=clickhouse_app.irsa_role.arn,
     keeper_installation=keeper_installation,
