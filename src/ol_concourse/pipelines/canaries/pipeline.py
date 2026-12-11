@@ -229,10 +229,12 @@ pipeline_params: dict[str, CanaryParams] = {
             "every 10 minutes: an anonymous channel page render plus its "
             "resource-drawer deep link (the site's #1 route by traffic), a "
             "direct search URL with query and facet parameters (#2), the "
-            "homepage, a signed-in login-then-search-from-header flow, and a "
+            "homepage, a signed-in login-then-search-from-header flow, a "
             "check that the session login writes matches the shared Learn "
             "session definition and is read by mit-learn, MITx Online and "
-            "learn-ai alike. Journeys are ranked by production OTEL trace "
+            "learn-ai alike, and one check per group that its own login "
+            "route writes that same cookie and produces a session all three "
+            "read. Journeys are ranked by production OTEL trace "
             "volume, not intuition -- see specs/mit-learn/README.md."
         ),
     ),
