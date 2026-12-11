@@ -137,7 +137,23 @@ def build_base_general_config() -> ConfigDict:
         # to be safe for the high_mem queue's up-to-4-hour reports too -- hence it
         # matches HIGH_MEM_CELERY_TERMINATION_GRACE_PERIOD_SECONDS in
         # k8s_resources.py rather than being tuned tighter for the default queues.
-        "CELERY_BROKER_TRANSPORT_OPTIONS": {"visibility_timeout": 4 * 60 * 60},
+        #
+        # kombu's Redis transport passes socket_timeout and socket_connect_timeout
+        # of None to redis-py unless they are set here, so a task publish to a
+        # broker that accepts the connection and never replies blocks forever. The web
+        # processes publish tasks inline (e.g. every problem submission), and a
+        # Granian request thread stuck that way is never reclaimed, so each one
+        # permanently removes a thread from the worker
+        # (openedx/openedx-platform#39503). socket_timeout has to stay above the
+        # consumer's BRPOP wait, brpop_timeout, which is 1s unless polling_interval
+        # is set. Celery retries a publish that times out (3 times by default), so
+        # a dead broker holds a request for about 4 x socket_timeout.
+        "CELERY_BROKER_TRANSPORT_OPTIONS": {
+            "visibility_timeout": 4 * 60 * 60,
+            "socket_connect_timeout": 2,
+            "socket_timeout": 10,
+            "socket_keepalive": True,
+        },
         "CELERY_EVENT_QUEUE_TTL": None,
         "CELERY_TIMEZONE": "UTC",
         "CELERY_TASK_TRACK_STARTED": True,
