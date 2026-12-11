@@ -33,7 +33,6 @@ from pulumi import Input, ResourceOptions
 
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
     LOKI_DATASOURCE_REF,
-    with_source_selector,
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.promql import (
     bucket_quantile,
@@ -389,8 +388,6 @@ def create(
     create_dashboard(
         "core-portfolio-performance-dashboard",
         folder_uid,
-        with_source_selector(
-            _dashboard_json(timeseries_panel, stat_panel, table_panel, row_panel)
-        ),
+        _dashboard_json(timeseries_panel, stat_panel, table_panel, row_panel),
         resource_opts,
     )

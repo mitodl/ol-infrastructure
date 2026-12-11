@@ -3,8 +3,9 @@
 Backed by Keycloak's built-in Micrometer metrics (`metrics-enabled: true` in
 applications/keycloak/__main__.py, scraped via the operator's auto-created
 ServiceMonitor) plus a couple of raw-log panels for warning/error tails.
-Portable across QA and Production: every query is scoped to the fixed
-`namespace="keycloak"` label rather than a hardcoded cluster/environment, and
+Portable across QA and Production: every query is scoped to the keycloak
+namespace (`namespace` on metrics, `service_namespace` on logs, which the
+telemetry archive also carries) rather than a hardcoded cluster/environment, and
 the `$realm` template variable defaults to all realms.
 
 This is the Pulumi port of the Grafana-Cloud-UI-authored "Keycloak --
@@ -25,6 +26,12 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
 )
 
 _NAMESPACE_SELECTOR = 'namespace="keycloak"'
+# Logs select on labels Cloud and the archive both index, so the panels render
+# on either source (see datasources.with_source_selector).
+_LOG_SELECTOR = (
+    'service_namespace="keycloak", container=~"keycloak|", '
+    'k8s_container_name=~"keycloak|", k8s_cluster_name=~"$cluster"'
+)
 
 
 def _dashboard_json(
@@ -67,7 +74,7 @@ def _dashboard_json(
                     "name": "cluster",
                     "type": "query",
                     "datasource": LOKI_DATASOURCE_REF,
-                    "query": f"label_values({{{_NAMESPACE_SELECTOR}}},cluster)",
+                    "query": 'label_values({service_namespace="keycloak"},k8s_cluster_name)',
                     "multi": True,
                     "includeAll": True,
                     "current": {"text": "All", "value": "$__all"},
@@ -322,17 +329,13 @@ def _dashboard_json(
             row_panel(title="Logs", y=72),
             logs_panel(
                 title="Error & Warning Logs",
-                expr=(
-                    f'{{{_NAMESPACE_SELECTOR}, container="keycloak", '
-                    'cluster=~"$cluster"} |~ "WARN|ERROR"'
-                ),
+                expr=f'{{{_LOG_SELECTOR}}} |~ "WARN|ERROR"',
                 grid_pos={"h": 8, "w": 12, "x": 0, "y": 73},
             ),
             logs_panel(
                 title="Auth Event Failures",
                 expr=(
-                    f'{{{_NAMESPACE_SELECTOR}, container="keycloak", '
-                    'cluster=~"$cluster"} '
+                    f"{{{_LOG_SELECTOR}}} "
                     '|~ `type="(LOGIN_ERROR|REGISTER_ERROR|'
                     'IDENTITY_PROVIDER_LOGIN_ERROR)"`'
                 ),

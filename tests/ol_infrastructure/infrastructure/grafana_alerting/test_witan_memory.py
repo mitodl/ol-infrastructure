@@ -36,7 +36,10 @@ def test_every_query_reads_the_witan_container_in_loki() -> None:
         assert panel["datasource"] == LOKI_DATASOURCE_REF
         for target in panel["targets"]:
             assert target["datasource"] == LOKI_DATASOURCE_REF
-            assert '{namespace="witan", container="mcp"}' in target["expr"]
+            assert (
+                '{service_namespace="witan", container=~"mcp|", '
+                'k8s_container_name=~"mcp|"}'
+            ) in target["expr"]
 
 
 def test_the_claim_share_counts_only_first_claims_on_both_sides() -> None:
