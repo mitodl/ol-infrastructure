@@ -303,7 +303,10 @@ class Vault(HashicorpProduct):
         return configuration
 
     def operating_mode(self) -> str:
-        mode_map = {VaultAgentConfig: "agent", VaultServerConfig: "server"}
+        mode_map: dict[type[HashicorpConfig], str] = {
+            VaultAgentConfig: "agent",
+            VaultServerConfig: "server",
+        }
         return mode_map[{type(conf) for conf in self.configuration.values()}.pop()]
 
     @property

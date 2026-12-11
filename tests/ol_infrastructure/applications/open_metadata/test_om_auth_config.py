@@ -50,7 +50,7 @@ def om_auth_config(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType
     # The script runs in the OpenMetadata ingestion image, which ships
     # psycopg2; this repo's environment does not.
     fake_psycopg2 = types.ModuleType("psycopg2")
-    fake_psycopg2.errors = types.SimpleNamespace(UndefinedTable=Exception)  # type: ignore[attr-defined]
+    fake_psycopg2.errors = types.SimpleNamespace(UndefinedTable=Exception)  # ty: ignore[missing-attribute]  # stub module
     monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)

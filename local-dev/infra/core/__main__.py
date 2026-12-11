@@ -88,23 +88,17 @@ apisix_viewer_key = config.require_secret("apisix_viewer_key")
 # opt-out for developers on a constrained Docker VM.
 observability_enabled = config.get_bool("observability_enabled") is not False
 
-# How long Loki keeps logs. The per-developer override lives in the gitignored
-# tilt_config.json, which the Tiltfile forwards as LOCAL_DEV_LOG_RETENTION.
-# Deliberately not pinned in Pulumi.local-dev.core.Dev.yaml: Pulumi config wins
-# over the environment here, so a pinned value would silently defeat it --
-# the same trap the domain settings in that file warn about.
-log_retention_period = (
-    config.get("log_retention_period")
-    or os.environ.get("LOCAL_DEV_LOG_RETENTION")
-    or "168h"
-)
+# How long Loki keeps logs. A developer overrides it in their gitignored copy
+# of Pulumi.local-dev.core.Dev.yaml.
+log_retention_period = config.get("log_retention_period") or "168h"
 
 # Which apps the developer has switched on, forwarded by the Tiltfile from
 # tilt_config.json's enabled_apps. Only the app-specific resources added since
 # per-app gating existed consult this -- the four original apps' namespaces and
 # databases are still provisioned unconditionally, so an existing stack does
-# not churn when this is set. Same not-pinned-in-Pulumi-config caveat as
-# log_retention_period below.
+# not churn when this is set. Not pinned in Pulumi.local-dev.core.Dev.yaml:
+# Pulumi config wins over the environment here, so a value there would
+# silently override the Tiltfile's.
 # Unset is not the same as empty here. Empty means "no optional apps", which
 # is what most developers want. Unset means nobody said, and guessing "none"
 # destroys whatever optional resources the stack already has: a hand-run
@@ -138,13 +132,9 @@ host_gateway = (
 # Keycloak server image. The default is the published image, pinned by the
 # Renovate-managed LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST in bridge.lib.versions;
 # local-dev/scripts/kc-theme-image.sh builds a theme image on the same digest and
-# writes the result into the gitignored tilt_config.json, which the Tiltfile
-# forwards as LOCAL_DEV_KEYCLOAK_IMAGE. Not pinned in
-# Pulumi.local-dev.core.Dev.yaml for the same reason as log_retention_period.
+# sets it here with `pulumi config set keycloak_image`.
 keycloak_image = (
-    config.get("keycloak_image")
-    or os.environ.get("LOCAL_DEV_KEYCLOAK_IMAGE")
-    or f"mitodl/keycloak@{LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST}"
+    config.get("keycloak_image") or f"mitodl/keycloak@{LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST}"
 )
 
 _infra_dir = Path(__file__).parent.parent

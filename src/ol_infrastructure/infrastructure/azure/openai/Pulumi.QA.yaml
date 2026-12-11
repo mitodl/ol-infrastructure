@@ -22,6 +22,8 @@ config:
     learn-ai:
       gpt-6-luna: 100
       gpt-6-sol: 100
+    mitlearn:
+      gpt-6-luna: 100
   # Decision models are always pinned (see consumer_decision_models in __main__.py).
   # "1" is the only version Azure offers for it in eastus (2026-11-25).
   azure_openai:model_versions:

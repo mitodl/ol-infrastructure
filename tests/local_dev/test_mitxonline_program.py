@@ -199,9 +199,11 @@ def test_the_pre_deploy_job_is_the_deployed_command_plus_the_oauth_app_step(
     mocks = _render(tmp_path, monkeypatch)
     job = _one(mocks, JOB, "mitxonline-app-pre-deploy")
     (container,) = job["spec"]["template"]["spec"]["containers"]
-    ((name, deployed),) = definition.application_config(
+    pre_deploy_commands = definition.application_config(
         _any_bindings()
     ).pre_deploy_commands
+    assert pre_deploy_commands is not None
+    ((name, deployed),) = pre_deploy_commands
     assert container["name"] == name
     assert container["command"][:-1] == deployed[:-1]
     # Appended to the same shell, so they run after migrate, never beside it:
@@ -462,6 +464,7 @@ def test_the_overrides_replace_fields_the_definition_leaves_empty():
     assert config.extra_volumes == []
     assert config.extra_volume_mounts == []
     assert config.config_hash_inputs == {}
+    assert config.pre_deploy_commands is not None
     assert len(config.pre_deploy_commands) == 1
 
 

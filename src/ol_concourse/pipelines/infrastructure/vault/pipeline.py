@@ -4,8 +4,7 @@ from ol_concourse.lib.models.pipeline import (
     Identifier,
     Pipeline,
 )
-from ol_concourse.lib.resource_types import hashicorp_resource
-from ol_concourse.lib.resources import git_repo, hashicorp_release
+from ol_concourse.lib.resources import git_repo
 
 from ol_concourse.pipelines.constants import (
     PACKER_WATCHED_PATHS,
@@ -35,7 +34,6 @@ VAULT_SUBSTRUCTURE_PROJECTS = (
     "setup",
 )
 
-vault_release = hashicorp_release(Identifier("vault-release"), "vault")
 vault_image_code = git_repo(
     Identifier("ol-infrastructure-packer"),
     uri="https://github.com/mitodl/ol-infrastructure",
@@ -74,15 +72,19 @@ vault_pulumi_substructure_code = git_repo(
     ],
 )
 
-get_vault_release = GetStep(get=vault_release.name, trigger=True)
-
 vault_ami_fragment = packer_jobs(
-    dependencies=[get_vault_release],
+    dependencies=[],
     image_code=vault_image_code,
     packer_template_path="src/bilder/images/",
     packer_vars={"app_name": "vault"},
     node_types=["server"],
-    env_vars_from_files={"VAULT_VERSION": "vault-release/version"},
+    # Read the Renovate-managed pin, not the newest HashiCorp release, so the
+    # minimumReleaseAge cooldown applies to the AMI.
+    env_vars_from_files={
+        "VAULT_VERSION": (
+            f"{vault_image_code.name}/src/bridge/lib/version_pins/VAULT_VERSION"
+        )
+    },
     extra_packer_params={"only": ["amazon-ebs.third-party"]},
 )
 
@@ -127,11 +129,10 @@ combined_fragment = PipelineFragment.combine_fragments(
 )
 
 vault_pipeline = Pipeline(
-    resource_types=[*combined_fragment.resource_types, hashicorp_resource()],
+    resource_types=combined_fragment.resource_types,
     resources=[
         *combined_fragment.resources,
         vault_image_code,
-        vault_release,
         vault_pulumi_code,
         vault_pulumi_substructure_code,
     ],

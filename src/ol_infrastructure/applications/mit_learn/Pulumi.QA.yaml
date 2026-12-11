@@ -19,6 +19,7 @@ config:
   mitlearn:db_instance_size: db.t4g.large
   mitlearn:db_password:
     secure: v1:Xk9oxNvxSQAJUAHE:8CdeLN2SlyhyU0iZpqEX5rnHSJ3PClleDJi2UpzoCsVZ4UjNkr7vCOAKY7CvCuB/7CBKJKM=
+  mitlearn:enable_azure_decision: true
   mitlearn:enable_azure_openai: true
   mitlearn:fastly_anycast_ips: []
   mitlearn:fastly_domain: "d.sni.global.fastly.net"
@@ -27,6 +28,7 @@ config:
     auth_allowed_redirect_hosts:
     - "draft-qa.ocw.mit.edu"
     - "live-qa.ocw.mit.edu"
+    - "test-qa.ocw.mit.edu"   # ocw-hugo-themes PR previews
     - "rc.learn.mit.edu"
     cors_urls:
     - "https://mitopen-rc.odl.mit.edu"   # legacy
@@ -35,9 +37,9 @@ config:
     - "https://mitx-qa.mitx.mit.edu"   # MITx LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://mitx-qa-draft.mitx.mit.edu"   # MITx Staging LMS: ol-openedx-chat video summary/flashcard fetch
     - "https://courses-rc.xpro.mit.edu"   # xPRO LMS: ol-openedx-chat video summary/flashcard fetch
-    - "https://ocw-next.netlify.app"
     - "https://draft-qa.ocw.mit.edu"
     - "https://live-qa.ocw.mit.edu"
+    - "https://test-qa.ocw.mit.edu"   # ocw-hugo-themes PR previews
     - "https://learn-ai-qa.ol.mit.edu"   # learn-ai sandbox: SyllabusGPT resource lookup
     csrf_domains:
     - "https://api.rc.learn.mit.edu"
@@ -47,6 +49,7 @@ config:
     - "https://mitopen-rc.odl.mit.edu"   # legacy
     - "https://draft-qa.ocw.mit.edu"
     - "https://live-qa.ocw.mit.edu"
+    - "https://test-qa.ocw.mit.edu"   # ocw-hugo-themes PR previews
     mailgun_sender_domain: "mail-rc.learn.mit.edu"
     sso_url: "sso-qa.ol.mit.edu"
   mitlearn:k8s_cutover: "true"

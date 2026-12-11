@@ -129,7 +129,9 @@ def test_build_jobs_carry_no_sentry_token(pipeline, build_job):
     """The Sentry token appears nowhere in the image build job."""
     build = json.dumps(_job(pipeline, build_job))
     assert "SENTRY_AUTH_TOKEN" not in build
-    assert pipeline_params[APP].sentry_sourcemaps.auth_token_vault_key not in build
+    sourcemaps = pipeline_params[APP].sentry_sourcemaps
+    assert sourcemaps is not None
+    assert sourcemaps.auth_token_vault_key not in build
 
 
 def test_editing_the_sentry_slugs_regenerates_the_pipeline():

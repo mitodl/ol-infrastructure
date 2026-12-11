@@ -41,7 +41,9 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
+    IAM_POLICY_VERSION,
     cross_environment_glue_denial,
+    lint_iam_policy,
     query_engine_lake_access,
 )
 from ol_infrastructure.lib.k8s_keda import (
@@ -375,10 +377,12 @@ if starrocks_config.get_bool("enable_data_lake_integration"):
 # The bucket name follows the pattern ol-starrocks-<env_prefix>-<env_suffix>,
 # e.g. ol-starrocks-lakehouse-qa.
 #
-# The IRSA role already covers Glue + data-lake S3 (read); here we add an
-# inline policy granting full read/write on the dedicated shared-data bucket so
-# FE and CN pods can write tablet data, metadata snapshots, and compaction
-# output without relying on the broader data-lake policy.
+# The IRSA role already covers Glue + data-lake S3 (read); here we add a
+# policy granting full read/write on the dedicated shared-data bucket so FE and
+# CN pods can write tablet data, metadata snapshots, and compaction output
+# without relying on the broader data-lake policy. It is a managed policy rather
+# than an inline one for the same reason as the cross-environment Glue denial
+# above: the Concourse deploy role cannot call iam:PutRolePolicy.
 #
 # Versioning is what makes the cluster snapshot restorable to more than one point
 # in time. StarRocks keeps a single automated cluster snapshot and purges the
@@ -441,50 +445,67 @@ if starrocks_config.get_bool("use_cn"):
         ),
         opts=ResourceOptions(parent=starrocks_auth_binding),
     )
-    iam.RolePolicy(
-        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-s3-policy",
-        role=starrocks_auth_binding.irsa_role.name,
+    shared_data_s3_policy_name = (
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-s3"
+    )
+    shared_data_s3_policy = iam.Policy(
+        f"{shared_data_s3_policy_name}-managed-policy",
+        name=shared_data_s3_policy_name,
+        path="/ol-infrastructure/starrocks/",
+        description=(
+            "Read/write on the StarRocks shared-data and spill buckets for the"
+            " FE and CN IRSA role."
+        ),
         policy=s3_kms_key["arn"].apply(
             lambda kms_arn: json.dumps(
-                {
-                    "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "s3:GetObject",
-                                "s3:PutObject",
-                                "s3:DeleteObject",
-                                "s3:AbortMultipartUpload",
-                            ],
-                            "Resource": [
-                                f"arn:aws:s3:::{shared_data_bucket_name}/*",
-                                f"arn:aws:s3:::{spill_bucket_name}/*",
-                            ],
-                        },
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "s3:ListBucket",
-                                "s3:GetBucketLocation",
-                            ],
-                            "Resource": [
-                                f"arn:aws:s3:::{shared_data_bucket_name}",
-                                f"arn:aws:s3:::{spill_bucket_name}",
-                            ],
-                        },
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "kms:GenerateDataKey",
-                                "kms:Decrypt",
-                            ],
-                            "Resource": kms_arn,
-                        },
-                    ],
-                }
+                lint_iam_policy(
+                    {
+                        "Version": IAM_POLICY_VERSION,
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "s3:GetObject",
+                                    "s3:PutObject",
+                                    "s3:DeleteObject",
+                                    "s3:AbortMultipartUpload",
+                                ],
+                                "Resource": [
+                                    f"arn:aws:s3:::{shared_data_bucket_name}/*",
+                                    f"arn:aws:s3:::{spill_bucket_name}/*",
+                                ],
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "s3:ListBucket",
+                                    "s3:GetBucketLocation",
+                                ],
+                                "Resource": [
+                                    f"arn:aws:s3:::{shared_data_bucket_name}",
+                                    f"arn:aws:s3:::{spill_bucket_name}",
+                                ],
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "kms:GenerateDataKey",
+                                    "kms:Decrypt",
+                                ],
+                                "Resource": kms_arn,
+                            },
+                        ],
+                    }
+                )
             )
         ),
+        tags=aws_config.tags,
+        opts=ResourceOptions(parent=starrocks_auth_binding),
+    )
+    iam.RolePolicyAttachment(
+        f"{shared_data_s3_policy_name}-policy-attachment",
+        policy_arn=shared_data_s3_policy.arn,
+        role=starrocks_auth_binding.irsa_role.name,
         opts=ResourceOptions(parent=starrocks_auth_binding),
     )
 

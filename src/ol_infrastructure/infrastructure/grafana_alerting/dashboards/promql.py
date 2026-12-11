@@ -30,6 +30,21 @@ def rate(selector: str, suffix: str = "count", window: str = "$__rate_interval")
     return f"rate({DURATION_METRIC}_{suffix}{{{selector}}}[{window}])"
 
 
+def bucket_quantile(quantile_value: float, bucket_rate: str, by: str = "") -> str:
+    """Quantile interpolated from any histogram's per-bucket rate.
+
+    `le` is always in the grouping because `histogram_quantile` reads the
+    bucket boundary from it; `by` adds the dimensions the panel legend or a
+    table join needs on top of that.
+
+    :param quantile_value: Quantile as a fraction, e.g. 0.95.
+    :param bucket_rate: A rate over `_bucket` series, labels already in place.
+    :param by: Extra grouping labels, comma-separated, or "" for none.
+    """
+    grouping = f"le, {by}" if by else "le"
+    return f"histogram_quantile({quantile_value}, sum by ({grouping}) ({bucket_rate}))"
+
+
 def quantile(
     quantile_value: float,
     selector: str,
@@ -38,17 +53,9 @@ def quantile(
 ) -> str:
     """Latency quantile interpolated from the duration histogram.
 
-    `le` is always in the grouping because `histogram_quantile` reads the
-    bucket boundary from it; `by` adds the dimensions the panel legend or a
-    table join needs on top of that.
-
     :param quantile_value: Quantile as a fraction, e.g. 0.95.
     :param selector: Label matchers, without the enclosing braces.
     :param by: Extra grouping labels, comma-separated, or "" for none.
     :param window: Range-vector window, usually a Grafana interval macro.
     """
-    grouping = f"le, {by}" if by else "le"
-    return (
-        f"histogram_quantile({quantile_value}, "
-        f"sum by ({grouping}) ({rate(selector, 'bucket', window)}))"
-    )
+    return bucket_quantile(quantile_value, rate(selector, "bucket", window), by)

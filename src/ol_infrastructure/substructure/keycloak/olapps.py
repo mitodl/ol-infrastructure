@@ -2166,6 +2166,45 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             opts=resource_options,
         )
         # ISFT ORG [END]
+        onboard_saml_org(
+            SamlIdpConfig(
+                idp_alias="IGOT",
+                idp_display_name="iGOT Karmayogi Bharat",
+                # IGOT supplied its UAT realm's descriptor; copied 2026-12-07.
+                org_saml_metadata_url="https://portal.uat.karmayogibharat.net/auth/realms/sunbird/protocol/saml/descriptor",
+                org_saml_metadata_xml=_saved_idp_metadata("igot_metadata.xml"),
+                # Every learner's email is <uuid>@karmayogi.com, so it is a
+                # stable identifier.
+                principal_type="ATTRIBUTE",
+                principal_attribute="email",
+                keycloak_url=keycloak_url,
+                realm_id=ol_apps_realm.id,
+                first_login_flow=ol_first_login_flow,
+                resource_options=resource_options,
+                # IGOT keeps no separate first and last name, only fullName.
+                attribute_name_map={
+                    "email": "email",
+                    "fullName": "fullName",
+                },
+                mapper_extra_config={
+                    attr: {"attribute.name.format": "ATTRIBUTE_FORMAT_BASIC"}
+                    for attr in ("email", "fullName")
+                },
+                # The IdP's metadata sets WantAuthnRequestsSigned="true".
+                want_authn_requests_signed=True,
+                # Keycloak IdPs sign only the response by default; IGOT has
+                # to turn on "Sign assertions" on its client for us.
+                want_assertions_signed=True,
+            ),
+            org=OrgConfig(
+                org_domains=["karmayogi.com"],
+                org_name="iGOT Karmayogi Bharat",
+                org_alias="IGOT",
+                learn_domain=mitlearn_domain,
+                realm_id=ol_apps_realm.id,
+                resource_options=resource_options,
+            ),
+        )
 
     # B2B Organizations [END]
 

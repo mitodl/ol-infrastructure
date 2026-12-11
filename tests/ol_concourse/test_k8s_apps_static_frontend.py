@@ -21,7 +21,9 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
 
 APP = "learn-ai"
 BRANCH_NAMES = ("release", "release-candidate")
-FRONTEND_PATH = pipeline_params[APP].static_frontend.path
+STATIC_FRONTEND = pipeline_params[APP].static_frontend
+assert STATIC_FRONTEND is not None
+FRONTEND_PATH = STATIC_FRONTEND.path
 
 
 def _pipeline(app_name: str = APP) -> dict[str, Any]:

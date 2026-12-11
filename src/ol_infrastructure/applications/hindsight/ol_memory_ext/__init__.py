@@ -48,9 +48,9 @@ stack mounts this package from a ConfigMap and selects each class with a
     Counts embedding calls per app on the /metrics endpoint, without their
     content (see model_calls.py).
 
-``log_redaction.RetainInputRedactor``
+``log_redaction.RecallQueryRedactor``
     Not an extension point: a logging filter installed on import that drops the
-    note preview from the API's retain error log (see log_redaction.py).
+    query preview from the engine's recall logs (see log_redaction.py).
 
 Config (lowercased, prefix stripped by the loader):
     HINDSIGHT_API_TENANT_ISSUER, _AUDIENCE, _JWKS_URL, _CLIENTS
@@ -113,8 +113,8 @@ from .log_redaction import install as install_log_redaction
 
 logger = logging.getLogger(__name__)
 
-# The API process imports this package to load the extensions, so the retain
-# error log loses its content preview before any request is served.
+# The API process imports this package to load the extensions, so the recall
+# logs lose their query preview before any request is served.
 install_log_redaction()
 
 LEARNER_HEADER = "x-ol-learner"

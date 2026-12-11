@@ -28,10 +28,20 @@ load("../../tiltlib.star", "k8s_yaml_local", "current_root_domain")
 # legacy MFE image below is built from.
 _openedx_app_dir = config.main_dir + "/local-dev/apps/openedx"
 
+# The Open edX release and deployment this stack runs. lehrer's setup() and
+# every legacy MFE build take them, and each MFE's repository, branch and Node
+# version are read for this pair out of the production version matrix.
+_openedx_release = "master"
+_openedx_deployment = "mitxonline"
 
-def legacy_mfe(name, repo, public_path, env, lehrer_dir, slot_config):
+
+def legacy_mfe(name, version, public_path, env, lehrer_dir, slot_config):
     """Build frontend-app-<name> with lehrer's dagger module and serve it in-cluster.
 
+    version is the MFE's entry from local-dev/scripts/openedx-mfe-versions.py
+    ({"repo", "branch", "node_version"}), which reads it from
+    src/bridge/settings/openedx/version_matrix.py, the matrix the production
+    MFE pipeline builds from.
     public_path is the URL prefix the bundle is built for and served under,
     without slashes ("learn"); env is the list of KEY=VALUE build variables
     apart from PUBLIC_PATH and APP_ID. PUBLIC_PATH is derived from
@@ -68,19 +78,16 @@ def legacy_mfe(name, repo, public_path, env, lehrer_dir, slot_config):
             "mkdir -p " + ctx + " && " +
             "dagger --progress=plain call mfe build-legacy-configured" +
             " --slot-config " + slot_config +
-            " --release-name master" +
+            " --release-name " + _openedx_release +
             # build-legacy-configured defaults node_version to 20 (lehrer
             # src/lehrer/core/mfe.py) and does not derive it from
-            # --release-name. The master release is Node 24
-            # (OpenEdxSupportedRelease.master, src/bridge/settings/openedx/
-            # types.py), which is also what these MFEs' .nvmrc files ask for,
-            # so pass it explicitly or the local build runs on a runtime
-            # production never uses.
-            " --node-version 24" +
+            # --release-name, so pass the matrix's runtime version or the
+            # local build runs on a runtime production never uses.
+            " --node-version " + version["node_version"] +
             " --mfe-name " + name +
-            " --mfe-repo " + repo +
-            " --mfe-branch master" +
-            " --deployment-name mitxonline" +
+            " --mfe-repo " + version["repo"] +
+            " --mfe-branch " + version["branch"] +
+            " --deployment-name " + _openedx_deployment +
             # Comma-separated because that is how dagger takes a `strings`
             # argument; no value may contain a comma.
             " --env-vars '" + ",".join(env) + "'" +
@@ -218,8 +225,8 @@ else:
         # template, and LMS/CMS/workers never roll onto the new URLs. Folding
         # the same value in here (lehrer#238) fixes that.
         "config_override_extra_hash_input": [current_root_domain()],
-        "release_name":    "master",
-        "deploy_name":     "mitxonline",
+        "release_name":    _openedx_release,
+        "deploy_name":     _openedx_deployment,
         "settings_ns":     "mitol",
     })
 
@@ -243,13 +250,13 @@ else:
     # (frontend-app-authoring)
     #
     # lehrer's build_manifest.yaml ships only the frontend-base *site project*
-    # (admin-console / gradebook / instructor-dashboard). Neither of these has
-    # landed on frontend-base -- there is no @openedx/frontend-app-learning or
-    # @openedx/frontend-app-authoring on npm -- so they cannot join that site
-    # project, and version_matrix.py builds both the legacy way for every real
-    # deployment (no branch_override, unlike admin-console and gradebook which
-    # are pinned to "legacy-mfe"). Without the learning MFE nothing serves
-    # /learn and every "go to course" link 404s. Without the authoring MFE
+    # (admin-console / gradebook / instructor-dashboard), and every real
+    # deployment in version_matrix.py builds these two the legacy way instead.
+    # Which repository, branch and Node version each one builds from comes
+    # from that matrix too (learning's upstream master is a frontend-base
+    # library with no index.html, so the matrix pins it to "legacy-mfe").
+    # Without the learning MFE nothing serves /learn and every "go to course"
+    # link 404s. Without the authoring MFE
     # Studio has no pages at all on the master release: its home view is a
     # redirect to COURSE_AUTHORING_MICROFRONTEND_URL and the shared header
     # template resolves the same URL on every page, 500.html included, so each
@@ -347,11 +354,30 @@ else:
         # Gates the mitxonline-specific plugin slots the bundle checks for by
         # name. The dagger build already takes --deployment-name; this is the
         # value the *browser* sees, which is a separate input.
-        "DEPLOYMENT_NAME=mitxonline",
+        "DEPLOYMENT_NAME=" + _openedx_deployment,
     ]
 
+    # Read at load time: Starlark cannot import the matrix itself. A failed
+    # lookup (an MFE missing from the matrix for this release and deployment)
+    # fails the Tiltfile load and names what is missing. watch_file reloads
+    # the Tiltfile when the matrix, the types that resolve branches and Node
+    # versions, or the script change.
+    _mfe_versions_script = config.main_dir + "/local-dev/scripts/openedx-mfe-versions.py"
+    for _f in [
+        _mfe_versions_script,
+        config.main_dir + "/src/bridge/settings/openedx/version_matrix.py",
+        config.main_dir + "/src/bridge/settings/openedx/types.py",
+    ]:
+        watch_file(_f)
+    _mfe_versions = decode_json(local(
+        ["uv", "run", "--project", config.main_dir, "python", _mfe_versions_script,
+         "--release", _openedx_release, "--deployment", _openedx_deployment,
+         "learning", "authoring"],
+        quiet=True,
+    ))
+
     legacy_mfe(
-        "learning", "https://github.com/openedx/frontend-app-learning", "learn",
+        "learning", _mfe_versions["learning"], "learn",
         _mfe_env + ["BASE_URL=https://lms." + _rd + "/learn"],
         lehrer_dir, _mfe_slot_config,
     )
@@ -359,7 +385,7 @@ else:
     # BASE_URL from studio_domain). configmaps/cms-config.yaml points the CMS's
     # COURSE_AUTHORING_MICROFRONTEND_URL at the same place.
     legacy_mfe(
-        "authoring", "https://github.com/openedx/frontend-app-authoring", "authoring",
+        "authoring", _mfe_versions["authoring"], "authoring",
         _mfe_env + ["BASE_URL=https://studio." + _rd + "/authoring"],
         lehrer_dir, _mfe_slot_config,
     )

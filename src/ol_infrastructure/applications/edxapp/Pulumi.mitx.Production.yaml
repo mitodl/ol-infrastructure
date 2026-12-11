@@ -53,10 +53,10 @@ config:
   - ["instructor.legacy_instructor_dashboard", "--deactivate"]
   edxapp:business_unit: residential
   edxapp:db_instance_size: "db.r7g.xlarge"
-  edxapp:db_max_storage_gb: "3000"
+  edxapp:db_max_storage_gb: "4000"
   edxapp:db_password:
     secure: v1:vkG4n/X+C+SBaMf7:W/zi1Bxqkab0Hx1HAAiVhZuj/8WOJ7v94lxfERa5YIF5dD037uuULgPxIt+3zzHVur26pBcVIk4=
-  edxapp:db_storage_gb: "2000"
+  edxapp:db_storage_gb: "3000"
   edxapp:db_use_blue_green: "true"
   edxapp:dns_zone: mitx
   edxapp:domains:
@@ -68,6 +68,7 @@ config:
   edxapp:edx_xqueue_secrets:
     secure: v1:MSer6cBbKNVi/Pas:v5XAeVblUaT5pyxdhhk9wn9cVjadZcHscOWhN1nlPHBsCD8/HgEtsvAjtTOWnW/yVMYaMzlIjOxoKvEw0/qNESQj0M7bFKC7/dtfU+qlrWyI0PJEVVmiz9QPLAOvl4rA8In2hJTAmN+BAREDqSRFM9YiOKmdOuoDssTGv+fD1+oC5EcFz4BKPUnbZDQ1
   edxapp:enable_courseware_index: "true"
+  edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:
     admin_console: admin-console
     authoring: authoring

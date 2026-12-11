@@ -10,7 +10,7 @@ is the only signal the CronJob-failure alert rules ever see.
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol
 
 import pytest
 
@@ -28,10 +28,14 @@ from ol_infrastructure.applications.omnigraph.scripts.check_council_health impor
 )
 
 
+class _RouteTable(Protocol):
+    def get(self, key: str, default: Any, /) -> Any: ...
+
+
 class _StubHandler(BaseHTTPRequestHandler):
     """Serves whatever ``routes`` maps the path to: (status, body)."""
 
-    routes: ClassVar[dict[str, Any]] = {}
+    routes: ClassVar[_RouteTable] = {}
     #: Every request this handler has served, for tests that assert on how the
     #: probe called out rather than only on what came back.
     requests: ClassVar[list[dict[str, Any]]] = []
@@ -74,7 +78,7 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def log_message(self, *args):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
 
@@ -396,8 +400,8 @@ def test_main_fails_when_the_full_text_index_needs_a_rebuild(stub_server, monkey
         },
     )
 
-    class _Routes(dict[str, Any]):
-        def get(self, key: str, default: Any = None) -> Any:
+    class _Routes:
+        def get(self, key: str, default: Any, /) -> Any:
             if key != "/graphs/council/query":
                 return default
             calls["n"] += 1

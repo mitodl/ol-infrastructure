@@ -41,6 +41,9 @@ local-dev/**/*.local.yaml
 # memory limits, created by pulumi-app-apply.sh on the first apply. Does not
 # match the committed *.yaml.example files.
 local-dev/apps/*/pulumi/Pulumi.Dev.yaml
+# The core stack's file, copied from its committed .example by the root
+# Tiltfile on the first run.
+local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml
 
 # Generated Concourse pipeline JSON emitted by pipeline.py/meta.py __main__ blocks
 definition.json

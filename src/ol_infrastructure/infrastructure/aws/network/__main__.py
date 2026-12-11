@@ -95,8 +95,8 @@ applications_vpc_config = OLVPCConfig(
         "business_unit": "operations",
         "Name": f"OL Applications {stack_info.name}",
     },
-    k8s_nat_gateway_config=apps_config.get("k8s_nat_gateway_config") or None,
-    k8s_subnet_pair_configs=apps_config.get_object("k8s_subnet_pair_configs") or None,
+    k8s_nat_gateway_config=apps_config.require("k8s_nat_gateway_config"),
+    k8s_subnet_pair_configs=apps_config.require_object("k8s_subnet_pair_configs"),
     k8s_service_subnet=apps_config.get("k8s_service_subnet") or None,
 )
 applications_vpc = OLVPC(applications_vpc_config)
@@ -112,8 +112,8 @@ data_vpc_config = OLVPCConfig(
         "business_unit": "data",
         "Name": f"{stack_info.name} Data Services",
     },
-    k8s_nat_gateway_config=data_config.get("k8s_nat_gateway_config") or None,
-    k8s_subnet_pair_configs=data_config.get_object("k8s_subnet_pair_configs") or None,
+    k8s_nat_gateway_config=data_config.require("k8s_nat_gateway_config"),
+    k8s_subnet_pair_configs=data_config.require_object("k8s_subnet_pair_configs"),
     k8s_service_subnet=data_config.get("k8s_service_subnet") or None,
 )
 data_vpc = OLVPC(data_vpc_config)
@@ -129,8 +129,8 @@ operations_vpc_config = OLVPCConfig(
         "business_unit": "operations",
         "Name": f"Operations {stack_info.name}",
     },
-    k8s_nat_gateway_config=ops_config.get("k8s_nat_gateway_config") or None,
-    k8s_subnet_pair_configs=ops_config.get_object("k8s_subnet_pair_configs") or None,
+    k8s_nat_gateway_config=ops_config.require("k8s_nat_gateway_config"),
+    k8s_subnet_pair_configs=ops_config.require_object("k8s_subnet_pair_configs"),
     k8s_service_subnet=ops_config.get("k8s_service_subnet") or None,
 )
 operations_vpc = OLVPC(operations_vpc_config)
@@ -146,8 +146,8 @@ residential_mitx_vpc_config = OLVPCConfig(
         "business_unit": "residential",
         "Name": f"MITx {stack_info.name}",
     },
-    k8s_nat_gateway_config=mitx_config.get("k8s_nat_gateway_config") or None,
-    k8s_subnet_pair_configs=mitx_config.get_object("k8s_subnet_pair_configs") or None,
+    k8s_nat_gateway_config=mitx_config.require("k8s_nat_gateway_config"),
+    k8s_subnet_pair_configs=mitx_config.require_object("k8s_subnet_pair_configs"),
     k8s_service_subnet=mitx_config.get("k8s_service_subnet") or None,
 )
 residential_mitx_vpc = OLVPC(residential_mitx_vpc_config)

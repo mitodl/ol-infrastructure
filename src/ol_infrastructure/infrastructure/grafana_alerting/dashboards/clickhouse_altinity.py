@@ -6,8 +6,9 @@ matching CLICKHOUSE_OPERATOR_VERSION. The operator dashboard is grafana.com
 they are large, maintained upstream against the exporter's own metric names,
 and re-vendoring on an operator upgrade is a file copy.
 
-Both select their datasource through a ``DS_PROMETHEUS`` template variable, so
-they pick up each stack's default Mimir datasource without editing. The labels
+Both select their datasource through a ``DS_PROMETHEUS`` template variable,
+which ``_load`` turns into the shared Cloud/archive dropdown, defaulting to
+Cloud; the rest of the JSON is left as upstream ships it. The labels
 they filter on (``app``, ``chi``, ``hostname`` for the operator; ``app``,
 ``pod_name``, ``container_name`` for Keeper) are supplied by relabelings on the
 ServiceMonitors in substructure/aws/eks/clickhouse_operator.py and
@@ -20,6 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from pulumi import Input, ResourceOptions
+
+from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
+    source_variable,
+)
 
 _VENDOR_DIR = Path(__file__).parent / "vendor"
 _DASHBOARDS = {
@@ -34,6 +39,12 @@ def _load(filename: str) -> dict[str, Any]:
     # rejects a numeric id that does not exist and ignores the rest.
     for key in ("__inputs", "__requires", "__elements", "id"):
         dashboard.pop(key, None)
+    dashboard["templating"]["list"] = [
+        {**variable, **source_variable("prometheus"), "name": "DS_PROMETHEUS"}
+        if variable["name"] == "DS_PROMETHEUS"
+        else variable
+        for variable in dashboard["templating"]["list"]
+    ]
     return dashboard
 
 

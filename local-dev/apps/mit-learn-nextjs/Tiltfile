@@ -112,8 +112,9 @@ k8s_custom_deploy(
     # fail the Tiltfile load; the program then runs the published image.
     image_deps=[IMAGE] if HAS_CHECKOUT else [],
 )
+# SSR calls the API through the gateway, so wait for the webapp and its routes.
 k8s_resource(
     DEPLOY_NAME,
     labels=['mit-learn'],
-    resource_deps=['local-infra-core'],
+    resource_deps=['local-infra-core', 'mitlearn-webapp', 'mitlearn-routes'],
 )

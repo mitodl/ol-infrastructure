@@ -86,6 +86,8 @@ up)
     # it (by 2027-03).
     kubectl_ delete apisixtls mitxonline-tls learnai-tls ol-analytics-api-tls \
         --ignore-not-found 1>&2
+    # Migration shim: needed while apps still move from Tilt YAML to a Pulumi
+    # program. Remove it 60 days after the last app moves.
     legacy="deploy,svc,secret,cm,apisixroute,apisixpluginconfig -l app.kubernetes.io/managed-by=tilt,!ol.mit.edu/yaml-by-design$app_selector"
     # shellcheck disable=SC2086
     if leftovers="$(kubectl_ get $legacy -o name)" && [ -n "$leftovers" ]; then

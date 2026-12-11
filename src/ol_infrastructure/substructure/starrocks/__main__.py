@@ -67,8 +67,9 @@ from ol_infrastructure.substructure.starrocks.group_sync_job import (
     create_group_sync_job,
 )
 from ol_infrastructure.substructure.starrocks.lake_grants import (
+    catalog_wide_grants_sql,
+    glue_catalog_revokes_sql,
     governance_grants_sql,
-    layer_scoped_grants_sql,
     layer_scoped_revokes_sql,
     revoke_step,
 )
@@ -130,9 +131,25 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     information_schema read of the Glue raw schema (2,744 tables on QA) took
 #     8-15 s on 2026-11-17. dbt reads it whenever it looks up a relation in a
 #     source schema.
+#   enable_spill_to_remote_storage, spill_storage_volume,
+#     disable_spill_to_local_disk: spill straight to SPILL_STORAGE_VOLUME (S3),
+#     never to the CN's local spill directory. In the 2026-12-03 full
+#     production dev build, three tracking-log models failed together when
+#     both CNs' ~380 GB spill directories filled ("acquire size error: dir
+#     /opt/starrocks/cn/spill"). Local-first spill with remote fallback did
+#     not help: rerun on 2026-12-08 with remote spill on, two of the models
+#     failed with the same error and wrote 0 bytes to S3. On 4.1 the CN
+#     falls back to S3 only when it allocates a new spill block, and the
+#     error comes from a block already on local disk growing. If the volume
+#     does not exist, StarRocks turns remote spill off and
+#     disable_spill_to_local_disk with it, so spill goes local again.
+SPILL_STORAGE_VOLUME = "spill_volume"
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
     "session.new_planner_optimize_timeout": "30000",
+    "session.enable_spill_to_remote_storage": "true",
+    "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
+    "session.disable_spill_to_local_disk": "true",
 }
 _batch_session_properties_sql = ", ".join(
     f'"{key}" = "{value}"' for key, value in BATCH_SESSION_PROPERTIES.items()
@@ -402,6 +419,87 @@ gravitino_catalog_enabled = (
 )
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
 
+# --- Spill storage volume ---------------------------------------------------
+# Where BATCH_SESSION_PROPERTIES sends a query's spill once its CN's local spill
+# directory is full: the spill bucket applications/starrocks creates. CNs write
+# and read it with their IRSA role through the SDK default chain, as fe.conf does
+# for the shared-data volume; applications/starrocks grants that role the spill
+# bucket and its KMS key in the shared-data-s3-policy. LOCATIONS can't be
+# altered, so a new bucket replaces the volume.
+_spill_volume_sql = applications_stack.require_output("spill_bucket_name").apply(
+    lambda bucket: (
+        f"CREATE STORAGE VOLUME IF NOT EXISTS {SPILL_STORAGE_VOLUME}\n"
+        "TYPE = S3\n"
+        f"LOCATIONS = ('s3://{bucket}/')\n"
+        "COMMENT 'Query spill once a CN local spill directory is full'\n"
+        "PROPERTIES (\n"
+        '    "enabled" = "true",\n'
+        f'    "aws.s3.region" = "{aws_region}",\n'
+        f'    "aws.s3.endpoint" = "https://s3.{aws_region}.amazonaws.com",\n'
+        '    "aws.s3.use_aws_sdk_default_behavior" = "true"\n'
+        ");"
+    )
+)
+spill_volume_setup = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-storage-volume",
+    create=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": _spill_volume_sql,
+        "STARROCKS_DELETE_SQL": (
+            f"DROP STORAGE VOLUME IF EXISTS {SPILL_STORAGE_VOLUME};"
+        ),
+    },
+    triggers=[_spill_volume_sql],
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
+
+# Remote spill for every session that starts from the global defaults rather
+# than BATCH_SESSION_PROPERTIES: OIDC logins (no StarRocks user to carry
+# properties, e.g. developers' starrocks_dev_* builds), Vault readonly and app
+# users, and async materialized view refreshes (a TaskRun resets to the
+# globals). enable_spill stays off globally, so these reach only statements
+# that spill anyway:
+#   - INSERTs into Iceberg and Hive tables and FILES(): while
+#     enable_connector_sink_spill is set (the default), InsertPlanner turns
+#     enable_spill on for the statement and leaves the remote spill variables
+#     as they are. The 2026-12-03 OIDC dev build filled cn-0's and cn-1's
+#     ~380 GB local spill directories that way.
+#   - async MV refreshes, which spill while the FE's
+#     enable_materialized_view_spill is on (the default).
+# Both kinds spill straight to S3, for the reason on BATCH_SESSION_PROPERTIES.
+spill_remote_globals_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-remote-globals",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = true;\n"
+            f"SET GLOBAL spill_storage_volume = '{SPILL_STORAGE_VOLUME}';\n"
+            "SET GLOBAL disable_spill_to_local_disk = true;"
+        ),
+        # SessionVariable.java defaults on branch-4.1.
+        "STARROCKS_DELETE_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = false;\n"
+            "SET GLOBAL spill_storage_volume = '';\n"
+            "SET GLOBAL disable_spill_to_local_disk = false;"
+        ),
+    },
+    # No triggers, for the reason on query_queue_cmd. delete_before_replace
+    # keeps a replace from ending on the old resource's reset. depends_on puts
+    # the delete (back to the defaults) before the volume's DROP.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[spill_volume_setup],
+    ),
+)
+
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
 # QA's so the QA mirror (ol-data-platform lakehouse/assets/qa_mirror.py) can write
@@ -513,7 +611,9 @@ if enable_data_lake:
             ],
             opts=ResourceOptions(depends_on=[catalog_setups[-1]]),
         )
-        _iceberg_revokes_sql += "\n" + layer_scoped_revokes_sql(
+        # The layer-scoped governance roles read through the Gravitino catalog
+        # only (lake_grants.py), so a Glue catalog grants them nothing.
+        _iceberg_revokes_sql += "\n" + glue_catalog_revokes_sql(
             _catalog_name, _catalog_env
         )
         if _catalog_access == "read":
@@ -524,9 +624,7 @@ if enable_data_lake:
                 f"\nSET CATALOG default_catalog;"
                 for _role in _MACHINE_ROLES
             )
-            _iceberg_roles_sql += "\n" + governance_grants_sql(
-                _catalog_name, _catalog_env
-            )
+            _iceberg_roles_sql += "\n" + catalog_wide_grants_sql(_catalog_name)
             continue
         _iceberg_roles_sql += (
             f"\nGRANT USAGE ON CATALOG {_catalog_name} TO ROLE readonly;"
@@ -556,8 +654,6 @@ if enable_data_lake:
             f"\nGRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nGRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nSET CATALOG default_catalog;"
-            f"\n"
-            f"\n{layer_scoped_grants_sql(_catalog_name, _catalog_env)}"
         )
 
 # --- Native StarRocks roles -------------------------------------------------
@@ -661,33 +757,37 @@ GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"""
 # the dbt models. admin, ol_platform_admin and ol_data_engineer need none of
 # these: db_admin covers every database and MV.
 #
-# b2b_learner_records holds individually identifying learner records for
-# ol-analytics-api's b2b_learner_records tenant. It is kept out of b2b_analytics
-# so it can be granted to that tenant's role on its own once per-tenant users
-# exist; until then the grants below reach both databases.
+# b2b_learner_records holds individually identifying learner records (names and
+# email addresses) for ol-analytics-api's b2b_learner_records tenant, which
+# reads them as app. app is the only role below that reads it. Superset
+# (readonly), the batch readers (batch_readonly, which inherits readonly) and
+# the governance roles read b2b_analytics only, because none of them goes
+# through the tenant's consent checks. The database moves from app to a role of
+# the tenant's own once per-tenant users exist.
 SERVING_DATABASES = ("b2b_analytics", "b2b_learner_records")
-# Role -> its table privileges in SERVING_DATABASES. app also writes, for
-# `ol-dbt starrocks` builds from a laptop.
-_SERVING_TABLE_PRIVILEGES = {
-    "readonly": "SELECT",
-    "app": "SELECT, INSERT, UPDATE, DELETE",
-    "ol_data_analyst": "SELECT",
-    "ol_researcher": "SELECT",
-    "ol_business_analyst": "SELECT",
+_AGGREGATES_ONLY = ("b2b_analytics",)
+# Role -> its table privileges, and the SERVING_DATABASES it reads. app also
+# writes, for `ol-dbt starrocks` builds from a laptop.
+_SERVING_GRANTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "readonly": ("SELECT", _AGGREGATES_ONLY),
+    "app": ("SELECT, INSERT, UPDATE, DELETE", SERVING_DATABASES),
+    "ol_data_analyst": ("SELECT", _AGGREGATES_ONLY),
+    "ol_researcher": ("SELECT", _AGGREGATES_ONLY),
+    "ol_business_analyst": ("SELECT", _AGGREGATES_ONLY),
 }
 _serving_grants_sql = "\n".join(
     [
         *(f"CREATE DATABASE IF NOT EXISTS {db};" for db in SERVING_DATABASES),
         *(
             statement
-            for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
             for statement in (
                 f"GRANT USAGE ON CATALOG default_catalog TO ROLE {role};",
                 *(
                     f"GRANT {privileges} ON ALL TABLES IN DATABASE {db} TO ROLE {role};"
                     f"\nGRANT SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
                     f" TO ROLE {role};"
-                    for db in SERVING_DATABASES
+                    for db in databases
                 ),
             )
         ),
@@ -699,12 +799,26 @@ _serving_grants_sql = "\n".join(
     ]
 )
 # These roles held the same privileges ON ALL ... IN ALL DATABASES until
-# 2026-12. StarRocks revokes only the exact object named, so these leave the
-# per-database grants above in place.
+# 2026-12, and every one of them held them IN DATABASE b2b_learner_records until
+# the grants above were narrowed. StarRocks revokes only the exact object named,
+# so the ALL DATABASES revokes leave the per-database grants above in place.
 _serving_revokes_sql = "\n".join(
-    f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
-    f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE {role};"
-    for role, privileges in _SERVING_TABLE_PRIVILEGES.items()
+    [
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES"
+            f" FROM ROLE {role};"
+            for role, (privileges, _) in _SERVING_GRANTS.items()
+        ),
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN DATABASE {db} FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
+            f" FROM ROLE {role};"
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
+            for db in SERVING_DATABASES
+            if db not in databases
+        ),
+    ]
 )
 
 _roles_sql = _base_roles_sql + "\n\n" + _serving_grants_sql + _iceberg_roles_sql

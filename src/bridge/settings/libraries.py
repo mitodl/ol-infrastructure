@@ -14,7 +14,10 @@ it into the ``LIBRARIES_CONFIG`` env var that ``/doof publish`` reads.
 
 EVERY FACT BELOW WAS READ OFF THE LIVE CONCOURSE, not off the generators.
 Pipeline names, the owning team, and the job names were confirmed against
-``https://cicd.odl.mit.edu/api/v1/teams/main/pipelines`` on 2026-09-04. That
+``https://cicd.odl.mit.edu/api/v1/teams/main/pipelines`` on 2026-09-04. The
+per-package job names of all three npm API client pipelines (mit-learn-api-client,
+mitxonline-api-client, ol-analytics-api-api-client) were read off team ``main``
+on 2026-10-20, after #5995 split their single ``publish`` job. That
 matters because the generators do not state their team anywhere -- it is only
 implied by the ``fly -t pr-main`` line each one prints as usage, versus
 ``fly -t pr-inf`` for the app pipelines.
@@ -88,20 +91,37 @@ LIBRARIES: dict[str, LibraryRegistration] = {
         publish_job="publish-ol-concourse-lib",
         github_repo="mitodl/ol-concourse",
     ),
-    # The npm API clients. Their `publish` job declares
-    # `passed: [generate-clients]`, which constrains which *version* it can
-    # publish, not whether it can be triggered by hand -- so a manual publish
-    # ships whatever generate-clients last produced, never something newer.
+    # The npm API clients. api_clients_pipeline.py gives each package its own
+    # `publish-<package>` job, which declares `passed: [generate-clients]`.
+    # That constrains which *version* it can publish, not whether it can be
+    # triggered by hand -- so a manual publish ships whatever generate-clients
+    # last produced, never something newer. Each is registered by its exact job
+    # rather than with package_job_prefix="publish-", because the same pipelines
+    # also carry `publish-next-<package>` prerelease jobs that the prefix would
+    # list as packages.
     "mit-learn-api-client": LibraryRegistration(
         pipeline="mit-learn-api-client",
-        publish_job="publish",
+        publish_job="publish-mit-learn-api-axios",
         github_repo="mitodl/mit-learn-api-clients",
         registry="npm",
     ),
     "mitxonline-api-client": LibraryRegistration(
         pipeline="mitxonline-api-client",
-        publish_job="publish",
+        publish_job="publish-mitxonline-api-axios",
         github_repo="mitodl/mitxonline-api-clients",
+        registry="npm",
+    ),
+    # ol-analytics-api publishes one client per tenant from one pipeline.
+    "ol-analytics-dashboard-api-client": LibraryRegistration(
+        pipeline="ol-analytics-api-api-client",
+        publish_job="publish-ol-analytics-dashboard-api-axios",
+        github_repo="mitodl/ol-analytics-api-clients",
+        registry="npm",
+    ),
+    "ol-analytics-learner-records-api-client": LibraryRegistration(
+        pipeline="ol-analytics-api-api-client",
+        publish_job="publish-ol-analytics-learner-records-api-axios",
+        github_repo="mitodl/ol-analytics-api-clients",
         registry="npm",
     ),
 }

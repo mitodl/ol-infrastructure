@@ -91,6 +91,7 @@ Rootly). That path is independent of Grafana and is managed in
 | `metric_rules/alloy_pipeline.py` | `AlloyComponentUnhealthy`: a k8s Alloy pod reporting unhealthy components for 30m (`alloy_component_controller_running_components`, cluster-scraped series only; Alloy on EC2 does not export it), which is what a rejected config reload looks like on a pod that keeps running its last good config. New pods on the rejected config crash-loop instead and are caught by `PodCrashLoopingCritical`. Added after the 2026-10-23 to 10-26 log gap, when a backtick selector in `substructure/aws/eks/grafana.py` stopped log collection on every new node. To `#devops-warnings`. |
 | `metric_rules/open_metadata.py` | `OpenMetadataIngestionStalled`: no OMJob main pod (`om-ingest-.+-main`) has started in `open-metadata` for 3h, from `max_over_time(kube_pod_start_time[7d])` so deleted pods still count. The threshold relies on the hourly `om-ingest-team-keycloak-sync` CronOMJob; the rest are daily or weekly and leave a 17h overnight gap. Added after the omjob-operator ran out of heap in production (2026-10-30, 2026-11-04) and QA (2026-11-03) and stayed Running with zero restarts, so no CronOMJob ran. Catches stalls without an OOM too. To `#devops-warnings`. |
 | `metric_rules/mit_learn_nextjs_memory.py` | `MitLearnNextjsHeapFloorHigh`: a Next.js pod's JS heap floor (`ol_v8js_memory_heap_used_after_gc_bytes`, heap used after major GC) above 70% of `ol_v8js_memory_heap_limit_bytes` for 15m. A rising floor is a leak heading for GC storms and an OOM crash, so this fires while there is still time to take a heap snapshot. Both sides are `max by (instance)` because a container restart keeps the pod's `instance`. The threshold is uncalibrated: the metric is new in mitodl/mit-learn#4424. To `#devops-warnings`. Pairs with `dashboards/mit_learn_nextjs_memory.py`. |
+| `metric_rules/marimo_published_apps.py` | Published marimo notebook apps (bare pods marimo-operator creates for each `MarimoNotebook` in the `marimo` namespace on the data cluster). Per-app `MarimoNotebookCrashLooping`, `MarimoNotebookOOMKilled` (3+ OOM restarts in an hour, which the crash-loop rule misses once the kubelet's 10-minute back-off reset kicks in; crash-looping pods that match it are left to it), `MarimoNotebookFailed` (eviction; the v0.3.0 operator never replaces a Failed pod) and `MarimoNotebookPending` (15m) join `kube_pod_owner{owner_kind="MarimoNotebook"}` for a `notebook` label and go to `#devops-warnings`, not Rootly, because each app is one author's code; the generic `PodCrashLooping*` and `PodOOMKilled*` rules exclude the namespace. `MarimoPublishedAppsQuotaNearlyFull` (any quota resource over 90%) is a plain warning to Rootly. Every selector is scoped to `cluster=~"data-.*"`. The operator Deployment is left to `DeploymentUnavailable*`. |
 | `log_rules/` | Package. Grafana-managed alert rule groups for log queries. Migrated from `grafana-alerts/loki-rules/`. |
 | `log_rules/base.py` | Loki datasource UIDs, two-stage pipeline helper, folder creation, delegates to sub-modules. |
 | `log_rules/apisix_oidc.py` | Per-host OIDC callback 500 rate (`/.apisix/redirect`) from the APISIX access log — a rate over callback *requests*, not over users. Two windows (fast regression / chronic condition) with a minimum-callback gate. Currently unlabelled → `oblivion` while calibrating. |
@@ -371,12 +372,28 @@ variable's datasource and query differ per dashboard. Follow the pattern in
 `current: {"text": "All", "value": "$__all"}`, so the default view shows
 everything and a viewer can narrow it. A `$realm` variable queries Mimir
 (`label_values(keycloak_user_events_total{namespace="keycloak"},realm)`); a
-`$cluster` variable queries Loki (`label_values({namespace="keycloak"},cluster)`)
+`$cluster` variable queries Loki
+(`label_values({service_namespace="keycloak"},k8s_cluster_name)`)
 since that's confirmed to carry the label -- don't add `cluster=~"$cluster"`
 to a Micrometer/Prometheus query without first confirming that metric
 family actually carries a `cluster` label (`keycloak_user_events_total`
 doesn't), since a missing label on a non-default variable value silently
 returns no data rather than erroring.
+
+### Cloud/archive source dropdowns
+
+`_create_dashboard` passes every dashboard through
+`datasources.with_source_selector`, which repoints each Cloud Mimir/Loki
+reference at a `$metrics_source` / `$logs_source` dropdown (Cloud by default,
+the telemetry archive for ranges past Cloud's 31 days) and adds only the
+dropdowns a dashboard uses. Tempo is untouched; the archive has no traces. The
+vendored ClickHouse dashboards get the same dropdown through their own
+`DS_PROMETHEUS` variable. Metrics carry the same names and labels on both
+backends. **Log selectors must use only labels both backends index**:
+`service_name`, `service_namespace`, `k8s_cluster_name`, plus a container as the
+pair `container=~"x|", k8s_container_name=~"x|"`. `namespace`, `cluster` and a
+lone `container` exist only on Cloud and render the archive panel empty;
+`test_dashboard_source_selector.py` fails on them.
 
 ### Adding a new dashboard
 
@@ -426,6 +443,21 @@ only** to avoid creating duplicate checks across CI/QA/Production stacks.
 
 - **Production checks** (`alert_sensitivity="high"`): 2 probe regions (NA + EU), 1-minute polling
 - **Non-production checks** (`alert_sensitivity="low"`): 1 probe region (NA), 1–5 minute polling
+
+Checks labelled `env: production` carry `pingdom_integration_ids`, which is the
+Pingdom webhook into Rootly's "Pingdom" alert source; every other check carries
+none. That source gives High urgency to anything whose payload is not
+`importance_level: LOW`, and `GET /checks/{id}` returns no severity field to set
+it with, so an integration on a QA or RC check would page the on-call.
+
+The integration ID must be one Pingdom accepts on `PUT /checks/{id}`. The value
+originally in the secret (`12483531`) is rejected with `Invalid parameter value
+'integrationids'`, and every check the migration created on 2026-07-20 ended up
+with no integration at all: no uptime check reached Rootly from then until
+2026-12-11. `GET /integrations` returns 404, so `142907` was chosen because the
+`MITx production login` transaction check carries it and its alerts reach Rootly.
+After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
+confirm `integrationids` holds the value.
 
 Each `_PingdomCheck` resource calls `POST /checks` on create, `PUT /checks/{id}`
 on update, and `DELETE /checks/{id}` on destroy. The Pingdom check ID is stored
@@ -529,7 +561,7 @@ slack_notifications_devops_warnings: <slack-webhook-url>  # required; used by de
 
 # Production only (Pingdom checks run from production stack only):
 pingdom_api_token: <pingdom-api-token>
-pingdom_integration_ids: [<integration-id>, ...]  # Pingdom integration IDs for alert routing
+pingdom_integration_ids: [<integration-id>, ...]  # attached to env=production checks only; the Rootly webhook
 ```
 
 ---

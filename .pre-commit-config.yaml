@@ -20,23 +20,20 @@ repos:
     language: python
     files: ^src/bridge/lib/(versions\.py|version_pins/)
     pass_filenames: false
-    # mypy names each local-dev/apps/*/pulumi/__main__.py script `__main__` (the
-    # hyphenated directories cannot form a package name), so two programs in one
-    # run collide; one run per file keeps each checked. The mypy hook below skips
-    # them. Same mypy, flags and extra packages as that hook, in prek's own
-    # environment: CI installs nothing but prek.
-  - id: mypy-local-dev-programs
-    name: mypy (local-dev app Pulumi programs)
-    entry: bash -c 'for f in "$@"; do mypy --explicit-package-bases --namespace-packages
-      --scripts-are-modules --config-file=pyproject.toml --warn-unused-configs "$f"
-      || exit 1; done' --
+    # Checks the whole project in one run. The environment holds only pydantic
+    # and stubs (CI installs nothing but prek), so other third-party imports are
+    # unresolved and treated as Any; see [tool.ty] in pyproject.toml.
+  - id: ty
+    name: ty
+    entry: ty check
     language: python
     additional_dependencies:
-    - mypy==2.4.1
+    - ty==1.1.0
     - pydantic>2.10
     - types-PyYAML
     - types-requests
-    files: ^local-dev/apps/[^/]+/pulumi/__main__\.py$
+    types_or: [python, pyi]
+    pass_filenames: false
     require_serial: true
     # Lints the VCL of each Fastly service registered in SUITES in
     # src/ol_infrastructure/lib/falco.py, rendered from the snippets its stack
@@ -48,7 +45,7 @@ repos:
     entry: python bin/falco-vcl
     language: python
     additional_dependencies:
-    - cyclopts==5.5.3
+    - cyclopts==5.6.0
     files: |
       (?x)(
         \.vcl$|
@@ -151,26 +148,6 @@ repos:
   - id: ruff-format
   - id: ruff-check
     args: [--extend-ignore=D1, --fix]
-- repo: https://github.com/pre-commit/mirrors-mypy
-  rev: v2.4.1
-  hooks:
-  - id: mypy
-    exclude: |
-      (?x)(
-        dockerfiles/|
-        sdks/|
-        ^local-dev/apps/[^/]+/pulumi/__main__\.py$
-      )
-    args:
-    - --explicit-package-bases
-    - --namespace-packages
-    - --scripts-are-modules
-    - --config-file=pyproject.toml
-    - --warn-unused-configs
-    additional_dependencies:
-    - pydantic>2.10
-    - types-PyYAML
-    - types-requests
 - repo: https://github.com/shellcheck-py/shellcheck-py
   rev: v0.11.0.1-1
   hooks:

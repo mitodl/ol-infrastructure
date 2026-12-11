@@ -1,0 +1,40 @@
+"""Who and what the release bot's security fix owners job covers (hq#14414).
+
+Consumed by the release bot's Pulumi stack, which passes both lists to the job
+in security_fix_owners.py as env vars.
+"""
+
+from bridge.settings.github.team_members import DEVOPS
+
+#: Repos covered by the Secure SDLC pilot (https://github.com/mitodl/hq/issues/14407):
+#: the pilot apps plus the libraries they install. The job's GitHub App must be
+#: installed on each, or the repo shows as unreadable in its Slack post.
+SECURITY_PILOT_REPOS: tuple[str, ...] = (
+    "mitodl/mitxonline",
+    "mitodl/mit-learn",
+    "mitodl/learn-ai",
+    "mitodl/ol-infrastructure",
+    "mitodl/ol-django",
+    "mitodl/ol-llm",
+    "mitodl/open-learning-ai-tutor",
+    "mitodl/ol-parliament",
+    "mitodl/smoot-design",
+    "mitodl/course-search-utils",
+    "mitodl/hacksnack",
+    "mitodl/mit-learn-api-clients",
+    "mitodl/mitxonline-api-clients",
+    "mitodl/ol-analytics-api-clients",
+)
+
+#: GitHub logins never picked as a security fix owner: people who commit to the
+#: pilot repos but aren't developers. Platform Engineering (DEVOPS) follows up
+#: from #devops-warnings instead. Add others here as needed.
+NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
+    *DEVOPS,
+    "Ferdi",
+    "ichuang",
+    "pdpinch",
+    "salihabekiroglu",
+    "skurchak",
+    "steven-hatch",
+)

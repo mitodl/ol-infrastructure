@@ -33,7 +33,6 @@ config:
   - meilisearch.courses.learn.mit.edu
   - meilisearch.xpro.mit.edu
   - micromasters-backend.odl.mit.edu
-  - nb.learn.mit.edu
   - ocw-studio.odl.mit.edu
   - origin-nb.learn.mit.edu
   - paypal-adapter.ol.mit.edu
@@ -64,6 +63,7 @@ config:
   eks:developer_role_scope: cluster
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - digital-credentials

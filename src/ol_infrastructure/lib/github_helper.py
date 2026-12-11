@@ -13,12 +13,13 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import jwt
 import pulumi
 import pulumi_github as github
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 GITHUB_API = "https://api.github.com"
 API_HEADERS = {
@@ -65,10 +66,11 @@ def get_installation_token() -> str:
         secrets["private_key"],
         algorithm="RS256",
     )
-    response = httpx.post(
+    response = httpx2.post(
         f"{GITHUB_API}/app/installations/{secrets['installation_id']}/access_tokens",
         headers={**API_HEADERS, "Authorization": f"Bearer {assertion}"},
         timeout=30,
+        verify=CERTIFI_SSL_CONTEXT,
     )
     response.raise_for_status()
     return str(response.json()["token"])

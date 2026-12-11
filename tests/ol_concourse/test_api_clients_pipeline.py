@@ -25,12 +25,14 @@ from typing import Any
 import pytest
 
 from bridge.settings.apps import PRODUCTION_TAG_PREFIX
+from bridge.settings.libraries import LIBRARIES
 from ol_concourse.pipelines.libraries.api_clients_pipeline import (
     generate_api_client_pipeline,
 )
 from ol_concourse.pipelines.libraries.configuration import (
     PIPELINE_CONFIGS,
     PRODUCTION_RELEASE_TAG_REGEX,
+    ApiClientPipelineConfig,
 )
 from ol_concourse.pipelines.libraries.scripts import api_clients_version_from_tag
 from ol_concourse.pipelines.libraries.scripts.api_clients_version_from_tag import (
@@ -125,6 +127,20 @@ def test_a_publish_still_triggers_on_a_generated_client(variant):
         assert step["passed"] == [GENERATE_JOB]
 
 
+@pytest.mark.parametrize("variant", PIPELINE_CONFIGS)
+def test_doof_publish_names_every_stable_publish_job(variant):
+    """`/doof publish` triggers the job bridge.settings.libraries names, so a
+    renamed or added publish job has to be registered there. #5995 split the
+    single `publish` job into `publish-<package>` and left the registry
+    pointing at a job that no longer existed.
+    """
+    pipeline = f"{variant}-api-client"
+    registered = {
+        lib.publish_job for lib in LIBRARIES.values() if lib.pipeline == pipeline
+    }
+    assert registered == {job["name"] for job in _publish_jobs(variant)}
+
+
 def test_every_variant_publishes_prereleases_off_main():
     """The stable client waits for promotion (Production for a tag variant,
     the `release` branch for mit-learn), so `next` is the only client for an
@@ -137,7 +153,10 @@ def test_every_variant_publishes_prereleases_off_main():
 
 @pytest.mark.parametrize("variant", PIPELINE_CONFIGS)
 def test_no_prerelease_jobs_without_a_prerelease_branch(variant):
-    config = {**PIPELINE_CONFIGS[variant], "prerelease_branch": None}
+    config: ApiClientPipelineConfig = {
+        **PIPELINE_CONFIGS[variant],
+        "prerelease_branch": None,
+    }
     pipeline = json.loads(
         generate_api_client_pipeline(**config).model_dump_json(exclude_none=True)
     )

@@ -30,7 +30,7 @@ holds the objects in a JS heap leak still takes a heap snapshot diff.
 NAMES. The app exports OTLP through the alloy-receiver, and Grafana Cloud
 applies the Prometheus name conversion: dots become underscores, `By` becomes
 `_bytes`, `s` becomes `_seconds`, and an annotation unit like `{context}` adds
-no suffix (as `db_client_connections_usage` shows today). Resource attributes
+no suffix (as Dagster's `db_client_connection_count` shows). Resource attributes
 are promoted to labels the same way they are for the Django services
 (`service_name`, and `instance` from `service.instance.id`, which the app sets
 to the pod name). cAdvisor's container series name that same pod `pod`, which

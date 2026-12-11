@@ -19,10 +19,13 @@ support anywhere in a federated credential, and a mismatch creates successfully 
 fails only later at token exchange with `AADSTS70021`.
 """
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import pulumi_kubernetes as kubernetes
-from pulumi import StackReference
+from pulumi import Config, StackReference
+
+from ol_infrastructure.lib import pulumi_projects as projects
+from ol_infrastructure.lib.pulumi_helper import make_stack_reference
 
 TOKEN_VOLUME_NAME = "azure-identity-token"  # noqa: S105
 TOKEN_MOUNT_DIR = "/var/run/secrets/azure/tokens"  # noqa: S105
@@ -121,3 +124,60 @@ def azure_decision_env(
             "decision_accounts"
         ).apply(lambda accounts: accounts[consumer]["endpoint"]),
     }
+
+
+class AzureAppWiring(NamedTuple):
+    """What an app's containers need to reach its Azure OpenAI accounts."""
+
+    env: dict[str, Any]
+    volumes: list[kubernetes.core.v1.VolumeArgs]
+    volume_mounts: list[kubernetes.core.v1.VolumeMountArgs]
+
+
+def azure_app_wiring(
+    app_config: Config,
+    consumer: str,
+    stack_name: str,
+) -> AzureAppWiring:
+    """Env, volumes, and mounts for an app stack's ``enable_azure_*`` switches.
+
+    A StackReference to a stack that does not exist fails the whole preview, so
+    ``<app>:enable_azure_openai`` gets flipped per environment once
+    ``infrastructure/azure/openai`` has been deployed there. ``enable_azure_decision``
+    is its own switch for the same reason: ``decision_accounts`` has an entry for the
+    consumer only once that stack has created its decision account in the
+    environment. It reuses the identity env and token volume, so it needs
+    ``enable_azure_openai``.
+
+    :param app_config: The app stack's Config; its name prefixes the switches.
+    :param consumer: Key into the ``infrastructure/azure/openai`` stack's outputs.
+    :param stack_name: Stack of ``infrastructure/azure/openai`` to reference, e.g.
+        ``QA``.
+    :returns: Empty env and lists when ``enable_azure_openai`` is unset.
+    :rtype: AzureAppWiring
+    """
+    enable_decision = app_config.get_bool("enable_azure_decision")
+    if not app_config.get_bool("enable_azure_openai"):
+        if enable_decision:
+            msg = (
+                f"{app_config.name}:enable_azure_decision needs "
+                f"{app_config.name}:enable_azure_openai"
+            )
+            raise ValueError(msg)
+        return AzureAppWiring({}, [], [])
+    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_name)
+    env = {
+        **azure_identity_env(azure_openai_stack, consumer),
+        **azure_openai_env(
+            azure_openai_stack,
+            consumer,
+            api_version=app_config.get("azure_openai_api_version") or "v1",
+            default_deployment=app_config.get("azure_openai_default_deployment")
+            or "gpt-4o",
+        ),
+    }
+    if enable_decision:
+        env.update(azure_decision_env(azure_openai_stack, consumer))
+    return AzureAppWiring(
+        env, [azure_identity_token_volume()], [azure_identity_token_mount()]
+    )

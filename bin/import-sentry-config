@@ -15,9 +15,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import cyclopts
-import httpx
+import httpx2
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(help=__doc__)
 
@@ -63,10 +64,11 @@ class SentryApi:
     def __init__(self, token: str, base_url: str = SENTRY_API_BASE_URL) -> None:
         """Configure an authenticated HTTP client for the Sentry API."""
         self.base_url = base_url.rstrip("/")
-        self.client = httpx.Client(
+        self.client = httpx2.Client(
             headers={"Authorization": f"Bearer {token}"},
             follow_redirects=True,
             timeout=60,
+            verify=CERTIFI_SSL_CONTEXT,
         )
 
     def close(self) -> None:
@@ -75,8 +77,8 @@ class SentryApi:
 
     def _request(
         self, path: str, params: dict[str, Any] | None = None
-    ) -> httpx.Response:
-        last_error: httpx.HTTPError | None = None
+    ) -> httpx2.Response:
+        last_error: httpx2.HTTPError | None = None
         for attempt in range(4):
             try:
                 url = path if path.startswith("http") else f"{self.base_url}{path}"
@@ -84,9 +86,9 @@ class SentryApi:
                     return self.client.get(url, params=params)
                 return self.client.get(url)
             except (
-                httpx.ReadTimeout,
-                httpx.ConnectTimeout,
-                httpx.RemoteProtocolError,
+                httpx2.ReadTimeout,
+                httpx2.ConnectTimeout,
+                httpx2.RemoteProtocolError,
             ) as err:
                 last_error = err
                 sleep(2**attempt)
@@ -96,7 +98,7 @@ class SentryApi:
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """Fetch a single JSON resource, raising FileNotFoundError on 404."""
         response = self._request(path, params=params)
-        if response.status_code == httpx.codes.NOT_FOUND:
+        if response.status_code == httpx2.codes.NOT_FOUND:
             raise FileNotFoundError(path)
         response.raise_for_status()
         return response.json()
@@ -108,7 +110,7 @@ class SentryApi:
         next_params = dict(params or {})
         while next_path:
             response = self._request(next_path, params=next_params)
-            if response.status_code == httpx.codes.NOT_FOUND:
+            if response.status_code == httpx2.codes.NOT_FOUND:
                 return []
             response.raise_for_status()
             page = response.json()

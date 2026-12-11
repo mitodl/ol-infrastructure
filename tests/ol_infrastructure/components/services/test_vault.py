@@ -11,7 +11,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import httpx2
 import pulumi
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 # Python 3.14+ compatibility
 try:
@@ -40,7 +43,6 @@ import pytest  # noqa: E402
 from pulumi.runtime.rpc import is_rpc_secret, unwrap_rpc_secret  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from ol_infrastructure.components.services import vault  # noqa: E402
 from ol_infrastructure.components.services.vault import (  # noqa: E402
     OLVaultDatabaseBackend,
     OLVaultK8SDynamicSecretConfig,
@@ -53,7 +55,7 @@ from ol_infrastructure.components.services.vault import (  # noqa: E402
 
 
 def _dynamic_config(**overrides) -> OLVaultK8SDynamicSecretConfig:
-    defaults = {
+    defaults: dict[str, Any] = {
         "dest_secret_name": "test-secret",  # pragma: allowlist secret
         "mount": "postgres-dagster",
         "name": "test-secret",
@@ -183,7 +185,12 @@ def test_database_backend_passes_admin_password_as_secret(monkeypatch):
     # Mocks are process-global and other test modules install their own, so
     # install the recording mocks here rather than relying on import order.
     pulumi.runtime.set_mocks(K8sMocks())
-    monkeypatch.setattr(vault.httpx, "get", lambda _url: _CABundle())
+
+    def _fetch_ca_bundle(_url, **kwargs):
+        assert kwargs["verify"] is CERTIFI_SSL_CONTEXT
+        return _CABundle()
+
+    monkeypatch.setattr(httpx2, "get", _fetch_ca_bundle)
     password = "test-admin-password"  # pragma: allowlist secret  # noqa: S105
     backend = OLVaultDatabaseBackend(
         OLVaultPostgresDatabaseConfig(

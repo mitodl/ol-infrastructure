@@ -16,7 +16,11 @@ from pulumi import Config, Output, ResourceOptions, StackReference, export
 from pulumi_aws import iam
 
 from bridge.lib.constants import edxapp_lms_webapp_name
-from bridge.settings.openedx.types import EnvStage, OpenEdxSupportedRelease
+from bridge.settings.openedx.types import (
+    EnvStage,
+    OpenEdxDeploymentName,
+    OpenEdxSupportedRelease,
+)
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
 from ol_infrastructure.applications.edxapp.k8s_autoscaling import (
     build_cms_webapp_keda_config,
@@ -288,14 +292,25 @@ def create_k8s_resources(  # noqa: C901
     # LMS's value and whose low traffic keeps the cap from tripping.
     #
     # See docs/plans/granian-configuration-overhaul.md stage 3.
-    LMS_GRANIAN_HOLDING_PINS = {
+    #
+    # A request thread blocked on a call with no timeout keeps its worker from
+    # stopping. Granian's respawn (_respawn_workers in granian/server/common.py,
+    # v2.8.10), used by the RSS and failed-worker respawns below, starts the
+    # replacement and then joins the old worker with --workers-kill-timeout as
+    # the limit. Unset, that join never returns: the old worker keeps its memory
+    # next to its replacement and the main loop stops handling respawns
+    # (openedx/public-engineering#583). 600s matches the LMS APISIX route's read
+    # timeout: APISIX has already dropped any client whose request runs longer,
+    # so this cuts off nothing a client is still waiting for.
+    GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS = 600
+    LMS_GRANIAN_HOLDING_PINS: dict[str, Any] = {
         "workers": 2,
         "runtime_mode": "mt",
         "runtime_threads": 2,
         "blocking_threads": 32,
         "backpressure": 64,
     }
-    CMS_GRANIAN_HOLDING_PINS = {
+    CMS_GRANIAN_HOLDING_PINS: dict[str, Any] = {
         "workers": 2,
         "runtime_mode": "mt",
         "runtime_threads": 2,
@@ -339,7 +354,9 @@ def create_k8s_resources(  # noqa: C901
     )
 
     # Look up what what release to deploy for this stack
-    release_info = OpenLearningOpenEdxDeployment.get_item(stack_info.env_prefix)
+    release_info = OpenLearningOpenEdxDeployment.get_item(
+        cast("OpenEdxDeploymentName", stack_info.env_prefix)
+    )
     openedx_release = release_info.release_by_env(cast("EnvStage", stack_info.name))
 
     # Celery added --disable-prefetch in 5.6. release/ulmo pins Celery 5.5.3, whose
@@ -535,9 +552,7 @@ def create_k8s_resources(  # noqa: C901
         raise OSError(msg)
     EDXAPP_DOCKER_IMAGE_DIGEST = os.environ["EDXAPP_DOCKER_IMAGE_DIGEST"]
 
-    OPENEDX_RELEASE: OpenEdxSupportedRelease = os.environ.get(
-        "OPENEDX_RELEASE", "master"
-    )
+    OPENEDX_RELEASE = os.environ.get("OPENEDX_RELEASE", "master")
 
     ############################################
     # Shared container and volume definitions
@@ -885,7 +900,7 @@ def create_k8s_resources(  # noqa: C901
         # init container cats into lms.env.yml. This is a Python module, not config.
         configmaps.settings_override_config_name: configmaps.settings_override,
     }
-    if configmaps.azure_openai:
+    if configmaps.azure_openai and configmaps.azure_openai_config_name:
         lms_edxapp_config_maps[configmaps.azure_openai_config_name] = (
             configmaps.azure_openai
         )
@@ -1028,6 +1043,7 @@ def create_k8s_resources(  # noqa: C901
                 # Concurrency is per-install; see lms_granian_concurrency above.
                 **lms_granian_concurrency,
                 respawn_failed_workers=True,
+                workers_kill_timeout=GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS,
                 backlog=128,
                 static_path_mounts=["/openedx/staticfiles"],
                 log_level=log_level,
@@ -1252,7 +1268,7 @@ def create_k8s_resources(  # noqa: C901
         # Volume only -- see the note on lms_edxapp_config_maps.
         configmaps.settings_override_config_name: configmaps.settings_override,
     }
-    if configmaps.azure_openai:
+    if configmaps.azure_openai and configmaps.azure_openai_config_name:
         cms_edxapp_config_maps[configmaps.azure_openai_config_name] = (
             configmaps.azure_openai
         )
@@ -1398,6 +1414,7 @@ def create_k8s_resources(  # noqa: C901
                 # 2026-08-24 with zero restarts and zero RSS respawns.
                 **cms_granian_concurrency,
                 respawn_failed_workers=True,
+                workers_kill_timeout=GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS,
                 backlog=128,
                 static_path_mounts=["/openedx/staticfiles"],
                 log_level=log_level,

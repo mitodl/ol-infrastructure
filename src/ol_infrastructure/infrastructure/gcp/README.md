@@ -517,8 +517,9 @@ Marketing wants MIT Learn's raw GA4 events and its Search Console performance
 data in the lake. Both products export to BigQuery, so both exports write into
 `mitol01`, and the data platform's dlt sources (`ga4_events`, `search_console`
 and `search_console_api` in ol-data-platform's `src/ol_dlt/ol_dlt/sources/`)
-copy them into the lake. This stack enables the BigQuery, BigQuery Storage and
-Search Console APIs, creates `dagster-loading-production` and
+copy them into the lake. A fourth, `ga4_api`, reads GA4 history from the Data
+API for MIT Learn and for OCW, which has no export (step 4). This stack enables the BigQuery, BigQuery Storage,
+Search Console and GA4 Data and Admin APIs, creates `dagster-loading-production` and
 `dagster-loading-qa` (federated from the data clusters' `dagster-user-code`
 service account, like `dagster-ml-*`), and grants Search Console's export
 account the roles its setup asks for. The links themselves are made by hand,
@@ -545,6 +546,15 @@ after this stack is deployed, by people who hold the Google-side roles:
    refuses the address, run the backfill locally as a person who is a user on
    the property (`src/ol_dlt/ol_dlt/sources/search_console_api` in
    ol-data-platform says how).
+4. GA4 history backfill. The GA4 export starts on the day of the link, so the
+   `ga4_api` source reads the days before it from the GA4 Data API's
+   aggregated reports, for MIT Learn (540859532) and for OCW (261688657).
+   OCW has no BigQuery link, because PostHog holds its events from July 2026
+   on, so the Data API is the only route for its GA4 numbers. Like Search Console, the API
+   authorizes a user on the property, not a GCP IAM role. Someone with
+   Administrator on each property adds
+   `dagster-loading-production@mitol01.iam.gserviceaccount.com` as _Viewer_ in
+   GA4 Admin > Property access management. QA does not load this history.
 
 ## reCAPTCHA keys
 

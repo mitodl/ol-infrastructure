@@ -7,6 +7,7 @@ import urllib.parse
 import webbrowser
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import cast
 
 import hvac
 import yaml
@@ -54,14 +55,15 @@ def login_oidc_get_token():
     class HttpServ(HTTPServer):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            self.token = None
+            self.token: str | None = None
 
     class AuthHandler(BaseHTTPRequestHandler):
         token = ""
 
         def do_GET(self):
             params = urllib.parse.parse_qs(self.path.split("?")[1])
-            self.server.token = params["code"][0]  # type: ignore[attr-defined]
+            # Only HttpServ below ever constructs this handler.
+            cast("HttpServ", self.server).token = params["code"][0]
             self.send_response(200)
             self.end_headers()
             self.wfile.write(str.encode(SELF_CLOSING_PAGE))

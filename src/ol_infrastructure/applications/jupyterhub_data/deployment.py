@@ -54,6 +54,7 @@ from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 # Team notebook sharing. Every user pod mounts the same RWX EFS volume here, so
 # a notebook saved under it can be shared as
@@ -817,7 +818,11 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # The notebook publisher (deployed by the marimo_data
                     # stack into this namespace); the hub proxies
                     # /services/notebook-publisher/ to it. It identifies callers
-                    # by their hub token and needs no API token of its own.
+                    # by their hub token. Its "My published notebooks" page
+                    # gets a browser one through the hub's OAuth flow, as the
+                    # OAuth client the hub registers for a service with a URL;
+                    # the chart generates the client secret (the service's API
+                    # token) into the hub Secret, where the publisher reads it.
                     "services": {
                         NOTEBOOK_PUBLISHER_SERVICE: {
                             "url": (
@@ -825,6 +830,10 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                                 ".svc.cluster.local:8000"
                             ),
                             "display": False,
+                            # The token the page gets only identifies the user
+                            # to the publisher (no oauth_client_allowed_scopes),
+                            # so the hub needn't ask users to authorize it.
+                            "oauth_no_confirm": True,
                         },
                     },
                     # The publisher only accepts tokens that carry its access
@@ -949,10 +958,20 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # still runs in its own uv environment built from its
                     # `/// script` PEP 723 header. timeout=120 covers building one
                     # on first open.
+                    #
+                    # From marimo 0.26 the editor closes a browser WebSocket whose
+                    # Origin isn't allowed, and it only recognises its own origin
+                    # when the Host is localhost or its --host. Behind the proxy
+                    # the browser's origin is the hub's, so it is listed here; the
+                    # extension passes each entry as --allow-origins.
                     "extraFiles": {
                         "jupyter-server-config": {
                             "mountPath": "/etc/jupyter/jupyter_server_config.py",
-                            "stringData": "c.MarimoProxyConfig.timeout = 120\n",
+                            "stringData": (
+                                "c.MarimoProxyConfig.timeout = 120\n"
+                                "c.MarimoProxyConfig.allow_origins = "
+                                f"{json.dumps([f'https://{domain_name}'])}\n"
+                            ),
                         },
                         "lab-settings-overrides": {
                             "mountPath": _LAB_SETTINGS_OVERRIDES_PATH,
@@ -994,7 +1013,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "extraEnv": {
                         **trino_env,
                         "STARROCKS_HOST": starrocks_tls_server_name,
-                        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+                        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
                         "JUPYTERHUB_SINGLEUSER_APP": (
                             "jupyter_server.serverapp.ServerApp"
                         ),

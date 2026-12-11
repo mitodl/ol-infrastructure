@@ -300,8 +300,11 @@ class _FakeRepo:
     def get_commits(self):
         return list(self._commits)
 
-    def get_issues(self, state=None, labels=None, **_kwargs):
+    def get_issues(
+        self, state: str | None = None, labels: list[str] | None = None, **_kwargs
+    ):
         assert state in {"open", "closed", "all"}
+        assert labels is not None
         # The issues API ANDs the labels it is given; every caller asks for one.
         (label,) = labels
         self.label_queries.append(label)
@@ -1770,3 +1773,13 @@ def test_deployment_created_since_matches_version_and_start_time(
 )
 def test_release_state_resolves_by_precedence(labels, expected):
     assert github.release_state(labels) == expected
+
+
+def test_build_auth_reads_the_env_vars_named_by_prefix(monkeypatch):
+    for name in ("ID", "INSTALLATION_ID", "PRIVATE_KEY"):
+        monkeypatch.delenv(f"GITHUB_APP_{name}", raising=False)
+    monkeypatch.delenv("SECURITY_FIXES_GITHUB_APP_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_INSTALLATION_ID", "2")
+    with pytest.raises(RuntimeError, match="SECURITY_FIXES_GITHUB_APP_PRIVATE_KEY"):
+        github._build_auth("SECURITY_FIXES_GITHUB_APP")

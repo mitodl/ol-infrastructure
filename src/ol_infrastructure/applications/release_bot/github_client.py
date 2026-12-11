@@ -107,14 +107,19 @@ _COMMIT_LIST_LIMIT = 50
 _client: Github | None = None
 
 
-def _build_auth() -> Auth.Auth:
-    app_id = os.environ.get("GITHUB_APP_ID", "").strip()
-    installation_id = os.environ.get("GITHUB_APP_INSTALLATION_ID", "").strip()
-    private_key = os.environ.get("GITHUB_APP_PRIVATE_KEY", "").strip()
+def _build_auth(prefix: str = "GITHUB_APP") -> Auth.Auth:
+    """Return installation auth from the ``<prefix>_*`` env vars.
+
+    *prefix* lets security_fix_owners.py authenticate as its own App, which holds
+    none of this App's ruleset bypass (see that module's docstring).
+    """
+    app_id = os.environ.get(f"{prefix}_ID", "").strip()
+    installation_id = os.environ.get(f"{prefix}_INSTALLATION_ID", "").strip()
+    private_key = os.environ.get(f"{prefix}_PRIVATE_KEY", "").strip()
     if not (app_id and installation_id and private_key):
         msg = (
-            "GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, and "
-            "GITHUB_APP_PRIVATE_KEY must all be set"
+            f"{prefix}_ID, {prefix}_INSTALLATION_ID, and "
+            f"{prefix}_PRIVATE_KEY must all be set"
         )
         raise RuntimeError(msg)
     try:
@@ -122,9 +127,9 @@ def _build_auth() -> Auth.Auth:
         installation_id_int = int(installation_id)
     except ValueError as exc:
         msg = (
-            "GITHUB_APP_ID and GITHUB_APP_INSTALLATION_ID must be numeric "
-            f"(got GITHUB_APP_ID={app_id!r}, "
-            f"GITHUB_APP_INSTALLATION_ID={installation_id!r})"
+            f"{prefix}_ID and {prefix}_INSTALLATION_ID must be numeric "
+            f"(got {prefix}_ID={app_id!r}, "
+            f"{prefix}_INSTALLATION_ID={installation_id!r})"
         )
         raise RuntimeError(msg) from exc
     return Auth.AppAuth(app_id_int, private_key).get_installation_auth(
@@ -148,7 +153,8 @@ def release_tag_sort_key(tag: str) -> tuple[int, int, int, int]:
     match = _RELEASE_TAG_RE.match(tag)
     if not match:
         return (0, 0, 0, 0)
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    year, month, day, build = (int(part) for part in match.groups())
+    return (year, month, day, build)
 
 
 def _semver_sort_key(tag: str) -> tuple[int, int, int]:
@@ -156,7 +162,8 @@ def _semver_sort_key(tag: str) -> tuple[int, int, int]:
     match = _SEMVER_TAG_RE.match(tag)
     if not match:
         return (0, 0, 0)
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    major, minor, patch = (int(part) for part in match.groups())
+    return (major, minor, patch)
 
 
 def _release_tags(repo: Any) -> tuple[list[str], list[str], list[str]]:

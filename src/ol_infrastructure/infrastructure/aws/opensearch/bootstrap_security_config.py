@@ -1,11 +1,12 @@
 import argparse
 import json
 import logging
-import os
+import subprocess
 from pathlib import Path
 
 import boto3
 import requests
+import requests.auth
 
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.lib.aws.iam_helper import DEVOPS_ADMIN_USERNAMES
@@ -54,8 +55,12 @@ master_password = read_yaml_secrets(secrets_path)["master_user_password"]
 logger.debug("Successfully loaded master password")
 
 logger.info("Fetching cluster endpoint from Pulumi stack output")
-stream = os.popen(f"pulumi stack output -s {args['stack']} 'cluster'")  # noqa: S605
-cluster_output = stream.read()
+cluster_output = subprocess.run(  # noqa: S603
+    ["pulumi", "stack", "output", "-s", args["stack"], "cluster"],  # noqa: S607
+    stdout=subprocess.PIPE,
+    text=True,
+    check=False,
+).stdout
 cluster = json.loads(cluster_output)
 logger.info("Cluster endpoint: %s", cluster["endpoint"])
 

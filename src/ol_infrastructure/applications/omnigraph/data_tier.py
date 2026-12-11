@@ -359,6 +359,27 @@ def omnigraph_server_addr(namespace: str) -> str:
     )
 
 
+def _read_image_internal_schema(
+    image_ref: str, region: str
+) -> tuple[int | None, int | None, int | None]:
+    """Read the storage-format labels off the deploying image, or warn and skip.
+
+    :param image_ref: The omnigraph-server image this deploy runs.
+    :param region: AWS region the ECR repository lives in.
+    :returns: ``(oldest served, written, cluster floor)`` as
+        ``read_image_internal_schema_range`` returns it, or all ``None`` when
+        the labels could not be read.
+    :rtype: tuple[int | None, int | None, int | None]
+    """
+    try:
+        return read_image_internal_schema_range(
+            OMNIGRAPH_SERVER_ECR_REPOSITORY, image_ref, region
+        )
+    except ImageSchemaUnavailableError as exc:
+        pulumi.log.warn(f"skipping the image storage-format check: {exc}")
+        return None, None, None
+
+
 class OmnigraphDataTier(NamedTuple):
     """Handles to the provisioned data-tier resources for depends_on wiring."""
 
@@ -556,27 +577,18 @@ def create_data_tier(  # noqa: PLR0913
     # failure instead. A label that cannot be read is NOT a failure — an image
     # predating the label, or a run without ECR access, warns and skips, since
     # refusing those would make a rollback impossible.
-    image_min_internal_schema: int | None
-    image_internal_schema: int | None
-    try:
-        image_min_internal_schema, image_internal_schema = (
-            read_image_internal_schema_range(
-                OMNIGRAPH_SERVER_ECR_REPOSITORY,
-                omnigraph_server_image,
-                aws_config.region,
-            )
-        )
-    except ImageSchemaUnavailableError as exc:
-        pulumi.log.warn(
-            f"skipping the image storage-format check: {exc}",
-        )
-        image_min_internal_schema = image_internal_schema = None
+    (
+        image_min_internal_schema,
+        image_internal_schema,
+        image_min_cluster_internal_schema,
+    ) = _read_image_internal_schema(omnigraph_server_image, aws_config.region)
     validate_image_internal_schema(
         image_internal_schema,
         internal_schema_version,
         migrate_to_prefix,
         migration_armed=migration_armed,
         image_min_internal_schema=image_min_internal_schema,
+        image_min_cluster_internal_schema=image_min_cluster_internal_schema,
     )
     # ★ CAN THE WITAN THAT IS RUNNING TALK TO THIS SERVER? A contract bump
     # deployed ahead of witan fails every witan graph call until witan catches

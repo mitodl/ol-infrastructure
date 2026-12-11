@@ -17,6 +17,7 @@ from ol_infrastructure.applications.omnigraph.image_schema import (
     HTTP_API_CONTRACT_LABEL,
     HTTP_API_CONTRACTS_LABEL,
     IMAGE_SCHEMA_LABEL,
+    MIN_CLUSTER_IMAGE_SCHEMA_LABEL,
     MIN_IMAGE_SCHEMA_LABEL,
     ImageLabelMissingError,
     ImageSchemaUnavailableError,
@@ -144,6 +145,7 @@ def test_reads_the_label_off_a_plain_manifest(patched) -> None:
     assert read_image_internal_schema_range(_REPOSITORY, _BY_DIGEST, "us-east-1") == (
         9,
         9,
+        None,
     )
 
 
@@ -161,7 +163,52 @@ def test_reads_the_oldest_format_served_in_place(patched) -> None:
     assert read_image_internal_schema_range(_REPOSITORY, _BY_DIGEST, "us-east-1") == (
         14,
         16,
+        None,
     )
+
+
+def test_reads_the_cluster_floor(patched) -> None:
+    """Omnigraph 0.18 writes 20, opens 14, and serves a cluster only from 19."""
+    client = _FakeEcr({_DIGEST: _image_manifest()})
+    patched(
+        client,
+        {
+            "config": {
+                "Labels": {
+                    IMAGE_SCHEMA_LABEL: "20",
+                    MIN_IMAGE_SCHEMA_LABEL: "14",
+                    MIN_CLUSTER_IMAGE_SCHEMA_LABEL: "19",
+                }
+            }
+        },
+    )
+    assert read_image_internal_schema_range(_REPOSITORY, _BY_DIGEST, "us-east-1") == (
+        14,
+        20,
+        19,
+    )
+
+
+def test_a_present_but_unparseable_cluster_floor_fails_the_preview(patched) -> None:
+    """An empty floor is a broken build, not an image without a floor."""
+    client = _FakeEcr({_DIGEST: _image_manifest()})
+    patched(
+        client,
+        {
+            "config": {
+                "Labels": {
+                    IMAGE_SCHEMA_LABEL: "20",
+                    MIN_IMAGE_SCHEMA_LABEL: "14",
+                    MIN_CLUSTER_IMAGE_SCHEMA_LABEL: "",
+                }
+            }
+        },
+    )
+    with pytest.raises(
+        ValueError, match="OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA"
+    ) as caught:
+        read_image_internal_schema_range(_REPOSITORY, _BY_DIGEST, "us-east-1")
+    assert not isinstance(caught.value, ImageSchemaUnavailableError)
 
 
 def test_a_present_but_unparseable_min_label_fails_the_preview(patched) -> None:
@@ -198,6 +245,7 @@ def test_walks_a_multi_platform_index_to_the_linux_amd64_manifest(patched) -> No
     assert read_image_internal_schema_range(_REPOSITORY, _BY_DIGEST, "us-east-1") == (
         9,
         9,
+        None,
     )
     assert client.requested[-1] == {"imageDigest": child}
 

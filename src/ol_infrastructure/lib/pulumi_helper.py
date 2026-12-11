@@ -2,7 +2,7 @@
 
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
 
 import pulumi
 import pulumi.log
@@ -255,10 +255,11 @@ def get_docker_image_tag(app_prefix: str) -> str:
             "Provide exactly one of a Git tag or a Docker image digest."
         )
         raise OSError(msg)
-    if not tag_value and not sha_value:
+    image_ref = tag_value or sha_value
+    if not image_ref:
         msg = f"Either {tag_var} or {sha_var} must be set."
         raise OSError(msg)
-    return tag_value or sha_value  # type: ignore[return-value]
+    return image_ref
 
 
 def _normalize_digest(value: str) -> str:
@@ -293,7 +294,17 @@ def format_docker_image_ref(repository: str, app_prefix: str) -> str:
     return f"{repository}:{tag_value}"
 
 
-def docker_image_config_kwargs(app_prefix: str) -> dict[str, str]:
+class DockerImageConfigKwargs(TypedDict, total=False):
+    """The image fields of ``OLApplicationK8sConfig`` that
+    ``docker_image_config_kwargs`` sets.
+    """
+
+    application_docker_tag: str
+    application_image_digest: str
+    application_version: str
+
+
+def docker_image_config_kwargs(app_prefix: str) -> DockerImageConfigKwargs:
     """Return the correct ``OLApplicationK8sConfig`` kwargs for the image ref.
 
     When ``{app_prefix}_DOCKER_TAG`` is set returns::
@@ -324,7 +335,7 @@ def docker_image_config_kwargs(app_prefix: str) -> dict[str, str]:
     # Validate exactly one is set (raises OSError on violation)
     get_docker_image_tag(app_prefix)
 
-    kwargs = (
+    kwargs: DockerImageConfigKwargs = (
         {"application_image_digest": _normalize_digest(sha_value)}
         if sha_value
         else {"application_docker_tag": os.environ[f"{app_prefix}_DOCKER_TAG"]}

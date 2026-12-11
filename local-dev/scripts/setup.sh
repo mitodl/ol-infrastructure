@@ -334,28 +334,22 @@ create_registry() {
 
 log "Setting up local image registry '${REGISTRY_NAME}'..."
 if docker ps -a --format '{{.Names}}' | grep -qx "${REGISTRY_NAME}"; then
-    if docker inspect "${REGISTRY_NAME}" --format '{{.Config.Image}}' | grep -q zot; then
-        # `restart`, not `start`: on an already-running registry `start` is a
-        # no-op, so zot never re-reads the bind-mounted zot-config.json and
-        # config changes (timeouts, retention) silently never take effect.
-        if docker restart "${REGISTRY_NAME}" >/dev/null 2>&1; then
-            ok "Registry '${REGISTRY_NAME}' already exists — restarted to pick up zot-config.json."
-        else
-            # Unstartable registry — an anonymous-volume container left over
-            # from before the named-volume switch cannot be repaired, only
-            # replaced. Contents are disposable: Tilt re-pushes on next build.
-            warn "Registry '${REGISTRY_NAME}' exists but will not start:"
-            warn "  $(docker inspect "${REGISTRY_NAME}" --format '{{.State.Error}}')"
-            warn "Recreating it (cached images are disposable — Tilt re-pushes)."
-            k3d registry delete "${REGISTRY_NAME}" >/dev/null 2>&1 || \
-                docker rm -f "${REGISTRY_NAME}" >/dev/null 2>&1 || true
-            create_registry
-            ok "Registry '${REGISTRY_NAME}' recreated (zot, named volume)."
-        fi
+    # `restart`, not `start`: on an already-running registry `start` is a
+    # no-op, so zot never re-reads the bind-mounted zot-config.json and
+    # config changes (timeouts, retention) silently never take effect.
+    if docker restart "${REGISTRY_NAME}" >/dev/null 2>&1; then
+        ok "Registry '${REGISTRY_NAME}' already exists — restarted to pick up zot-config.json."
     else
-        warn "Registry '${REGISTRY_NAME}' exists but is not zot (pre-2026-07 registry:2)."
-        warn "To migrate:  k3d registry delete ${REGISTRY_NAME}  then re-run setup.sh"
-        warn "(Tilt re-pushes all images on the next build; see local-dev/README.md)"
+        # Unstartable registry — an anonymous-volume container left over
+        # from before the named-volume switch cannot be repaired, only
+        # replaced. Contents are disposable: Tilt re-pushes on next build.
+        warn "Registry '${REGISTRY_NAME}' exists but will not start:"
+        warn "  $(docker inspect "${REGISTRY_NAME}" --format '{{.State.Error}}')"
+        warn "Recreating it (cached images are disposable — Tilt re-pushes)."
+        k3d registry delete "${REGISTRY_NAME}" >/dev/null 2>&1 || \
+            docker rm -f "${REGISTRY_NAME}" >/dev/null 2>&1 || true
+        create_registry
+        ok "Registry '${REGISTRY_NAME}' recreated (zot, named volume)."
     fi
 else
     create_registry
@@ -539,9 +533,14 @@ mkdir -p "${REPO_ROOT}/local-dev/infra/.pulumi"
 # provider — avoids interactive prompts in local dev.
 export PULUMI_CONFIG_PASSPHRASE=""
 
-# Init the core stack if it doesn't exist yet.
+# Init the core stack if it doesn't exist yet. Its gitignored stack file comes
+# from the committed example first: `stack init` with no file writes one
+# holding only a fresh encryptionsalt, and the root Tiltfile, which also copies
+# the example for checkouts that skip this script, then finds a file present
+# and leaves the stack without its APISIX keys.
 (
     cd "${REPO_ROOT}/local-dev/infra/core"
+    [[ -f Pulumi.local-dev.core.Dev.yaml ]] || cp Pulumi.local-dev.core.Dev.yaml.example Pulumi.local-dev.core.Dev.yaml
     if ! pulumi stack ls --json 2>/dev/null \
         | python3 -c "import json,sys; stacks=[s['name'] for s in json.load(sys.stdin)]; sys.exit(0 if 'local-dev.core.Dev' in stacks else 1)" 2>/dev/null; then
         log "  Initialising core stack..."

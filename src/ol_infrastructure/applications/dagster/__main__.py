@@ -15,7 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -1028,6 +1028,9 @@ dagster_auth_binding = OLEKSAuthBinding(
     )
 )
 
+if dagster_auth_binding.iam_policy is None:
+    msg = "Dagster's auth binding must create an IAM policy for the Vault AWS role"
+    raise ValueError(msg)
 dagster_vault_iam_role = vault.aws.SecretBackendRole(
     f"ol-mitopen-iam-permissions-vault-policy-{stack_info.env_suffix}",
     name="dagster",
@@ -1182,6 +1185,47 @@ if stack_info.env_suffix == "production":
                     "google_developer_token",
                     "google_manager_account",
                 )
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# A private app token per HubSpot portal, for the data_loading HubSpot
+# dlt source (ol_dlt.sources.hubspot reads <deployment>_private_app_token).
+# Production only: both portals are the production CRMs, and their inventory
+# units omit QA, so a QA load would copy real contacts into the QA lake.
+if stack_info.env_suffix == "production":
+    hubspot_secrets = read_yaml_secrets(Path("ol_data/hubspot.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-hubspot-{stack_info.env_suffix}",
+        path="secret-data/pipelines/hubspot",
+        data_json=json.dumps(
+            {
+                f"{deployment}_private_app_token": hubspot_secrets[
+                    f"{deployment}_private_app_token"
+                ]
+                for deployment in ("mitxonline", "xpro")
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# The Zendesk OAuth client (client_credentials grant) for the data_loading
+# Zendesk dlt source, which reads id, secret and token_url from this path in its
+# qa and production profiles. Production only: the token acts as the Zendesk
+# admin who created the client and reads every ticket, comment and user, and QA
+# Vault is readable by every QA code location and by QA Concourse. The unit is
+# `qa: mirror`, so QA has no load that needs it.
+if stack_info.env_suffix == "production":
+    zendesk_oauth_client = read_yaml_secrets(Path("ol_data/zendesk.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-zendesk-{stack_info.env_suffix}",
+        path="secret-data/pipelines/zendesk",
+        data_json=json.dumps(
+            {
+                "id": zendesk_oauth_client["client_id"],
+                "secret": zendesk_oauth_client["client_secret"],
+                "token_url": zendesk_oauth_client["token_url"],
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -2842,7 +2886,7 @@ edxorg_gcp_secret = OLVaultK8SSecret(
 # enable direction rather than the disable one. Read it before widening the set.
 OTEL_AGENT_PYTHONPATH = "/opt/otel/auto_instrumentation"
 
-# Metrics export, for db.client.connections.usage: the sqlalchemy
+# Metrics export, for db.client.connection.count: the sqlalchemy
 # instrumentation's count of each QueuePool's connections by state (idle/used).
 # PgBouncer's exporter measures the server end of every connection, so a
 # saturated client pool (the "QueuePool limit of size N overflow M reached"
@@ -3020,9 +3064,17 @@ def grpc_health_check_command(port: int) -> list[str]:
     ]
 
 
+class CodeLocation(TypedDict):
+    """A Dagster user code location and the gRPC port it serves."""
+
+    name: str
+    module: str
+    port: int
+
+
 # Define the user code deployments before the main helm chart so they can be referenced
 # Define all code locations based on ol-data-platform structure
-code_locations: list[dict[str, str | int]] = [
+code_locations: list[CodeLocation] = [
     {"name": "data_loading", "module": "data_loading.definitions", "port": 4000},
     {"name": "edxorg", "module": "edxorg.definitions", "port": 4002},
     {"name": "lakehouse", "module": "lakehouse.definitions", "port": 4003},
@@ -3047,9 +3099,9 @@ multi_replica_locations = {"legacy_openedx", "lakehouse", "data_loading", "ml"}
 
 deployments = []
 for location in code_locations:
-    name: str = location["name"]  # type: ignore[assignment]
-    module: str = location["module"]  # type: ignore[assignment]
-    port: int = location["port"]  # type: ignore[assignment]
+    name = location["name"]
+    module = location["module"]
+    port = location["port"]
 
     # Get image tag from environment variable set by Concourse pipeline
     # The pipeline tags each image with the git short-ref of the commit
@@ -3064,7 +3116,7 @@ for location in code_locations:
         # Fallback to tag-based reference
         image_tag_or_digest = dagster_config.get("docker_image_tag") or "latest"
 
-    deployment = {
+    deployment: dict[str, Any] = {
         "name": name.replace("_", "-"),
         "image": {
             "repository": ecr_image_uri(f"mitodl/dagster-{name}"),

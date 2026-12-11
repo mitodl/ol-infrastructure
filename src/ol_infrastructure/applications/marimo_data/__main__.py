@@ -92,6 +92,7 @@ from ol_infrastructure.lib.pulumi_helper import (
 )
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import setup_vault_provider
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 stack_info = parse_stack()
 setup_vault_provider(stack_info)
@@ -356,7 +357,12 @@ starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
 published_app_env = starrocks_tls_server_name.apply(
     lambda host: {
         "STARROCKS_HOST": host,
-        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
+        # marimo run derives its skew-protection token from hash() of the
+        # notebook source, and str hashes differ per process unless this is
+        # fixed.  Without it a pod restart changes the token and every tab
+        # left open gets 401 "Invalid server token" until it is reloaded.
+        "PYTHONHASHSEED": "0",
     }
 )
 published_app_host_aliases = Output.all(
@@ -499,6 +505,12 @@ kubernetes.apps.v1.Deployment(
                             kubernetes.core.v1.EnvVarArgs(name=name, value=value)
                             for name, value in {
                                 "JUPYTERHUB_SERVICE_NAME": notebook_publisher_name,
+                                # The hub registers every service with a URL as
+                                # an OAuth client under this id; the publisher's
+                                # browser page logs users in as it.
+                                "JUPYTERHUB_CLIENT_ID": (
+                                    f"service-{notebook_publisher_name}"
+                                ),
                                 "JUPYTERHUB_API_URL": (
                                     f"http://hub.{jupyterhub_namespace}"
                                     ".svc.cluster.local:8081/hub/api"
@@ -517,6 +529,18 @@ kubernetes.apps.v1.Deployment(
                             }.items()
                         ]
                         + [
+                            # The service's OAuth client secret. The hub chart
+                            # generates a token for each of its hub.services
+                            # into its `hub` Secret.
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="JUPYTERHUB_API_TOKEN",
+                                value_from=kubernetes.core.v1.EnvVarSourceArgs(
+                                    secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
+                                        name="hub",
+                                        key=f"hub.services.{notebook_publisher_name}.apiToken",
+                                    )
+                                ),
+                            ),
                             kubernetes.core.v1.EnvVarArgs(
                                 name="NOTEBOOK_PUBLISHER_SHARED_PLUGIN_CONFIG_NAME",
                                 value=marimo_shared_plugins.resource_name,
@@ -795,8 +819,8 @@ _admission_policy(
                     f" && {json.dumps(env)}[e.name] == e.value))"
                 )
             ),
-            "marimo's env can only hold the StarRocks host and catalog, as plain "
-            "values.",
+            "marimo's env can only hold the StarRocks host and catalog and the "
+            "hash seed, as plain values.",
         ),
         (
             "variables.overrides.serviceAccountName == 'marimo-published'"
@@ -804,12 +828,21 @@ _admission_policy(
             "Published notebooks run as marimo-published with no API token.",
         ),
         (
+            # marimo 0.26 closes a browser WebSocket whose Origin isn't allowed,
+            # and behind APISIX it can't recognise its own public origin, so the
+            # publisher passes it. The list without it is what publishers before
+            # mitodl/ol-data-platform#3676 render; drop it once that
+            # publisher image is deployed.
             "variables.overrides.containers.all(c, c.name == 'marimo'"
             " && c.all(k, k in ['name', 'args', 'env', 'securityContext'])"
-            f" && c.args == [{_marimo_args},"
+            f" && (c.args == [{_marimo_args},"
             " '--base-url=/' + object.metadata.name,"
-            " '--sandbox', '/home/marimo/notebooks/notebook.py'])",
-            "podOverrides can only give marimo its base URL.",
+            " '--sandbox', '/home/marimo/notebooks/notebook.py']"
+            f" || c.args == [{_marimo_args},"
+            " '--base-url=/' + object.metadata.name,"
+            f" '--allow-origins=https://{apps_domain}',"
+            " '--sandbox', '/home/marimo/notebooks/notebook.py']))",
+            "podOverrides can only give marimo its base URL and the apps origin.",
         ),
         (
             "variables.overrides.?initContainers.orValue([]).all(c,"

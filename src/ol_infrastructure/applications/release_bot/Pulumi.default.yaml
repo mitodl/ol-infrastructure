@@ -2,5 +2,13 @@
 config:
   vault:address: https://vault-production.odl.mit.edu
   release_bot:concourse_url: https://cicd.odl.mit.edu
+  # Security fix owners job (security_fix_owners.py, hq#14414). "false" is a
+  # dry run that only logs its picks; "true" assigns on GitHub.
+  release_bot:security_fix_owners_assign: "false"
+  # Weekdays at this time (HH:MM, before 23:00) in this timezone.
+  release_bot:security_fix_owners_run_at: "09:30"
+  release_bot:security_fix_owners_timezone: America/New_York
+  # Days of commits that make someone a candidate owner.
+  release_bot:security_fix_owners_committer_days: "90"
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG8fw3M8Hlc3o1k8H6ZZVBIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMIZ4r8lx++C0NH8NsAgEQgDs/gJacFqyotzBvtEp4j4JpwUl4z0UNeikxGbVMJqRT5uGRWANdwOc6rNSRALNH0KUzqLBsWiBwikc9GQ==

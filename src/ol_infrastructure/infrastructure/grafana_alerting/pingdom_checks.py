@@ -4,17 +4,17 @@ Replaces Grafana Synthetic Monitoring (too expensive at 4-probe x 1-min cadence)
 Checks are Pingdom account-wide resources, so they are created in the production
 stack only to avoid duplicates across CI/QA/Production Pulumi stacks.
 
-Production checks use 2 probe regions (NA + EU).
-Non-production checks use 1 probe region (NA).
+Production checks use 2 probe regions (NA + EU) and carry the Pingdom
+integration IDs, which deliver to Rootly's "Pingdom" alert source and page.
+Non-production checks use 1 probe region (NA) and carry no integration, because
+the Rootly source treats any alert whose payload is not importance_level=LOW as
+High urgency, and GET /checks/{id} returns no severity field to set it with.
 
 Skipped checks (paused/dead in Pingdom at migration time, not worth monitoring):
   - ChrisTestNukeMe           plaintext.reedfish-regulus.ts.net  (test check)
   - xPro preview production   preview.xpro.mit.edu               (dead since 2022)
   - MITx production CMS       studio.mitx.mit.edu  (paused 2023, superseded by
                                                    "MITx production Studio")
-
-xPro production checks are created as paused=True — they were DOWN at the time
-of migration and will alert immediately if enabled without investigation first.
 """
 
 from __future__ import annotations
@@ -461,8 +461,6 @@ _CHECKS: list[_SMCheck] = [
         labels={"env": "qa", "service": "sso"},
     ),
     # --- xPro ---
-    # paused=True: xpro.mit.edu, courses.xpro.mit.edu, and studio.xpro.mit.edu
-    # were all DOWN at migration time. Enable after investigating root cause.
     _SMCheck(
         resource_name="xpro-production-http",
         job="xPro Production",
@@ -470,7 +468,6 @@ _CHECKS: list[_SMCheck] = [
         frequency=60000,
         alert_sensitivity="high",
         labels={"env": "production", "service": "xpro"},
-        paused=True,
     ),
     _SMCheck(
         resource_name="xpro-lms-production-http",
@@ -479,16 +476,14 @@ _CHECKS: list[_SMCheck] = [
         frequency=60000,
         alert_sensitivity="high",
         labels={"env": "production", "service": "xpro"},
-        paused=True,
     ),
     _SMCheck(
         resource_name="xpro-cms-production-http",
         job="xPro CMS Production",
-        target="https://studio.xpro.mit.edu/",
+        target="https://studio.xpro.mit.edu/heartbeat",
         frequency=60000,
         alert_sensitivity="high",
         labels={"env": "production", "service": "xpro"},
-        paused=True,
     ),
     _SMCheck(
         resource_name="xpro-rc-http",
@@ -561,6 +556,8 @@ def create(api_token: Input[str], integration_ids: list[int]) -> None:
                 else _NON_PROD_PROBE_FILTERS
             ),
             tags=[v for v in check.labels.values() if v],
-            integrationids=integration_ids,
+            integrationids=(
+                integration_ids if check.labels["env"] == "production" else []
+            ),
             paused=check.paused,
         )

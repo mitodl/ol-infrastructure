@@ -6,7 +6,7 @@ This module defines functions to create Kubernetes secrets required by the xPro
 application by fetching data from various Vault secret backends (static KV and dynamic).
 """
 
-from typing import Any
+from typing import Any, Literal
 
 import pulumi_kubernetes as kubernetes
 from pulumi import ResourceOptions
@@ -33,7 +33,7 @@ def _create_static_secret(
     path: str,
     templates: dict[str, str],
     vaultauth: str,
-    mount_type: str = "kv-v1",
+    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     restart_targets: list[OLVaultRestartTarget] | None = None,
     opts: ResourceOptions | None = None,
 ) -> tuple[str, OLVaultK8SSecret]:
