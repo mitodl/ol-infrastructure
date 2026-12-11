@@ -83,7 +83,7 @@ Install all tools listed above **inside WSL** (not on Windows), then note these 
 - **Docker Desktop WSL integration:** Settings → Resources → WSL Integration → enable your distro. The k3d cluster runs inside WSL; Docker Desktop forwards `127.0.0.1` to Windows so browsers can reach it.
 - **`/etc/hosts` persistence:** WSL regenerates `/etc/hosts` by default on every restart. `setup.sh` adds `generateHosts = false` to `/etc/wsl.conf` automatically. If it does, run `wsl --shutdown` in Windows PowerShell then reopen your terminal before proceeding.
 - **Windows hosts file:** Your Windows browser resolves DNS from `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/etc/hosts`. `setup.sh` attempts to update the Windows hosts file automatically; if it cannot (the file requires Windows admin elevation), it prints the entries and an `Add-Content` PowerShell command to paste into an elevated terminal.
-- **TLS trust on Windows:** The mkcert root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
+- **TLS trust on Windows:** The local-dev root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
 
 ---
 
@@ -1258,7 +1258,7 @@ before switching it on, particularly if you already run several apps.
 Sign in as `root` with the password in `local-dev/apps/gitlab/secrets.yaml`.
 
 Publishing from ocw-studio to this instance works because Concourse's resource
-containers are given the local mkcert CA (`CONCOURSE_CERTS_DIR` in
+containers are given the local-dev root CA (`CONCOURSE_CERTS_DIR` in
 `local-dev/apps/ocw-studio/concourse.yaml`). Without it the git resource
 cannot verify a certificate issued for `*.<root domain>` and every clone
 fails. Note that this covers resource containers only, which is what checks

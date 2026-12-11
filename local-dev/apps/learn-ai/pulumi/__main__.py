@@ -148,7 +148,7 @@ LOCAL_ENV_DEFAULTS = {
     "MITOL_USE_S3": "False",
     "USE_X_FORWARDED_HOST": "True",
     "USE_X_FORWARDED_PORT": "True",
-    # The ca_bundle_mount() below: public roots plus the mkcert root, so
+    # The ca_bundle_mount() below: public roots plus the local-dev root, so
     # inter-pod HTTPS to the local TLS endpoints verifies.
     **ca_bundle_env(),
     # Keycloak/OIDC

@@ -114,8 +114,8 @@ LOCAL_ENV_DEFAULTS = {
     "OL_ANALYTICS_API_B2B_DASHBOARD_MITXONLINE_API_BASE_URL": (
         f"https://api.mitxonline.{root_domain}"
     ),
-    # The ca_bundle_mount() below: public roots plus the mkcert root, which httpx
-    # needs for the MITx Online and Keycloak calls.
+    # The ca_bundle_mount() below: public roots plus the local-dev root, which
+    # httpx needs for the MITx Online and Keycloak calls.
     **ca_bundle_env(),
     "LOG_LEVEL": "INFO",
 }
