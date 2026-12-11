@@ -686,12 +686,56 @@ def test_an_index_report_of_the_wrong_shape_fails_the_probe(stub_server, body):
         )  # pragma: allowlist secret
 
 
-def test_a_refused_index_report_fails_the_probe(stub_server):
-    """A 0.17 server has no such route; the probe ships with the 0.18 tier."""
-    _, base = stub_server
-    _StubHandler.get_routes[INDEX_STATUS] = (404, {"error": "not found"})
+NO_ROUTE = {
+    "error": "no route matches the request path",
+    "code": "not_found",
+    "disposition": {"effects": "none", "action": "fix"},
+}
 
-    with pytest.raises(ProbeError, match=r"GET .*index-status.* HTTP 404"):
+
+def test_a_server_without_the_index_route_reports_no_counts(stub_server):
+    """0.17.1, the image the fmt14 rollback serves, has no index-status route
+    and announces the same contract as 0.18.0 (both say 0.14), so the 404 is
+    the only sign. The body is what a local 0.17.1 server returned.
+    """
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (404, NO_ROUTE)
+
+    assert (
+        check_graph_indexes(
+            base, "council", "t", contract="0.14"
+        )  # pragma: allowlist secret
+        == {}
+    )
+
+
+def test_a_rolled_back_server_still_has_its_queries_probed(
+    stub_server, monkeypatch, caplog
+):
+    """After a rollback to 0.17.1 the probe keeps testing both reads, and its
+    /readyz has no index_counts, so both summaries read unreported.
+    """
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (404, NO_ROUTE)
+    _StubHandler.get_routes["/readyz"] = (200, {"ready": True, "status": "serving"})
+    _StubHandler.routes = {"/graphs/council/query": (200, {"rows": [], "row_count": 0})}
+    monkeypatch.setenv("OMNIGRAPH_SERVER_ADDR", base)
+    monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", "t")  # pragma: allowlist secret
+    monkeypatch.delenv("OMNIGRAPH_GRAPH_ID", raising=False)
+
+    with caplog.at_level("INFO", logger="check-council-health"):
+        assert main() == 0
+    assert len([r for r in _StubHandler.requests if r["method"] == "POST"]) == 2
+    assert "graph_indexes=unreported server_indexes=unreported" in caplog.text
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, 503])
+def test_a_refused_index_report_fails_the_probe(stub_server, status):
+    """Only a 404 means the route isn't there; any other refusal is a fault."""
+    _, base = stub_server
+    _StubHandler.get_routes[INDEX_STATUS] = (status, {"error": "refused"})
+
+    with pytest.raises(ProbeError, match=rf"GET .*index-status.* HTTP {status}"):
         check_graph_indexes(
             base, "council", "t", contract="0.14"
         )  # pragma: allowlist secret

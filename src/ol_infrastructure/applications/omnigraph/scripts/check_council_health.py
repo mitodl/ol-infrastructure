@@ -184,11 +184,12 @@ SUPPORTED_HTTP_API_CONTRACTS = ("0.14", "0.13")
 #: the same reason.
 HEALTHZ_PATH = "/healthz"
 
-#: The probed graph's index report, and the server-wide counts. One GET each,
-#: after the queries.
+#: The probed graph's index report, read before the queries, and the
+#: server-wide counts, read after them. One GET each.
 INDEX_STATUS_PATH = "/graphs/{graph_id}/index-status?branch=main"
 READYZ_PATH = "/readyz"
 INDEX_CHECK_CALLS = 2
+HTTP_NOT_FOUND = 404
 
 #: See WHICH INDEX STATES FAIL THE PROBE in the module docstring.
 FAILING_INDEX_STATES = ("incompatible",)
@@ -206,8 +207,8 @@ PROBE_STARTUP_BUDGET_SECONDS = 30
 #: halved the startup headroom instead of widening the deadline. Adding a
 #: third probe to PROBE_QUERIES now moves this on its own.
 #:
-#: One HTTP call per query, the contract discovery before them and the index
-#: checks after: currently (1 + 2 + 2) * 15 + 30 = 105.
+#: One HTTP call per query, plus the contract discovery and the two index
+#: checks: currently (1 + 2 + 2) * 15 + 30 = 105.
 PROBE_HTTP_CALLS = 1 + len(PROBE_QUERIES) + INDEX_CHECK_CALLS
 PROBE_ACTIVE_DEADLINE_SECONDS = (
     PROBE_HTTP_CALLS * HTTP_TIMEOUT_SECONDS + PROBE_STARTUP_BUDGET_SECONDS
@@ -215,7 +216,14 @@ PROBE_ACTIVE_DEADLINE_SECONDS = (
 
 
 class ProbeError(Exception):
-    """A condition that must exit the run non-zero."""
+    """A condition that must exit the run non-zero.
+
+    :param status: The HTTP status the server answered with, when it answered.
+    """
+
+    def __init__(self, msg: str, *, status: int | None = None) -> None:
+        super().__init__(msg)
+        self.status = status
 
 
 def _error_code(body: str) -> str | None:
@@ -350,7 +358,7 @@ def _send(request: urllib.request.Request, contract: str) -> tuple[int, Any]:
             )
             raise ProbeError(msg) from exc
         msg = f"{method} {url} failed: HTTP {exc.code} {detail}"
-        raise ProbeError(msg) from exc
+        raise ProbeError(msg, status=exc.code) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise ProbeError(_unreachable(method, url, exc)) from exc
 
@@ -388,6 +396,12 @@ def check_graph_indexes(
 ) -> dict[str, int]:
     """Read ``graph_id``'s index status on ``main`` and return counts by state.
 
+    Returns no counts on a 404. omnigraph 0.17.1, the image the fmt14 rollback
+    serves, has no such route and answers "no route matches the request path";
+    it announces the same HTTP contract as 0.18.0, so the contract can't tell
+    them apart. The other 404 on 0.18, "graph not found", also refuses the
+    queries that run next, so the probe still fails on it there.
+
     :raises ProbeError: when an index is in a state of
         :data:`FAILING_INDEX_STATES`, naming each such index with omnigraph's
         message, or when the report is not the shape 0.18 sends.
@@ -401,7 +415,13 @@ def check_graph_indexes(
             HTTP_API_CONTRACT_HEADER: contract,
         },
     )
-    status, report = _send(request, contract)
+    try:
+        status, report = _send(request, contract)
+    except ProbeError as exc:
+        if exc.status != HTTP_NOT_FOUND:
+            raise
+        LOG.info("%s reports no index status (pre-0.18 server): %s", graph_id, exc)
+        return {}
     indexes = report.get("indexes") if isinstance(report, dict) else None
     if not isinstance(indexes, list) or not all(
         isinstance(index, dict) and isinstance(index.get("state"), str)

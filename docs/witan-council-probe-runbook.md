@@ -50,7 +50,9 @@ nothing. `missing` follows the first write to a type that was empty at the
 last index build, until the next maintenance window's `optimize` builds it.
 `lagging` follows every write to a full-text index until
 `omnigraph index rebuild --kind full-text` runs. The OK line logs both sets of
-counts (`graph_indexes=…`, `server_indexes=…`). `server_indexes=unreported`
+counts (`graph_indexes=…`, `server_indexes=…`). Both read `unreported` on a
+pre-0.18 server (the 0.17.1 image the fmt14 rollback serves has neither
+report), and the probe still runs both reads there. `server_indexes=unreported`
 means `/readyz` had no counts, which it drops while any served graph's index
 read fails; if it persists across runs, an incompatible index on a code graph
 would go unseen, so check the server log.
