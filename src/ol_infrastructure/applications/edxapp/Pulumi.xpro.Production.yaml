@@ -28,6 +28,10 @@ config:
   - ["openresponseassessment.enhanced_staff_grader", "--create", "--superusers", "--everyone"]
   - ["studio.enable_checklists_quality", "--create", "--superusers", "--everyone"]
   - ["studio.library_authoring_mfe", "--deactivate"]
+  # On ulmo/verawood this hides the authoring MFE Certificates link
+  # (ENABLE_CERTIFICATE_PAGE alone doesn't). Remove once xpro runs
+  # a release without this flag (it's gone on master).
+  - ["legacy_studio.certificates", "--create", "--everyone"]
   - ["instructor.legacy_instructor_dashboard", "--create", "--everyone"]
   edxapp:business_unit: mitxpro
   edxapp:db_password:
