@@ -204,7 +204,7 @@ MCP_PROXY_FOR_AWS_VERSION = "2.0.0"
 # or nothing in these places; everything local-dev shares with a deployed stack
 # reads the deployed constant above instead.
 # renovate: datasource=helm depName=cloudnative-pg packageName=cloudnative-pg registryUrl=https://cloudnative-pg.github.io/charts
-CNPG_CHART_VERSION = "0.29.2"
+CNPG_CHART_VERSION = "0.30.0"
 # The local-pg Cluster's image. Without it the operator applies its own default,
 # which moves with the chart above (17.2 under 0.23.0, 18.4 under 0.29.0), so a
 # chart bump would give new clusters a different Postgres major from existing
