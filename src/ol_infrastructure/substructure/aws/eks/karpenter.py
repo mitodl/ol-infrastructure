@@ -324,7 +324,18 @@ def setup_karpenter(  # noqa: PLR0913
                     ],
                     # Configure interruption handling
                     "interruptionQueue": karpenter_interruption_queue.name,
-                    "featureGates": {"spotToSpotConsolidation": True},
+                    # Without nodeRepair nothing acts on Ready=Unknown: a node
+                    # whose host froze waited 40-63 minutes for its EC2 status
+                    # check to fail (data-qa, Nov 2026). Repair replaces it
+                    # after 30 minutes. terminateFirstRepair lets it do so in a
+                    # NodePool at its limits (starrocks-cn's cap is exactly
+                    # its max CN count), where a replacement can't launch
+                    # first; an Unknown node's pods are already lost.
+                    "featureGates": {
+                        "spotToSpotConsolidation": True,
+                        "nodeRepair": True,
+                        "terminateFirstRepair": True,
+                    },
                 },
             },
         ),
@@ -383,7 +394,21 @@ def setup_karpenter(  # noqa: PLR0913
     kms_ebs_id = kms_stack.require_output("kms_ec2_ebs_key")["id"]
 
     default_node_class_spec = {
-        "kubelet": {},
+        # Overcommitted pods froze data-qa hosts before kubelet's default 100Mi
+        # eviction threshold fired. systemReserved lowers the kubepods cgroup cap
+        # so the kernel OOM-kills a pod before kubelet and containerd starve, and
+        # the wider threshold gives eviction time to act. Kubelet zeroes any
+        # evictionHard signal left out, so the other defaults are restated.
+        "kubelet": {
+            "systemReserved": {"memory": "1Gi"},
+            "evictionHard": {
+                "memory.available": "500Mi",
+                "nodefs.available": "10%",
+                "nodefs.inodesFree": "5%",
+                "imagefs.available": "15%",
+                "imagefs.inodesFree": "5%",
+            },
+        },
         "blockDeviceMappings": [
             {
                 "deviceName": "/dev/xvda",
@@ -736,9 +761,12 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                     # StarRocks places a query's fragments when it schedules the
                     # query, so replacing a node mid-build fails every query
                     # running on it. Drift and emptiness wait for the window to
-                    # close.
+                    # close. Repair (Unhealthy) does not: a frozen CN is already
+                    # failing its queries, and an unscoped budget would hold it
+                    # Ready=Unknown until the window ends.
                     {
                         "nodes": "0",
+                        "reasons": ["Drifted", "Empty"],
                         "schedule": nodepool_config.build_window_schedule,
                         "duration": nodepool_config.build_window_duration,
                     },
