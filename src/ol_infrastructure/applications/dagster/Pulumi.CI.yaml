@@ -8,6 +8,7 @@ config:
   dagster:db_password:
     secure: v1:IPKfNisITCCH9aqx:fpyUnCHGQCke2c1FXLVGHwX2+N44gd+/NuE8fQ2uwnj1pahjQv80dg4ZuFl1pGbJqoX+uwU2IpP3/xU=
   dagster:domain: pipelines-ci.odl.mit.edu
+  dagster:learn_app_base_url: https://ci.learn.mit.edu
   dagster:docker_repo_name: mitodl/mono-dagster
   dagster:docker_image_tag: latest
   dagster:edx_pipeline_gcs_courses_bucket_name: edxorg-ci-edxapp-courses
