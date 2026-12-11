@@ -89,6 +89,8 @@ def fallback_teams() -> list[str]:
     try:
         teams = json.loads(raw)
     except ValueError:
+        teams = None
+    if not isinstance(teams, list):
         # Like load_settings: a bad value degrades to committers only.
         log.warning("SECURITY_FIX_OWNER_TEAMS=%r is invalid; using no teams", raw)
         return []

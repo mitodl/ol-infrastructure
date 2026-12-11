@@ -564,6 +564,7 @@ def test_repo_owners_lets_an_assignee_of_one_fix_fill_another(repo, monkeypatch)
     assert [o.from_team for o in result.assignments[0].owners] == [False, True]
 
 
-def test_fallback_teams_ignores_a_malformed_value(monkeypatch):
-    monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", "mitodl/eng")
+@pytest.mark.parametrize("value", ["mitodl/eng", '"mitodl/eng"', "5", "{}"])
+def test_fallback_teams_ignores_a_malformed_value(monkeypatch, value):
+    monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", value)
     assert so.fallback_teams() == []
