@@ -798,9 +798,10 @@ def _create_clickhouse_installation(  # noqa: PLR0913
     # operator reads them at reconcile and bakes them into its usersd configmap.
     #
     # networks/ip limits both users to loopback (kubectl exec clickhouse-client)
-    # and the data cluster's pod subnets. NetworkPolicy is not enforced on the
-    # data clusters, so without this any host routed into the VPC, including
-    # pods in peered VPCs, could log in with a leaked password. Users changes
+    # and the data cluster's pod subnets. That holds whether or not the cluster
+    # enforces NetworkPolicy (eks:enable_network_policy), so a host routed into
+    # the VPC, including pods in peered VPCs, can't log in with a leaked
+    # password even if the policy below is loosened or enforcement is off. Users changes
     # reload without a restart.
     def _secret_ref(key: str) -> dict[str, Any]:
         return {"valueFrom": {"secretKeyRef": {"name": users_secret_name, "key": key}}}
@@ -1937,10 +1938,11 @@ clickhouse_backup_cron_job = kubernetes.batch.v1.CronJob(
 #   • A stable ClusterIP service (``clickhouse``) that load-balances across
 #     all healthy ClickHouse replicas via the HTTP (8123) and Native (9000)
 #     ports for intra-cluster LLMOps clients.
-#   • A NetworkPolicy that restricts external access: only pods within the
-#     ``clickhouse`` namespace and the LLMOps namespaces (opik) may reach
-#     ClickHouse on the data ports; inter-replica and Keeper traffic is
-#     allowed namespace-wide.
+#   • A NetworkPolicy on the server pods admitting: the ``clickhouse``
+#     namespace on all ports (replicas, backup CronJob), the LLMOps namespaces
+#     (opik) on the data ports, the operator in kube-system on 8123, Grafana's
+#     Alloy on the 9363 metrics port, and, where the Vault database engine is
+#     on, Vault (through its NLB) on 9004.
 ############################################################
 clickhouse_client_service = kubernetes.core.v1.Service(
     f"clickhouse-client-service-{stack_info.env_suffix}",
