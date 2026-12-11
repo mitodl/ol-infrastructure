@@ -2837,7 +2837,7 @@ def _is_gate_title(app_name: str, title: str) -> bool:
     """Return whether *title* is one of *app_name*'s release gate titles.
 
     Two apps can share a repository (mit-learn and mit-learn-nextjs did until
-    the frontend moved to mitodl/frontend-learn), so a refused issue is
+    the frontend moved to mitodl/learn-frontend), so a refused issue is
     attributed to an app by its whole title, as the pipeline's
     supersede_gate_issues.py does.
     """

@@ -57,7 +57,7 @@ class AppRegistration:
         hand-written fragments during the version bump. Two registered apps
         sharing one repo would also have to set it False, or both flows would
         write the one file; none does since mit-learn-nextjs moved to
-        ``mitodl/frontend-learn``.
+        ``mitodl/learn-frontend``.
     :param release_kind: What a release of this app ships. ``"k8s"`` builds a
         container image and deploys it with the app's Pulumi stacks. ``"tag"``
         deploys nothing: its consumers check the repository out at a tag. RC
@@ -90,7 +90,7 @@ APPS: dict[str, AppRegistration] = {
     # (https://github.com/mitodl/hq/discussions/14733). It keeps mit-learn's
     # Slack channel; the release bot names the app in every message.
     "mit-learn-nextjs": AppRegistration(
-        github_repo="mitodl/frontend-learn",
+        github_repo="mitodl/learn-frontend",
         slack_channel="product-mit-learn",
         release_resource_workflow=True,
     ),
@@ -249,6 +249,6 @@ def release_workflow_repos() -> frozenset[str]:
 
     Deduplicated, because two app entries could share one repo, as ``mit-learn``
     and ``mit-learn-nextjs`` did until the frontend moved to
-    ``mitodl/frontend-learn``.
+    ``mitodl/learn-frontend``.
     """
     return frozenset(github_repo(app_name) for app_name in APPS)

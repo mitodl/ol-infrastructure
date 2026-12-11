@@ -93,9 +93,9 @@ def test_supersede_task_is_wired_to_the_posted_issue_and_the_app():
 
 
 def test_supersede_uses_the_app_registry_repo():
-    """mit-learn-nextjs lives in mitodl/frontend-learn, not mitodl/mit-learn-nextjs."""
+    """mit-learn-nextjs lives in mitodl/learn-frontend, not mitodl/mit-learn-nextjs."""
     (task,) = [s for s in _nextjs_qa_plan() if s.get("task") == SUPERSEDE_TASK_NAME]
-    assert task["config"]["params"]["GITHUB_REPOSITORY"] == "mitodl/frontend-learn"
+    assert task["config"]["params"]["GITHUB_REPOSITORY"] == "mitodl/learn-frontend"
 
 
 def test_production_and_legacy_pipelines_do_not_supersede():

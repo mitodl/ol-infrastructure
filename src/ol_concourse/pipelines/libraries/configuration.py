@@ -51,7 +51,7 @@ PIPELINE_CONFIGS = {
         "client_repo_subpath": "mit-learn-api-axios",
         # A frontend branch can pin a `next` prerelease for development, review
         # and CI as soon as the backend change it needs merges to main. It
-        # still merges only on a stable client: frontend-learn's CI refuses `next`.
+        # still merges only on a stable client: learn-frontend's CI refuses `next`.
         "prerelease_branch": "main",
     },
     "mitxonline": {

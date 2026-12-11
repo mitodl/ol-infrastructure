@@ -60,7 +60,7 @@ k8s_app_labels = K8sAppLabels(
     application=Application.mit_learn,
     component=Component.frontend,
     ou=BusinessUnit.mit_learn,
-    # The frontend's code now lives in mitodl/frontend-learn, but this stays
+    # The frontend's code now lives in mitodl/learn-frontend, but this stays
     # mit-learn on purpose: these labels are the Deployment's spec.selector,
     # which is immutable, so changing the value would make Pulumi delete and
     # recreate the fixed-name `mit-learn-nextjs` Deployment (an outage).
@@ -167,7 +167,7 @@ bindings = definition.MitLearnNextjsBindings(
         "NEXT_PUBLIC_APPZI_URL": nextjs_config.get("appzi_url") or "",
         # CDN TTL for HTML pages. Read on both the server (Cache-Control s-maxage)
         # and the client (React Query staleTime) -- see getCacheSMaxageSeconds in
-        # frontend-learn's frontends/main/src/common/config.ts -- so it must carry the
+        # learn-frontend's frontends/main/src/common/config.ts -- so it must carry the
         # NEXT_PUBLIC_ prefix to reach the browser.
         "NEXT_PUBLIC_CACHE_S_MAXAGE_SECONDS": (
             nextjs_config.get("cache_s_maxage_seconds") or ""
