@@ -319,9 +319,9 @@ query_engine_iam_policy = iam.Policy(
 
 export("data_lake_query_engine_iam_policy_arn", query_engine_iam_policy.arn)
 
-# For an engine that registers this lake without owning it (CI StarRocks reads
-# QA's, see query_engine_lake_access). It can plan and scan Iceberg tables here but
-# cannot create, alter or drop them, or write their files.
+# For an engine that registers this lake read-only without owning it (a "read"
+# entry in query_engine_lake_access; none at present). It can plan and scan
+# Iceberg tables here but cannot create, alter or drop them, or write their files.
 query_engine_read_only_iam_permissions = {
     "Version": "2012-10-17",
     "Statement": [

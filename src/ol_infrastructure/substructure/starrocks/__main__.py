@@ -503,11 +503,12 @@ spill_remote_globals_cmd = command.local.Command(
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
 # QA's so the QA mirror (ol-data-platform lakehouse/assets/qa_mirror.py) can write
-# into it. CI registers QA's read-only, for slim data CI to defer to QA
-# relations. The grants below give every role only SELECT there, but they are
-# not what stops CI writing QA's lake: admin, ol_platform_admin and
-# ol_data_engineer also hold db_admin. The control is IAM, since CI's IRSA role
-# holds only QA's read-only policy. QA does not get production's: its IRSA role is
+# into it. CI registers only its own: its PR builds build their parents from
+# fixtures in the CI lake and must not read QA's. A "read" entry in
+# query_engine_lake_access would give every role only SELECT there, but those
+# grants are not what stops an engine writing the lake: admin, ol_platform_admin
+# and ol_data_engineer also hold db_admin. The control is IAM, the read-only
+# query-engine policy. QA does not get production's: its IRSA role is
 # explicitly denied every production Glue resource
 # (cross_environment_glue_denial), so the catalog and the grants below would only
 # advertise reads that fail (RFC 12711 step 7).
