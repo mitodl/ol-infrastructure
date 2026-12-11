@@ -1,6 +1,6 @@
 # 0010. Pingdom Checks Unmanaged in Pulumi State (Dynamic Provider Import Limitation)
 
-**Status:** Proposed
+**Status:** Accepted (Option E, 2026-12-11)
 **Date:** 2026-07-20
 **Deciders:** Infrastructure team
 **Technical Story:** Grafana Alerting migration, #4828 (Phase 1 — Pingdom uptime checks via Pulumi dynamic provider)
@@ -12,7 +12,8 @@
 `src/ol_infrastructure/infrastructure/grafana_alerting/pingdom_checks.py` manages 39 Pingdom
 uptime checks through a **Pulumi dynamic provider** (`pulumi.dynamic.Resource` /
 `ResourceProvider`) — a Python class (`_PingdomCheckProvider`) whose `create()`, `read()`,
-`update()`, and `delete()` methods call the Pingdom v3 REST API directly via `requests`. This
+`update()`, and `delete()` methods call the Pingdom v3 REST API directly via `requests` (as of
+July 2026; `delete()` was removed under Option E below). This
 runs only from the Production Pulumi stack, since Pingdom checks are account-wide.
 
 All 39 checks were successfully migrated from legacy, manually-created Pingdom checks to this
@@ -243,7 +244,41 @@ Option C never applies).
 
 ---
 
+### Option E — Adopt by name in the provider's `create()`
+
+Import fails because the first `Read()` has no `__provider` blob. `Create()` does not have that
+problem: it runs with the freshly declared properties. So `_PingdomCheckProvider.create()` lists
+the account's checks first and, when one has the same name, updates it with `PUT /checks/{id}`
+and returns its ID instead of calling `POST /checks`. It raises when more than one check has the
+name rather than guessing.
+
+- **Pros:** Closes the state gap with an ordinary `pulumi up` from the existing `grafana-alerting`
+  pipeline, with no hand-edited state and no new provider. It also makes Issue 2 harmless: a
+  create that Pingdom completed but Pulumi recorded as failed is adopted on the next run instead
+  of duplicated.
+- **Cons:** Check names must be unique across the account, and a declared check whose name
+  matches an unrelated live check takes it over. Any URN change (resource name, parent, type)
+  makes the new URN adopt the check ID the old URN holds, and Pulumi deletes the old URN after
+  creating the new one, so a real delete would remove the adopted check. Pulumi therefore never
+  deletes a check: `_PingdomCheck` sets `retain_on_delete` and the provider has no `delete()`, and
+  removing a check from code leaves it running in Pingdom until someone deletes it there by hand.
+  `read()` still returns the inputs, so `pulumi refresh` does not detect edits made in the Pingdom
+  UI, and the preview of the first apply shows creates, not the changes each adoption makes.
+
 ## Decision
+
+**Update, 2026-12-11: Option E is implemented** and the `allow_pingdom_apply` gate is removed, so
+the `grafana-alerting` pipeline manages the checks. The Production preview on that date showed 41
+Pingdom creates and nothing else: the 39 live checks, which the first apply adopts, plus the two
+Opik checks, which do not exist yet and are created. The provider's `create()` was called
+directly (not through `pulumi up`, so nothing entered state) against live Pingdom for the
+`Airbyte QA` check: the account still held 42 checks afterwards and the check kept
+its ID and values. Comparing every declared check with its live counterpart that day, the only
+substantive change the first apply makes is the MITx Online Production and RC URLs, from `/` to
+`/health/readiness/` (committed on 2026-09-03 and never deployed); both endpoints returned 200.
+Option D remains the way to get real drift detection.
+
+The text below is the original July decision.
 
 **Not yet made** on the long-term fix (Option C vs. D). **Option A is implemented now** as the
 interim safety measure, since leaving the code able to silently attempt 39 duplicate creates on
@@ -310,5 +345,6 @@ provider is involved.
 | Date | Reviewer | Decision | Notes |
 |------|----------|----------|-------|
 | 2026-07-20 | | | Initial draft |
+| 2026-12-11 | | Option E | Adopt by name in `create()`; `allow_pingdom_apply` removed; checks are never deleted by Pulumi |
 
-**Last Updated:** 2026-07-20
+**Last Updated:** 2026-12-11
