@@ -216,7 +216,7 @@ OPENSEARCH_CHART_VERSION = "3.11.0"
 # Held to 7.2, the ElastiCache engine_version of every app local-dev runs, by
 # the valkey/valkey packageRule in renovate.json5.
 # renovate: datasource=docker depName=valkey packageName=valkey/valkey
-VALKEY_VERSION = "7.2.16-alpine"
+VALKEY_VERSION = "7.2.17-alpine"
 # renovate: datasource=docker depName=mailpit packageName=axllent/mailpit
 MAILPIT_VERSION = "v1.34.0"
 # renovate: datasource=docker depName=litellm packageName=ghcr.io/berriai/litellm
