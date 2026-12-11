@@ -189,7 +189,14 @@ def test_check_repo_flags_a_missing_dashboard(repo):
 
 def test_check_repo_reports_a_failure_instead_of_raising(repo):
     repo.get_issues.side_effect = type("E", (Exception,), {"status": 403})()
-    assert rh.check_repo("mitodl/repo", NOW, 8).error == "403"
+    assert rh.check_repo("mitodl/repo", NOW, 8).error == "activity: 403; issues: 403"
+
+
+def test_check_repo_reports_an_unreadable_repo(monkeypatch):
+    client = MagicMock()
+    client.get_repo.side_effect = type("E", (Exception,), {"status": 404})()
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+    assert rh.check_repo("mitodl/repo", NOW, 8).error == "404"
 
 
 def test_health_text():
@@ -216,3 +223,43 @@ def test_repo_text_reaches_slack_inert():
         "`&lt;!here&gt;'`",
         "every manager but `a&gt;b`",
     ]
+
+
+def test_one_failing_check_keeps_the_others_findings(repo):
+    _renovate_issues(
+        repo,
+        recent=[_issue("Update x", updated_days_ago=20)],
+        open_issues=[_issue("Dependency Dashboard", body=DASHBOARD)],
+    )
+    repo.get_dependabot_alerts.side_effect = type("E", (Exception,), {"status": 403})()
+    repo.get_contents.side_effect = None
+    repo.get_contents.return_value = SimpleNamespace(
+        decoded_content=b'{ // a comment\n "npm": {"enabled": false} }'
+    )
+
+    result = rh.check_repo("mitodl/repo", NOW, 8)
+
+    assert result.error == "alerts: 403"
+    assert result.problems[0] == "no Renovate activity for 20 days"
+    assert "dashboard: 1 security update(s) waiting behind Renovate's PR limit" in (
+        result.problems
+    )
+
+
+def test_disabled_in_config_catches_the_whole_repo_and_manager_rules():
+    config = {
+        "enabled": False,
+        "packageRules": [
+            {"matchManagers": ["npm"], "enabled": False},
+            {"matchManagers": ["pep621"], "matchPackageNames": ["x"], "enabled": False},
+        ],
+    }
+    assert rh.disabled_in_config(config) == [
+        "Renovate itself",
+        "`npm` (in packageRules)",
+    ]
+
+
+def test_managed_files_tolerates_heading_case_and_missing_counts():
+    body = "## Detected dependencies\n<details><summary>package.json</summary>"
+    assert rh.managed_files(body) == {"package.json"}

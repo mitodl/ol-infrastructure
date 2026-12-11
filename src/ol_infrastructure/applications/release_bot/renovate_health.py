@@ -42,7 +42,10 @@ _CONFIG_FILES = (
     ".renovaterc",
     ".renovaterc.json",
 )
-_SUMMARY = re.compile(r"<summary>(.+?) \(\d+\)</summary>")
+_SUMMARY = re.compile(r"<summary>(.+?)(?: \(\d+\))?</summary>")
+_DETECTED = re.compile(r"^##\s+detected dependencies\s*$", re.IGNORECASE | re.MULTILINE)
+# A packageRules entry with only these keys turns off a whole manager.
+_MANAGER_RULE_KEYS = {"matchManagers", "enabled", "description"}
 # Dashboard warnings every repo shows by design, so not worth a post: the
 # org preset's minimumReleaseAgeBehaviour=timestamp-optional, and a rebase
 # that turned out to have nothing to push.
@@ -95,7 +98,7 @@ def last_activity(repo: Any) -> datetime | None:
     # With issues off the issues API refuses, so look at PRs instead.
     pulls = repo.get_pulls(state="all", sort="updated", direction="desc")
     for pr in pulls[:100]:
-        if pr.user.login == _RENOVATE:
+        if pr.user is not None and pr.user.login == _RENOVATE:
             return pr.updated_at
     return None
 
@@ -125,7 +128,8 @@ def dashboard_problems(body: str) -> list[str]:
 
 def managed_files(body: str) -> set[str]:
     """Return the package files the dashboard lists under Detected Dependencies."""
-    _, _, detected = body.partition("## Detected Dependencies")
+    parts = _DETECTED.split(body, maxsplit=1)
+    detected = parts[1] if len(parts) == 2 else ""  # noqa: PLR2004
     return {match.group(1) for match in _SUMMARY.finditer(detected)}
 
 
@@ -149,11 +153,20 @@ def is_managed(lock_file: str, ecosystem: str, managed: set[str]) -> bool | None
 
 def disabled_in_config(config: dict[str, Any]) -> list[str]:
     """Return the top-level settings a Renovate config turns off entirely."""
-    off = [
+    off = ["Renovate itself"] if config.get("enabled") is False else []
+    off += [
         _code(key)
         for key, value in config.items()
         if isinstance(value, dict) and value.get("enabled") is False
     ]
+    for rule in config.get("packageRules") or []:
+        if (
+            isinstance(rule, dict)
+            and rule.get("enabled") is False
+            and set(rule) <= _MANAGER_RULE_KEYS
+            and isinstance(rule.get("matchManagers"), list)
+        ):
+            off += [f"{_code(m)} (in packageRules)" for m in rule["matchManagers"]]
     if "enabledManagers" in config:
         managers = config["enabledManagers"]
         kept = (
@@ -165,7 +178,8 @@ def disabled_in_config(config: dict[str, Any]) -> list[str]:
     return off
 
 
-def _read_config(repo: Any) -> tuple[str, dict[str, Any]] | None:
+def _config_problems(repo: Any) -> list[str]:
+    """Return what the repo's Renovate config turns off entirely."""
     for path in _CONFIG_FILES:
         try:
             raw = repo.get_contents(path).decoded_content
@@ -173,8 +187,26 @@ def _read_config(repo: Any) -> tuple[str, dict[str, Any]] | None:
             if getattr(exc, "status", None) == 404:  # noqa: PLR2004
                 continue
             raise
-        return path, json.loads(raw)
-    return None
+        try:
+            config = json.loads(raw)
+        except ValueError:
+            # Renovate also reads comments and trailing commas; skip rather
+            # than guess. The dashboard check still covers this repo.
+            log.warning("Renovate health: %s in %s isn't plain JSON", path, repo)
+            return []
+        if not isinstance(config, dict):
+            return []
+        return [f"`{path}` turns off {off}" for off in disabled_in_config(config)]
+    return []
+
+
+def _activity_problems(repo: Any, now: datetime, stale_days: int) -> list[str]:
+    last = last_activity(repo)
+    if last is None:
+        return ["Renovate has never opened a PR here"]
+    if now - last >= timedelta(days=stale_days):
+        return [f"no Renovate activity for {(now - last).days} days"]
+    return []
 
 
 def _unmanaged_alerts(repo: Any, managed: set[str]) -> list[str]:
@@ -200,46 +232,52 @@ def _unmanaged_alerts(repo: Any, managed: set[str]) -> list[str]:
 
 
 def _check_sync(repo_slug: str, now: datetime, stale_days: int) -> HealthResult:
+    """Run every check on *repo_slug*; one failing check doesn't hide the rest."""
     repo = owners._get_client().get_repo(repo_slug)  # noqa: SLF001
     result = HealthResult(repo_slug)
-    last = last_activity(repo)
-    if last is None:
-        result.problems.append("Renovate has never opened a PR here")
-    elif now - last >= timedelta(days=stale_days):
-        result.problems.append(f"no Renovate activity for {(now - last).days} days")
-    dashboard = None
+    errors = []
+
+    def run(name: str, check: Any) -> None:
+        try:
+            result.problems.extend(check())
+        except Exception as exc:
+            log.exception("Renovate health: %s check failed for %s", name, repo_slug)
+            errors.append(
+                f"{name}: {getattr(exc, 'status', None) or type(exc).__name__}"
+            )
+
+    run("activity", lambda: _activity_problems(repo, now, stale_days))
     if not repo.has_issues:
         result.problems.append(
             "issues are turned off, so Renovate has no dashboard or config-error issue"
         )
     else:
-        dashboard = next(
-            (
-                issue
-                for issue in _renovate_issues(repo, state="open")
-                if "dependency dashboard" in issue.title.lower()
-            ),
-            None,
-        )
-        if dashboard is None:
-            result.problems.append("no Dependency Dashboard")
-        result.problems.extend(
-            f"config error: <{issue.html_url}|#{issue.number}>"
-            for issue in _renovate_issues(repo, state="open")
-            if "renovate configuration" in issue.title.lower()
-        )
-    if dashboard is not None:
-        body = dashboard.body or ""
-        result.problems.extend(
-            f"dashboard: {problem}" for problem in dashboard_problems(body)
-        )
-        result.problems.extend(_unmanaged_alerts(repo, managed_files(body)))
-    config = _read_config(repo)
-    if config is not None:
-        path, settings = config
-        result.problems.extend(
-            f"`{path}` turns off {off}" for off in disabled_in_config(settings)
-        )
+        dashboard: list[Any] = []
+
+        def issue_problems() -> list[str]:
+            issues = _renovate_issues(repo, state="open")
+            dashboard.extend(
+                i for i in issues if "dependency dashboard" in i.title.lower()
+            )
+            found = [] if dashboard else ["no Dependency Dashboard"]
+            found += [
+                f"config error: <{i.html_url}|#{i.number}>"
+                for i in issues
+                if "renovate configuration" in i.title.lower()
+            ]
+            if dashboard:
+                found += [
+                    f"dashboard: {problem}"
+                    for problem in dashboard_problems(dashboard[0].body or "")
+                ]
+            return found
+
+        run("issues", issue_problems)
+        if dashboard:
+            managed = managed_files(dashboard[0].body or "")
+            run("alerts", lambda: _unmanaged_alerts(repo, managed))
+    run("config", lambda: _config_problems(repo))
+    result.error = "; ".join(errors) or None
     return result
 
 
