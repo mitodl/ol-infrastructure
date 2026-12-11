@@ -251,6 +251,20 @@ def test_repo_owners_reports_a_failed_assign_and_keeps_the_others(repo):
 def test_owner_comment_with_one_owner():
     a = so.Assignment(_pr(1), (so.Owner("alice"),))
     assert so.owner_comment(a).startswith("@alice is assigned to this dependency")
+    assert "picked at random" not in so.owner_comment(a)
+
+
+def test_owner_comment_says_why_a_team_member_was_picked():
+    one = so.Assignment(_pr(1), (so.Owner("alice"), so.Owner("tina", from_team=True)))
+    assert so.owner_comment(one).endswith(
+        " @tina was picked at random from the engineering teams, because this repo"
+        " has too few developers with recent commits."
+    )
+    both = so.Assignment(
+        _pr(1),
+        (so.Owner("tina", from_team=True), so.Owner("tom", from_team=True)),
+    )
+    assert "@tina and @tom were picked at random" in so.owner_comment(both)
 
 
 def test_repo_owners_comments_nothing_when_there_is_nobody_new(repo):
@@ -280,6 +294,10 @@ def test_summarize_one_line_per_pr_and_failure():
             [
                 so.Assignment(pr, (so.Owner("dave"), so.Owner("alice"))),
                 so.Assignment(so.FixPR("mitodl/repo", 8, "t", "x"), (so.Owner("eve"),)),
+                so.Assignment(
+                    so.FixPR("mitodl/repo", 9, "t", "y"),
+                    (so.Owner("eve"), so.Owner("finn", from_team=True)),
+                ),
                 so.Assignment(so.FixPR("mitodl/repo", 7, "t", "w"), ()),
             ],
             assign_failures=[(so.FixPR("mitodl/repo", 6, "t", "v"), "422")],
@@ -290,7 +308,8 @@ def test_summarize_one_line_per_pr_and_failure():
         "mitodl/repo#6: couldn't assign owners (422)",
         "mitodl/repo#5: would assign (dry run) dave (already assigned), alice",
         "mitodl/repo#8: would assign (dry run) eve; no second developer to pick",
-        "mitodl/repo#7: no owner, no assignable developer committed recently",
+        "mitodl/repo#9: would assign (dry run) eve, finn (team fallback)",
+        "mitodl/repo#7: no owner, no assignable committer or team member",
         "mitodl/hacksnack: couldn't read it (404)",
     ]
 
@@ -401,3 +420,151 @@ def test_get_client_honours_the_api_base_url(monkeypatch):
     assert seen["base_url"] == "https://ghe.example/api/v3"
     assert seen["auth"] == "SECURITY_FIXES_GITHUB_APP"
     monkeypatch.setattr(so, "_client", None)
+
+
+def test_pick_owners_fills_from_the_fallback_only_after_committers():
+    fallback = [so.Owner("tina", from_team=True), so.Owner("tom", from_team=True)]
+    (one,) = so.pick_owners([_pr(1)], [so.Owner("alice")], Counter(), fallback)
+    assert _logins(one) == ("alice", "tina")
+    assert one.owners[1].from_team
+
+
+def test_pick_owners_spreads_fallback_people_across_prs():
+    fallback = [so.Owner(name, from_team=True) for name in ("tina", "tom", "uma")]
+    assignments = so.pick_owners([_pr(1), _pr(2)], [], Counter({"tina": 1}), fallback)
+    # tina already has a turn, so the others go first; the order is otherwise
+    # the fallback's (random) order.
+    assert [_logins(a) for a in assignments] == [("tom", "uma"), ("tina", "tom")]
+
+
+def test_pick_owners_never_repeats_an_assignee_from_the_fallback():
+    pr = so.FixPR("mitodl/repo", 1, "t", "u", ("tina",))
+    (one,) = so.pick_owners([pr], [], Counter(), [so.Owner("tina", from_team=True)])
+    assert _logins(one) == ("tina",)
+
+
+def test_repo_owners_uses_assignable_team_members_when_committers_are_short(
+    repo, monkeypatch
+):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+    repo.has_in_assignees.side_effect = lambda login: login != "nope"
+
+    result = so.repo_owners(
+        "mitodl/repo", NOW, ASSIGN, ["alice", "nope", "tina", "tom"]
+    )
+
+    fix.add_to_assignees.assert_called_once_with("alice", "tina")
+    (assignment,) = result.assignments
+    assert [o.from_team for o in assignment.owners] == [False, True]
+    # Stops checking once the one open slot is filled.
+    assert "tom" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_repo_owners_leaves_the_teams_alone_with_two_committers(repo):
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]")])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina"])
+
+    assert _logins(result.assignments[0]) == ("alice", "bob")
+    assert "tina" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_team_members_dedupes_and_excludes_bots_and_non_developers(monkeypatch):
+    teams = {
+        "eng": [_user("alice"), _user("Skurchak"), _user("dependabot[bot]", "Bot")],
+        "contractors": [_user("bob"), _user("alice")],
+    }
+    client = MagicMock()
+    client.get_organization.return_value.get_team_by_slug.side_effect = lambda slug: (
+        SimpleNamespace(get_members=lambda: teams[slug])
+    )
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+
+    members, errors = so.team_members(
+        ["mitodl/eng", "mitodl/contractors"], frozenset({"skurchak"})
+    )
+
+    assert members == ["alice", "bob"]
+    assert errors == []
+    client.get_organization.assert_called_with("mitodl")
+
+
+def test_run_sync_reports_an_unreadable_team_and_carries_on(monkeypatch):
+    client = MagicMock()
+    client.get_organization.side_effect = type("E", (Exception,), {"status": 403})()
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+    monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", '["mitodl/eng"]')
+    seen = []
+    monkeypatch.setattr(
+        so,
+        "repo_owners",
+        lambda repo, _now, _s, team: seen.append(team) or so.RepoResult(repo),
+    )
+
+    results = so.run_sync(["mitodl/repo"], DRY)
+
+    assert [(r.repo, r.error) for r in results] == [
+        ("team mitodl/eng", "403"),
+        ("mitodl/repo", None),
+    ]
+    assert seen == [[]]
+
+
+def test_repo_owners_prefers_team_members_with_fewer_turns_in_the_repo(
+    repo, monkeypatch
+):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    _issues_by_state(
+        repo,
+        [
+            _issue(5, "Update x [SECURITY]"),
+            _issue(4, "Update y [SECURITY]", state="closed", assignees=["tina"]),
+        ],
+    )
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina", "tom"])
+
+    assert _logins(result.assignments[0]) == ("alice", "tom")
+
+
+def test_team_members_skips_a_malformed_team_and_reads_the_rest(monkeypatch):
+    client = MagicMock()
+    team = client.get_organization.return_value.get_team_by_slug.return_value
+    team.get_members.return_value = [_user("alice")]
+    monkeypatch.setattr(so, "_get_client", lambda: client)
+
+    members, errors = so.team_members(["odl-engineering", "mitodl/eng"], frozenset())
+
+    assert members == ["alice"]
+    assert [(e.repo, e.error) for e in errors] == [
+        ("team odl-engineering", "ValueError")
+    ]
+
+
+def test_repo_owners_lets_an_assignee_of_one_fix_fill_another(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    first = _issue(5, "Update x [SECURITY]", assignees=["alice"])
+    second = _issue(6, "Update y [SECURITY]", assignees=["bob"])
+    _issues_by_state(repo, [first, second])
+    repo.get_commits.return_value = []
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "bob"])
+
+    first.add_to_assignees.assert_called_once_with("bob")
+    second.add_to_assignees.assert_called_once_with("alice")
+    # The existing assignee isn't described as a team pick; the new one is.
+    (comment,) = first.create_comment.call_args.args
+    assert "@bob was picked at random" in comment
+    assert "@alice and @bob was" not in comment
+    assert [o.from_team for o in result.assignments[0].owners] == [False, True]
+
+
+@pytest.mark.parametrize("value", ["mitodl/eng", '"mitodl/eng"', "5", "{}"])
+def test_fallback_teams_ignores_a_malformed_value(monkeypatch, value):
+    monkeypatch.setenv("SECURITY_FIX_OWNER_TEAMS", value)
+    assert so.fallback_teams() == []
