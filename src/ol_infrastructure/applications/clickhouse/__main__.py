@@ -1258,6 +1258,12 @@ interserver_credentials_enabled = clickhouse_config.require_bool(
 # Pods read the variable only at start, so changing clickhouse:cluster_secret
 # means restarting every replica; fan-out between replicas holding different
 # values fails in both directions until they all have.
+#
+# Turning it off is the same two steps in reverse. One apply would also drop
+# the key from the Secret, and a replica the operator has not rolled yet that
+# restarts in the meantime fails with CreateContainerConfigError. Apply the CHI
+# alone first (--target), let every replica roll, then apply the rest. See
+# "The `default` cluster secret" in docs/clickhouse-llmops-runbook.md.
 cluster_secret_enabled = clickhouse_config.require_bool("cluster_secret_enabled")
 cluster_secret = (
     _require_xml_safe_secret("cluster_secret") if cluster_secret_enabled else None
