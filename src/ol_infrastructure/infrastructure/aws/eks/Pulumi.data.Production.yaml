@@ -28,6 +28,7 @@ config:
   eks:stateful_workload_storage_backend: ebs
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - airbyte
