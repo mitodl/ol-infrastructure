@@ -4,13 +4,15 @@ encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwHMToGORRNtpDFN8d
 config:
   hindsight:admin_clients:
   - ol-memory-admin-client
-  hindsight:alert_tier: ticket
+  # Learner memory is user-facing in learn-ai and mit-learn. A failed daily
+  # forget run is retried by the next one, so it waits for business hours.
+  hindsight:alert_tier: page
+  hindsight:forget_alert_tier: notify
   hindsight:api_cpu: 500m
   hindsight:api_memory: 1Gi
-  # The HPA scales between these on CPU. Keep (api_max_replicas + 1) *
+  # The HPA scales between these on CPU. Keep api_max_replicas *
   # (db_pool_max_size + 5) under the database's max_connections (181 on
-  # db.t4g.small), leaving room for the forget job and RDS. The + 1 is
-  # the pod draining during a rollout.
+  # db.t4g.small), leaving room for the forget job and RDS.
   hindsight:api_max_replicas: "4"
   hindsight:api_min_replicas: "2"
   # Keycloak client id -> the app name stamped on that client's writes.
