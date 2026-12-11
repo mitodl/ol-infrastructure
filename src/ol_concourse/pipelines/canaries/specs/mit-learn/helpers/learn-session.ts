@@ -101,6 +101,13 @@ export const learnLoginRoutes = [
  * redirect without a password, and the only gateway cookie present afterwards
  * is the one that group's login wrote.
  *
+ * The cookie alone does not prove the login finished: the gateway writes it
+ * before redirecting to Keycloak, to hold the OIDC state for the callback, so a
+ * login that stops at a Keycloak sign-in screen or fails on the callback leaves
+ * a cookie with the right name and Domain and no user in it. The shared
+ * identity checks then run in the same context, so every group must resolve
+ * the user from the session this login wrote.
+ *
  * @param browser The worker's browser, to open a context without Learn cookies.
  * @param session The signed-in canary session; only its IdP cookies are kept.
  */
@@ -120,6 +127,7 @@ export async function expectLoginWritesLearnSession(
       await gatewaySessionCookies(context, cookieDomain),
       `${route.group}'s login at ${route.path} (ended at ${response.url()}) writes the Learn session cookie`,
     ).toEqual([`${cookieName}; Domain=${cookieDomain}`])
+    await expectSharedLearnSession(context)
   } finally {
     await context.close()
   }

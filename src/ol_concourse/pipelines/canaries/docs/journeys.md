@@ -233,7 +233,10 @@ opens a context holding only the Keycloak cookies, requests that group's login r
 (`/login`, `/mitxonline/login/`, `/ai/http/login/` on the Learn API host), and lets
 Keycloak's SSO session complete the redirect without a password. The gateway cookies
 left afterwards are the ones that group's callback wrote, and they must be exactly the
-expected one.
+expected one. The gateway writes that cookie before redirecting to Keycloak, to hold the
+OIDC state, so a login that stopped at a sign-in screen would pass on the cookie alone.
+Steps 1 and 2 then run again in the same context, so all three groups must resolve the
+user from the session that login wrote.
 
 ---
 
