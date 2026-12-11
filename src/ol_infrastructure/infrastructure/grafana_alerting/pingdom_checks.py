@@ -7,8 +7,8 @@ stack only to avoid duplicates across CI/QA/Production Pulumi stacks.
 Production checks use 2 probe regions (NA + EU) and carry the Pingdom
 integration IDs, which deliver to Rootly's "Pingdom" alert source and page.
 Non-production checks use 1 probe region (NA) and carry no integration, because
-the Rootly source pages on any alert whose payload is not importance_level=LOW,
-and uptime checks have no API setting that controls that field.
+the Rootly source treats any alert whose payload is not importance_level=LOW as
+High urgency, and GET /checks/{id} returns no severity field to set it with.
 
 Skipped checks (paused/dead in Pingdom at migration time, not worth monitoring):
   - ChrisTestNukeMe           plaintext.reedfish-regulus.ts.net  (test check)

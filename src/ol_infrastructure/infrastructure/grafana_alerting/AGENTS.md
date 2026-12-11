@@ -430,16 +430,15 @@ only** to avoid creating duplicate checks across CI/QA/Production stacks.
 
 Checks labelled `env: production` carry `pingdom_integration_ids`, which is the
 Pingdom webhook into Rootly's "Pingdom" alert source; every other check carries
-none. That source pages on anything whose payload is not
-`importance_level: LOW`, and uptime checks have no API field that sets it, so an
-integration on a QA or RC check would page the on-call.
+none. That source gives High urgency to anything whose payload is not
+`importance_level: LOW`, and `GET /checks/{id}` returns no severity field to set
+it with, so an integration on a QA or RC check would page the on-call.
 
 The integration ID must be one Pingdom accepts on `PUT /checks/{id}`. The value
 originally in the secret (`12483531`) is rejected with `Invalid parameter value
 'integrationids'`, and every check the migration created on 2026-07-20 ended up
-with no integration at all: no uptime check paged from then until 2026-12-11,
-including through a 3.5-hour xPro production outage. Pingdom's API has no
-endpoint that lists integrations, so `142907` was chosen because the
+with no integration at all: no uptime check reached Rootly from then until
+2026-12-11. `GET /integrations` returns 404, so `142907` was chosen because the
 `MITx production login` transaction check carries it and its alerts reach Rootly.
 After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
 confirm `integrationids` holds the value.
