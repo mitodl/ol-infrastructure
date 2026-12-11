@@ -37,7 +37,7 @@ import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, ResourceOptions, export
 from pulumi_vault.generic.get_secret import get_secret_output as vault_get_secret_output
 
-from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
+from bridge.lib.magic_numbers import ONE_MONTH_SECONDS, SECONDS_IN_ONE_DAY
 from bridge.lib.versions import VAULT_PLUGIN_STARROCKS_SHA256
 from ol_infrastructure.lib import pulumi_projects
 from ol_infrastructure.lib import starrocks_audit_loader as audit_loader
@@ -103,6 +103,15 @@ setup_k8s_provider(_kube_config)
 STARROCKS_MYSQL_PORT = 9030
 MAX_TTL = ONE_MONTH_SECONDS * 6
 DEFAULT_TTL = ONE_MONTH_SECONDS * 3
+# Each admin user holds GRANT admin. Dagster asks for one per connection (and one
+# per dbt invocation) and revokes them when the step ends; ol-dbt and
+# bin/starrocks-auth ask for one per command. None of them renew. A step pod that
+# is killed never revokes, so its admin users lived until the lease or the Vault
+# token that created it expired: 3,686 live admin leases in production on
+# 2026-12-10, the oldest a month old. A dbt invocation that runs past this TTL
+# loses its login partway through. The longest production lakehouse run in the 30
+# days to 2026-12-10 was 17.6 h (on Trino, so no admin login).
+ADMIN_TTL = SECONDS_IN_ONE_DAY
 
 # Read the FE MySQL NLB hostname and admin password from the applications stack so
 # both values stay in sync with the deployed cluster without duplication.
@@ -332,8 +341,8 @@ for role_name, role_defs in starrocks_role_statements.items():
         revocation_statements=role_defs["revoke"],
         renew_statements=role_defs["renew"],
         rollback_statements=role_defs["rollback"],
-        max_ttl=MAX_TTL,
-        default_ttl=DEFAULT_TTL,
+        max_ttl=ADMIN_TTL if role_name == "admin" else MAX_TTL,
+        default_ttl=ADMIN_TTL if role_name == "admin" else DEFAULT_TTL,
         opts=ResourceOptions(
             parent=starrocks_db_connection,
             delete_before_replace=True,
