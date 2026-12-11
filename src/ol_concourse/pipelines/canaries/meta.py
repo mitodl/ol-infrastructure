@@ -124,6 +124,10 @@ def meta_pipeline(canary_names: list[str]) -> Pipeline:
         paths=[
             f"{CANARY_REPO_PATH}/",
             "src/ol_concourse/pipelines/constants.py",
+            # LearnSession, which pipeline.py renders into the mit-learn canary's
+            # expected session cookie. A change there has to reach the canary in
+            # the same push that reaches the gateways.
+            "src/bridge/lib/constants.py",
             "pyproject.toml",
         ],
     )
