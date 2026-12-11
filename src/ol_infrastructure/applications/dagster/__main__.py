@@ -3331,12 +3331,20 @@ for location in code_locations:
     # stack writes to secret-data/pipelines/qdrant. Same expression as mit_learn's
     # QDRANT_COLLECTION_NAME: Learn's QA collections are mitlearn-qa, not the -rc
     # suffix of mitlearn_env_suffix above, which only Learn's bucket names use.
+    # LEARN_APP_BASE_URL is Learn's frontend URL (mit_learn's MITOL_APP_BASE_URL),
+    # which the content-file projection builds an offeror's channel URL from.
     if name == "ml":
-        deployment["env"].append(
-            {
-                "name": "LEARN_QDRANT_COLLECTION_BASE",
-                "value": f"mitlearn-{stack_info.env_suffix}",
-            }
+        deployment["env"].extend(
+            [
+                {
+                    "name": "LEARN_QDRANT_COLLECTION_BASE",
+                    "value": f"mitlearn-{stack_info.env_suffix}",
+                },
+                {
+                    "name": "LEARN_APP_BASE_URL",
+                    "value": dagster_config.require("learn_app_base_url"),
+                },
+            ]
         )
 
     # Add higher resources for lakehouse deployment (runs dbt)
