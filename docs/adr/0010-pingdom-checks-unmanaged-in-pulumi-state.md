@@ -17,7 +17,11 @@ runs only from the Production Pulumi stack, since Pingdom checks are account-wid
 
 All 39 checks were successfully migrated from legacy, manually-created Pingdom checks to this
 Pulumi-managed set. **The checks are live, correctly configured, and alerting properly through
-Rootly.** This was verified multiple times directly against the Pingdom API: 42 total checks in
+Rootly.** (Correction, 2026-12-11: they were not alerting. Every migrated check had
+`integrationids: []` because Pingdom rejects the secret's integration ID `12483531`, and Rootly
+received no uptime-check alert between 2026-07-16 and 2026-12-11. The integration was attached
+by hand through the API on 2026-12-11; see `grafana_alerting/AGENTS.md`.) This was verified
+multiple times directly against the Pingdom API: 42 total checks in
 the account (39 migrated + 3 deliberately left untouched — a dead test check, a dead xPro
 preview check, and a superseded paused MITx CMS check), zero unexpected duplicates, zero
 coverage gaps against the 39 declared targets.
