@@ -8,7 +8,7 @@ has_discussions: false
 has_projects: true
 merge_commit_message: PR_TITLE
 merge_commit_title: MERGE_MESSAGE
-name: frontend-learn
+name: learn-frontend
 required_status_checks:
 - ci-gate
 - prek
