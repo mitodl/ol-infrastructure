@@ -20,6 +20,9 @@ def create_database(
     local_infra_ns: k8s.core.v1.Namespace,
     cnpg_version: str,
     postgres_version: str,
+    *,
+    memory_limit: str,
+    max_connections: int,
 ) -> DatabaseResources:
     """Deploy the CloudNativePG operator and a shared PostgreSQL cluster.
 
@@ -98,10 +101,10 @@ def create_database(
                 }
             },
             "postgresql": {
-                "parameters": {"max_connections": "100"},
+                "parameters": {"max_connections": str(max_connections)},
             },
             "resources": {
-                "limits": {"memory": "512Mi"},
+                "limits": {"memory": memory_limit},
             },
         },
         opts=_k8s(parent=local_infra_ns, depends_on=[cnpg_release, credentials]),

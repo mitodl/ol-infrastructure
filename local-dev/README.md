@@ -316,6 +316,25 @@ Python tests need the app's environment (database, settings), so run them inside
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-webapp -c app -- pytest main/envs_test.py
 ```
 
+#### From a worktree
+
+The app's pod only sees the main checkout. To test another branch, or to run several suites at once, run `local-dev/scripts/test-in-pod.py` from a worktree of the app, with pytest's arguments after `--` (paths relative to the worktree's root):
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/test-in-pod.py -- -n 4 courses/
+```
+
+It starts a short-lived pod from the image of the app's running Deployment, copies the worktree's files into it (tracked and untracked, minus anything gitignored), runs pytest there and deletes the pod. The pod runs its own Valkey beside pytest, reaches Postgres and StarRocks by their cluster names, and has the image's system packages, so the host needs only `uv` and `kubectl`. If the worktree's `uv.lock` differs from the image's, the pod installs the worktree's dependencies before running pytest. The image must be the `local-dev` one Tilt builds from the app's checkout: the published image Tilt runs without a checkout has no test dependencies, so the script refuses it.
+
+- **Environment.** The pod gets none of the running Deployment's environment, which turns on features and integrations the suites don't expect. It gets the worktree's database and its own Valkey's address, plus StarRocks's when `data-platform` is enabled (mit-learn's StarRocks tests skip without it); the app's own pytest config (`pytest-env`) supplies the rest.
+- **Overrides.** `-e KEY=VALUE` before the `--`, repeatable, sets a variable in the pod, e.g. `-e STARROCKS_HOST=` to skip mit-learn's StarRocks tests. It can't change a key the app's pytest config sets without `skip_if_set`, because `pytest-env` overwrites those.
+- **Database.** Each worktree gets its own databases, named after the worktree's path and app, so runs from different worktrees never share one with each other or with the running apps, and the apps' `--reuse-db` keeps working from one run to the next. Each run also drops the databases of worktrees that no longer exist. Each run gets its own Valkey, so cache keys, locks and Celery queues never cross runs. StarRocks is shared: two mit-learn runs at once can collide in its scratch tables, so pass `-e STARROCKS_HOST=` to one of them.
+- **Runs at once.** One per worktree; a second one exits. Two across all worktrees, which Postgres's default limits fit beside the running stack; a third exits, naming the runs in progress. To run more, raise `postgres_memory_limit` and `postgres_max_connections` (see [Pulumi stack config](#pulumi-stack-config)) and set `TEST_IN_POD_MAX_RUNS`.
+- **Apps.** mitxonline and mit-learn, which must be enabled in Tilt. Another Django app needs an entry in the script's `APPS`.
+- **Edits during a run** don't reach it: the pod has a copy taken when the run started.
+
+Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `-n 4` at the same time. The pods' memory limits (3Gi for mitxonline, 5Gi for mit-learn, plus 64Mi for Valkey) fit `-n 4`; with more workers pytest can be killed for memory, and the script says so. Linux and WSL2 are unverified.
+
 Frontend (jest) tests don't need the cluster at all — run them from your mit-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
@@ -463,6 +482,8 @@ The infrastructure is split across two Pulumi stacks:
 | `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
 | `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
 | `observability_enabled` | `true` | Deploy Grafana + Loki + Alloy (~2.9GB). Set to `false` on a constrained Docker VM. |
+| `postgres_memory_limit` | `512Mi` | Memory limit of the shared Postgres. Raise it to run more [worktree test suites](#from-a-worktree) at once. |
+| `postgres_max_connections` | `100` | `max_connections` of the shared Postgres. Raise it with the memory limit. |
 
 The file used to be committed. If you had local edits to it, `git pull` refuses to delete it; copy it aside, `git checkout -- local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`, pull, and copy it back.
 
