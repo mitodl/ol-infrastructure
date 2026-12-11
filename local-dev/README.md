@@ -336,10 +336,10 @@ It starts a short-lived pod from the image of the app's running Deployment, copi
 
 Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `-n 4` at the same time. The pods' memory limits (3Gi for mitxonline, 5Gi for mit-learn, plus 64Mi for Valkey) fit `-n 4`; with more workers pytest can be killed for memory, and the script says so. Linux and WSL2 are unverified.
 
-Frontend (jest) tests don't need the cluster at all — run them from your frontend-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
+Frontend (jest) tests don't need the cluster at all — run them from your learn-frontend checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
-cd ../frontend-learn && yarn test useToggle   # the argument is a jest pattern
+cd ../learn-frontend && yarn test useToggle   # the argument is a jest pattern
 ```
 
 No host toolchain? The dev container has everything installed — run them there instead:
@@ -1661,7 +1661,7 @@ If `k3d-registry.localhost` has that address, run `docker stop k3d-registry.loca
 
 The Next.js build needs ~4 GB of memory. If it OOMs:
 - Increase the Docker VM memory allocation (see [Prerequisites](#prerequisites))
-- Or skip the build: with no `frontend-learn` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image instead of building it (and with no `mit-learn` checkout, the published backend image)
+- Or skip the build: with no `learn-frontend` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image instead of building it (and with no `mit-learn` checkout, the published backend image)
 
 ### Image push retries forever on the last layer
 
