@@ -256,8 +256,11 @@ name rather than guessing.
   create that Pingdom completed but Pulumi recorded as failed is adopted on the next run instead
   of duplicated.
 - **Cons:** Check names must be unique across the account, and a declared check whose name
-  matches an unrelated live check takes it over. `read()` still returns the inputs, so `pulumi
-  refresh` does not detect edits made in the Pingdom UI.
+  matches an unrelated live check takes it over. The Pulumi resource name has to be derived from
+  the check name, because a Pulumi-only rename would adopt the check under the new URN and then
+  delete it under the old one. `read()` still returns the inputs, so `pulumi refresh` does not
+  detect edits made in the Pingdom UI, and the preview of the first apply shows creates, not the
+  changes each adoption makes.
 
 ## Decision
 
@@ -266,7 +269,10 @@ the `grafana-alerting` pipeline manages the checks. The Production preview on th
 Pingdom creates and nothing else: the 39 live checks, which the first apply adopts, plus the two
 Opik checks, which do not exist yet and are created. The adopt path was run against live
 Pingdom for the `Airbyte QA` check: the account still held 42 checks afterwards and the check kept
-its ID and values. Option D remains the way to get real drift detection.
+its ID and values. Comparing every declared check with its live counterpart that day, the only
+substantive change the first apply makes is the MITx Online Production and RC URLs, from `/` to
+`/health/readiness/` (committed on 2026-09-03 and never deployed); both endpoints returned 200.
+Option D remains the way to get real drift detection.
 
 The text below is the original July decision.
 

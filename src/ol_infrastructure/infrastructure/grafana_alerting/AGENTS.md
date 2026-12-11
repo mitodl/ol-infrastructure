@@ -470,6 +470,9 @@ dynamic-provider resource (see
 so the first `pulumi up` adopts them by name instead. Check names (`job`) must
 therefore be unique across the whole Pingdom account, including checks this
 module does not declare (`test_pingdom_checks.py` covers the declared ones).
+The Pulumi resource name is derived from `job` (`_resource_name()`) rather than
+set separately: a Pulumi rename that kept the Pingdom name would adopt the
+check under the new URN, then delete it when the old URN is removed.
 
 The checks deploy through the `grafana-alerting` simple_pulumi pipeline like the
 rest of this stack, Production only. `read()` returns the inputs unchanged, so
@@ -478,9 +481,9 @@ rest of this stack, Production only. `read()` returns the inputs unchanged, so
 
 ### Adding a new Pingdom check
 
-Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. The
-`resource_name` must be unique and follow the pattern `<service>-<env>-http`.
-Set `alert_sensitivity="high"` for production services and `"low"` for
+Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. Its
+`job` is the Pingdom check name. Changing a `job` later creates a check under
+the new name and deletes the old one. Set `alert_sensitivity="high"` for production services and `"low"` for
 QA/RC/staging. Set `paused=True` if the target is known to be down at creation
 time. The account's plan allows 50 uptime checks: `GET /api/3.1/credits`
 reports `defaultchecklimit` and the free slots as `availabledefaultchecks`

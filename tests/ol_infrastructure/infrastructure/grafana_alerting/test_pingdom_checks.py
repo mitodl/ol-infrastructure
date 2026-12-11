@@ -85,12 +85,19 @@ def test_declared_check_names_are_unique() -> None:
     assert len(names) == len(set(names))
 
 
+def test_resource_names_are_unique() -> None:
+    names = [pingdom_checks._resource_name(c.job) for c in pingdom_checks._CHECKS]
+    assert len(names) == len(set(names))
+
+
 def test_only_production_checks_carry_integrations() -> None:
     declared: list[dict[str, Any]] = []
     with patch.object(
         pingdom_checks,
         "_PingdomCheck",
-        side_effect=lambda _resource_name, **kwargs: declared.append(kwargs),
+        side_effect=lambda resource_name, **kwargs: declared.append(
+            {"resource_name": resource_name, **kwargs}
+        ),
     ):
         pingdom_checks.create(api_token="token", integration_ids=[142907])
 
@@ -98,3 +105,4 @@ def test_only_production_checks_carry_integrations() -> None:
     for check, kwargs in zip(pingdom_checks._CHECKS, declared, strict=True):
         expected = [142907] if check.labels["env"] == "production" else []
         assert kwargs["integrationids"] == expected, check.job
+        assert kwargs["resource_name"] == pingdom_checks._resource_name(kwargs["name"])
