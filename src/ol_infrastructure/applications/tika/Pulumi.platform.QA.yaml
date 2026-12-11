@@ -1,0 +1,10 @@
+---
+secretsprovider: awskms://alias/infrastructure-secrets-qa
+encryptedkey: AQICAHjE+jMY5DL7M1LMYX6YgtMueHEDNg05lsdN5Z0zeGHyJgE2HXMCrgNx9Qgbj1n/GgUCAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMcnAgxQyqilqiT2XZAgEQgDtAnAHQQkHu20wTn+wXIPIpp3Vnnwsradn76Nyn/RHaUCL0TF80KC3WZ4Ywu+SDhs0EIEaZQFbnqcS65w==
+config:
+  aws:region: us-east-1
+  tika:cluster: data
+  tika:k8s_domain: tika-platform-qa.ol.mit.edu
+  tika:min_replicas: 2
+  tika:max_replicas: 8
+  tika:write_vault_token: false

@@ -20,6 +20,7 @@ config:
   - analytics.ol.mit.edu
   - analytics.learn.mit.edu
   - apps.nb.data.ol.mit.edu
+  - tika-platform-production.ol.mit.edu
   eks:apisix_min_replicas: '3'
   eks:apisix_max_replicas: '10'
   eks:apisix_memory: 800Mi
@@ -45,6 +46,7 @@ config:
   - qdrant
   - starrocks
   - superset
+  - tika
   eks:nodegroups:
     # This nodegroup is only provisioned when eks:stateful_workload_storage_backend
     # is set to "io-optimized". With the current "ebs" backend it is defined here

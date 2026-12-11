@@ -48,8 +48,16 @@ from ol_infrastructure.lib.vault import setup_vault_provider
 stack_info = parse_stack()
 tika_config = Config("tika")
 
-# Setup K8S provider for Kubernetes deployment
-cluster_stack = make_stack_reference(projects.EKS, f"applications.{stack_info.name}")
+# MIT Learn's Tika (the QA and Production stacks) runs in the applications
+# cluster. The data platform's (the platform.QA and platform.Production stacks)
+# runs in the data cluster, beside Dagster, its only deployed caller. The platform
+# OCRs scanned PDFs (X-Tika-PDFOcrStrategy: auto) and Learn doesn't. In the 7 days
+# after the platform switched to OCR on 2026-12-02, the shared Tika's forked
+# parser restarted 246 times, against 0 to 28 a week before, and Learn stored 62
+# OCW files without text after its 60s timeout, against 0 to 4 a week. A Tika on
+# other nodes keeps that CPU load and those restarts off Learn's.
+cluster_name = tika_config.get("cluster") or "applications"
+cluster_stack = make_stack_reference(projects.EKS, f"{cluster_name}.{stack_info.name}")
 setup_k8s_provider(kubeconfig=cluster_stack.require_output("kube_config"))
 
 # Load X-Access-Token from secrets
@@ -60,31 +68,24 @@ x_access_token = read_yaml_secrets(Path(f"tika/tika.{stack_info.env_suffix}.yaml
 if Config("vault_server").get("env_namespace"):
     setup_vault_provider()
 
-# Store the access token in vault
-vault.generic.Secret(
-    "tika-server-x-access-token-vault-secret",
-    path="secret-operations/tika/access-token",
-    data_json=json.dumps({"value": x_access_token}),
-)
+# Store the access token in vault. Both Tikas take the same token, and only
+# Learn's stacks write it: a second stack managing the same path would delete it
+# for both when either stack's secret is replaced or destroyed.
+if tika_config.get_bool("write_vault_token", default=True):
+    vault.generic.Secret(
+        "tika-server-x-access-token-vault-secret",
+        path="secret-operations/tika/access-token",
+        data_json=json.dumps({"value": x_access_token}),
+    )
 
 ###################################
 #   Kubernetes Deployment (K8S)   #
 ###################################
 
-# Setup K8s namespaces. MIT Learn's Tika runs in `tika`. The platform's runs in
-# its own namespace because the chart names its ConfigMap `tika-config` whatever
-# the release is called, so two releases can't share one.
+# Setup K8s namespaces
 tika_namespace = "tika"
-tika_platform_namespace = "tika-platform"
-# Only QA and Production have a platform Tika. Its clients in ol-data-platform
-# (TikaResource and ol_dlt.tika) send every other environment to QA's.
-tika_platform_k8s_domain = tika_config.get("platform_k8s_domain")
 cluster_stack.require_output("namespaces").apply(
-    lambda ns: [
-        check_cluster_namespace(namespace, ns)
-        for namespace in [tika_namespace]
-        + ([tika_platform_namespace] if tika_platform_k8s_domain else [])
-    ]
+    lambda ns: check_cluster_namespace(tika_namespace, ns)
 )
 
 # K8s labels for Tika
@@ -150,8 +151,7 @@ def tika_release(
     """Deploy one Tika: the Helm release, its TLS certificate and its APISIX route.
 
     :param name: the Helm release, which the chart also gives the Deployment and
-        Service; MIT Learn's is `tika`, and its Pulumi resource names are the ones
-        it had before there was a second release
+        Service
     :param namespace: the namespace the release runs in
     :param k8s_domain: the host APISIX routes to it
     :param autoscaling: the chart's `autoscaling` values
@@ -383,48 +383,27 @@ end
     )
 
 
-# MIT Learn's Tika. Batch callers (mit-learn's import_all_mit_edx_files, OCW,
-# and until 2026-12 the platform's) aren't coordinated. On 2026-10-20 an ~11h
-# Dagster batch ran three fixed replicas at 2-3 cores each, then at their 4-core
-# limit for the last ~3h; that day had 179 parser TIMEOUTs and two OOMKills.
-# Enabling the chart's HPA also drops `replicas` from the Deployment, which
-# Helm's three-way merge would otherwise reset on every upgrade. Utilization is
-# relative to the 1-core request, so 200% is 2 cores per pod. Memory is left
-# out: in that batch it rose and fell with CPU, so it adds no earlier signal.
-# The default scale-down behavior (300s stabilization) is kept; the chart can't
-# set `behavior`. maxReplicas 12: in the 30 days to 2026-12-01 the HPA sat at
-# its old ceiling of 6 on about 9 days, with tika CPU peaking at ~14 cores.
+# Batch callers (Learn's import_all_mit_edx_files and OCW; the platform's Dagster
+# extraction and dlt sources) aren't coordinated. On 2026-10-20 an ~11h Dagster
+# batch ran three fixed replicas at 2-3 cores each, then at their 4-core limit
+# for the last ~3h; that day had 179 parser TIMEOUTs and two OOMKills. Enabling
+# the chart's HPA also drops `replicas` from the Deployment, which Helm's
+# three-way merge would otherwise reset on every upgrade. Utilization is relative
+# to the 1-core request, so 200% is 2 cores per pod. Memory is left out: in that
+# batch it rose and fell with CPU, so it adds no earlier signal. The default
+# scale-down behavior (300s stabilization) is kept; the chart can't set
+# `behavior`. Learn's maxReplicas 12: in the 30 days to 2026-12-01 the HPA sat at
+# its old ceiling of 6 on about 9 days, with tika CPU peaking at ~14 cores. The
+# platform's stacks set fewer, since its load comes in batches.
 tika_release(
     "tika",
     tika_namespace,
     tika_k8s_domain,
     autoscaling={
         "enabled": True,
-        "minReplicas": 3,
-        "maxReplicas": 12,
+        "minReplicas": tika_config.get_int("min_replicas") or 3,
+        "maxReplicas": tika_config.get_int("max_replicas") or 12,
         "targetCPUUtilizationPercentage": 200,
         "targetMemoryUtilizationPercentage": 0,
     },
 )
-
-# The data platform's Tika (Dagster's openedx document extraction, the OCW and
-# Canvas dlt sources). The platform OCRs scanned PDFs (X-Tika-PDFOcrStrategy:
-# auto) and MIT Learn doesn't. In the 7 days after the platform switched to OCR
-# on 2026-12-02, the shared Tika's forked parser restarted 246 times, against 0
-# to 28 a week before, and Learn stored 62 OCW files without text after its 60s
-# timeout, against 0 to 4 a week. A release of its own keeps that CPU load and
-# those restarts off Learn's pods. The platform's load comes in batches, so it
-# idles at two pods and scales on the same CPU target.
-if tika_platform_k8s_domain:
-    tika_release(
-        "tika-platform",
-        tika_platform_namespace,
-        tika_platform_k8s_domain,
-        autoscaling={
-            "enabled": True,
-            "minReplicas": 2,
-            "maxReplicas": 8,
-            "targetCPUUtilizationPercentage": 200,
-            "targetMemoryUtilizationPercentage": 0,
-        },
-    )

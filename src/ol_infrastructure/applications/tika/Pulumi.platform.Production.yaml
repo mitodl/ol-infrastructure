@@ -1,0 +1,10 @@
+---
+secretsprovider: awskms://alias/infrastructure-secrets-production
+encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwHh4gXniWWSwjCTLRXQyhN0AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM359lQ892+lmzI5jWAgEQgDvcOj488Yky/FzFZS2E7yY+CF4fv+HocKYG78xdIRpaBJWQhNpZ+q9aUhbd17PSXYr8J00XHmEjn6ZJ/A==
+config:
+  aws:region: us-east-1
+  tika:cluster: data
+  tika:k8s_domain: tika-platform-production.ol.mit.edu
+  tika:min_replicas: 2
+  tika:max_replicas: 8
+  tika:write_vault_token: false

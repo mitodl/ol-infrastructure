@@ -786,6 +786,19 @@ pipeline_params: dict[str, SimplePulumiParams] = {
         topology="preview-gated",
         auto_deploy_stages=["CI"],
     ),
+    "tika-platform": SimplePulumiParams(
+        app_name="tika-platform",
+        pulumi_project_path="applications/tika/",
+        pulumi_project_name="ol-application-tika",
+        description=(
+            "Deploys the data platform's Apache Tika in the data EKS cluster via "
+            "Pulumi."
+        ),
+        category="data-platform",
+        stack_prefix="platform",
+        stages=["QA", "Production"],
+        topology="preview-gated",
+    ),
     "toolhive-apps": SimplePulumiParams(
         app_name="toolhive-apps",
         pulumi_project_path="applications/toolhive_apps/",
