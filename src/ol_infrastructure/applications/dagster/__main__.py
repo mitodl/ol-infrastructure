@@ -3415,6 +3415,15 @@ for location in code_locations:
             },
         }
 
+    # openedx run workers peak at 2.8Gi p95 and 4.4Gi max (data-qa, 7d to
+    # 2026-12-11). At the default 1Gi request the scheduler packed 14 of them onto
+    # one fresh 32Gi node when a course_structure/course_xml fan-out started; the
+    # host ran out of memory faster than kubelet eviction reacts, froze, and sat
+    # Ready=Unknown for up to an hour until its EC2 status check failed. Requesting
+    # near p95 makes the scheduler spread them.
+    if name == "openedx":
+        deployment["resources"]["requests"]["memory"] = "3Gi"
+
     # Add AWS profile configuration for edxorg deployment to handle cross-account access
     if name == "edxorg":
         deployment["volumes"] = [
