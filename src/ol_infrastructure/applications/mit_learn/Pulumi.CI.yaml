@@ -86,7 +86,6 @@ config:
     MITPE_API_ENABLED: "true"
     OCW_ITERATOR_CHUNK_SIZE: 300
     OCW_LIVE_BUCKET: "ocw-content-live-production"
-    OIDC_ENDPOINT: "https://sso-ci.ol.mit.edu/realms/olapps"
     # = OVS QA CloudFront (E1KA122GOS192Z); a mismatch drops all OVS media
     OVS_ALLOWED_MEDIA_HOSTS: '["du3yhovcx8dht.cloudfront.net"]'
     OVS_API_BASE_URL: "https://video-rc.odl.mit.edu"
@@ -105,7 +104,6 @@ config:
     SENTRY_PROFILES_SAMPLE_RATE: 0
     SENTRY_TRACES_SAMPLE_RATE: "0"
     SESSION_COOKIE_NAME: "session_mitlearn_ci"
-    SOCIAL_AUTH_OL_OIDC_OIDC_ENDPOINT:
     TIKA_SERVER_ENDPOINT: "https://tika-ci.ol.mit.edu"
     UWSGI_THREADS: 15
     UWSGI_WORKERS: 3
