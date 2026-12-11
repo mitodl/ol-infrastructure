@@ -4,6 +4,7 @@ encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwHh4gXniWWSwjCTLR
 config:
   aws:region: us-east-1
   tika:cluster: data
+  tika:gateway_only_ingress: true
   tika:k8s_domain: tika-platform-production.ol.mit.edu
   tika:min_replicas: 2
   tika:max_replicas: 8

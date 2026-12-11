@@ -60,7 +60,9 @@ cluster_name = tika_config.get("cluster") or "applications"
 cluster_stack = make_stack_reference(projects.EKS, f"{cluster_name}.{stack_info.name}")
 setup_k8s_provider(kubeconfig=cluster_stack.require_output("kube_config"))
 
-# Load X-Access-Token from secrets
+# Load X-Access-Token from secrets. Learn's and the platform's stacks for an
+# environment read the same file, and each bakes the token into its own route,
+# so a rotation needs both the pulumi-tika and pulumi-tika-platform pipelines.
 x_access_token = read_yaml_secrets(Path(f"tika/tika.{stack_info.env_suffix}.yaml"))[
     "x_access_token"
 ]
@@ -407,3 +409,47 @@ tika_release(
         "targetMemoryUtilizationPercentage": 0,
     },
 )
+
+# The data cluster also runs user-spawned notebooks (jupyter-data, marimo), and
+# Tika itself checks no token: only the APISIX route does. So the platform's
+# stacks admit traffic to Tika only from the APISIX gateway pods, whose labels
+# the EKS stack sets (labelsOverride in infrastructure/aws/eks/apisix_definition.py).
+# Kubelet probes come from the node, which NetworkPolicy always admits.
+if tika_config.get_bool("gateway_only_ingress", default=False):
+    kubernetes.networking.v1.NetworkPolicy(
+        f"tika-gateway-only-ingress-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name="tika-gateway-only-ingress",
+            namespace=tika_namespace,
+            labels=k8s_global_labels,
+        ),
+        spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+            pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={
+                    "app.kubernetes.io/name": "tika",
+                    "app.kubernetes.io/instance": "tika",
+                },
+            ),
+            policy_types=["Ingress"],
+            ingress=[
+                kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                    from_=[
+                        kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                            namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                match_labels={
+                                    "kubernetes.io/metadata.name": "operations"
+                                },
+                            ),
+                            pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                match_labels={
+                                    "app.kubernetes.io/name": "apache-apisix",
+                                    "app.kubernetes.io/component": "gateway",
+                                },
+                            ),
+                        )
+                    ],
+                    ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=9998)],
+                )
+            ],
+        ),
+    )
