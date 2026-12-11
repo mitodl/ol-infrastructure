@@ -41,6 +41,15 @@ KEDA_TRIGGER_ZERO_EXPR = (
     "}) == bool 0"
 )
 
+# Used by NodeNotReady below, which explains why these nodes are excluded.
+NODE_BEING_REMOVED = (
+    "kube_node_deletion_timestamp"
+    ' or kube_node_spec_taint{key="karpenter.sh/disrupted"}'
+    " or ((kube_node_spec_unschedulable == 1)"
+    " unless on (cluster, node)"
+    " (min by (cluster, node) (min_over_time(kube_node_spec_unschedulable[1h])) == 1))"
+)
+
 
 def create(
     folder_uid: Input[str],
@@ -55,8 +64,15 @@ def create(
         interval_seconds=60,
         rules=[
             # --- Daemonset replicas ---
-            # Fires when scheduled replicas / desired replicas < 1.0, meaning at
-            # least one node is missing a daemonset pod (e.g. scheduling issue).
+            # Fires when fewer pods are scheduled than desired, meaning the
+            # controller could not create a daemonset pod for some node (e.g.
+            # admission or quota rejection). A pod that exists but is Pending on
+            # its node, or crash-looping, still counts as scheduled, so this rule
+            # does not see it. The value is the number missing. It used to be
+            # the scheduled/desired ratio compared against 1.0, which is 0 when
+            # no pod is scheduled anywhere, and base.py fires on a value > 0
+            # (the bug #6489 fixed for StatefulSets). Neither form fired in the
+            # 30 days to 2026-12-11 on the QA or Production stacks.
             alerting.RuleGroupRuleArgs(
                 name="DaemonsetReplicasMissingWarning",
                 condition="C",
@@ -65,10 +81,10 @@ def create(
                 exec_err_state="OK",
                 labels={"severity": "warning"},
                 annotations={
-                    "description": "There is a mismatch between the requested number of instances for daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }}. This may mean there is a node stuck leaving or joining the cluster or another issue preventing the daemonset from being correctly scheduled."
+                    "description": "Daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has had fewer pods created than nodes it should run on for 10 minutes. The controller is failing to create a pod for some node; check the daemonset's events for an admission or quota rejection."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(ci|qa)"}) / sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled) < 1.0'
+                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{cluster=~".*-(ci|qa)"}) - sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(ci|qa)"}) > 0'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -79,10 +95,10 @@ def create(
                 exec_err_state="KeepLast",
                 labels={"severity": "critical"},
                 annotations={
-                    "description": "There is a mismatch between the requested number of instances for daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }}. This may mean there is a node stuck leaving or joining the cluster or another issue preventing the daemonset from being correctly scheduled."
+                    "description": "Daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has had fewer pods created than nodes it should run on for 10 minutes. The controller is failing to create a pod for some node; check the daemonset's events for an admission or quota rejection."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(production)"}) / sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled) < 1.0'
+                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{cluster=~".*-(production)"}) - sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(production)"}) > 0'
                 ),
             ),
             # --- Deployment replicas ---
@@ -261,7 +277,31 @@ def create(
                 ),
             ),
             # --- Node readiness ---
-            # Fires when a node's Ready condition == 0 (not ready).
+            # Fires when a node's Ready condition is false or unknown (the kubelet
+            # stopped reporting) and nothing is removing the node. The value is 1.
+            # It used to be `sum(...{status="true"} == 0)`, which keeps only
+            # series whose value is 0, so it summed to 0 and base.py's > 0 never
+            # fired.
+            #
+            # Nodes being removed are excluded. Karpenter consolidation and
+            # expiry taint a node karpenter.sh/disrupted, drain it and delete it,
+            # and the node reports Unknown for a few minutes on the way out. The
+            # taint and deletion arms are bounded only by the NodePool's
+            # terminationGracePeriod (up to 48h, see karpenter.py), after which
+            # Karpenter forces the node out. The node termination handler
+            # cordons a node before a spot or ASG termination instead, so a
+            # cordon counts as removal too, but only for its first hour: a node
+            # can stay cordoned for days and still run pods. The min by (cluster,
+            # node) keeps a kube-state-metrics restart, which starts a fresh
+            # series, from cutting that hour short.
+            #
+            # Without the exclusion, 30 days to 2026-12-11 would have fired on
+            # ~250 applications-production nodes for 3-8 minutes each. With it,
+            # Production fires 3 times: an applications-production g4dn.xlarge
+            # Unknown for ~20m on 2026-11-27, and two data-production nodes
+            # Unknown for ~80m on 2026-11-26 and ~30m on 2026-12-04. QA fires on
+            # 17 data-qa default-pool nodes, each Unknown for about an hour with
+            # no removal under way. The CI stack has no kube_node_* series.
             alerting.RuleGroupRuleArgs(
                 name="NodeNotReadyWarning",
                 condition="C",
@@ -273,7 +313,8 @@ def create(
                     "description": "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has been in a not-ready state for more than 5 minutes."
                 },
                 datas=rd(
-                    'sum by (cluster, node) (kube_node_status_condition{cluster=~".*-(ci|qa)", condition="Ready", status="true"} == 0)'
+                    'max by (cluster, node) (kube_node_status_condition{cluster=~".*-(ci|qa)", condition="Ready", status=~"false|unknown"}) > 0'
+                    f" unless on (cluster, node) ({NODE_BEING_REMOVED})"
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -287,7 +328,8 @@ def create(
                     "description": "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has been in a not-ready state for more than 5 minutes."
                 },
                 datas=rd(
-                    'sum by (cluster, node) (kube_node_status_condition{cluster=~".*-(production)", condition="Ready", status="true"} == 0)'
+                    'max by (cluster, node) (kube_node_status_condition{cluster=~".*-(production)", condition="Ready", status=~"false|unknown"}) > 0'
+                    f" unless on (cluster, node) ({NODE_BEING_REMOVED})"
                 ),
             ),
             # --- Pod crash looping ---
