@@ -3100,10 +3100,43 @@ async def _run_security_fix_owners(repos: list[str], settings) -> bool:
     results = await asyncio.to_thread(security_fix_owners.run_sync, repos, settings)
     for line in security_fix_owners.summarize(results, assign=settings.assign):
         log.info("Security fix owners: %s", line)
-    return not any(
-        result.error or result.assign_failures or result.comment_failures
+    posted = await _post_security_follow_ups(results, settings)
+    return posted and not any(
+        result.error
+        or result.assign_failures
+        or result.comment_failures
+        or result.follow_up_error
         for result in results
     )
+
+
+async def _post_security_follow_ups(results, settings) -> bool:
+    """Post stuck fixes and unfixed alerts to the follow-up channel.
+
+    One post per pass, and none when nothing is stuck. A dry run logs the
+    post instead. Returns False when posting failed.
+    """
+    now = datetime.now(tz=UTC)
+    if not settings.post or _slack_app is None:
+        text = security_fix_owners.follow_up_text(results, {}, now)
+        for line in (text or "").splitlines():
+            log.info("Security fix follow-ups (not posted): %s", line)
+        return True
+    if security_fix_owners.follow_up_text(results, {}, now) is None:
+        return True
+    logins = {login for r in results for f in r.follow_ups for login in f.pr.assignees}
+    try:
+        mentions = {
+            login: await slack_users.mention(_slack_app.client, login)
+            for login in sorted(logins)
+        }
+        text = security_fix_owners.follow_up_text(results, mentions, now) or ""
+        channel = await slack_channels.resolve(_slack_app.client, settings.channel)
+        await _slack_app.client.chat_postMessage(channel=channel, text=text)
+    except Exception:
+        log.exception("Failed to post security fix follow-ups to %s", settings.channel)
+        return False
+    return True
 
 
 async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
@@ -3193,12 +3226,14 @@ def _start_security_fix_owners() -> None:
     settings = security_fix_owners.load_settings()
     log.info(
         "Security fix owners job on for %s repo(s), weekdays at %s %s, "
-        "committers from the last %s days (%s)",
+        "committers from the last %s days (%s); follow-ups to %s (%s)",
         len(repos),
         settings.run_at.strftime("%H:%M"),
         settings.timezone.key,
         settings.committer_days,
         "assigning" if settings.assign else "dry run",
+        settings.channel,
+        "posting" if settings.post else "logged only",
     )
     _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
     asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006
