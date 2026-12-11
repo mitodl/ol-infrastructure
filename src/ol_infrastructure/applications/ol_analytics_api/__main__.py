@@ -393,9 +393,8 @@ mitxonline_oauth_secrets = OLVaultK8SSecret(
 # audience it requires in them. That tenant verifies the bearer JWT itself
 # rather than trusting the X-Userinfo APISIX forwards, because the pod is
 # reachable without going through APISIX: the pod security group admits the
-# whole pod subnet, and aws-eks-nodeagent runs with
-# --enable-network-policy=false on both data clusters, so the NetworkPolicies
-# that exist are no-ops.  See the app repo's
+# whole pod subnet, and no NetworkPolicy selects the ol-analytics-api pods, so
+# the VPC CNI's standard mode admits all traffic to them.  See the app repo's
 # docs/b2b-learner-records-provider-authorization.md.
 #
 # Both values come from the same Vault entry the route's openid-connect plugin
