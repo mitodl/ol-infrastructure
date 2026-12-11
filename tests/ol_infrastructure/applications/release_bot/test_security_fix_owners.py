@@ -330,6 +330,8 @@ def test_load_settings_defaults(monkeypatch):
         "FOLLOW_UP_DAYS",
         "CRITICAL_FOLLOW_UP_DAYS",
         "ALERT_DAYS",
+        "HEALTH_WEEKDAY",
+        "STALE_DAYS",
     ):
         monkeypatch.delenv(f"SECURITY_FIX_OWNERS_{name}", raising=False)
     assert so.load_settings() == so.Settings()
@@ -359,6 +361,8 @@ def test_load_settings_reads_each_env_var(monkeypatch):
         ("FOLLOW_UP_DAYS", "0"),
         ("CRITICAL_FOLLOW_UP_DAYS", "two"),
         ("ALERT_DAYS", "-1"),
+        ("HEALTH_WEEKDAY", "saturday"),
+        ("STALE_DAYS", "0"),
     ],
 )
 def test_load_settings_falls_back_on_a_bad_value(monkeypatch, name, value):
@@ -942,3 +946,9 @@ def test_repo_owners_reports_alerts_when_a_lock_refresh_cannot_be_read(repo):
 
     assert result.follow_up_error == "#5: 502"
     assert [a.package for a in result.unfixed] == ["tar"]
+
+
+def test_load_settings_reads_the_health_settings(monkeypatch):
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_WEEKDAY", "Thursday")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_STALE_DAYS", "10")
+    assert so.load_settings() == so.Settings(health_weekday=3, stale_days=10)

@@ -19,5 +19,10 @@ config:
   release_bot:security_fix_owners_follow_up_days: "7"
   release_bot:security_fix_owners_critical_follow_up_days: "4"
   release_bot:security_fix_owners_alert_days: "7"
+  # Renovate health (renovate_health.py, hq#14441): once a week, on this day's
+  # pass, flag repos where Renovate looks stalled or switched off. Posted with
+  # the follow-ups' switch and channel.
+  release_bot:security_fix_owners_health_weekday: monday
+  release_bot:security_fix_owners_stale_days: "8"
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG8fw3M8Hlc3o1k8H6ZZVBIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMIZ4r8lx++C0NH8NsAgEQgDs/gJacFqyotzBvtEp4j4JpwUl4z0UNeikxGbVMJqRT5uGRWANdwOc6rNSRALNH0KUzqLBsWiBwikc9GQ==
