@@ -878,6 +878,36 @@ def create(
                 },
                 datas=rd(KEDA_TRIGGER_ZERO_EXPR),
             ),
+            # The StatefulSet counterpart of DeploymentUnavailableCritical: no
+            # replica ready at all. Rootly demotes StatefulSetReplicasMissingCritical
+            # to Medium (one pod short is usually a reschedule), so without this a
+            # workload moved from a Deployment to a StatefulSet stops paging when
+            # it is fully down. The value is the desired replica count. 10m like
+            # the Deployment rule, not the 20m of StatefulSetReplicasMissing*,
+            # which covers one pod waiting
+            # on an EBS reattach, and a single-replica StatefulSet with a volume
+            # (meilisearch) was fully down at most 8 minutes in the 90 days to
+            # 2026-12-11. Excluded: clickhouse has its own rule, starrocks is
+            # tiered notify and has its own FE quorum rules, and z2jh's
+            # user-placeholder pods exist to be preempted. Appended rather than
+            # placed beside the StatefulSet rules, for the uid reason given
+            # on KedaPrometheusTriggerReadsZero.
+            alerting.RuleGroupRuleArgs(
+                name="StatefulSetUnavailableCritical",
+                condition="C",
+                for_="10m",
+                no_data_state="OK",
+                exec_err_state="KeepLast",
+                labels={"severity": "critical"},
+                annotations={
+                    "description": "No replica of statefulset {{ $labels.statefulset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has been ready for 10 minutes."
+                },
+                datas=rd(
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_replicas{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) > 0'
+                    " and "
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_status_replicas_ready{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) == 0'
+                ),
+            ),
         ],
         opts=resource_opts,
     )
