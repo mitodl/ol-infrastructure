@@ -29,7 +29,6 @@ import socket
 import ssl
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -39,8 +38,8 @@ from pathlib import Path
 from typing import IO, Any, Literal, cast
 
 import cyclopts
+from worktree_pod import KUBECTL, copy_worktree, kubectl
 
-KUBECTL = ["kubectl", "--context", "local-dev"]
 NAMESPACE = "mit-learn"
 SLOTS = ("wt1", "wt2", "wt3", "wt4")
 SLOT_LABEL = "ol-local-dev/frontend-slot"
@@ -176,15 +175,6 @@ def build_id(worktree: Path) -> str:
     return f"wt-{digest.hexdigest()[:16]}"
 
 
-def source_files(worktree: Path) -> list[str]:
-    """Return the worktree's tracked and untracked, non-ignored files."""
-    listed = _git(worktree, "ls-files", "-z", "-co", "--exclude-standard")
-    # Files deleted from the working tree are still listed as tracked.
-    return [
-        path for path in listed.split("\0") if path and os.path.lexists(worktree / path)
-    ]
-
-
 def pod_name(slot: str) -> str:
     return f"mitlearn-frontend-{slot}"
 
@@ -318,14 +308,7 @@ def _locked(name: str) -> Generator[None]:
 
 
 def _kubectl(*args: str, stdin: str | None = None) -> str:
-    return subprocess.run(  # noqa: S603
-        [*KUBECTL, "-n", NAMESPACE, *args],
-        input=stdin,
-        capture_output=True,
-        text=True,
-        check=True,
-        stdin=None if stdin is not None else subprocess.DEVNULL,
-    ).stdout
+    return kubectl("-n", NAMESPACE, *args, stdin=stdin)
 
 
 def _slot_pods() -> list[dict[str, Any]]:
@@ -359,25 +342,6 @@ def _exec(pod: str, script: str, *args: str) -> None:
     if code:
         message = f"`{script.splitlines()[-1].strip()}` failed in {pod} ({code})"
         raise SlotError(message)
-
-
-def _copy(worktree: Path, pod: str) -> None:
-    """Stream the worktree's files into the pod's /app."""
-    copy = subprocess.Popen(  # noqa: S603
-        [*KUBECTL, "-n", NAMESPACE, "exec", "-i", pod, "--", "tar", "-x", "-C", APP],
-        stdin=subprocess.PIPE,
-    )
-    pipe = cast(IO[bytes], copy.stdin)  # set by stdin=PIPE
-    try:
-        with tarfile.open(fileobj=pipe, mode="w|") as tar:
-            for path in source_files(worktree):
-                tar.add(worktree / path, arcname=path, recursive=False)
-        pipe.close()
-    except BrokenPipeError:
-        # kubectl exec has failed; its exit code and stderr say why.
-        pass
-    if copy.wait():
-        raise subprocess.CalledProcessError(copy.returncode, copy.args)
 
 
 def _worktree() -> Path:
@@ -465,7 +429,7 @@ def serve(slot: Literal["wt1", "wt2", "wt3", "wt4"]) -> None:
         _log(f"copying {worktree} into {pod}")
         _exec(pod, STOP_SERVER)
         _exec(pod, CLEAR, APP)
-        _copy(worktree, pod)
+        copy_worktree(worktree, NAMESPACE, pod, APP)
         _exec(pod, f"cd {APP} && yarn install --immutable")
         with _locked("build.lock"):
             _log(f"building {worktree} as {build}")

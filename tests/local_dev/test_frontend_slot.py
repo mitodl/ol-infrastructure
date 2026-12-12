@@ -169,17 +169,6 @@ def test_serve_refuses_a_published_frontend_image():
         frontend_slot.pod_manifest(deployment, "wt1", "mit.test", Path("/wt"))
 
 
-def test_the_copy_is_the_worktrees_unignored_files_that_exist(tmp_path):
-    worktree = _repo(tmp_path / "wt")
-    (worktree / ".gitignore").write_text("ignored.txt\n")
-    (worktree / "ignored.txt").write_text("")
-    (worktree / "new.tsx").write_text("")
-    (worktree / "page.tsx").unlink()
-
-    # page.tsx is still tracked, but tar would fail on it.
-    assert sorted(frontend_slot.source_files(worktree)) == [".gitignore", "new.tsx"]
-
-
 def test_clearing_a_slot_keeps_only_installed_dependencies_and_the_build_cache(
     tmp_path,
 ):
