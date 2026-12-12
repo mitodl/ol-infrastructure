@@ -362,7 +362,7 @@ Each slot is a pod, `mit-learn/mitlearn-frontend-wtN`, started from the image an
 
 - **Slots.** You pick the slot. `serve` refuses one serving another worktree; `stop` frees it. Running `serve` again in the same slot rebuilds in place, and replaces the pod when the `mitlearn-nextjs` Deployment's image or environment has changed. The slot serves nothing while it rebuilds, and after a failed build until the next `serve` succeeds.
 - **Logs.** `kubectl --context local-dev -n mit-learn logs mitlearn-frontend-wt2` shows the server's output; build output goes to `serve`'s stderr.
-- **Cost.** A cold build takes about 30 s and a rebuild with the cache about 10 s. Builds run one at a time across slots, since a cold build peaks at about 5.5 GiB (the pod's limit is 8 GiB). A server holds 200–450 MB.
+- **Cost.** A first `serve` takes about 45 s and a later one, with the build cache, about 15 s. Builds run one at a time across slots, since a cold build peaks at about 5.5 GiB (the pod's limit is 8 GiB). A server holds 200–450 MB.
 - **Requirements.** `kubectl` and `uv` on the host; the worktree needs no `node_modules`. The four hostnames and the root CA the readiness check trusts come from `setup.sh` (re-run it if `serve` says either is missing).
 
 ### Connect to PostgreSQL directly

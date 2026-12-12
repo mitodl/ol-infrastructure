@@ -258,6 +258,10 @@ def pod_action(
     """Decide what serve does with a slot's existing pod."""
     if pod is None:
         return "create"
+    # A pod being deleted (by `stop`, say) keeps running through its grace
+    # period, but no longer holds the slot.
+    if "deletionTimestamp" in pod["metadata"]:
+        return "replace"
     annotations = pod["metadata"].get("annotations", {})
     wanted = manifest["metadata"]["annotations"]
     if annotations.get(WORKTREE) != wanted[WORKTREE]:
@@ -267,11 +271,7 @@ def pod_action(
             f"(`list` shows them) or free it with `stop {slot}`"
         )
         raise SlotError(message)
-    if (
-        annotations.get(SPEC) != wanted[SPEC]
-        or pod["status"].get("phase") != "Running"
-        or "deletionTimestamp" in pod["metadata"]
-    ):
+    if annotations.get(SPEC) != wanted[SPEC] or pod["status"].get("phase") != "Running":
         return "replace"
     return "reuse"
 
@@ -440,7 +440,7 @@ def _start_pod(manifest: dict[str, Any], action: str) -> None:
     name = manifest["metadata"]["name"]
     if action == "replace":
         _log(f"replacing {name}")
-        _kubectl("delete", "pod", name, "--wait=true")
+        _kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true")
     if action in {"create", "replace"}:
         _kubectl("apply", "-f", "-", stdin=json.dumps(manifest))
     _kubectl("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s")

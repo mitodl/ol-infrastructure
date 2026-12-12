@@ -124,7 +124,8 @@ def test_a_slot_pod_runs_the_deployments_image_and_environment_at_the_slot():
         pytest.param("same", "reuse", id="this worktree's pod"),
         pytest.param("new image", "replace", id="the deployment changed"),
         pytest.param("failed", "replace", id="the pod stopped"),
-        # `stop wt1 && serve wt1`: a deleted pod runs until its grace period ends.
+        # `stop wt1`, then `serve wt1` from another worktree: a deleted pod
+        # runs until its grace period ends, but no longer holds the slot.
         pytest.param("deleting", "replace", id="the pod is being deleted"),
     ],
 )
@@ -136,6 +137,10 @@ def test_serve_keeps_a_slots_pod_only_while_it_matches(pod, expected):
     }
     if pod == "deleting":
         running["metadata"]["deletionTimestamp"] = "2026-12-11T12:00:00Z"
+        running["metadata"]["annotations"] = {
+            **running["metadata"]["annotations"],
+            frontend_slot.WORKTREE: "/other",
+        }
     if pod == "new image":
         manifest = frontend_slot.pod_manifest(
             _deployment("registry/nextjs:tilt-2"), "wt1", "mit.test", Path("/wt")
