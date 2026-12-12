@@ -47,6 +47,7 @@ This environment runs the MIT Learn application stack as Kubernetes workloads in
 | Grafana | `https://grafana.mit.test` | Logs from every service in the cluster (1-week retention) |
 | Qdrant dashboard | `https://qdrant.mit.test/dashboard` | Browse and query the vector collections (see [Inspect vectors](#inspect-vectors-qdrant-dashboard)) |
 | OCW theme dev server | `https://ocw-dev.learn.mit.test` | The ocw-hugo-themes dev server, run on your machine (see below) |
+| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A mit-learn worktree's frontend, served from a pod per slot (see [Serve a mit-learn worktree's frontend](#serve-a-mit-learn-worktrees-frontend)) |
 
 The main app hostnames mirror production with `mit.edu` swapped for `mit.test` (`learn.mit.edu` → `learn.mit.test`, `sso.ol.mit.edu` → `sso.ol.mit.test`), so URLs, CSRF cookies, and OIDC redirect URIs have the same shape as in deployed environments; Open edX, ocw-studio, and the local-only services use local names. `.test` is reserved (RFC 2606) and never resolves on the public internet, so a hostname missing from `/etc/hosts` fails to resolve rather than reaching someone else's server.
 
@@ -346,6 +347,23 @@ No host toolchain? The dev container has everything installed — run them there
 ```bash
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -c 'cd /app && yarn test useToggle'
 ```
+
+### Serve a mit-learn worktree's frontend
+
+`learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list        # which worktree each slot serves
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py serve wt2   # prints the slot URL when it is ready
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py stop wt2    # frees the slot
+```
+
+Each slot is a pod, `mit-learn/mitlearn-frontend-wtN`, started from the image and environment of the cluster's `mitlearn-nextjs` Deployment. `serve` copies the worktree's tracked and untracked files into it (replacing the previous copy, but keeping `node_modules` and the build cache), runs `yarn install --immutable` and `next build` there, restarts the standalone server, and prints the URL once the slot serves this worktree's build, so a slot never silently shows another checkout. It returns then; the pod keeps serving until `stop`. Login works as on `learn.mit.test`.
+
+- **Slots.** You pick the slot. `serve` refuses one serving another worktree; `stop` frees it. Running `serve` again in the same slot rebuilds in place, and replaces the pod when the `mitlearn-nextjs` Deployment's image or environment has changed. The slot serves nothing while it rebuilds, and after a failed build until the next `serve` succeeds.
+- **Logs.** `kubectl --context local-dev -n mit-learn logs mitlearn-frontend-wt2` shows the server's output; build output goes to `serve`'s stderr.
+- **Cost.** A first `serve` takes about 45 s and a later one, with the build cache, about 15 s. Builds run one at a time across slots, since a cold build peaks at about 5.5 GiB (the pod's limit is 8 GiB). A server holds 200–450 MB.
+- **Requirements.** `kubectl` and `uv` on the host; the worktree needs no `node_modules`. The four hostnames and the root CA the readiness check trusts come from `setup.sh` (re-run it if `serve` says either is missing).
 
 ### Connect to PostgreSQL directly
 

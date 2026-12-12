@@ -20,6 +20,17 @@ import yaml
 from pulumi import ResourceTransformArgs, ResourceTransformResult
 
 ROOT_DOMAIN_DEFAULT = "mit.test"
+
+
+def frontend_slot_origins(root_domain: str) -> list[str]:
+    """Return the origins of the mit-learn worktree frontend slots.
+
+    local-dev/apps/mit-learn/frontend-slots.yaml serves them; an app that
+    learn.<root domain> calls cross-origin has to allow these too.
+    """
+    return [f"https://wt{n}.learn.{root_domain}" for n in range(1, 5)]
+
+
 # The key pulumi-app-apply.sh selects the applied objects by. It joins every
 # Deployment's immutable selector, so changing it replaces every Deployment on
 # every developer's cluster.

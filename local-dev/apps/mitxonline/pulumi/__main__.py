@@ -42,6 +42,7 @@ from ol_infrastructure.lib.local_dev_program import (
     ca_bundle_env,
     ca_bundle_mount,
     ca_bundle_volume,
+    frontend_slot_origins,
     image_reference,
     k3d_provider,
     manifest,
@@ -102,10 +103,17 @@ LOCAL_ENV_DEFAULTS = {
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
     "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
-    # The pair each deployed stack sets. The gateway's cors plugin reads it too
+    # The pair each deployed stack sets, plus mit-learn's worktree frontend
+    # slots. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.
-    "CORS_ALLOWED_ORIGINS": f"https://mitxonline.{root_domain},https://learn.{root_domain}",
+    "CORS_ALLOWED_ORIGINS": ",".join(
+        [
+            f"https://mitxonline.{root_domain}",
+            f"https://learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
+    ),
     # The trailing "&" is deliberate: the view appends "?redirect_url=..." to this
     # value, and it keeps no_redirect parsing as exactly "1".
     # With the openedx app enabled, the deployed envs' https://lms.<root domain>/logout
@@ -134,8 +142,12 @@ LOCAL_ENV_DEFAULTS = {
     "MITOL_SCIM_KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}/realms/olapps/",
     # Required for Django's CSRF origin check on POSTs behind HTTPS (e.g. the
     # admin login form); defaults to empty, which rejects them with DEBUG=False.
-    "CSRF_TRUSTED_ORIGINS": (
-        f"https://mitxonline.{root_domain},https://learn.{root_domain}"
+    "CSRF_TRUSTED_ORIGINS": ",".join(
+        [
+            f"https://mitxonline.{root_domain}",
+            f"https://learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
     ),
     # Valkey: this app's logical DBs are 6 and 7. Each app needs its own, or
     # Celery and RedBeat pick up another app's tasks; the allocation is listed

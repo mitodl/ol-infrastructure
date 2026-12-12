@@ -57,13 +57,15 @@ data:
   SESSION_COOKIE_DOMAIN: ".learn.mit.test"
   MITOL_COOKIE_NAME: "mitlearn-auth"
   MITOL_COOKIE_DOMAIN: ".mit.test"
-  # ocw-dev is the OCW hugo dev server (see ocw-hugo-dev.yaml). Without it
-  # reads succeed and every write fails the Origin check.
-  CSRF_TRUSTED_ORIGINS: '["https://learn.mit.test","https://api.learn.mit.test","https://ocw-dev.learn.mit.test"]'
-  CORS_ALLOWED_ORIGINS: '["https://learn.mit.test","https://api.learn.mit.test","https://sso.ol.mit.test"]'
+  # ocw-dev is the OCW hugo dev server (see ocw-hugo-dev.yaml), and wt1..wt4
+  # are the worktree frontend slots (frontend-slots.yaml). Without them reads
+  # succeed and every write fails the Origin check.
+  CSRF_TRUSTED_ORIGINS: '["https://learn.mit.test","https://api.learn.mit.test","https://ocw-dev.learn.mit.test","https://wt1.learn.mit.test","https://wt2.learn.mit.test","https://wt3.learn.mit.test","https://wt4.learn.mit.test"]'
+  CORS_ALLOWED_ORIGINS: '["https://learn.mit.test","https://api.learn.mit.test","https://sso.ol.mit.test","https://wt1.learn.mit.test","https://wt2.learn.mit.test","https://wt3.learn.mit.test","https://wt4.learn.mit.test"]'
   MITOL_CORS_ORIGIN_WHITELIST: '["https://learn.mit.test","https://api.learn.mit.test"]'
   CORS_ALLOWED_ORIGIN_REGEXES: "[]"
-  ALLOWED_REDIRECT_HOSTS: '["learn.mit.test","api.learn.mit.test"]'
+  # The slots, so login and logout can return to one.
+  ALLOWED_REDIRECT_HOSTS: '["learn.mit.test","api.learn.mit.test","wt1.learn.mit.test","wt2.learn.mit.test","wt3.learn.mit.test","wt4.learn.mit.test"]'
   MITOL_AXIOS_BASE_PATH: "https://learn.mit.test"
 
   # ── SSO / Keycloak ─────────────────────────────────────────────────────────

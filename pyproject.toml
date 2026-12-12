@@ -252,6 +252,8 @@ inline-quotes = "double"
 "local-dev/apps/*/pulumi/**" = ["INP001"]
 # A script the learn-ai program mounts into the model stub's pod, not a package.
 "local-dev/apps/learn-ai/llm-stub/**" = ["INP001"]
+# Imported by the scripts beside it, which `uv run` runs as files, not a package.
+"local-dev/scripts/worktree_pod.py" = ["INP001"]
 "scripts/**" = [
   "T201",
   "ERA001",
@@ -384,6 +386,8 @@ pyyaml = ["yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Where `uv run` finds the modules local-dev's scripts import from beside them.
+pythonpath = ["local-dev/scripts"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

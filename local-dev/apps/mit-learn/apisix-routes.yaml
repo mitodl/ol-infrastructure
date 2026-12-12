@@ -19,7 +19,8 @@ spec:
       # calls this API cross-origin. It has to sit inside .learn.mit.test for
       # the csrftoken cookie to be readable from it at all. ai-sandbox is the
       # learn-ai sandbox (apps/learn-ai/sandbox.yaml), which calls /learn/*.
-      allow_origins: "https://learn.mit.test,https://ocw-dev.learn.mit.test,https://ai-sandbox.learn.mit.test"
+      # wt1..wt4 are the worktree frontend slots (frontend-slots.yaml).
+      allow_origins: "https://learn.mit.test,https://ocw-dev.learn.mit.test,https://ai-sandbox.learn.mit.test,https://wt1.learn.mit.test,https://wt2.learn.mit.test,https://wt3.learn.mit.test,https://wt4.learn.mit.test"
       allow_methods: "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS"
       allow_headers: "Authorization,Content-Type,X-CSRFToken,X-Requested-With"
       expose_headers: "X-CSRFToken"

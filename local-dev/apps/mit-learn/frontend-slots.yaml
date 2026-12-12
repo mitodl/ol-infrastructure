@@ -1,0 +1,170 @@
+---
+# Four slots, wt1..wt4.learn.mit.test, each serving a mit-learn worktree's
+# frontend from its own pod. local-dev/scripts/frontend-slot.py creates the
+# pod, labelled ol-local-dev/frontend-slot=wtN, and builds a worktree in it;
+# see "Serve a mit-learn worktree's frontend" in local-dev/README.md. A slot
+# with no pod has no endpoints.
+#
+# An origin inside .learn.mit.test can read mit-learn's csrftoken cookie and
+# is sent the APISIX session cookie, so login works. The routes carry the same
+# plugins as mitlearn-nextjs-route (no OIDC on the frontend host);
+# tests/local_dev/test_frontend_slots.py pins that.
+apiVersion: apisix.apache.org/v2
+kind: ApisixTls
+metadata:
+  name: mitlearn-frontend-slots-tls
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  hosts:
+  - wt1.learn.mit.test
+  - wt2.learn.mit.test
+  - wt3.learn.mit.test
+  - wt4.learn.mit.test
+  secret:
+    name: local-dev-tls
+    namespace: mit-learn
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitlearn-frontend-wt1
+  namespace: mit-learn
+spec:
+  selector:
+    ol-local-dev/frontend-slot: wt1
+  ports:
+  - name: http
+    port: 3000
+    targetPort: 3000
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt1-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt1.learn.mit.test
+      paths:
+      - "/*"
+    backends:
+    - serviceName: mitlearn-frontend-wt1
+      servicePort: 3000
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitlearn-frontend-wt2
+  namespace: mit-learn
+spec:
+  selector:
+    ol-local-dev/frontend-slot: wt2
+  ports:
+  - name: http
+    port: 3000
+    targetPort: 3000
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt2-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt2.learn.mit.test
+      paths:
+      - "/*"
+    backends:
+    - serviceName: mitlearn-frontend-wt2
+      servicePort: 3000
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitlearn-frontend-wt3
+  namespace: mit-learn
+spec:
+  selector:
+    ol-local-dev/frontend-slot: wt3
+  ports:
+  - name: http
+    port: 3000
+    targetPort: 3000
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt3-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt3.learn.mit.test
+      paths:
+      - "/*"
+    backends:
+    - serviceName: mitlearn-frontend-wt3
+      servicePort: 3000
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitlearn-frontend-wt4
+  namespace: mit-learn
+spec:
+  selector:
+    ol-local-dev/frontend-slot: wt4
+  ports:
+  - name: http
+    port: 3000
+    targetPort: 3000
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: mitlearn-frontend-wt4-route
+  namespace: mit-learn
+spec:
+  ingressClassName: apache-apisix
+  http:
+  - name: frontend
+    match:
+      hosts:
+      - wt4.learn.mit.test
+      paths:
+      - "/*"
+    backends:
+    - serviceName: mitlearn-frontend-wt4
+      servicePort: 3000
+    plugins:
+    - name: redirect
+      enable: true
+      config:
+        http_to_https: true
