@@ -440,9 +440,26 @@ def _path_reviewers(
 
     Team ids are mapped back to slugs through teams.yaml. An id that is not there is
     written as the number, which `load_fleet()` then rejects as an unknown team, so a
-    team created outside this stack fails loudly instead of being dropped.
+    team created outside this stack fails loudly instead of being dropped. GitHub
+    has returned `reviewer.id` as both a number and a string (go-github's
+    `RulesetReviewer.UnmarshalJSON` accepts either), so it is normalised to int
+    before the lookup.
+
+    The shape read here (`parameters.required_reviewers[].{file_patterns,
+    minimum_approvals, reviewer.{id,type}}`) is go-github's `RulesetRequiredReviewer`,
+    not a recorded response: no repo in the org had a non-empty one when this was
+    written. So a ruleset of ours that yields no entries is an error, not an empty
+    result. Returning `[]` would let the crawl delete `path_reviewers` from the YAML
+    and leave Pulumi planning to remove the ruleset.
     """
     slugs = {team_id: slug for slug, team_id in TEAM_IDS.items()}
+
+    def team(reviewer: dict[str, Any]) -> Any:
+        team_id = reviewer.get("id")
+        if isinstance(team_id, str) and team_id.isdigit():
+            team_id = int(team_id)
+        return slugs.get(team_id, team_id)
+
     for listed in rulesets:
         if listed.get("source_type") != "Repository":
             continue
@@ -455,17 +472,22 @@ def _path_reviewers(
             if rule.get("type") != "pull_request":
                 continue
             required = (rule.get("parameters") or {}).get("required_reviewers") or []
-            return [
-                {
-                    "team": slugs.get(
-                        (entry.get("reviewer") or {}).get("id"),
-                        (entry.get("reviewer") or {}).get("id"),
-                    ),
-                    "minimum_approvals": entry.get("minimum_approvals"),
-                    "file_patterns": list(entry.get("file_patterns") or []),
-                }
-                for entry in required
-            ]
+            if required:
+                return [
+                    {
+                        "team": team(entry.get("reviewer") or {}),
+                        "minimum_approvals": entry.get("minimum_approvals"),
+                        "file_patterns": list(entry.get("file_patterns") or []),
+                    }
+                    for entry in required
+                ]
+        message = (
+            f"{name}: ruleset {PATH_REVIEWERS_RULESET_NAME!r} (id {listed['id']}) has "
+            "no pull_request rule with required_reviewers in the shape this crawl "
+            "reads. Writing nothing would delete path_reviewers from the repo YAML; "
+            "fix `_path_reviewers` against the live response first."
+        )
+        raise SystemExit(message)
     return []
 
 

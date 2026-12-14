@@ -400,11 +400,11 @@ def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
     """Fail on `required_status_checks_strict`, `copilot_code_review` or
     `path_reviewers` data that lies.
 
-    Both are read with `bool()` in rulesets.py, so a typo there does not crash. It
-    gives the wrong answer quietly instead. `review_on_pusj: true` would be dropped
-    and `review_on_push` would default to false, and `required_status_checks_strict:
-    "false"` is a non-empty string that `bool()` turns into true. Checking here makes
-    both fail loudly.
+    The first two are read with `bool()` in rulesets.py, so a typo there does not
+    crash. It gives the wrong answer quietly instead. `review_on_pusj: true` would be
+    dropped and `review_on_push` would default to false, and
+    `required_status_checks_strict: "false"` is a non-empty string that `bool()`
+    turns into true. Checking here makes both fail loudly.
 
     The strict flag also needs `required_status_checks`, because it is a setting on
     that ruleset. Without the checks there is no ruleset to apply it to, and it would
