@@ -4,9 +4,11 @@ OpenMetadata's StarRocks usage and lineage sources read the query log from
 ``starrocks_audit_db__.starrocks_audit_tbl__``. The plugin loads the same events
 the FE writes to fe.audit.log into ``audit_log_raw``, and that name is a view
 over it. The view leaves out the cost columns and masks catalog DDL, and the
-plugin's filter drops catalog DDL before it is loaded, because StarRocks 4.1
-audits ``iceberg.catalog.oauth2.credential`` and the other REST catalog
-properties in plain text (upstream #82692 was closed unmerged).
+plugin's filter drops catalog DDL before it is loaded, because StarRocks before
+4.1.9 audits ``iceberg.catalog.oauth2.credential`` and the other REST catalog
+properties in plain text (upstream #82692 was closed unmerged). 4.1.9 masks the
+keys in CredentialUtil.CREDENTIAL_KEYS (StarRocks#83307), and the filter stays
+for any credential property that list misses.
 
 The install records the zip's path, and every FE extracts the plugin from that
 path again each time it starts (plugin_dir is not on a volume), so the zip has
