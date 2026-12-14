@@ -90,7 +90,8 @@ config:
     max_courses: 500
     dry_run: true
     keep:
-    # The e2e job's COURSE_KEY (e2e.py), imported by hand and kept.
+    # The e2e job's COURSE_KEY (e2e.py), imported by hand. Its number doesn't
+    # match the suite's pattern, so the rules already skip it; listed as a guard.
     - course-v1:E2E+DemoX+DemoCourse
   edxapp:enable_courseware_index: "true"
   edxapp:elasticsearch_enabled: "false"

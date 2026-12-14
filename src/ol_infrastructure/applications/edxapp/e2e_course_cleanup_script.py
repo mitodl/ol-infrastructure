@@ -64,6 +64,10 @@ CREATED_AFTER_RUN = timedelta(hours=12)
 # fault across the whole backlog.
 MAX_CONSECUTIVE_FAILURES = 5
 
+# Pause between deletions so a large backlog doesn't load Studio's databases in
+# one burst.
+PAUSE_SECONDS = 0.2
+
 
 @dataclass(frozen=True)
 class Candidate:
@@ -178,7 +182,6 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
     max_courses = int(config["max_courses"])
     keep = frozenset(config.get("keep", []))
     user_prefix = str(config.get("user_prefix", "e2e")).lower()
-    pause = float(config.get("pause_seconds", 0.2))
 
     cms_base = getattr(settings, "CMS_BASE", None)
     if cms_base != config["expected_cms_base"]:
@@ -233,7 +236,15 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
 
     stats = {"deleted": 0, "would_delete": 0, "foreign_users": 0, "failed": 0}
     consecutive_failures = 0
-    for chosen_verdict in chosen[:max_courses]:
+    # max_courses caps deletions, not courses looked at: a course skipped for its
+    # users stays due and sorts first every night, so counting it would let a
+    # few such courses use up the whole run.
+    attempted = 0
+    examined = 0
+    for chosen_verdict in chosen:
+        if attempted >= max_courses:
+            break
+        examined += 1
         key = course_keys[chosen_verdict.key]
         # Set on every chosen verdict; `or now` only narrows the type.
         run_time = chosen_verdict.run_time or now
@@ -251,6 +262,7 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
             stats["foreign_users"] += 1
             log("skip", key=key, reason="foreign-users", count=foreign)
             continue
+        attempted += 1
         if dry_run:
             stats["would_delete"] += 1
             log("would-delete", key=key, age_hours=age_hours, users=len(users))
@@ -285,12 +297,12 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
             stats["deleted"] += 1
             consecutive_failures = 0
             log("deleted", key=key, age_hours=age_hours, ms=elapsed_ms)
-        time.sleep(pause)
+        time.sleep(PAUSE_SECONDS)
 
     log(
         "done",
         dry_run=dry_run,
-        remaining_due=max(0, len(chosen) - max_courses),
+        remaining_due=len(chosen) - examined,
         **stats,
     )
     if stats["failed"]:

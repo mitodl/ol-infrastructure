@@ -1,6 +1,8 @@
 """Tests for the e2e course-cleanup CronJob and the script it runs."""
 
 import json
+import sys
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -175,3 +177,113 @@ def test_qa_config_is_valid_and_targets_rc():
     )
     assert cleanup.expected_cms_base == "studio.courses.rc.learn.mit.edu"
     assert "course-v1:E2E+DemoX+DemoCourse" in cleanup.keep
+
+
+class _Key:
+    """Enough of a CourseKey for run(): org, course and its string."""
+
+    def __init__(self, org: str, course: str, run: str) -> None:
+        self.org, self.course, self.run = org, course, run
+
+    def __str__(self) -> str:
+        return f"course-v1:{self.org}+{self.course}+{self.run}"
+
+    def __eq__(self, other: object) -> bool:
+        return str(self) == str(other)
+
+    def __hash__(self) -> int:
+        return hash(str(self))
+
+
+class _QuerySet(list):
+    def values_list(self, *_fields, flat=False):  # noqa: ARG002
+        return _QuerySet(self)
+
+    def exists(self) -> bool:
+        return bool(self)
+
+
+class _Manager:
+    """The few ORM calls run() makes, over {key: (created, role usernames)}."""
+
+    def __init__(self, kind: str, courses: dict) -> None:
+        self.kind, self.courses = kind, courses
+
+    def values_list(self, *_fields, flat=False):
+        if self.kind == "overview" and not flat:
+            return _QuerySet((key, c[0]) for key, c in self.courses.items())
+        return _QuerySet(self.courses)
+
+    def filter(self, **lookup):
+        key = lookup.get("course_id") or lookup.get("id")
+        if self.kind in {"index", "overview"}:
+            return _QuerySet([key] if key in self.courses else [])
+        if self.kind == "role" and key in self.courses:
+            return _QuerySet(self.courses[key][1])
+        return _QuerySet()
+
+
+def _stub_cms(monkeypatch, courses: dict) -> list:
+    """Stand in for the edx-platform modules run() imports; return deletions."""
+    deleted: list = []
+
+    def delete_course(key, _user_id, _keep_instructors):
+        deleted.append(key)
+        courses.pop(key)
+
+    def model(kind: str) -> type:
+        return type(kind, (), {"objects": _Manager(kind, courses)})
+
+    modules = {
+        "cms.djangoapps.contentstore.utils": {"delete_course": delete_course},
+        "common.djangoapps.split_modulestore_django.models": {
+            "SplitModulestoreCourseIndex": model("index")
+        },
+        "common.djangoapps.student.models": {
+            "CourseAccessRole": model("role"),
+            "CourseEnrollment": model("enrollment"),
+        },
+        "django.conf": {"settings": types.SimpleNamespace(CMS_BASE="studio.x")},
+        "openedx.core.djangoapps.content.course_overviews.models": {
+            "CourseOverview": model("overview")
+        },
+        "xmodule.modulestore": {
+            "ModuleStoreEnum": types.SimpleNamespace(
+                UserID=types.SimpleNamespace(mgmt_command=-1)
+            )
+        },
+    }
+    for name, attrs in modules.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(script.time, "sleep", lambda _s: None)
+    return deleted
+
+
+def test_courses_skipped_for_their_users_do_not_use_up_the_cap(monkeypatch):
+    # The oldest suite courses have a real user, so they are skipped every night
+    # and always sort first. They must not stop the clean ones being deleted.
+    start = datetime.now(tz=UTC) - timedelta(days=30)
+    courses = {}
+    for i in range(6):
+        run_start = start + timedelta(minutes=i)
+        users = ["e2e_x", "jsmith"] if i < 3 else ["e2e_x"]
+        courses[_Key("E2E", f"E2E{run_id(run_start)}W{i}", "e2e")] = (
+            run_start,
+            users,
+        )
+    clean = [key for key, (_, users) in courses.items() if users == ["e2e_x"]]
+    deleted = _stub_cms(monkeypatch, courses)
+
+    script.run(
+        {
+            "expected_cms_base": "studio.x",
+            "dry_run": False,
+            "retention_hours": 72,
+            "max_courses": 3,
+            "keep": [],
+        }
+    )
+
+    assert deleted == clean

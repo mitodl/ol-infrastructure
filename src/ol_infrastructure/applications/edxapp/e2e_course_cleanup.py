@@ -42,8 +42,8 @@ class E2ECourseCleanupConfig(BaseModel):
     schedule: str = Field(
         default="0 4 * * *",
         description=(
-            "Cron schedule (UTC). The default sits between the nightly e2e window "
-            "(06:00-07:15 UTC) and the working-day post-deploy runs."
+            "Cron schedule (UTC). The default runs before the nightly e2e job's "
+            "06:00-07:00 UTC start window (e2e.py)."
         ),
     )
     retention_hours: int = Field(
@@ -125,7 +125,8 @@ def e2e_course_cleanup_jobs(
             # A failed run is reported, not retried: the next day's run picks up
             # whatever is left, and a retry would repeat the same fault at once.
             backoff_limit=0,
-            # max_courses bounds the work; deletions take well under a second each.
+            # max_courses bounds the work: at the QA cap of 500, three hours
+            # allows about 20 s per course.
             active_deadline_seconds=3 * 60 * 60,
             suspend=config.suspend,
         )
