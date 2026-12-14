@@ -822,7 +822,7 @@ def test_repo_owners_follows_up_a_fix_a_week_after_its_owners_were_assigned(repo
         _issue(4, "Update x [SECURITY]", assignees=["alice", "bob"]),
         ("carol", 20),  # unassigned since, so not counted
         ("alice", 8),
-        ("bob", 3),
+        ("bob", 7),  # the newest owner has had their week too
     )
     recent = _assigned(_issue(5, "Update y [SECURITY]", assignees=["bob"]), ("bob", 6))
     unassigned = _issue(6, "Update z [SECURITY]")
@@ -1224,3 +1224,26 @@ def test_discussion_text_keeps_real_owners_on_past_due_fixes_in_a_dry_run():
     assert "- [repo#4](u4): no owners, reported 9 days ago" in text
     assert "- [repo#5](u5): no owners, reported 30 days ago" in text
     assert "assigned today" not in text
+
+
+def test_a_high_fix_waits_follow_up_days_from_its_newest_owner(repo):
+    """Jk sat on it 10 days; rh was added 2 days ago, so it isn't due yet."""
+    fix = _issue(5, "Update dependency ws [SECURITY]", assignees=["jk", "rh"])
+    _issues_by_state(repo, [_assigned(fix, ("jk", 10), ("rh", 2))])
+    repo.get_dependabot_alerts.return_value = [_alert("ws", "high", days_ago=30)]
+
+    assert so.repo_owners("mitodl/repo", NOW, DRY).follow_ups == []
+
+    _assigned(fix, ("jk", 10), ("rh", 8))
+    (follow_up,) = so.repo_owners("mitodl/repo", NOW, DRY).follow_ups
+    # Shown from the first owner's date.
+    assert follow_up.assigned_at == NOW - timedelta(days=10)
+
+
+def test_a_critical_fix_still_counts_from_its_first_owner_or_report(repo):
+    fix = _issue(5, "Update dependency ws [SECURITY]", assignees=["jk", "rh"])
+    _issues_by_state(repo, [_assigned(fix, ("jk", 10), ("rh", 1))])
+    repo.get_dependabot_alerts.return_value = [_alert("ws", "critical", days_ago=2)]
+
+    (follow_up,) = so.repo_owners("mitodl/repo", NOW, DRY).follow_ups
+    assert follow_up.severity == "critical"

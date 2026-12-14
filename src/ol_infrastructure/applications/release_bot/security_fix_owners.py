@@ -503,19 +503,20 @@ query($id: ID!) {
 """
 
 
-def _assigned_at(issue: Any) -> datetime | None:
-    """Return when the first of *issue*'s current assignees was assigned."""
+def _assigned_at(issue: Any) -> tuple[datetime, datetime] | None:
+    """Return when *issue*'s current assignees were first and last assigned.
+
+    None when no assignment of a current assignee is in the timeline.
+    """
     current = {user.login for user in issue.assignees}
     _, data = issue.requester.graphql_query(_ASSIGNED_QUERY, {"id": issue.node_id})
     node = data["data"]["node"] or {}
-    return min(
-        (
-            datetime.fromisoformat(item["createdAt"])
-            for item in node.get("timelineItems", {}).get("nodes", [])
-            if (item.get("assignee") or {}).get("login") in current
-        ),
-        default=None,
-    )
+    times = [
+        datetime.fromisoformat(item["createdAt"])
+        for item in node.get("timelineItems", {}).get("nodes", [])
+        if (item.get("assignee") or {}).get("login") in current
+    ]
+    return (min(times), max(times)) if times else None
 
 
 def _alerts_fixed(
@@ -553,16 +554,18 @@ def _follow_up(
     reported_at = min(
         (a.created_at for a in fixed if _severity(a) == severity), default=None
     )
-    assigned_at = None
+    assigned_at = last_assigned = None
     if issue.assignees:
         try:
-            assigned_at = _assigned_at(issue)
+            times = _assigned_at(issue)
         except Exception as exc:
             log.exception("Security fix owners: no assignment time for %s", issue)
             error = f"#{issue.number}: {type(exc).__name__}"
         else:
-            if assigned_at is None:
+            if times is None:
                 error = f"#{issue.number}: no assignment found"
+            else:
+                assigned_at, last_assigned = times
     if assigned_at is None:
         # No owners, or none readable. Its alert counts as having a fix
         # PR, so an urgent one is followed up here on the alert's clock,
@@ -583,7 +586,10 @@ def _follow_up(
         start = min(assigned_at, reported_at)
         due = now - start >= timedelta(days=settings.critical_follow_up_days)
     else:
-        due = now - assigned_at >= timedelta(days=settings.follow_up_days)
+        # A newly added owner gets their own follow_up_days before it's due.
+        due = now - (last_assigned or assigned_at) >= timedelta(
+            days=settings.follow_up_days
+        )
     if not due:
         return None, error
     pr = FixPR(
@@ -1033,7 +1039,7 @@ def _due_line(
         earlier = (
             f" (assigned {_ago(now - follow_up.assigned_at)})"
             if follow_up.assigned_at
-            else ""
+            else " (assignment date unknown)"
         )
         parts.append(
             ", ".join(
