@@ -1397,9 +1397,10 @@ if oidc_enabled:
     # Gravitino catalog (gravitino_catalog.py) is the one it serves.
     #
     # Two caveats that shape that catalog:
-    #   - security = JWT supplies no credential of its own, which breaks two
-    #     different things. Both are cured by pairing it with
-    #     iceberg.catalog.oauth2.credential as a bootstrap:
+    #   - security = JWT supplies no credential of its own, which broke two
+    #     different things before 4.1.9 and still breaks the first. Both are
+    #     cured by pairing it with iceberg.catalog.oauth2.credential as a
+    #     bootstrap:
     #       * Catalog INITIALIZATION. RESTSessionCatalog.initialize() runs with
     #         no user session, so GET /v1/config goes out unauthenticated. A
     #         catalog that requires auth there 401s and CREATE EXTERNAL CATALOG
@@ -1412,8 +1413,10 @@ if oidc_enabled:
     #         RESTSessionCatalog is initialized without an OAuth2 auth manager
     #         and the per-session token buildContext() produces is dropped.
     #         Requests then fail at namespace resolution with "missing bearer
-    #         token". This is StarRocks#75792; the fix is #75811, still open
-    #         and unmerged on 2026-11-09, so 4.1.7 does not have it.
+    #         token". This is StarRocks#75792. The fix (#75811, in 4.1.9 as
+    #         #83306) keeps the OAuth2 auth manager for security = JWT with no
+    #         credential, which cures this half only. Initialization still
+    #         needs the bootstrap credential.
     #   - The FE metadata cache bypasses the catalog, so catalog-side authz is
     #     not consulted on cached reads. StarRocks GRANTs stay the query-time
     #     filter.
