@@ -261,29 +261,75 @@ def _stub_cms(monkeypatch, courses: dict) -> list:
     return deleted
 
 
-def test_courses_skipped_for_their_users_do_not_use_up_the_cap(monkeypatch):
-    # The oldest suite courses have a real user, so they are skipped every night
-    # and always sort first. They must not stop the clean ones being deleted.
+def _suite_courses(users_per_course: list[list[str]]) -> dict:
+    """Due suite courses, oldest first, each with the given role usernames."""
     start = datetime.now(tz=UTC) - timedelta(days=30)
     courses = {}
-    for i in range(6):
+    for i, users in enumerate(users_per_course):
         run_start = start + timedelta(minutes=i)
-        users = ["e2e_x", "jsmith"] if i < 3 else ["e2e_x"]
-        courses[_Key("E2E", f"E2E{run_id(run_start)}W{i}", "e2e")] = (
-            run_start,
-            users,
-        )
-    clean = [key for key, (_, users) in courses.items() if users == ["e2e_x"]]
-    deleted = _stub_cms(monkeypatch, courses)
+        key = _Key("E2E", f"E2E{run_id(run_start)}W{i}", "e2e")
+        courses[key] = (run_start, users)
+    return courses
 
+
+def _run(*, dry_run: bool, max_courses: int) -> None:
     script.run(
         {
             "expected_cms_base": "studio.x",
-            "dry_run": False,
+            "dry_run": dry_run,
             "retention_hours": 72,
-            "max_courses": 3,
+            "max_courses": max_courses,
             "keep": [],
         }
     )
 
+
+def _summary(output: str) -> str:
+    return next(line for line in output.splitlines() if " done " in line)
+
+
+def test_a_run_deletes_at_most_max_courses_oldest_first(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"]] * 5)
+    oldest = list(courses)[:2]
+    deleted = _stub_cms(monkeypatch, courses)
+
+    _run(dry_run=False, max_courses=2)
+
+    assert deleted == oldest
+    summary = _summary(capsys.readouterr().out)
+    assert "deleted=2 " in summary
+    assert "remaining_due=3 " in summary
+
+
+def test_courses_skipped_for_their_users_do_not_use_up_the_cap(monkeypatch, capsys):
+    # The oldest suite courses have a real user, so they are skipped every night
+    # and always sort first. They must not stop the clean ones being deleted,
+    # and they still count as due.
+    courses = _suite_courses([["e2e_x", "jsmith"]] * 3 + [["e2e_x"]] * 3)
+    clean = list(courses)[3:]
+    deleted = _stub_cms(monkeypatch, courses)
+
+    _run(dry_run=False, max_courses=3)
+
     assert deleted == clean
+    summary = _summary(capsys.readouterr().out)
+    assert "foreign_users=3 " in summary
+    assert "remaining_due=3 " in summary
+
+
+def test_a_dry_run_lists_every_due_course_and_deletes_none(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"]] * 5)
+    deleted = _stub_cms(monkeypatch, courses)
+
+    _run(dry_run=True, max_courses=2)
+
+    assert deleted == []
+    output = capsys.readouterr().out
+    assert output.count(" would-delete ") == 5
+    assert "remaining_due=5 " in _summary(output)
+
+
+def test_an_empty_user_prefix_is_rejected():
+    """An empty prefix matches every username, which would turn rule 6 off."""
+    with pytest.raises(ValidationError):
+        E2ECourseCleanupConfig(expected_cms_base="studio.example.com", user_prefix="")

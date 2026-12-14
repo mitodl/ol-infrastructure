@@ -58,7 +58,10 @@ class E2ECourseCleanupConfig(BaseModel):
         default=200,
         ge=1,
         le=5000,
-        description="Most courses deleted in one run; the rest wait for the next.",
+        description=(
+            "Most courses deleted in one run; the rest wait for the next. A dry run "
+            "lists every due course."
+        ),
     )
     dry_run: bool = Field(
         default=True,
@@ -70,6 +73,8 @@ class E2ECourseCleanupConfig(BaseModel):
     )
     user_prefix: str = Field(
         default="e2e",
+        # An empty prefix matches every username and turns the check off.
+        min_length=1,
         description=(
             "Username prefix of the suite's accounts. A course in which any other "
             "user has a role or an enrollment is skipped."

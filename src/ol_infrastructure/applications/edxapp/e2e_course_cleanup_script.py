@@ -238,13 +238,12 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
     consecutive_failures = 0
     # max_courses caps deletions, not courses looked at: a course skipped for its
     # users stays due and sorts first every night, so counting it would let a
-    # few such courses use up the whole run.
+    # few such courses use up the whole run. A dry run deletes nothing, so it
+    # lists every due course instead of the same oldest few each night.
     attempted = 0
-    examined = 0
     for chosen_verdict in chosen:
-        if attempted >= max_courses:
+        if not dry_run and attempted >= max_courses:
             break
-        examined += 1
         key = course_keys[chosen_verdict.key]
         # Set on every chosen verdict; `or now` only narrows the type.
         run_time = chosen_verdict.run_time or now
@@ -302,7 +301,8 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
     log(
         "done",
         dry_run=dry_run,
-        remaining_due=len(chosen) - examined,
+        # Still due on the next run: skipped and failed courses included.
+        remaining_due=len(chosen) - stats["deleted"],
         **stats,
     )
     if stats["failed"]:
