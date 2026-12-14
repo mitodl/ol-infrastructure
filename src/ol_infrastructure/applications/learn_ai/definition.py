@@ -15,6 +15,7 @@ from pulumi import Input, Output
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from bridge.lib.constants import (
+    LEARN_AI_OIDC_VAULT_PATH,
     LEARN_API_LEARN_AI_PATH_PREFIX,
     LearnSession,
     apisix_oidc_session_cookie_name,
@@ -345,12 +346,12 @@ def prefixed_route_group(bindings: LearnAiBindings) -> OLApisixOIDCRouteGroup:
 
 
 def _oidc_credentials(
-    bindings: LearnAiBindings,
+    bindings: LearnAiBindings, vault_path: str
 ) -> OLApisixOIDCVaultCredentials | OLApisixOIDCSecretCredentials:
     return oidc_credentials(
         vault_auth_name=bindings.cluster.vault_auth_name,
         secret_name=bindings.oidc_secret_name,
-        vault_path=LearnSession.vault_path,
+        vault_path=vault_path,
     )
 
 
@@ -383,7 +384,10 @@ def direct_oidc_config(bindings: LearnAiBindings) -> OLApisixOIDCConfig:
             bindings.env_suffix,
         ),
         oidc_use_session_secret=True,
-        credentials=_oidc_credentials(bindings),
+        # ol-learn-ai-client, not the shared Learn client: this session is
+        # learn-ai's alone, and tokens issued to ol-learn-ai-client are ones it
+        # can exchange for memory tokens as their azp.
+        credentials=_oidc_credentials(bindings, LEARN_AI_OIDC_VAULT_PATH),
     )
 
 
@@ -401,7 +405,7 @@ def prefixed_oidc_config(bindings: LearnAiBindings) -> OLApisixOIDCConfig:
         application_name="learn-ai-mit-learn",
         k8s_labels=bindings.k8s_labels,
         k8s_namespace=NAMESPACE,
-        credentials=_oidc_credentials(bindings),
+        credentials=_oidc_credentials(bindings, LearnSession.vault_path),
         set_access_token_header=True,
     )
 

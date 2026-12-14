@@ -8,7 +8,11 @@ import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
 from pulumi import Config, ResourceOptions, StackReference
 
-from bridge.lib.constants import apisix_oidc_session_cookie_name
+from bridge.lib.constants import (
+    JUPYTERHUB_OIDC_VAULT_PATH,
+    JUPYTERHUB_POST_LOGOUT_PATH,
+    apisix_oidc_session_cookie_name,
+)
 from bridge.lib.magic_numbers import DEFAULT_POSTGRES_PORT
 from bridge.lib.versions import JUPYTERHUB_CHART_VERSION
 from ol_infrastructure.applications.jupyterhub.values import (
@@ -268,7 +272,9 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             k8s_labels=application_labels,
             k8s_namespace=namespace,
             oidc_logout_path="hub/logout",
-            oidc_post_logout_redirect_uri=f"https://{domain_name}/hub/login",
+            oidc_post_logout_redirect_uri=(
+                f"https://{domain_name}{JUPYTERHUB_POST_LOGOUT_PATH}"
+            ),
             oidc_session_absolute_timeout=60 * 20160,
             # Named rather than left on lua-resty-session's default "session".
             # This host sits under .learn.mit.edu, so the browser also delivers
@@ -292,9 +298,12 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             oidc_session_contents={"access_token": True, "enc_id_token": True},
             oidc_use_session_secret=True,
             oidc_scope="openid email",
+            # JupyterHub's own client (substructure/keycloak/jupyterhub.py), not
+            # ol-mitlearn-client: neither hub shares the MIT Learn session, so
+            # neither namespace needs that client's secret or session key.
             credentials=OLApisixOIDCVaultCredentials(
                 mount="secret-operations",
-                path="sso/mitlearn",
+                path=JUPYTERHUB_OIDC_VAULT_PATH,
                 vaultauth=vault_k8s_resources.auth_name,
             ),
         ),
