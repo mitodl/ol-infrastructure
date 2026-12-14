@@ -71,6 +71,8 @@ def vault_secrets(
                 "THREEPLAY_API_KEY": ("threeplay", "api_key"),
                 "THREEPLAY_CALLBACK_KEY": ("threeplay", "callback_key"),
                 "VIDEO_S3_TRANSCODE_ENDPOINT": ("transcode_endpoint",),
+                "WAYBACK_MACHINE_ACCESS_KEY": ("wayback", "access_key"),
+                "WAYBACK_MACHINE_SECRET_KEY": ("wayback", "secret_key"),
                 "YT_ACCESS_TOKEN": ("youtube", "access_token"),
                 "YT_CLIENT_ID": ("youtube", "client_id"),
                 "YT_CLIENT_SECRET": ("youtube", "client_secret"),
