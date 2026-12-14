@@ -65,6 +65,8 @@ _MANIFESTS = {
 # Dashboard bodies and config files are editable by anyone with write access to
 # a repo, so a `<!channel>` or a fake link in them must reach Slack inert.
 _text = slack_text.escape
+_MAX_DASHBOARD_LINES = 5
+_MAX_LINE = 200
 
 
 def _code(raw: object) -> str:
@@ -87,11 +89,11 @@ def _renovate_issues(repo: Any, **filters: Any) -> list[Any]:
 # Renovate's own branch commits: humans comment on and label Renovate PRs,
 # which moves their updated_at, but Renovate alone rebases its branches.
 _BRANCHES_QUERY = """
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    refs(refPrefix: "refs/heads/renovate/", first: 50,
-         orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
+    refs(refPrefix: "refs/heads/renovate/", first: 100, after: $after) {
       nodes { target { ... on Commit { committedDate author { name } } } }
+      pageInfo { hasNextPage endCursor }
     }
   }
 }
@@ -113,19 +115,28 @@ def last_activity(
     # Renovate is stalled it won't act on the tick, so the repo is flagged
     # again stale_days later.
     owner, name = repo_slug.split("/", 1)
-    _, data = repo.requester.graphql_query(
-        _BRANCHES_QUERY, {"owner": owner, "name": name}
-    )
-    refs = (data["data"]["repository"] or {}).get("refs") or {}
-    # shortcut: a person pushing to a renovate/ branch with "renovate" in their
-    # git name would count; nobody does that today.
-    commits = [
-        datetime.fromisoformat(node["target"]["committedDate"])
-        for node in refs.get("nodes", [])
-        if "renovate" in ((node["target"] or {}).get("author") or {}).get("name", "")
-    ]
+    commits: list[datetime] = []
+    after = None
+    # GitHub orders refs by commit date only for tags, so read every branch.
+    while True:
+        _, data = repo.requester.graphql_query(
+            _BRANCHES_QUERY, {"owner": owner, "name": name, "after": after}
+        )
+        refs = (data["data"]["repository"] or {}).get("refs") or {}
+        # shortcut: a person pushing to a renovate/ branch with "renovate" in
+        # their git name would count; nobody does that today.
+        commits += [
+            datetime.fromisoformat(node["target"]["committedDate"])
+            for node in refs.get("nodes", [])
+            if "renovate"
+            in ((node["target"] or {}).get("author") or {}).get("name", "")
+        ]
+        page = refs.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            break
+        after = page["endCursor"]
     dashboard = [dashboard_updated] if dashboard_updated else []
-    return max([*commits[:1], *_newest_created(repo), *dashboard], default=None)
+    return max([*commits, *_newest_created(repo), *dashboard], default=None)
 
 
 def _newest_created(repo: Any) -> list[datetime]:
@@ -159,12 +170,24 @@ def dashboard_problems(body: str) -> list[str]:
             section = line[3:].strip().lower()
         elif section == "repository problems" and text.startswith("- "):
             if not any(expected in text for expected in _EXPECTED_WARNINGS):
-                found.append(_text(text[2:].strip()))
+                found.append(_short(text[2:].strip()))
         elif section == "rate-limited" and "[security]" in text.lower():
             held += 1
+    # Anyone with write access can edit the dashboard, so bound what one repo
+    # adds to the weekly post (Slack truncates past 40,000 characters).
+    if len(found) > _MAX_DASHBOARD_LINES:
+        extra = len(found) - _MAX_DASHBOARD_LINES + 1
+        found = [*found[: _MAX_DASHBOARD_LINES - 1], f"{extra} more on the dashboard"]
     if held:
         found.append(f"{held} security update(s) waiting behind Renovate's PR limit")
     return found
+
+
+def _short(raw: str) -> str:
+    """Return *raw* cut to _MAX_LINE characters, then escaped for Slack."""
+    if len(raw) > _MAX_LINE:
+        raw = raw[: _MAX_LINE - 1] + "…"
+    return _text(raw)
 
 
 def managed_files(body: str) -> set[str]:

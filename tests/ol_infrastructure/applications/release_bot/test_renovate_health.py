@@ -76,17 +76,14 @@ def repo(monkeypatch):
     return repo
 
 
+def _node(author, days):
+    when = (NOW - timedelta(days=days)).isoformat()
+    return {"target": {"committedDate": when, "author": {"name": author}}}
+
+
 def _branches(repo, *commits):
     """Give *repo* renovate/ branch heads, each an (author, days ago) pair."""
-    nodes = [
-        {
-            "target": {
-                "committedDate": (NOW - timedelta(days=days)).isoformat(),
-                "author": {"name": author},
-            }
-        }
-        for author, days in commits
-    ]
+    nodes = [_node(author, days) for author, days in commits]
     repo.requester.graphql_query.return_value = (
         {},
         {"data": {"repository": {"refs": {"nodes": nodes}}}},
@@ -301,7 +298,7 @@ def test_activity_ignores_people_and_counts_renovates_own_commits(repo):
     )
     (query, variables) = repo.requester.graphql_query.call_args.args
     assert 'refPrefix: "refs/heads/renovate/"' in query
-    assert variables == {"owner": "mitodl", "name": "repo"}
+    assert variables == {"owner": "mitodl", "name": "repo", "after": None}
 
     _branches(repo, ("renovate[bot]", 2))
     assert rh.check_repo("mitodl/repo", NOW, 8).problems == ["no Dependency Dashboard"]
@@ -314,3 +311,33 @@ def test_activity_counts_a_dashboard_renovate_rewrote_with_nothing_to_push(repo)
     _branches(repo, ("renovate[bot]", 9))
 
     assert rh.check_repo("mitodl/repo", NOW, 8).problems == []
+
+
+def test_activity_reads_every_page_and_takes_the_newest_commit(repo):
+    """Branch refs come back in name order, so the newest can be anywhere."""
+    _renovate_issues(repo, recent=[], open_issues=[])
+    pages = [
+        {
+            "nodes": [_node("renovate[bot]", 20), _node("renovate[bot]", 2)],
+            "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+        },
+        {
+            "nodes": [_node("renovate[bot]", 1)],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        },
+    ]
+    repo.requester.graphql_query.side_effect = [
+        ({}, {"data": {"repository": {"refs": page}}}) for page in pages
+    ]
+
+    assert rh.last_activity(repo, "mitodl/repo") == NOW - timedelta(days=1)
+    assert repo.requester.graphql_query.call_args.args[1]["after"] == "c1"
+
+
+def test_dashboard_problems_are_capped_per_repo():
+    problems = "\n".join(f"- problem {i} " + "x" * 500 for i in range(9))
+    found = rh.dashboard_problems(f"## Repository problems\n{problems}")
+
+    assert len(found) == rh._MAX_DASHBOARD_LINES
+    assert found[-1] == "5 more on the dashboard"
+    assert all(len(line) <= rh._MAX_LINE for line in found)
