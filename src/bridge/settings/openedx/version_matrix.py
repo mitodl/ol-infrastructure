@@ -184,12 +184,6 @@ ReleaseMap: dict[
     "master": {
         "mitxonline": [
             OpenEdxApplicationVersion(
-                application="admin-console",
-                application_type="MFE",
-                release="master",
-                branch_override="legacy-mfe",
-            ),
-            OpenEdxApplicationVersion(
                 application="codejail",
                 application_type="IDA",
                 release="master",
@@ -224,12 +218,6 @@ ReleaseMap: dict[
                 release="master",
                 branch_override="main",
                 origin_override="https://github.com/mitodl/mitxonline-theme",
-            ),
-            OpenEdxApplicationVersion(
-                application="gradebook",
-                application_type="MFE",
-                release="master",
-                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="learning",
