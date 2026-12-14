@@ -1202,3 +1202,25 @@ def test_post_discussion_comment_refuses_without_todays_standup(monkeypatch):
     with pytest.raises(LookupError, match="Check-ins"):
         so.post_discussion_comment("hi", date(2026, 12, 15), so.Settings())
     assert client.requester.graphql_query.call_count == 1
+
+
+def test_discussion_text_keeps_real_owners_on_past_due_fixes_in_a_dry_run():
+    critical = so.FixPR("mitodl/repo", 4, "t", "u4")
+    high = so.FixPR("mitodl/repo", 5, "t", "u5")
+    result = so.RepoResult(
+        "mitodl/repo",
+        assignments=[
+            so.Assignment(critical, (so.Owner("al"), so.Owner("bo"))),
+            so.Assignment(high, (so.Owner("cy"), so.Owner("di"))),
+        ],
+        follow_ups=[
+            so.FollowUp(critical, None, "critical", NOW - timedelta(days=9)),
+            so.FollowUp(high, None, "high", NOW - timedelta(days=30)),
+        ],
+    )
+
+    text = so.discussion_text([result], NOW, assigned_for_real=False)
+
+    assert "- [repo#4](u4): no owners, reported 9 days ago" in text
+    assert "- [repo#5](u5): no owners, reported 30 days ago" in text
+    assert "assigned today" not in text

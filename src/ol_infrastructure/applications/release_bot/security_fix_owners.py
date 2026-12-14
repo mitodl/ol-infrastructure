@@ -939,7 +939,7 @@ def _md(text: str) -> str:
     PR titles come from the repos: an `@scope/pkg` would mention a user or
     team, and brackets or HTML would become links or markup.
     """
-    for char in "\\`*_[]<>|&":
+    for char in "\\`*_[]<>|&$~":
         text = text.replace(char, f"\\{char}")
     # A word joiner after @ stops a mention, and after # an issue reference
     # (a backslash doesn't: `\\#5` still links). `&` is escaped so `&#64;`
@@ -966,7 +966,10 @@ def discussion_text(
     Critical one stays past due, since VM-4 counts from the report.
     """
     assigned = [a for r in results for a in r.assignments if a.new_logins()]
-    new_owners = {(a.pr.repo, a.pr.number): a for a in assigned}
+    # Dry-run picks weren't made, so past-due fixes keep their real owners.
+    new_owners = (
+        {(a.pr.repo, a.pr.number): a for a in assigned} if assigned_for_real else {}
+    )
     follow_ups = sorted(
         (
             f
