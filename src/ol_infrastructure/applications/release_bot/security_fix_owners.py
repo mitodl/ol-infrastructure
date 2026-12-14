@@ -50,7 +50,7 @@ import os
 import random
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -73,6 +73,8 @@ _TRACKING_ISSUE = "https://github.com/mitodl/hq/issues/14414"
 # tell. People who commit but aren't developers come from
 # NON_DEVELOPER_GITHUB_LOGINS (bridge.settings.security_fix_owners).
 _MACHINE_ACCOUNTS = frozenset({"odlbot"})
+# Tries per PR when GitHub drops an assignee and a team member replaces them.
+_ASSIGN_TRIES = 3
 
 _client: Github | None = None
 
@@ -772,25 +774,27 @@ def _repo_owners_sync(
     if not settings.assign:
         result.assignments = planned
         return result
-    for assignment in planned:
-        logins = assignment.new_logins()
-        if not logins:
+    # People GitHub dropped in this repo, and every turn taken this run, so a
+    # replacement is neither someone already dropped nor the busiest person.
+    unassignable: set[str] = set()
+    taken = turns + Counter(o.login for a in planned for o in a.owners)
+    skip = {c.login for c in committers}
+    for planned_assignment in planned:
+        if not planned_assignment.new_logins():
             # Nobody new to add, e.g. the one assignee is the only candidate.
-            result.assignments.append(assignment)
+            result.assignments.append(planned_assignment)
             continue
-        issue = issues[assignment.pr.number]
+        issue = issues[planned_assignment.pr.number]
         try:
-            issue.add_to_assignees(*logins)
+            assignment, dropped = _assign(
+                issue, planned_assignment, team, skip, unassignable, taken
+            )
         except Exception as exc:
-            log.exception("Security fix owners: failed to assign %s", assignment.pr)
+            log.exception("Security fix owners: failed to assign %s", issue)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
-            result.assign_failures.append((assignment.pr, status))
+            result.assign_failures.append((planned_assignment.pr, status))
             continue
-        # add_to_assignees refreshes the issue from GitHub's reply, which
-        # leaves out anyone GitHub dropped instead of rejecting.
-        kept = {user.login for user in issue.assignees}
-        if dropped := [login for login in logins if login not in kept]:
-            log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
+        if dropped:
             result.assign_failures.append(
                 (assignment.pr, f"GitHub dropped {', '.join(dropped)}")
             )
@@ -805,6 +809,50 @@ def _repo_owners_sync(
             status = str(getattr(exc, "status", None) or type(exc).__name__)
             result.comment_failures.append((assignment.pr, status))
     return result
+
+
+def _assign(  # noqa: PLR0913
+    issue: Any,
+    assignment: Assignment,
+    team: list[str],
+    skip: set[str],
+    unassignable: set[str],
+    taken: Counter[str],
+) -> tuple[Assignment, list[str]]:
+    """Assign *assignment*'s new owners, replacing anyone GitHub drops.
+
+    GitHub silently leaves out an assignee without access to the repo (e.g. a
+    contractor whose team isn't granted it). Each one dropped is added to
+    *unassignable* and replaced by the team member with the fewest *taken*
+    turns, for up to _ASSIGN_TRIES calls. Returns the assignment as it ended
+    (only owners GitHub kept) and the dropped logins nobody replaced.
+    """
+    owners = list(assignment.owners)
+    kept: set[str] = set(assignment.pr.assignees)
+    dropped_here: list[str] = []
+    for _ in range(_ASSIGN_TRIES):
+        gone = [o.login for o in owners if o.login in unassignable]
+        if gone:
+            busy = skip | unassignable | {o.login for o in owners}
+            fresh = _fallback_owners(team, busy, len(gone), taken)
+            taken.update(o.login for o in fresh)
+            owners = [o for o in owners if o.login not in gone] + fresh
+            if len(fresh) < len(gone):
+                break
+        logins = [o.login for o in owners if o.login not in kept]
+        if not logins:
+            break
+        issue.add_to_assignees(*logins)
+        # add_to_assignees refreshes the issue from GitHub's reply, which
+        # leaves out anyone GitHub dropped instead of rejecting.
+        kept = {user.login for user in issue.assignees}
+        if dropped := [login for login in logins if login not in kept]:
+            log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
+            unassignable.update(dropped)
+            dropped_here += dropped
+    final = tuple(o for o in owners if o.login in kept)
+    short = len(final) < len(assignment.owners)
+    return replace(assignment, owners=final), dropped_here if short else []
 
 
 def repo_owners(

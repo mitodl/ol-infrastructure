@@ -523,11 +523,16 @@ def test_repo_owners_keeps_team_committers_the_assignee_check_rejects(repo):
     ]
 
 
-def test_repo_owners_reports_an_assignee_github_dropped(repo):
-    fix = _issue(5, "Update x [SECURITY]")
-    fix.add_to_assignees.side_effect = lambda *logins: fix.assignees.append(
-        _user(logins[0])
+def _drops(issue, *dropped):
+    """Make GitHub silently leave *dropped* out when they're assigned to *issue*."""
+    issue.add_to_assignees.side_effect = lambda *logins: issue.assignees.extend(
+        _user(login) for login in logins if login not in dropped
     )
+
+
+def test_repo_owners_reports_an_assignee_github_dropped_and_nobody_replaced(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "bob")
     _issues_by_state(repo, [fix])
     repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
 
@@ -536,6 +541,49 @@ def test_repo_owners_reports_an_assignee_github_dropped(repo):
     assert result.assignments == []
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
         (5, "GitHub dropped bob")
+    ]
+    fix.create_comment.assert_not_called()
+
+
+def test_repo_owners_replaces_a_dropped_team_member_for_the_whole_run(
+    repo, monkeypatch
+):
+    """Mbilal has no access here: tina replaces him, and #7 never tries him."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fixes = [_issue(n, f"Update {n} [SECURITY]") for n in (5, 6, 7)]
+    for fix in fixes:
+        _drops(fix, "mbilal")
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal", "tina"])
+
+    # Planned: #5 mbilal, #6 tina, #7 mbilal again (two people, three slots).
+    assert result.assign_failures == []
+    assert [_logins(a) for a in result.assignments] == [("alice", "tina")] * 3
+    first, _, last = fixes
+    assert [c.args for c in first.add_to_assignees.call_args_list] == [
+        ("alice", "mbilal"),
+        ("tina",),
+    ]
+    assert [c.args for c in last.add_to_assignees.call_args_list] == [("alice", "tina")]
+    # The comment names who GitHub actually kept.
+    assert "tina" in first.create_comment.call_args.args[0]
+    assert "mbilal" not in first.create_comment.call_args.args[0]
+
+
+def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "a", "b", "c", "d")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["a", "b", "c", "d"])
+
+    assert fix.add_to_assignees.call_count == so._ASSIGN_TRIES
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "GitHub dropped a, b, c")
     ]
     fix.create_comment.assert_not_called()
 
