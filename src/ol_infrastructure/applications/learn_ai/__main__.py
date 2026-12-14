@@ -816,7 +816,7 @@ opik_keycloak_secret = OLVaultK8SSecret(
     ),
 )
 
-# The platform-wide key for anonymous users' LLM trace ids (ol-llm's
+# The platform-wide keyring for anonymous users' LLM trace ids (ol-llm's
 # anonymous_user_id), from secret-global, which the vault secrets substructure
 # fills from its sops file.
 anonymous_id = anonymous_id_secret()
@@ -981,7 +981,7 @@ bindings = definition.LearnAiBindings(
         *memory_secret_names,
     ],
     # Optional so pods start before the Production keycloak stack writes the Opik
-    # one, and before the vault secrets substructure writes the anonymous id key.
+    # one, and before the vault secrets substructure writes the anonymous id keyring.
     optional_secret_names=[opik_keycloak_secret_name, anonymous_id.name],
     **docker_image_config_kwargs("LEARN_AI"),
     cluster=definition.ClusterCapabilities(

@@ -123,12 +123,22 @@ def memory_exchange_secret() -> VaultSecret:
     )
 
 
+# Named fields rather than all of .Secrets, so the variable is always the shape
+# ol-llm reads whatever else the Vault secret gains.
+ANONYMOUS_ID_KEYRING_TEMPLATE = (
+    '{"current": {{ get .Secrets "current" | toJson }}, '
+    '"keys": {{ get .Secrets "keys" | toJson }}}'
+)
+
+
 def anonymous_id_secret() -> VaultSecret:
-    """Describe the platform-wide key for anonymous users' LLM trace ids.
+    """Describe the platform-wide keyring for anonymous users' LLM trace ids.
 
     ol-llm's ``anonymous_user_id`` hashes an anonymous user's session identifier
-    under it, so every app derives the same id from the same identifier. The key
-    is per environment, in ``secret-global`` from the vault secrets substructure's
+    under its ``current`` key, so every app derives the same id from the same
+    identifier, and reads ``OL_LLM_ANONYMOUS_ID_KEYRING`` as
+    ``{"current": "1", "keys": {"1": "..."}}``. The secret holds those two fields,
+    per environment, in ``secret-global`` from the vault secrets substructure's
     sops file. It is not in ``vault_secrets``, so local dev doesn't get it.
     """
     return VaultSecret(
@@ -137,7 +147,7 @@ def anonymous_id_secret() -> VaultSecret:
         mount="secret-global",
         mount_type="kv-v2",
         path="llm_anonymous_id",
-        env={"OL_LLM_ANONYMOUS_ID_KEY": Template('{{ get .Secrets "key" }}')},
+        env={"OL_LLM_ANONYMOUS_ID_KEYRING": Template(ANONYMOUS_ID_KEYRING_TEMPLATE)},
     )
 
 
