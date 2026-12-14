@@ -198,6 +198,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -208,6 +209,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
                 translation_overrides=[
                     "export ATLAS_OPTIONS='-r mitodl/mitxonline-translations -n main'",
                     "make pull_translations",
@@ -268,6 +270,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -278,6 +281,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="edx-platform",
@@ -341,6 +345,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -351,6 +356,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="edx-platform",
