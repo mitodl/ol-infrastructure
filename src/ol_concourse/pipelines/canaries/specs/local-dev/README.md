@@ -70,5 +70,5 @@ course the LMS doesn't have. That was the class of cross-service break this jour
 exists to catch.
 [mitodl/mitxonline#4426](https://github.com/mitodl/mitxonline/pull/4426) changes
 MITx Online's seed to the OpenedX id. On a stack seeded without that change, the journey can't find `course-v1:OpenedX+DemoX` until
-`seed-mitxonline-instance` runs again. The re-run adds it beside the old course
+`seed-mitxonline-instance` runs again with it. The re-run adds it beside the old course
 rather than replacing it, so DEDP then lists both as required courses.

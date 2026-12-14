@@ -20,7 +20,7 @@
  *
  * MITx Online seeds the old devstack id, `course-v1:edX+DemoX+Demo_Course`,
  * until https://github.com/mitodl/mitxonline/pull/4426 merges. A stack seeded
- * without that change has no OpenedX course until the seed runs again. MITx Online's other seeded course,
+ * without that change has no OpenedX course until the seed runs again with it. MITx Online's other seeded course,
  * `course-v1:edX+E2E-101`, has no courseware in the LMS at all.
  */
 export const COURSE_READABLE_ID = "course-v1:OpenedX+DemoX"
