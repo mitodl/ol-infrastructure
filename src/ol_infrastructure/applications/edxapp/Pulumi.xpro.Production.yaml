@@ -46,6 +46,7 @@ config:
     secure: v1:YHqAWSdn7TNUn7d+:IBgiGsl4r8vymID8NV43rnfJy+qsJSXm/jXaWWALUfF9zXqRO4zJZhLS0d+etijGVwaZnF8v5zXlo+EczFrCe7ICHpS85zHgifbfDcw=
   edxapp:enable_notes: "True"
   edxapp:enable_courseware_index: "true"
+  edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:
     authoring: authoring
     communications: communications
@@ -121,6 +122,7 @@ config:
   typesense:deploy: "true"
   typesense:enabled: "true"
   typesense:course_search_enabled: "true"
+  typesense:forum_search_enabled: "true"
   edxapp:site_project:
     deployment: xpro
     mfe_apps:
