@@ -542,7 +542,7 @@ def test_repo_owners_reports_an_assignee_github_dropped_and_nobody_replaced(repo
     # reported as unfilled.
     assert [_logins(a) for a in result.assignments] == [("alice",)]
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
-        (5, "GitHub dropped bob")
+        (5, "not assigned: bob")
     ]
     fix.create_comment.assert_called_once()
 
@@ -585,7 +585,7 @@ def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
 
     assert fix.add_to_assignees.call_count == so._ASSIGN_TRIES
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
-        (5, "GitHub dropped a, b, c")
+        (5, "not assigned: a, b, c")
     ]
     assert [_logins(a) for a in result.assignments] == [("alice",)]
 
@@ -607,8 +607,8 @@ def test_repo_owners_still_assigns_the_committer_when_no_replacement_is_left(
     second.add_to_assignees.assert_called_once_with("alice")
     assert [_logins(a) for a in result.assignments] == [("alice",), ("alice",)]
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
-        (5, "GitHub dropped mbilal"),
-        (6, "GitHub dropped mbilal"),
+        (5, "not assigned: mbilal"),
+        (6, "not assigned: mbilal"),
     ]
     assert "alice" in second.create_comment.call_args.args[0]
 
@@ -627,7 +627,7 @@ def test_repo_owners_never_treats_an_existing_assignee_as_dropped(repo):
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
 
     assert _logins(result.assignments[-1]) == ("dave", "alice")
-    assert (6, "GitHub dropped dave") not in [
+    assert (6, "not assigned: dave") not in [
         (pr.number, s) for pr, s in result.assign_failures
     ]
 
@@ -1082,3 +1082,50 @@ def test_repo_owners_reports_alerts_when_a_lock_refresh_cannot_be_read(repo):
 
     assert result.follow_up_error == "#5: 502"
     assert [a.package for a in result.unfixed] == ["tar"]
+
+
+def test_repo_owners_replaces_a_dropped_committer_with_the_next_committer(
+    repo, monkeypatch
+):
+    """Bob is dropped; carol, a third committer, fills in before any team member."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "bob")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [
+        _commit("alice"),
+        _commit("alice"),
+        _commit("bob"),
+        _commit("bob"),
+        _commit("carol"),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["tina"])
+
+    assert [_logins(a) for a in result.assignments] == [("alice", "carol")]
+    assert result.assign_failures == []
+
+
+def test_repo_owners_keeps_owners_assigned_before_a_retry_fails(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    calls = []
+
+    def add(*logins):
+        calls.append(logins)
+        if len(calls) > 1:
+            msg = "GitHub is down"
+            raise RuntimeError(msg)
+        fix.assignees.extend(_user(x) for x in logins if x != "mbilal")
+
+    fix.add_to_assignees.side_effect = add
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal", "tina"])
+
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: mbilal, tina")
+    ]
+    fix.create_comment.assert_called_once()
