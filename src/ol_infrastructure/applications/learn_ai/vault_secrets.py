@@ -123,6 +123,24 @@ def memory_exchange_secret() -> VaultSecret:
     )
 
 
+def anonymous_id_secret() -> VaultSecret:
+    """Describe the platform-wide key for anonymous users' LLM trace ids.
+
+    ol-llm's ``anonymous_user_id`` hashes an anonymous user's session identifier
+    under it, so every app derives the same id from the same identifier. The key
+    is per environment, in ``secret-global`` from the vault secrets substructure's
+    sops file. It is not in ``vault_secrets``, so local dev doesn't get it.
+    """
+    return VaultSecret(
+        name="learn-ai-llm-anonymous-id",
+        kind="static",
+        mount="secret-global",
+        mount_type="kv-v2",
+        path="llm_anonymous_id",
+        env={"OL_LLM_ANONYMOUS_ID_KEY": Template('{{ get .Secrets "key" }}')},
+    )
+
+
 def undescribed_static_keys(keys: Iterable[str]) -> list[str]:
     """Return the keys among ``keys`` that ``learn-ai-secrets`` does not describe."""
     static = secret_named(
