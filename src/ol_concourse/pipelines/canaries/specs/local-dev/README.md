@@ -1,0 +1,68 @@
+# local-dev journeys
+
+**Target:** the k3d + Tilt stack in [`local-dev/`](../../../../../../local-dev/README.md), e.g.
+<https://learn.mit.test>. Never a deployed environment.
+**Owner:** MIT Open Learning infrastructure / devops
+
+These are not canaries. Nothing schedules them: `pipeline.py` has no `CanaryParams`
+for `local-dev` and `meta.py` does not list it, so `canary-meta` never deploys a
+pipeline for this directory. They live here because this is the repository's only
+Playwright project (see `../../AGENTS.md`), and they share its config, its version
+pin and its rules on locators and assertions.
+
+What they are for is the journeys a deployed canary cannot take, because each run
+writes state a production realm should never see:
+
+| Spec | Journey | Why only local-dev |
+|---|---|---|
+| `signup-enroll-start.spec.ts` | A new learner signs up from a course page, verifies their email, finishes onboarding and the compliance profile, enrolls in the free track, and starts the course in the LMS | Creates a Keycloak user every run. Deployed `olapps` puts reCAPTCHA v2 on registration (`substructure/keycloak/olapps.py`), and each enrollment and unenrollment sends a real email from MITx Online. Local-dev's realm has no captcha and Mailpit catches every message. |
+
+## Running
+
+The stack needs `mit-learn`, `mitxonline` and `openedx` enabled, and the two seeds
+below run once:
+
+```bash
+tilt args -- --enabled_apps mit-learn,mitxonline,openedx
+tilt trigger seed-mitxonline-instance
+tilt trigger edxapp-demo-course
+```
+
+Then, from `src/ol_concourse/pipelines/canaries`:
+
+```bash
+NODE_EXTRA_CA_CERTS="$HOME/.local/share/ol-local-dev/ca/rootCA.pem" \
+CANARY_BASE_URL=https://learn.mit.test \
+CANARY_MAILPIT_URL=https://mail.mit.test \
+  npx playwright test specs/local-dev
+```
+
+`NODE_EXTRA_CA_CERTS` is for the Mailpit API call, which goes through Node's TLS
+rather than the browser's. The browser already trusts local-dev's root CA,
+because `setup.sh` installed it in the NSS store with `mkcert -install`.
+
+There are no credentials. Every run makes its own learner at a `.test` address,
+with a random password it never needs again.
+
+## Content dependencies
+
+| Journey | Requires | Created by |
+|---|---|---|
+| `signup-enroll-start.spec.ts` | `course-v1:OpenedX+DemoX` in MITx Online, with an open run that has a free (audit) track | `seed-mitxonline-instance` (MITx Online's `seed_local_instance`) |
+| `signup-enroll-start.spec.ts` | Courseware in the LMS under the same run id, `course-v1:OpenedX+DemoX+DemoCourse` | `edxapp-demo-course` (lehrer's `demo_course` step) |
+
+Both are seeded from code, so a missing one is a seed that wasn't run or has
+changed. It is never live content drifting. The course title is read off the
+course page, not pinned.
+
+### The two seeds have to name the same run
+
+lehrer imports openedx-demo-course, whose `course.xml` is
+`org="OpenedX" course="DemoX" url_name="DemoCourse"` on `release/teak`,
+`release/ulmo`, `release/verawood` and `master`. MITx Online seeded the old
+devstack id, `course-v1:edX+DemoX+Demo_Course`, so its courseware URL pointed at a
+course the LMS doesn't have. That was the class of cross-service break this journey
+exists to catch. MITx Online's seed now uses the OpenedX id. On a stack seeded
+before that change, the journey can't find `course-v1:OpenedX+DemoX` until
+`seed-mitxonline-instance` runs again. The re-run adds it beside the old course
+rather than replacing it, so DEDP then lists both as required courses.

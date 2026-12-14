@@ -1,0 +1,138 @@
+import { expect, test, type Page } from "@playwright/test"
+import { randomUUID } from "node:crypto"
+import { COURSE_READABLE_ID, LEARNER_EMAIL_DOMAIN } from "./helpers/fixtures"
+import { waitForMessage } from "./helpers/mailpit"
+
+// A new learner every run, never a reused account: the journey under test is
+// the first visit, and an account that has already been through it skips
+// onboarding, the compliance profile and the LMS's first login. Local-dev only;
+// see ../README.md for why this cannot run against a deployed environment.
+
+const REDIRECT_TIMEOUT = 30_000
+
+// The verification link Keycloak mails. Matched on the action-token path rather
+// than on the host, so the root domain stays the stack's business.
+const VERIFY_LINK = /https?:\/\/\S+\/login-actions\/action-token\?\S+/
+
+async function signUp(page: Page, email: string, password: string): Promise<void> {
+  const emailScreen = page.url()
+  await page.getByLabel("Email", { exact: true }).fill(email)
+  await page.getByRole("button", { name: "Next", exact: true }).click()
+  await page.waitForURL((url) => url.href !== emailScreen, { timeout: REDIRECT_TIMEOUT })
+
+  // An address the realm has never seen is sent to self-service registration.
+  // Assert it positively: landing anywhere else means the identity-first flow
+  // has changed what it does with an unknown address, which is the finding.
+  await expect(page).toHaveURL(/\/login-actions\/registration/)
+  await expect(page.getByRole("heading", { name: "Join MIT Learn for free" })).toBeVisible()
+
+  const emailField = page.getByLabel("Email", { exact: true })
+  if ((await emailField.inputValue()) === "") {
+    await emailField.fill(email)
+  }
+  await page.getByLabel("Full name", { exact: true }).fill("Canary Learner")
+  await page.getByLabel(/^Password/).fill(password)
+  await page.getByLabel(/^Confirm password/i).fill(password)
+  const terms = page.getByRole("checkbox", { name: /accept/i })
+  if (await terms.isVisible()) {
+    await terms.check()
+  }
+  await page.getByRole("button", { name: "Sign Up", exact: true }).click()
+
+  await expect(page.getByText(`A verification email has been sent to: ${email}`)).toBeVisible()
+  const body = await waitForMessage(email, /Verify Your Email/i)
+  const link = body.match(VERIFY_LINK)?.[0]
+  expect(link, "the verification email carries no action-token link").toBeDefined()
+  // Same tab, not a new one: mit-learn remembers the enroll click in this
+  // context's localStorage, and that is what lets the enrollment resume.
+  await page.goto(link as string)
+}
+
+async function completeOnboarding(page: Page): Promise<void> {
+  // Every step is optional; a learner can page straight through. Clicking
+  // "Next" until "Finish" appears keeps the journey indifferent to how many
+  // steps the page has this week.
+  const finish = page.getByRole("button", { name: "Finish", exact: true })
+  const next = page.getByRole("button", { name: "Next", exact: true })
+  await expect(async () => {
+    if (!(await finish.isVisible())) {
+      await next.click()
+    }
+    await expect(finish).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+  await finish.click()
+}
+
+async function completeComplianceProfile(page: Page): Promise<void> {
+  // MITx Online refuses an enrollment without the export-compliance fields and
+  // a year of birth, and a new learner has none of them. A country outside the
+  // US and Canada needs no state or postal code.
+  const dialog = page.getByRole("dialog", { name: "Just a Few More Details" })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel("First Name").fill("Canary")
+  await dialog.getByLabel("Last Name").fill("Learner")
+  await dialog.getByRole("combobox", { name: "Country" }).click()
+  await page.getByRole("option", { name: "France", exact: true }).click()
+  await dialog.getByLabel("Address").first().fill("1 Rue de Rivoli")
+  await dialog.getByLabel("City").fill("Paris")
+  await dialog.getByRole("combobox", { name: /Year of Birth/i }).click()
+  await page.getByRole("option", { name: "1990", exact: true }).click()
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click()
+  await expect(dialog).toBeHidden()
+}
+
+test.describe("local-dev new learner", () => {
+  // Five services and three logins: Learn, Keycloak (sign-up plus a mailed
+  // verification), MITx Online's enrollment API, and the LMS's own OAuth
+  // login through MITx Online. Generous because a laptop cluster serving dev
+  // builds is slow, not because any single step is expected to be.
+  test.setTimeout(240_000)
+
+  test("signs up, enrolls in a free course run, and starts the course", async ({ page }) => {
+    const email = `learner-${Date.now()}-${randomUUID().slice(0, 8)}@${LEARNER_EMAIL_DOMAIN}`
+    const password = randomUUID()
+
+    await page.goto(`/courses/${encodeURIComponent(COURSE_READABLE_ID)}`)
+    const learnOrigin = new URL(page.url()).origin
+    const courseHeading = page.getByRole("heading", { level: 1 })
+    await expect(courseHeading).toBeVisible()
+    // Read off the page rather than pinned, so a retitled seed course does not
+    // turn into a red run about copy.
+    const courseTitle = (await courseHeading.innerText()).trim()
+
+    // The free track. Signed out, it sends the learner to sign up and comes
+    // back to finish the enrollment, which is the path a first-time learner
+    // actually takes.
+    const startLearning = page.getByRole("button", { name: "Start Learning" }).first()
+    await expect(async () => {
+      await startLearning.click()
+      await page.waitForURL((url) => url.origin !== learnOrigin, { timeout: 5_000 })
+    }).toPass({ timeout: REDIRECT_TIMEOUT })
+
+    await signUp(page, email, password)
+
+    await page.waitForURL((url) => url.origin === learnOrigin, { timeout: REDIRECT_TIMEOUT })
+    if (new URL(page.url()).pathname.startsWith("/onboarding")) {
+      await completeOnboarding(page)
+    }
+
+    // Back on the course page, the enrollment resumes by itself.
+    await expect(page).toHaveURL(new RegExp(`/courses/${encodeURIComponent(COURSE_READABLE_ID)}`))
+    await completeComplianceProfile(page)
+
+    await expect(page).toHaveURL(/\/dashboard.*enrollment_status=success/, {
+      timeout: REDIRECT_TIMEOUT,
+    })
+    const continueCourse = page.getByRole("link", { name: `Continue course: ${courseTitle}` }).first()
+    await expect(continueCourse).toBeVisible()
+
+    // Into the LMS. Its first visit logs in through MITx Online's OAuth, so
+    // arriving on courseware is proof all three sessions line up.
+    await continueCourse.click()
+    await page.waitForURL((url) => url.origin !== learnOrigin, { timeout: REDIRECT_TIMEOUT })
+    const startCourse = page.getByRole("link", { name: /^(Start|Resume) Course$/i })
+    await expect(startCourse).toBeVisible({ timeout: 60_000 })
+    await startCourse.click()
+    await expect(page).toHaveURL(/\/learn\/course\/[^/]+\/block-v1:/)
+  })
+})
