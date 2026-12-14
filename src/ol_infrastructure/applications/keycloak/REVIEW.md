@@ -1,9 +1,9 @@
 # Review instructions: Keycloak application (server deployment)
 
 This directory deploys the Keycloak server that MIT Open Learning's apps log in
-through. A bad rollout here takes login down for all of them at once. Review it at
-high sensitivity: report lower-confidence findings in this directory instead of
-dropping them. A GitHub ruleset also requires two human approvals from
+through. A bad rollout here takes login down for all of them at once. Review it more
+strictly than the rest of the repo: report lower-confidence findings in this
+directory instead of dropping them. A GitHub ruleset also requires two human approvals from
 odl-engineering for these paths. Your review does not replace either of those
 approvals.
 

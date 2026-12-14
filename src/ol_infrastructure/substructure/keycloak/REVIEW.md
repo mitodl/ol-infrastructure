@@ -2,8 +2,8 @@
 
 This directory configures the Keycloak realms that MIT Open Learning's apps log in
 through. A mistake here can lock learners out, leak identity claims, or open a
-login redirect. Review it at high sensitivity: report lower-confidence findings in
-this directory instead of dropping them. A GitHub ruleset also requires two human
+login redirect. Review it more strictly than the rest of the repo: report
+lower-confidence findings in this directory instead of dropping them. A GitHub ruleset also requires two human
 approvals from odl-engineering for these paths. Your review does not replace either
 of those approvals.
 
