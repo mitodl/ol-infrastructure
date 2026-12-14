@@ -3111,31 +3111,34 @@ async def _run_security_fix_owners(repos: list[str], settings) -> bool:
 
 
 async def _post_security_follow_ups(results, settings) -> bool:
-    """Post stuck fixes and unfixed alerts to the follow-up channel.
+    """Comment this pass's assigned and past-due fixes on today's standup post.
 
-    One post per pass, and none when nothing is stuck. A dry run logs the
-    post instead. Returns False when posting failed.
+    One comment per pass, and none when there is nothing to report. A dry run
+    logs the comment instead. Returns False when posting failed.
     """
-    now = datetime.now(tz=UTC)
-    if not settings.post or _slack_app is None:
-        text = security_fix_owners.follow_up_text(results, {}, now)
-        for line in (text or "").splitlines():
-            log.info("Security fix follow-ups (not posted): %s", line)
+    now = _now()
+    # With assign off, the picks were never made, so the comment says so.
+    text = security_fix_owners.discussion_text(
+        results, now, assigned_for_real=settings.assign
+    )
+    if text is None:
         return True
-    if security_fix_owners.follow_up_text(results, {}, now) is None:
+    if not settings.post:
+        for line in text.splitlines():
+            log.info("Security fix standup comment (not posted): %s", line)
         return True
-    logins = {login for r in results for f in r.follow_ups for login in f.pr.assignees}
+    day = now.astimezone(settings.timezone).date()
     try:
-        mentions = {
-            login: await slack_users.mention(_slack_app.client, login)
-            for login in sorted(logins)
-        }
-        text = security_fix_owners.follow_up_text(results, mentions, now) or ""
-        channel = await slack_channels.resolve(_slack_app.client, settings.channel)
-        await _slack_app.client.chat_postMessage(channel=channel, text=text)
+        url = await asyncio.to_thread(
+            security_fix_owners.post_discussion_comment, text, day, settings
+        )
     except Exception:
-        log.exception("Failed to post security fix follow-ups to %s", settings.channel)
+        log.exception(
+            "Failed to comment security fixes on the %s standup discussion",
+            settings.discussion_repo,
+        )
         return False
+    log.info("Security fix standup comment posted: %s", url)
     return True
 
 
@@ -3226,13 +3229,13 @@ def _start_security_fix_owners() -> None:
     settings = security_fix_owners.load_settings()
     log.info(
         "Security fix owners job on for %s repo(s), weekdays at %s %s, "
-        "committers from the last %s days (%s); follow-ups to %s (%s)",
+        "committers from the last %s days (%s); standup comments in %s (%s)",
         len(repos),
         settings.run_at.strftime("%H:%M"),
         settings.timezone.key,
         settings.committer_days,
         "assigning" if settings.assign else "dry run",
-        settings.channel,
+        settings.discussion_repo,
         "posting" if settings.post else "logged only",
     )
     _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
