@@ -737,14 +737,16 @@ def _repo_owners_sync(
         for user in issue.assignees
     )
     # GitHub silently drops an assignee without access to the repo (e.g. an
-    # outside contributor whose fork PR was merged), so only offer people who
-    # can be assigned.
+    # outside contributor whose fork PR was merged), so a committer outside the
+    # fallback teams must pass its assignee check. Team members skip it: under
+    # the App's token it says no to anyone whose org membership is private.
+    members = set(team)
     committers = [
         owner
         for owner in recent_committers(
             repo.get_commits(since=since), never_owner_logins()
         )
-        if repo.has_in_assignees(owner.login)
+        if owner.login in members or repo.has_in_assignees(owner.login)
     ]
     fallback: list[Owner] = []
     # With two or more committers every PR can be filled without the teams.
@@ -783,6 +785,15 @@ def _repo_owners_sync(
             log.exception("Security fix owners: failed to assign %s", assignment.pr)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
             result.assign_failures.append((assignment.pr, status))
+            continue
+        # add_to_assignees refreshes the issue from GitHub's reply, which
+        # leaves out anyone GitHub dropped instead of rejecting.
+        kept = {user.login for user in issue.assignees}
+        if dropped := [login for login in logins if login not in kept]:
+            log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
+            result.assign_failures.append(
+                (assignment.pr, f"GitHub dropped {', '.join(dropped)}")
+            )
             continue
         result.assignments.append(assignment)
         try:
@@ -837,7 +848,7 @@ def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
         for a in result.assignments:
             pr = f"{a.pr.repo}#{a.pr.number}"
             if not a.owners:
-                lines.append(f"{pr}: no owner, no assignable committer or team member")
+                lines.append(f"{pr}: no owner, no committer or team member to pick")
                 continue
             owners = ", ".join(_describe(o, a.pr) for o in a.owners)
             short = "" if len(a.owners) > 1 else "; no second developer to pick"

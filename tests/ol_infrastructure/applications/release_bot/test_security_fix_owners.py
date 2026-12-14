@@ -33,6 +33,10 @@ def _issue(number, title, *, state="open", assignees=(), is_pr=True):
     issue.html_url = f"https://github.com/mitodl/repo/pull/{number}"
     issue.assignees = [_user(a) for a in assignees]
     issue.pull_request = object() if is_pr else None
+    # Like PyGithub, adding assignees refreshes the issue from GitHub's reply.
+    issue.add_to_assignees.side_effect = lambda *logins: issue.assignees.extend(
+        _user(login) for login in logins
+    )
     # No assignment history unless a test gives it one (see _assigned).
     issue.requester.graphql_query.return_value = (
         {},
@@ -314,7 +318,7 @@ def test_summarize_one_line_per_pr_and_failure():
         "mitodl/repo#5: would assign (dry run) dave (already assigned), alice",
         "mitodl/repo#8: would assign (dry run) eve; no second developer to pick",
         "mitodl/repo#9: would assign (dry run) eve, finn (team fallback)",
-        "mitodl/repo#7: no owner, no assignable committer or team member",
+        "mitodl/repo#7: no owner, no committer or team member to pick",
         "mitodl/hacksnack: couldn't read it (404)",
     ]
 
@@ -500,7 +504,40 @@ def test_repo_owners_leaves_the_teams_alone_with_two_committers(repo):
     result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina"])
 
     assert _logins(result.assignments[0]) == ("alice", "bob")
-    assert "tina" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_repo_owners_keeps_team_committers_the_assignee_check_rejects(repo):
+    """Under the App's token the check says no to private org members."""
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]")])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+    repo.has_in_assignees.return_value = False
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["alice", "tina"])
+
+    # alice is on a team, so she stays a committer; bob isn't, so he's dropped
+    # and tina fills in from the team.
+    (assignment,) = result.assignments
+    assert [(o.login, o.from_team) for o in assignment.owners] == [
+        ("alice", False),
+        ("tina", True),
+    ]
+
+
+def test_repo_owners_reports_an_assignee_github_dropped(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+    fix.add_to_assignees.side_effect = lambda *logins: fix.assignees.append(
+        _user(logins[0])
+    )
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    assert result.assignments == []
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "GitHub dropped bob")
+    ]
+    fix.create_comment.assert_not_called()
 
 
 def test_team_members_dedupes_and_excludes_bots_and_non_developers(monkeypatch):
