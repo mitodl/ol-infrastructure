@@ -913,7 +913,6 @@ class OLApisixOIDCResources(ComponentResource):
             "set_raw_id_token_header": False,
             "set_refresh_token_header": False,
             **session_config,
-            # Unset leaves the plugin default (3s).
             **(
                 {"timeout": oidc_config.oidc_timeout}
                 if oidc_config.oidc_timeout is not None

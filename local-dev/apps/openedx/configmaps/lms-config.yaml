@@ -90,6 +90,10 @@ data:
   # laptop-sized cluster mitxonline answers that in over 5s often enough to
   # fail sign-ups (HTTP 500 from /user_api/v1/account/registration/:
   # ReadTimeout in _link_user_to_third_party_provider).
+  #
+  # A running stack only picks up a change to this JSON once edxapp-provision
+  # rewrites the OAuth2ProviderConfig row; the configmap rollout alone doesn't.
+  # edxapp-provision is a manual Tilt trigger, so run it after pulling.
   OL_OAUTH2_OTHER_SETTINGS: >-
     {"AUTHORIZATION_URL": "https://mitxonline.mit.test/oauth2/authorize/",
      "ACCESS_TOKEN_URL": "http://mitxonline-webapp.mitxonline.svc.cluster.local:8073/oauth2/token/",
