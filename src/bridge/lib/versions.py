@@ -174,7 +174,7 @@ PGBOUNCER_EXPORTER_VERSION = "v0.12.1"
 # renovate: datasource=docker depName=sql-exporter packageName=burningalchemist/sql_exporter
 SQL_EXPORTER_VERSION = "0.25.0"
 # renovate: datasource=github-releases depName=local-path-provisioner packageName=rancher/local-path-provisioner
-LOCAL_PATH_PROVISIONER_CHART_VERSION = "0.0.38"
+LOCAL_PATH_PROVISIONER_CHART_VERSION = "0.0.39"
 # renovate: datasource=github-releases depName=qdrant packageName=qdrant/qdrant
 QDRANT_VERSION = "v1.20.3"
 # renovate: datasource=helm depName=typesense-operator packageName=typesense-operator registryUrl=https://akyriako.github.io/typesense-operator
