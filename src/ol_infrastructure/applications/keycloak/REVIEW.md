@@ -9,8 +9,8 @@ approvals.
 
 ## Testing (review this first)
 
-The PR template's **How can this be tested?** section is part of the change. Mark
-the review as blocking when any of these hold:
+The PR template's **How can this be tested?** section is part of the change. Label
+a finding as a blocker, and the PR as needing changes, when any of these hold:
 
 - The section is empty, says only "N/A" or "CI", or repeats the description.
 - It doesn't name the stacks it previewed (CI, QA, Production) and say what

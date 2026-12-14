@@ -93,7 +93,11 @@ def _reviewers(**overrides: Any) -> dict[str, Any]:
         "file_patterns": ["src/ol_infrastructure/substructure/keycloak/**"],
     }
     entry.update(overrides)
-    return {"name": "repo", "path_reviewers": [entry]}
+    return {
+        "name": "repo",
+        "teams": {"odl-engineering": "maintain", "devops": "pull"},
+        "path_reviewers": [entry],
+    }
 
 
 def test_accepts_well_formed_path_reviewers() -> None:
@@ -110,6 +114,13 @@ def test_rejects_an_unknown_team() -> None:
     """rulesets.py looks the id up unguarded; name the repo before that KeyError."""
     with pytest.raises(ValueError, match="unknown team 'odl-engineerng'"):
         _check(_reviewers(team="odl-engineerng"))
+
+
+@pytest.mark.parametrize("team", ["devops", "ol-data"])
+def test_rejects_a_team_without_write_access(team: str) -> None:
+    """Read-only or no grant: its approvals never count and every PR blocks."""
+    with pytest.raises(ValueError, match="needs push, maintain or admin"):
+        _check(_reviewers(team=team))
 
 
 @pytest.mark.parametrize("bad", [0, 11, "2", True, 1.5])

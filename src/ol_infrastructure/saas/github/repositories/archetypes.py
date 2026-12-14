@@ -268,6 +268,9 @@ PATH_REVIEWER_FIELDS = frozenset({"team", "minimum_approvals", "file_patterns"})
 #: approvals per team.
 MAX_PATH_REVIEWER_TEAMS = 15
 MAX_PATH_REVIEWER_APPROVALS = 10
+#: Team permissions whose members' approvals GitHub counts toward a required
+#: reviewer: write access or higher.
+PATH_REVIEWER_PERMISSIONS = frozenset({"push", "maintain", "admin"})
 
 
 def _strict_problems(repo: dict[str, Any]) -> list[str]:
@@ -309,7 +312,10 @@ def _copilot_review_problems(repo: dict[str, Any]) -> list[str]:
     return problems
 
 
-def _path_reviewer_entry_problems(name: str, index: int, entry: Any) -> list[str]:
+def _path_reviewer_entry_problems(
+    repo: dict[str, Any], index: int, entry: Any
+) -> list[str]:
+    name = repo["name"]
     where = f"{name}: {PATH_REVIEWERS_KEY}[{index}]"
     if not isinstance(entry, dict):
         return [f"{where} must be a mapping of {sorted(PATH_REVIEWER_FIELDS)}"]
@@ -323,6 +329,16 @@ def _path_reviewer_entry_problems(name: str, index: int, entry: Any) -> list[str
     team = entry.get("team")
     if "team" in entry and team not in TEAM_IDS:
         problems.append(f"{where} names unknown team {team!r}")
+    elif (
+        "team" in entry
+        and (repo.get("teams") or {}).get(team) not in PATH_REVIEWER_PERMISSIONS
+    ):
+        # Without write access the team's approvals never count, so every matching
+        # PR stays blocked until an owner bypasses.
+        problems.append(
+            f"{where} team {team!r} needs push, maintain or admin on the repo for "
+            "its approvals to count"
+        )
     approvals = entry.get("minimum_approvals")
     # bool is a subclass of int, and `minimum_approvals: true` would mean 1.
     if "minimum_approvals" in entry and (
@@ -360,7 +376,7 @@ def _path_reviewers_problems(repo: dict[str, Any]) -> list[str]:
         return [f"{name}: {PATH_REVIEWERS_KEY} must be a non-empty list"]
     problems: list[str] = []
     for index, entry in enumerate(entries):
-        problems.extend(_path_reviewer_entry_problems(name, index, entry))
+        problems.extend(_path_reviewer_entry_problems(repo, index, entry))
     teams: list[str] = [
         e["team"]
         for e in entries

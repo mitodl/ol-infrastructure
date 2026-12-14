@@ -22,7 +22,9 @@ name: ol-infrastructure
 path_reviewers:
 - file_patterns:
   - src/ol_infrastructure/applications/keycloak/**
+  - src/ol_infrastructure/applications/keycloak/**/*
   - src/ol_infrastructure/substructure/keycloak/**
+  - src/ol_infrastructure/substructure/keycloak/**/*
   minimum_approvals: 2
   team: odl-engineering
 required_status_checks:

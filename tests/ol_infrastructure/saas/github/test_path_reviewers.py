@@ -27,8 +27,23 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 OL_INFRASTRUCTURE_YAML = archetypes.REPOS_DIR / "ol-infrastructure.yaml"
 KEYCLOAK_PATTERNS = [
     "src/ol_infrastructure/applications/keycloak/**",
+    "src/ol_infrastructure/applications/keycloak/**/*",
     "src/ol_infrastructure/substructure/keycloak/**",
+    "src/ol_infrastructure/substructure/keycloak/**/*",
 ]
+
+
+def _directory(pattern: str) -> str:
+    """`<dir>/**/*` and `<dir>/**` both name `<dir>`."""
+    return pattern.removesuffix("/*").removesuffix("/**")
+
+
+def _required_directories() -> set[str]:
+    return {
+        _directory(pattern)
+        for entry in _ol_infrastructure()[archetypes.PATH_REVIEWERS_KEY]
+        for pattern in entry["file_patterns"]
+    }
 
 
 def _build(repo: dict[str, Any]) -> dict[str, pulumi.runtime.MockResourceArgs]:
@@ -101,11 +116,16 @@ def test_every_directory_pattern_matches_a_real_directory():
 
     Only ol-infrastructure's own patterns can be checked from this checkout.
     """
+    for directory in _required_directories():
+        assert (REPO_ROOT / directory).is_dir(), directory
+
+
+def test_every_directory_covers_nested_files_too():
+    """Under fnmatch a bare `<dir>/**` may not reach `<dir>/files/olapps/x.xml`."""
     for entry in _ol_infrastructure()[archetypes.PATH_REVIEWERS_KEY]:
-        for pattern in entry["file_patterns"]:
-            directory = pattern.removesuffix("/**")
-            if directory != pattern and not any(c in directory for c in "*?[!"):
-                assert (REPO_ROOT / directory).is_dir(), pattern
+        patterns = set(entry["file_patterns"])
+        for directory in {_directory(p) for p in patterns}:
+            assert {f"{directory}/**", f"{directory}/**/*"} <= patterns, directory
 
 
 def test_optibot_reviews_every_path_that_needs_a_second_reviewer():
@@ -120,11 +140,6 @@ def test_optibot_reviews_every_path_that_needs_a_second_reviewer():
     assert instructions["enabled"] is True
 
     reviewed = {str(Path(path).parent) for path in instructions["paths"]}
-    required = {
-        pattern.removesuffix("/**")
-        for entry in _ol_infrastructure()[archetypes.PATH_REVIEWERS_KEY]
-        for pattern in entry["file_patterns"]
-    }
-    assert reviewed == required
+    assert reviewed == _required_directories()
     for path in instructions["paths"]:
         assert (REPO_ROOT / path).is_file(), path

@@ -420,17 +420,25 @@ def build_path_reviewers(repo: dict[str, Any], repository: github.Repository) ->
     application and substructure projects, where one review was judged too thin for
     changes to the identity provider the apps log in through.
 
-    THE PATTERNS ARE `.gitignore` SYNTAX, not the fnmatch syntax the Production-tag
-    and branch conditions in this file use. `src/foo/**` matches everything under
-    `src/foo/`, and a leading `!` un-matches. A pattern that matches nothing fails
-    silently: GitHub never asks for the team, and nothing reports it.
+    THE PATTERN SYNTAX IS DOCUMENTED TWO WAYS. GitHub's ruleset docs say `.gitignore`
+    format, where `src/foo/**` matches everything under `src/foo/`; the provider's
+    schema says fnmatch, where with `FNM_PATHNAME` a trailing `**` may stop at the
+    first `/`. So each directory is declared as both `<dir>/**` and `<dir>/**/*`,
+    which between them match every nested file under either reading. A pattern that
+    matches nothing fails silently: GitHub never asks for the team.
+
+    The team needs write access or higher to the repo for its approvals to count;
+    `load_fleet()` checks that against the repo's team grants.
 
     `required_approving_review_count` IS 0 ON PURPOSE. The org's
     `baseline-default-branch` ruleset already requires one approval on every PR;
     this ruleset only adds the per-team count for the matching paths, and GitHub
-    enforces every matching ruleset together. A team's approvals only count if the
-    team has write access or higher to the repo, and the author cannot approve their
-    own PR, so two approvals means two people other than the author.
+    enforces every matching ruleset together. The author cannot approve their own
+    PR, so two approvals means two people other than the author.
+
+    Every entry is required: GitHub wants approvals from EACH listed team, not from
+    any one of them. Adding a second team makes the rule stricter, so to let more
+    people count toward the same approvals, add them to the existing team.
 
     Like the other rulesets here, a ruleset is only built when the key is present,
     so the fleet stays untouched until a repo opts in.
