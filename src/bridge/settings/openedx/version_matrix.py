@@ -184,12 +184,6 @@ ReleaseMap: dict[
     "master": {
         "mitxonline": [
             OpenEdxApplicationVersion(
-                application="admin-console",
-                application_type="MFE",
-                release="master",
-                branch_override="legacy-mfe",
-            ),
-            OpenEdxApplicationVersion(
                 application="codejail",
                 application_type="IDA",
                 release="master",
@@ -198,6 +192,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -208,6 +203,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
                 translation_overrides=[
                     "export ATLAS_OPTIONS='-r mitodl/mitxonline-translations -n main'",
                     "make pull_translations",
@@ -224,12 +220,6 @@ ReleaseMap: dict[
                 release="master",
                 branch_override="main",
                 origin_override="https://github.com/mitodl/mitxonline-theme",
-            ),
-            OpenEdxApplicationVersion(
-                application="gradebook",
-                application_type="MFE",
-                release="master",
-                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="learning",
@@ -268,6 +258,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -278,6 +269,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="edx-platform",
@@ -341,6 +333,7 @@ ReleaseMap: dict[
                 application="communications",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="authoring",
@@ -351,6 +344,7 @@ ReleaseMap: dict[
                 application="discussions",
                 application_type="MFE",
                 release="master",
+                branch_override="legacy-mfe",
             ),
             OpenEdxApplicationVersion(
                 application="edx-platform",

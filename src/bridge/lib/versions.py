@@ -1,5 +1,5 @@
 # renovate: datasource=docker depName=aws-cli packageName=amazon/aws-cli
-AWS_CLI_VERSION = "2.43.2"
+AWS_CLI_VERSION = "2.43.3"
 # renovate: datasource=github-releases depName=concourse packageName=concourse/concourse
 CONCOURSE_VERSION = "8.3.4"  # (TMM 2026-03-06) - Pin to <8.1.0 because of some login bugs with stale state tokens
 # renovate: datasource=github-releases depName=consul packageName=hashicorp/consul
@@ -51,7 +51,7 @@ PAYPAL_ADAPTER_IMAGE_DIGEST = "sha256:6c1142f4cd5d004d07b533756fb31d541ad181da74
 # order for the renovate-digest manager.
 # renovate-digest: datasource=docker depName=mitodl-keycloak packageName=mitodl/keycloak
 LOCAL_DEV_KEYCLOAK_IMAGE_VERSION = "latest"
-LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:714860585bb5783170126882c4b7932fd7dcd1f7f1ff1077866445531d990a8b"  # pragma: allowlist secret
+LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:4b8bec429dea1d140761616d2f26bb1f426bfb10a18f05f03b849ee0ade44f46"  # pragma: allowlist secret
 # renovate: datasource=helm depName=apisix packageName=apisix registryUrl=https://apache.github.io/apisix-helm-chart
 APISIX_CHART_VERSION = "3.1.0"
 # renovate: datasource=helm depName=aws-load-balancer-controller packageName=aws-load-balancer-controller registryUrl=https://aws.github.io/eks-charts
@@ -95,7 +95,7 @@ LABEL_STUDIO_CHART_VERSION = "2.0.14"
 # renovate: datasource=helm depName=meilisearch packageName=meilisearch registryUrl=https://meilisearch.github.io/meilisearch-kubernetes
 MEILISEARCH_CHART_VERSION = "0.42.0"
 # renovate: datasource=helm depName=opik packageName=opik registryUrl=https://comet-ml.github.io/opik
-OPIK_CHART_VERSION = "2.4.7"
+OPIK_CHART_VERSION = "2.4.8"
 # renovate: datasource=helm depName=operator packageName=operator registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
 STARROCKS_OPERATOR_CHART_VERSION = "1.11.8"
 # renovate: datasource=helm depName=operator packageName=starrocks registryUrl=https://starrocks.github.io/starrocks-kubernetes-operator
@@ -103,7 +103,7 @@ STARROCKS_CHART_VERSION = "1.11.8"
 # The FE entrypoint compiles applications/starrocks/files/CaFileTLSConfigurer.java
 # against this image, which needs javac and Iceberg's TLSConfigurer in it.
 # renovate: datasource=docker depName=starrocks packageName=starrocks/fe-ubuntu
-STARROCKS_VERSION = "4.1.8"
+STARROCKS_VERSION = "4.1.9"
 # renovate: datasource=github-releases depName=starrocks-vault-plugin packageName=mitodl/vault-plugin-database-starrocks
 VAULT_PLUGIN_STARROCKS_VERSION = "0.1.0"
 # Checksum of that release's `vault-plugin-database-starrocks` asset, which
@@ -128,7 +128,7 @@ TRAEFIK_CHART_VERSION = "43.1.0"
 # renovate: datasource=helm depName=vantage-kubernetes-agent packageName=vantage-kubernetes-agent registryUrl=https://vantage-sh.github.io/helm-charts
 VANTAGE_K8S_AGENT_CHART_VERSION = "1.10.3"
 # renovate: datasource=helm depName=vault-secrets-operator packageName=vault-secrets-operator registryUrl=https://helm.releases.hashicorp.com
-VAULT_SECRETS_OPERATOR_CHART_VERSION = "1.6.2"
+VAULT_SECRETS_OPERATOR_CHART_VERSION = "2.0.0"
 # renovate: datasource=docker depName=nginx
 NGINX_VERSION = "1.31.11"
 # renovate: datasource=github-releases depName=prometheus-operator packageName=prometheus-operator/prometheus-operator
@@ -144,15 +144,15 @@ MARIMO_OPERATOR_VERSION = "v0.3.0"
 # marker to sit on the line directly above the assignment, so any explanation
 # has to go above the marker.
 # renovate: datasource=docker depName=marimo-jupyterlab packageName=ghcr.io/mitodl/marimo-jupyterlab
-MARIMO_JUPYTERLAB_VERSION = "2026.12.08.563.1"
+MARIMO_JUPYTERLAB_VERSION = "2026.12.11.620.1"
 # The image published marimo apps run in (MarimoNotebook spec.image), from
 # ol-data-platform's build_marimo_runtime workflow, tagged the same way.
 # renovate: datasource=docker depName=marimo-runtime packageName=ghcr.io/mitodl/marimo-runtime
-MARIMO_RUNTIME_VERSION = "2026.12.08.159.1"
+MARIMO_RUNTIME_VERSION = "2026.12.11.192.1"
 # The JupyterHub service that publishes notebooks as MarimoNotebooks, from
 # ol-data-platform's build_notebook_publisher workflow, tagged the same way.
 # renovate: datasource=docker depName=notebook-publisher packageName=ghcr.io/mitodl/notebook-publisher
-NOTEBOOK_PUBLISHER_VERSION = "2026.12.07.311.1"
+NOTEBOOK_PUBLISHER_VERSION = "2026.12.11.394.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
 GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.3"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts

@@ -14,8 +14,8 @@ security fix owners pass, this flags a pilot repo when:
 - a lock file with open Dependabot alerts isn't among the files the dashboard
   says Renovate manages, so no fix for those alerts will ever be opened
 
-It runs with the security fix owners job's App, settings and channel, and
-posts only when something is flagged.
+It runs with the security fix owners job's App and settings, posts to
+health_channel on Slack, and only when something is flagged.
 """
 
 import json

@@ -1483,7 +1483,7 @@ The b2b client the error names is not the problem. Keycloak is empty — `curl -
 
 That happens when the cluster is replaced without `teardown.sh`: deleted by hand, lost to a `docker system prune` (see [Disk Management](#disk-management)), or to a WSL reset. The state lives in this checkout and survives all of them.
 
-Both infra stacks now `pulumi refresh` before applying, so this repairs itself — refresh drops the resources that no longer exist and `up` rebuilds them, about 20 seconds. `start.sh` also compares the cluster's identity against the one the state was written against and says so on the way past, which is the earlier and more useful signal. If you hit the error anyway, run the refresh by hand:
+Both infra stacks now `pulumi refresh` before applying, so this repairs itself — refresh drops the resources that no longer exist and `up` rebuilds them, about 20 seconds. `start.sh` also compares the cluster's identity against the one the state was written against, says so on the way past, and drops the apps-infra SCIM resources, which refresh cannot repair (see [the SCIM 401 below](#local-infra-apps-fails-with-401-client-error-on-a-scim-resource)). If you hit the error anyway, run the refresh by hand:
 
 ```bash
 cd local-dev/infra/apps_infra
@@ -1491,6 +1491,23 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi refresh --yes --parallel 1 --stack local-dev.
 ```
 
 The app databases in the new cluster are empty regardless: restore from a dump with [`pg-restore.sh`](#backing-up-and-restoring-postgres) if you have one. The previous cluster's volumes may still be on disk as dangling volumes, but there is no supported way to reattach them to a new k3d cluster — treat them as lost and reclaim the space with `docker volume prune`.
+
+### `local-infra-apps` fails with `401 Client Error` on a SCIM resource
+
+```
+pulumi-python:dynamic:Resource (olapps-scim-service-provider-config):
+  error: Traceback (most recent call last):
+  ...
+  requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://sso.ol.mit.test/realms/master/protocol/openid-connect/token
+```
+
+The SCIM resources are Pulumi dynamic resources, and they read Keycloak with the client credentials stored in their own state. After the cluster is replaced those credentials belong to the old Keycloak, so the refresh fails with 401 on every run instead of dropping them the way it drops the provider-backed resources.
+
+`start.sh` removes them from the apps-infra state when it detects a replaced cluster, and moves the cluster marker only once that succeeds. A checkout whose marker was moved by a `start.sh` from before that change never gets the cleanup, so run it by hand from the repository root. The next `local-infra-apps` run recreates them:
+
+```bash
+python3 local-dev/scripts/pulumi-drop-dynamic-resources.py local-dev/infra/apps_infra local-dev.apps-infra.Dev
+```
 
 ### `local-infra-apps` fails with `409 Conflict` on a Keycloak object
 

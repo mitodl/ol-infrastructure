@@ -5,9 +5,9 @@ can be driven directly with async stubs -- no Slack app or socket needed.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import bot
 import bot_config
@@ -5841,53 +5841,52 @@ def _stuck_result():
 
 
 async def test_security_follow_ups_are_only_logged_in_a_dry_run(monkeypatch, caplog):
-    client = MagicMock()
-    client.chat_postMessage = AsyncMock()
-    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
     settings = bot.security_fix_owners.Settings()
 
     with caplog.at_level("INFO"):
         ok = await bot._post_security_follow_ups([_stuck_result()], settings)
 
     assert ok is True
-    client.chat_postMessage.assert_not_awaited()
+    post.assert_not_called()
     assert "repo#4" in caplog.text
 
 
-async def test_security_follow_ups_post_once_with_mentions(monkeypatch):
-    client = MagicMock()
-    client.chat_postMessage = AsyncMock()
-    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
-    monkeypatch.setattr(bot.slack_users, "mention", AsyncMock(return_value="<@U1>"))
-    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+async def test_security_follow_ups_comment_once_on_todays_standup(monkeypatch):
+    post = MagicMock(return_value="https://github.com/mitodl/hq/discussions/1#c")
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    now = datetime(2026, 12, 15, 14, 30, tzinfo=UTC)
+    monkeypatch.setattr(bot, "_now", lambda: now)
     settings = bot.security_fix_owners.Settings(post=True)
 
     assert await bot._post_security_follow_ups([_stuck_result()], settings) is True
 
-    (call,) = client.chat_postMessage.await_args_list
-    assert call.kwargs["channel"] == "C9"
-    assert "owners <@U1>, first assigned 9 days ago" in call.kwargs["text"]
-    bot.slack_channels.resolve.assert_awaited_once_with(client, "devops-warnings")
+    ((text, day, passed),) = [c.args for c in post.call_args_list]
+    assert "al, assigned 9 days ago" in text
+    assert "@al" not in text
+    # 14:30 UTC is 09:30 in New York: that day's standup post.
+    assert day == date(2026, 12, 15)
+    assert passed is settings
 
 
 async def test_security_follow_ups_post_nothing_when_nothing_is_stuck(monkeypatch):
-    client = MagicMock()
-    client.chat_postMessage = AsyncMock()
-    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
     settings = bot.security_fix_owners.Settings(post=True)
     results = [bot.security_fix_owners.RepoResult("mitodl/repo")]
 
     assert await bot._post_security_follow_ups(results, settings) is True
-    client.chat_postMessage.assert_not_awaited()
+    post.assert_not_called()
 
 
 @pytest.mark.usefixtures("health")
 async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypatch):
-    client = MagicMock()
-    client.chat_postMessage = AsyncMock(side_effect=RuntimeError("channel_not_found"))
-    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
-    monkeypatch.setattr(bot.slack_users, "mention", AsyncMock(return_value="<@U1>"))
-    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+    monkeypatch.setattr(
+        bot.security_fix_owners,
+        "post_discussion_comment",
+        MagicMock(side_effect=LookupError("no Check-ins discussion")),
+    )
     monkeypatch.setattr(
         bot.security_fix_owners, "run_sync", lambda *_: [_stuck_result()]
     )
@@ -5905,19 +5904,6 @@ async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatc
     settings = bot.security_fix_owners.Settings()
 
     assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
-
-
-async def test_security_follow_ups_report_a_failed_mention_lookup(monkeypatch):
-    client = MagicMock()
-    client.chat_postMessage = AsyncMock()
-    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
-    monkeypatch.setattr(
-        bot.slack_users, "mention", AsyncMock(side_effect=RuntimeError("ratelimited"))
-    )
-    settings = bot.security_fix_owners.Settings(post=True)
-
-    assert await bot._post_security_follow_ups([_stuck_result()], settings) is False
-    client.chat_postMessage.assert_not_awaited()
 
 
 @pytest.fixture
@@ -5959,7 +5945,8 @@ async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
     client = MagicMock()
     client.chat_postMessage = AsyncMock()
     monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
-    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+    resolve = AsyncMock(return_value="C9")
+    monkeypatch.setattr(bot.slack_channels, "resolve", resolve)
     monkeypatch.setattr(
         bot.renovate_health,
         "run_sync",
@@ -5970,3 +5957,4 @@ async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
     assert await bot._run_renovate_health(["mitodl/a"], settings) is False
     (call,) = client.chat_postMessage.await_args_list
     assert "couldn't check it (403)" in call.kwargs["text"]
+    resolve.assert_awaited_once_with(ANY, "devops-warnings")

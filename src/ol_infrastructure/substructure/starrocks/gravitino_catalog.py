@@ -120,20 +120,20 @@ class GravitinoCatalog(BaseModel):
         The bootstrap credential has to be here, not only in ``alter_sql``:
         creating the connector initializes ``RESTSessionCatalog``, whose
         ``GET /v1/config`` carries no user session, and Gravitino refuses it
-        unauthenticated. With ``security = JWT`` and no credential, StarRocks
-        also drops every user's token (StarRocks#75792). The credential needs no
+        unauthenticated. Before 4.1.9, ``security = JWT`` with no credential
+        also dropped every user's token (StarRocks#75792). The credential needs no
         Gravitino grants, and must hold none: StarRocks commits an INSERT through
         this catalog as the credential, not as the user.
 
-        StarRocks 4.1.7 does not redact this property: SqlCredentialRedactor's
-        key set, seeded from PrintableMap.SENSITIVE_KEY, does not include it.
-        CREATE and ALTER CATALOG write it in plaintext to fe.audit.log, a
-        failed one also to fe.log, and CatalogMgr logs the raw config to fe.log
-        on every ALTER that changes something, on each FE. The FE sets no
-        LOG_CONSOLE and there is no AuditLoader, so those files stay on the FE
-        log volume rather than in Loki. That is tolerable only because the
-        credential holds no Gravitino grants. Upstream: StarRocks#82691 (fix
-        #82692) for the audit log, #78519 for the CatalogMgr log line.
+        StarRocks before 4.1.9 does not redact this property in fe.audit.log or
+        in the raw config CatalogMgr logs to fe.log on every ALTER that changes
+        something. 4.1.9 masks it in both (StarRocks#83307, in 4.1.9 as #83316:
+        PrintableMap.SENSITIVE_KEY now includes CredentialUtil.CREDENTIAL_KEYS,
+        which lists iceberg.catalog.oauth2.credential). The fe.log line, like
+        SHOW CREATE CATALOG, keeps the value's first and last two characters;
+        the audit log replaces all of it. A credential written before the
+        upgrade stays in the old log files on the FE log volume. The credential
+        holding no Gravitino grants is still what makes a leak harmless.
 
         :param credential: ``<client_id>:<client_secret>`` of the
             ol-gravitino-catalog Keycloak client, or ``CREDENTIAL_PLACEHOLDER``.

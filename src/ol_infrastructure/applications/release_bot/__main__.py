@@ -224,7 +224,11 @@ security_fix_owners_settings = {
         ("security_fix_owners_timezone", "SECURITY_FIX_OWNERS_TIMEZONE"),
         ("security_fix_owners_committer_days", "SECURITY_FIX_OWNERS_COMMITTER_DAYS"),
         ("security_fix_owners_post", "SECURITY_FIX_OWNERS_POST"),
-        ("security_fix_owners_channel", "SECURITY_FIX_OWNERS_CHANNEL"),
+        ("security_fix_owners_discussion_repo", "SECURITY_FIX_OWNERS_DISCUSSION_REPO"),
+        (
+            "security_fix_owners_discussion_category",
+            "SECURITY_FIX_OWNERS_DISCUSSION_CATEGORY",
+        ),
         ("security_fix_owners_follow_up_days", "SECURITY_FIX_OWNERS_FOLLOW_UP_DAYS"),
         (
             "security_fix_owners_critical_follow_up_days",
@@ -233,6 +237,7 @@ security_fix_owners_settings = {
         ("security_fix_owners_alert_days", "SECURITY_FIX_OWNERS_ALERT_DAYS"),
         ("security_fix_owners_health_weekday", "SECURITY_FIX_OWNERS_HEALTH_WEEKDAY"),
         ("security_fix_owners_stale_days", "SECURITY_FIX_OWNERS_STALE_DAYS"),
+        ("security_fix_owners_health_channel", "SECURITY_FIX_OWNERS_HEALTH_CHANNEL"),
     )
     if (value := bot_config.get(key))
 }

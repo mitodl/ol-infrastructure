@@ -10,13 +10,15 @@ gap. It assigns them on GitHub,
 which notifies them, and comments on the PR saying why. The two are equal
 owners; there is no primary.
 
-Assigning posts nothing to Slack. Slack gets one post per pass, to the
-follow-up channel, only when something is stuck: fixes still open
-`follow_up_days` after their owners were assigned, and High alerts with no
-fix PR `alert_days` after they opened. Anything Critical, with or without a
-fix PR, is due `critical_follow_up_days` after it was reported, so the post
-lands before VM-4's 7-day deadline even when the fix was assigned late.
-Platform Engineering follows up from there.
+Each pass leaves one comment on that day's standup discussion in
+`discussion_repo` (the Check-ins post hq's standup workflow opens the day
+before), and none when there is nothing to say. It lists the fixes assigned in
+the pass and the fixes past due: open `follow_up_days` after their owners were
+assigned, or, for a Critical fix, `critical_follow_up_days` after the alert was
+reported, so it lands before VM-4's 7-day deadline even when the fix was
+assigned late. Owners are named without an @: assigning already notified them.
+Alerts with no fix PR are left out; the weekly Renovate health check reports
+the repos where Renovate can't open one.
 
 "In turn" needs no stored state. Every assignee on a Renovate fix PR from the
 same window counts as one turn, and the person with the fewest turns goes
@@ -24,7 +26,7 @@ next. A restart or a missed day therefore picks up where it left off.
 
 DRY RUN UNLESS `SECURITY_FIX_OWNERS_ASSIGN=true`. A dry run only logs what it
 would assign, so the picks can be checked before anyone is assigned. Likewise
-the follow-up post is only logged unless `SECURITY_FIX_OWNERS_POST=true`.
+the comment is only logged unless `SECURITY_FIX_OWNERS_POST=true`.
 
 Every setting is an env var with a default, set from the release bot's Pulumi
 config (`release_bot:security_fix_owners_*` in Pulumi.default.yaml); see
@@ -36,11 +38,11 @@ actor on `baseline-default-branch`: it can push straight to a default branch
 on every repo it is installed on. This job needs every pilot repo, including
 libraries the release flow never touches, so reusing that App would extend
 the push path to all of them. Its key is also shared with every Concourse
-pipeline (`shared/github_app`). This App holds no bypass and only read access
-plus Issues write and organization Members read (for the fallback teams),
-which GitHub's App permissions docs list for adding
-assignees (confirm on the live App before turning assigning on). Its
-credentials are the
+pipeline (`shared/github_app`). This App holds no bypass: read access plus
+Issues and Pull requests write (assigning a PR and commenting on it need
+Pull requests write; without it GitHub answers 403), organization Members
+read (for the fallback teams), and Discussions write for the standup comment,
+so it is also installed on `discussion_repo` (mitodl/hq). Its credentials are the
 `SECURITY_FIXES_GITHUB_APP_*` env vars; without them the job does not start.
 """
 
@@ -50,10 +52,9 @@ import os
 import random
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import github_client
@@ -73,6 +74,8 @@ _TRACKING_ISSUE = "https://github.com/mitodl/hq/issues/14414"
 # tell. People who commit but aren't developers come from
 # NON_DEVELOPER_GITHUB_LOGINS (bridge.settings.security_fix_owners).
 _MACHINE_ACCOUNTS = frozenset({"odlbot"})
+# Tries per PR when GitHub drops an assignee and a team member replaces them.
+_ASSIGN_TRIES = 3
 
 _client: Github | None = None
 
@@ -117,22 +120,25 @@ class Settings:
     # How far back a commit makes someone a candidate owner, and how far back
     # assignments count as turns.
     committer_days: int = 90
-    # Post the follow-ups to Slack; otherwise only log what would be posted.
+    # Comment on the standup discussion; otherwise only log the comment.
     post: bool = False
-    # Where follow-ups go: a channel name or id the bot can post to.
-    channel: str = "devops-warnings"
+    # The repo and discussion category holding the daily standup posts.
+    discussion_repo: str = "mitodl/hq"
+    discussion_category: str = "Check-ins"
     # Days after its owners were assigned that an open fix gets a follow-up.
     follow_up_days: int = 7
     # Days after a Critical alert was reported (or its fix assigned, if
     # earlier) that it gets a follow-up. VM-4's deadline is 7 days from the
     # report; 4 keeps a weekend from pushing the weekday post past it.
     critical_follow_up_days: int = 4
-    # Days a Critical or High alert can stay open with no fix PR.
+    # Days a High fix PR with no owners waits, from its alert's report.
     alert_days: int = 7
     # The weekday (0 = Monday) the pass also runs the Renovate health check.
     health_weekday: int = 0
     # Days without Renovate activity before the health check flags a repo.
     stale_days: int = 8
+    # The Slack channel the health check posts to.
+    health_channel: str = "devops-warnings"
 
 
 def load_settings() -> Settings:
@@ -168,7 +174,8 @@ def load_settings() -> Settings:
         timezone=parsed("TIMEZONE", ZoneInfo, defaults.timezone),
         committer_days=parsed("COMMITTER_DAYS", _positive_int, defaults.committer_days),
         post=parsed("POST", _true_or_false, defaults.post),
-        channel=env("CHANNEL") or defaults.channel,
+        discussion_repo=env("DISCUSSION_REPO") or defaults.discussion_repo,
+        discussion_category=env("DISCUSSION_CATEGORY") or defaults.discussion_category,
         follow_up_days=parsed("FOLLOW_UP_DAYS", _positive_int, defaults.follow_up_days),
         critical_follow_up_days=parsed(
             "CRITICAL_FOLLOW_UP_DAYS", _positive_int, defaults.critical_follow_up_days
@@ -176,6 +183,7 @@ def load_settings() -> Settings:
         alert_days=parsed("ALERT_DAYS", _positive_int, defaults.alert_days),
         health_weekday=parsed("HEALTH_WEEKDAY", parse_weekday, defaults.health_weekday),
         stale_days=parsed("STALE_DAYS", _positive_int, defaults.stale_days),
+        health_channel=env("HEALTH_CHANNEL") or defaults.health_channel,
     )
 
 
@@ -252,8 +260,7 @@ def _get_client() -> Github:
 @dataclass(frozen=True)
 class Owner:
     login: str
-    # The newest commit email, which slack_users.mention can resolve to a
-    # Slack account for the follow-up posts.
+    # The newest commit email from the window.
     email: str | None = None
     # Commits in the window; the most active person goes first on a tie.
     commits: int = field(default=0, compare=False)
@@ -297,18 +304,6 @@ class FollowUp:
     reported_at: datetime | None = None
 
 
-@dataclass(frozen=True)
-class UnfixedAlert:
-    """A package's open Critical or High alerts in a repo, with no fix PR."""
-
-    repo: str
-    package: str
-    severity: str
-    count: int
-    # When the oldest of these alerts was opened.
-    oldest: datetime
-
-
 @dataclass
 class RepoResult:
     repo: str
@@ -316,7 +311,6 @@ class RepoResult:
     # Reading the repo failed, so it has no assignments.
     error: str | None = None
     follow_ups: list[FollowUp] = field(default_factory=list)
-    unfixed: list[UnfixedAlert] = field(default_factory=list)
     # Reading alerts or a fix's assignment history failed, so the follow-ups
     # may be incomplete (e.g. without alerts every fix waits the full
     # follow_up_days); the owner assignments are unaffected.
@@ -437,24 +431,23 @@ def team_members(
 
 
 def _fallback_owners(
-    repo: Any, members: list[str], skip: set[str], slots: int, turns: Counter[str]
+    members: list[str], skip: set[str], slots: int, turns: Counter[str]
 ) -> list[Owner]:
-    """Return up to *slots* *members* who can be assigned in *repo*.
+    """Return up to *slots* *members*, fewest *turns* in this repo first.
 
-    Fewest *turns* in this repo first, random among equals. Members are
-    checked one at a time, so a repo needing two people costs a couple of
-    calls rather than one per team member.
+    Random among equals. Every team member counts, whatever GitHub's
+    assignee check says: under the App's token it answers no for anyone
+    whose org membership is private.
     """
-    found: list[Owner] = []
     # Picking people, not a secret, so the default generator is fine.
     shuffled = random.sample(members, len(members))
     # A stable sort keeps the random order among people with equal turns.
-    for login in sorted(shuffled, key=lambda login: turns.get(login, 0)):
-        if len(found) == slots:
-            break
-        if login not in skip and repo.has_in_assignees(login):
-            found.append(Owner(login, from_team=True))
-    return found
+    eligible = [
+        login
+        for login in sorted(shuffled, key=lambda login: turns.get(login, 0))
+        if login not in skip
+    ]
+    return [Owner(login, from_team=True) for login in eligible[:slots]]
 
 
 def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
@@ -531,19 +524,20 @@ query($id: ID!) {
 """
 
 
-def _assigned_at(issue: Any) -> datetime | None:
-    """Return when the first of *issue*'s current assignees was assigned."""
+def _assigned_at(issue: Any) -> tuple[datetime, datetime] | None:
+    """Return when *issue*'s current assignees were first and last assigned.
+
+    None when no assignment of a current assignee is in the timeline.
+    """
     current = {user.login for user in issue.assignees}
     _, data = issue.requester.graphql_query(_ASSIGNED_QUERY, {"id": issue.node_id})
     node = data["data"]["node"] or {}
-    return min(
-        (
-            datetime.fromisoformat(item["createdAt"])
-            for item in node.get("timelineItems", {}).get("nodes", [])
-            if (item.get("assignee") or {}).get("login") in current
-        ),
-        default=None,
-    )
+    times = [
+        datetime.fromisoformat(item["createdAt"])
+        for item in node.get("timelineItems", {}).get("nodes", [])
+        if (item.get("assignee") or {}).get("login") in current
+    ]
+    return (min(times), max(times)) if times else None
 
 
 def _alerts_fixed(
@@ -581,16 +575,18 @@ def _follow_up(
     reported_at = min(
         (a.created_at for a in fixed if _severity(a) == severity), default=None
     )
-    assigned_at = None
+    assigned_at = last_assigned = None
     if issue.assignees:
         try:
-            assigned_at = _assigned_at(issue)
+            times = _assigned_at(issue)
         except Exception as exc:
             log.exception("Security fix owners: no assignment time for %s", issue)
             error = f"#{issue.number}: {type(exc).__name__}"
         else:
-            if assigned_at is None:
+            if times is None:
                 error = f"#{issue.number}: no assignment found"
+            else:
+                assigned_at, last_assigned = times
     if assigned_at is None:
         # No owners, or none readable. Its alert counts as having a fix
         # PR, so an urgent one is followed up here on the alert's clock,
@@ -611,7 +607,10 @@ def _follow_up(
         start = min(assigned_at, reported_at)
         due = now - start >= timedelta(days=settings.critical_follow_up_days)
     else:
-        due = now - assigned_at >= timedelta(days=settings.follow_up_days)
+        # A newly added owner gets their own follow_up_days before it's due.
+        due = now - (last_assigned or assigned_at) >= timedelta(
+            days=settings.follow_up_days
+        )
     if not due:
         return None, error
     pr = FixPR(
@@ -630,13 +629,12 @@ def _stuck(
     open_fixes: list[Any],
     now: datetime,
     settings: Settings,
-) -> tuple[list[FollowUp], list[UnfixedAlert], str | None]:
-    """Return the fixes due a follow-up and the alerts with no fix PR.
+) -> tuple[list[FollowUp], str | None]:
+    """Return the fixes due a follow-up, and the last read error if any.
 
-    Also the last read error, if any. Without alerts every assigned fix still
-    gets its follow-up, on the non-Critical schedule; a fix whose assignment
-    history can't be read is left out and reported. A Critical alert, with or
-    without a fix PR, is due `critical_follow_up_days` after it was reported.
+    Without alerts every assigned fix still gets its follow-up, on the
+    non-Critical schedule; a fix whose assignment history can't be read is
+    left out and reported.
     """
     error = None
     try:
@@ -647,7 +645,6 @@ def _stuck(
         alerts = []
     fixed, files_error = _alerts_fixed(repo, open_fixes, alerts)
     error = files_error or error
-    covered = {id(alert) for group in fixed.values() for alert in group}
     follow_ups = []
     for issue in open_fixes:
         follow_up, issue_error = _follow_up(
@@ -656,30 +653,7 @@ def _stuck(
         error = issue_error or error
         if follow_up is not None:
             follow_ups.append(follow_up)
-    by_package: dict[str, list[Any]] = {}
-    for alert in alerts:
-        days = (
-            min(settings.alert_days, settings.critical_follow_up_days)
-            if _severity(alert) == "critical"
-            else settings.alert_days
-        )
-        if (
-            _severity(alert) in _URGENT
-            and now - alert.created_at >= timedelta(days=days)
-            and id(alert) not in covered
-        ):
-            by_package.setdefault(alert.dependency.package.name, []).append(alert)
-    unfixed = [
-        UnfixedAlert(
-            repo_slug,
-            package,
-            _highest(_severity(a) for a in group) or "high",
-            len(group),
-            min(a.created_at for a in group),
-        )
-        for package, group in sorted(by_package.items())
-    ]
-    return follow_ups, unfixed, error
+    return follow_ups, error
 
 
 def owner_comment(assignment: Assignment) -> str:
@@ -712,7 +686,8 @@ def _repo_owners_sync(
 
     A fix with two or more assignees is left alone; one with fewer gets the
     missing owners and a comment naming them. *team* is the fallback teams'
-    members, used only when the repo has fewer than two committers.
+    members, used when the repo has fewer than two committers and to replace
+    anyone GitHub drops while assigning.
     """
     since = now - timedelta(days=settings.committer_days)
     repo = _get_client().get_repo(repo_slug)
@@ -741,7 +716,7 @@ def _repo_owners_sync(
     result = RepoResult(repo_slug)
     # Before assigning, so a fix assigned in this pass isn't due a follow-up.
     try:
-        result.follow_ups, result.unfixed, result.follow_up_error = _stuck(
+        result.follow_ups, result.follow_up_error = _stuck(
             repo, repo_slug, open_fixes, now, settings
         )
     except Exception as exc:
@@ -756,17 +731,20 @@ def _repo_owners_sync(
         for user in issue.assignees
     )
     # GitHub silently drops an assignee without access to the repo (e.g. an
-    # outside contributor whose fork PR was merged), so only offer people who
-    # can be assigned.
+    # outside contributor whose fork PR was merged), so a committer outside the
+    # fallback teams must pass its assignee check. Team members skip it: under
+    # the App's token it says no to anyone whose org membership is private.
+    members = set(team)
     committers = [
         owner
         for owner in recent_committers(
             repo.get_commits(since=since), never_owner_logins()
         )
-        if repo.has_in_assignees(owner.login)
+        if owner.login in members or repo.has_in_assignees(owner.login)
     ]
     fallback: list[Owner] = []
-    # With two or more committers every PR can be filled without the teams.
+    # With two or more committers every PR is planned without the teams
+    # (they can still replace someone GitHub drops, in _assign_all).
     if len(committers) < 2:  # noqa: PLR2004
         slots = sum(
             max(
@@ -783,25 +761,50 @@ def _repo_owners_sync(
         assigned = {a for pr in needing for a in pr.assignees}
         skip = {c.login for c in committers}
         fallback = _fallback_owners(
-            repo, team, skip, slots + len(assigned & set(team)), turns
+            team, skip, slots + len(assigned & set(team)), turns
         )
     planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
         result.assignments = planned
         return result
-    for assignment in planned:
-        logins = assignment.new_logins()
-        if not logins:
+    _assign_all(result, planned, issues, team, committers, turns)
+    return result
+
+
+def _assign_all(  # noqa: PLR0913
+    result: RepoResult,
+    planned: list[Assignment],
+    issues: dict[int, Any],
+    team: list[str],
+    committers: list[Owner],
+    turns: Counter[str],
+) -> None:
+    """Assign *planned* on GitHub, recording what happened in *result*."""
+    # People GitHub dropped in this repo, and every turn taken this run, so a
+    # replacement is neither someone already dropped nor the busiest person.
+    unassignable: set[str] = set()
+    taken = turns + Counter(login for a in planned for login in a.new_logins())
+    for planned_assignment in planned:
+        if not planned_assignment.new_logins():
             # Nobody new to add, e.g. the one assignee is the only candidate.
-            result.assignments.append(assignment)
+            result.assignments.append(planned_assignment)
             continue
-        issue = issues[assignment.pr.number]
+        issue = issues[planned_assignment.pr.number]
         try:
-            issue.add_to_assignees(*logins)
+            assignment, dropped = _assign(
+                issue, planned_assignment, team, committers, unassignable, taken
+            )
         except Exception as exc:
-            log.exception("Security fix owners: failed to assign %s", assignment.pr)
+            log.exception("Security fix owners: failed to assign %s", issue)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
-            result.assign_failures.append((assignment.pr, status))
+            result.assign_failures.append((planned_assignment.pr, status))
+            continue
+        if dropped:
+            # A slot nobody could fill; whoever GitHub kept is still an owner.
+            result.assign_failures.append(
+                (assignment.pr, f"not assigned: {', '.join(dropped)}")
+            )
+        if not assignment.new_logins():
             continue
         result.assignments.append(assignment)
         try:
@@ -812,7 +815,84 @@ def _repo_owners_sync(
             log.exception("Security fix owners: failed to comment on %s", assignment.pr)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
             result.comment_failures.append((assignment.pr, status))
-    return result
+
+
+def _replacements(
+    count: int,
+    busy: set[str],
+    committers: list[Owner],
+    team: list[str],
+    taken: Counter[str],
+) -> list[Owner]:
+    """Return up to *count* people outside *busy*: committers, then the teams.
+
+    Committers go in the same order as pick_owners (fewest turns, then most
+    commits), so a repo with a third committer doesn't fall back to the teams.
+    """
+    free = sorted(
+        (c for c in committers if c.login not in busy),
+        key=lambda c: (taken[c.login], -c.commits, c.login.lower()),
+    )[:count]
+    skip = busy | {c.login for c in committers}
+    fresh = free + _fallback_owners(team, skip, count - len(free), taken)
+    taken.update(o.login for o in fresh)
+    return fresh
+
+
+def _assign(  # noqa: PLR0913
+    issue: Any,
+    assignment: Assignment,
+    team: list[str],
+    committers: list[Owner],
+    unassignable: set[str],
+    taken: Counter[str],
+) -> tuple[Assignment, list[str]]:
+    """Assign *assignment*'s new owners, replacing anyone GitHub drops.
+
+    GitHub silently leaves out an assignee without access to the repo (e.g. a
+    contractor whose team isn't granted it). Each one dropped is added to
+    *unassignable* and replaced, from the remaining committers first and then
+    the teams, for up to _ASSIGN_TRIES calls. Returns the assignment as it
+    ended (existing assignees plus the owners GitHub kept) and, when that is
+    short of the plan, the people not assigned. Raises only when the first call
+    fails; a later failure keeps whoever GitHub already has.
+    """
+    existing = set(assignment.pr.assignees)
+    owners = list(assignment.owners)
+    kept = set(existing)
+    lost: list[str] = []
+    for attempt in range(_ASSIGN_TRIES):
+        gone = [
+            o.login
+            for o in owners
+            if o.login in unassignable and o.login not in existing
+        ]
+        if gone:
+            busy = unassignable | {o.login for o in owners}
+            fresh = _replacements(len(gone), busy, committers, team, taken)
+            lost += [login for login in gone if login not in lost]
+            owners = [o for o in owners if o.login not in gone] + fresh
+        logins = [o.login for o in owners if o.login not in kept]
+        if not logins:
+            break
+        try:
+            issue.add_to_assignees(*logins)
+        except Exception:
+            if not attempt:
+                raise
+            # Earlier tries already assigned people; keep them as owners.
+            log.exception("Security fix owners: failed to assign %s", issue)
+            break
+        # add_to_assignees refreshes the issue from GitHub's reply, which
+        # leaves out anyone GitHub dropped instead of rejecting.
+        kept = {user.login for user in issue.assignees}
+        if dropped := [login for login in logins if login not in kept]:
+            log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
+            unassignable.update(dropped)
+    final = tuple(o for o in owners if o.login in kept)
+    short = len(final) < len(assignment.owners)
+    lost += [o.login for o in owners if o.login not in kept and o.login not in lost]
+    return replace(assignment, owners=final), lost if short else []
 
 
 def repo_owners(
@@ -856,7 +936,7 @@ def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
         for a in result.assignments:
             pr = f"{a.pr.repo}#{a.pr.number}"
             if not a.owners:
-                lines.append(f"{pr}: no owner, no assignable committer or team member")
+                lines.append(f"{pr}: no owner, no committer or team member to pick")
                 continue
             owners = ", ".join(_describe(o, a.pr) for o in a.owners)
             short = "" if len(a.owners) > 1 else "; no second developer to pick"
@@ -870,53 +950,190 @@ def _describe(owner: Owner, pr: FixPR) -> str:
     return f"{owner.login} (team fallback)" if owner.from_team else owner.login
 
 
-def follow_up_text(
-    results: list[RepoResult], mentions: Mapping[str, str], now: datetime
-) -> str | None:
-    """Return the Slack post for stuck fixes and unfixed alerts, or None.
-
-    *mentions* maps a GitHub login to its Slack mention; a login missing from
-    it is shown as plain text.
-    """
-    follow_ups = sorted(
-        (f for r in results for f in r.follow_ups),
-        key=lambda f: f.assigned_at or f.reported_at or now,
+def standup_title(day: date) -> str:
+    """Return hq's standup title for *day*, e.g. "Tuesday, December 15th, 2026"."""
+    suffix = (
+        "th"
+        if 11 <= day.day <= 13  # noqa: PLR2004
+        else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
     )
-    unfixed = sorted((a for r in results for a in r.unfixed), key=lambda a: a.oldest)
-    if not follow_ups and not unfixed:
+    return f"{day:%A, %B} {day.day}{suffix}, {day.year}"
+
+
+def _md(text: str) -> str:
+    """Return repo-controlled *text* inert in GitHub Markdown.
+
+    PR titles come from the repos: an `@scope/pkg` would mention a user or
+    team, and brackets or HTML would become links or markup.
+    """
+    for char in "\\`*_[]<>|&$~":
+        text = text.replace(char, f"\\{char}")
+    # A word joiner after @ stops a mention, and after # an issue reference
+    # (a backslash doesn't: `\\#5` still links). `&` is escaped so `&#64;`
+    # can't decode to an @.
+    return text.replace("@", "@\u2060").replace("#", "#\u2060")
+
+
+def _pr_link(pr: FixPR) -> str:
+    return f"[{_short(pr.repo)}#{pr.number}]({pr.url})"
+
+
+# Above this many PRs a section is collapsed, e.g. on the first live day.
+_OPEN_LIMIT = 10
+
+
+def discussion_text(
+    results: list[RepoResult], now: datetime, *, assigned_for_real: bool = True
+) -> str | None:
+    """Return the standup comment for this pass, or None when there is nothing.
+
+    Two sections: the fixes assigned in this pass, and the fixes past due
+    (Critical shown, High collapsed). A High fix that got owners in this pass
+    starts its follow_up_days over, so it is only listed as assigned; a
+    Critical one stays past due, since VM-4 counts from the report.
+    """
+    assigned = [a for r in results for a in r.assignments if a.new_logins()]
+    # Dry-run picks weren't made, so past-due fixes keep their real owners.
+    new_owners = (
+        {(a.pr.repo, a.pr.number): a for a in assigned} if assigned_for_real else {}
+    )
+    follow_ups = sorted(
+        (
+            f
+            for r in results
+            for f in r.follow_ups
+            if f.severity == "critical" or (f.pr.repo, f.pr.number) not in new_owners
+        ),
+        key=lambda f: f.reported_at or f.assigned_at or now,
+    )
+    if not assigned and not follow_ups:
         return None
-    lines = [f"*Security fixes that need a follow-up* (<{_TRACKING_ISSUE}|hq#14414>)"]
+    lines = [f"### [Security fixes]({_TRACKING_ISSUE})"]
+    if assigned:
+        items = [
+            f"- {_pr_link(a.pr)} {_md(a.pr.title)}: "
+            + ", ".join(o.login for o in a.owners)
+            for a in assigned
+        ]
+        title = "Assigned today" if assigned_for_real else "Would assign (dry run)"
+        lines += ["", *_section(f"{title} ({len(items)})", items, "####")]
     if follow_ups:
-        lines.append("Fix PRs still open past their follow-up date:")
-        for f in follow_ups:
-            owners = ", ".join(mentions.get(o, f"`{o}`") for o in f.pr.assignees)
-            severity = f" ({f.severity})" if f.severity else ""
-            if f.assigned_at is not None:
-                status = f"owners {owners}, first assigned {_ago(now - f.assigned_at)}"
-            else:
-                who = (
-                    f"owners {owners}, assignment date unknown"
-                    if owners
-                    else ("no owners")
-                )
-                reported = _ago(now - f.reported_at) if f.reported_at else "unknown"
-                status = f"{who}, alert reported {reported}"
-            lines.append(
-                f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: {status}"
-            )
-    if unfixed:
-        lines.append("Critical or High alerts with no fix PR:")
-        for a in unfixed:
-            url = (
-                f"https://github.com/{a.repo}/security/dependabot"
-                f"?q=is%3Aopen+package%3A{quote(a.package)}"
-            )
-            alerts = "alert" if a.count == 1 else "alerts"
-            lines.append(
-                f"• <{url}|{_short(a.repo)} {a.package}> ({a.severity}, "
-                f"{a.count} {alerts}): oldest opened {_ago(now - a.oldest)}"
-            )
+        lines += ["", f"#### Past due ({len(follow_ups)})"]
+        critical = [
+            _due_line(f, new_owners, now)
+            for f in follow_ups
+            if f.severity == "critical"
+        ]
+        other = [
+            _due_line(f, new_owners, now)
+            for f in follow_ups
+            if f.severity != "critical"
+        ]
+        if critical:
+            lines += ["", "**Critical**: VM-4 gives 7 days from the report.", *critical]
+        if other:
+            lines += ["", *_section(f"High ({len(other)})", other, None, collapse=True)]
     return "\n".join(lines)
+
+
+def _section(
+    title: str, items: list[str], heading: str | None, *, collapse: bool = False
+) -> list[str]:
+    if collapse or len(items) > _OPEN_LIMIT:
+        return [
+            f"<details><summary><b>{title}</b></summary>",
+            "",
+            *items,
+            "",
+            "</details>",
+        ]
+    return [f"{heading} {title}" if heading else f"**{title}**", "", *items]
+
+
+def _due_line(
+    follow_up: FollowUp, new_owners: Mapping[tuple[str, int], Assignment], now: datetime
+) -> str:
+    pr = follow_up.pr
+    parts = []
+    if assignment := new_owners.get((pr.repo, pr.number)):
+        new = set(assignment.new_logins())
+        earlier = (
+            f" (assigned {_ago(now - follow_up.assigned_at)})"
+            if follow_up.assigned_at
+            else " (assignment date unknown)"
+        )
+        parts.append(
+            ", ".join(
+                f"{o.login} (assigned today)" if o.login in new else o.login + earlier
+                for o in assignment.owners
+            )
+        )
+    elif pr.assignees:
+        when = (
+            f"assigned {_ago(now - follow_up.assigned_at)}"
+            if follow_up.assigned_at
+            else "assignment date unknown"
+        )
+        parts.append(f"{', '.join(pr.assignees)}, {when}")
+    else:
+        parts.append("no owners")
+    if follow_up.reported_at:
+        parts.append(f"reported {_ago(now - follow_up.reported_at)}")
+    return f"- {_pr_link(pr)}: {', '.join(parts)}"
+
+
+_DISCUSSIONS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    discussions(first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { id title url category { name } }
+    }
+  }
+}
+"""
+
+_COMMENT_MUTATION = """
+mutation($id: ID!, $body: String!) {
+  addDiscussionComment(input: {discussionId: $id, body: $body}) {
+    comment { url }
+  }
+}
+"""
+
+
+def post_discussion_comment(text: str, day: date, settings: Settings) -> str:
+    """Comment *text* on *day*'s standup discussion and return the comment's URL.
+
+    Raises LookupError when that discussion doesn't exist (e.g. a holiday, or
+    the standup workflow didn't run), so the caller logs it rather than posting
+    somewhere else.
+    """
+    owner, name = settings.discussion_repo.split("/", 1)
+    requester = _get_client().requester
+    _, data = requester.graphql_query(
+        _DISCUSSIONS_QUERY, {"owner": owner, "name": name}
+    )
+    repo = data["data"]["repository"]
+    title = standup_title(day)
+    discussion = next(
+        (
+            d
+            for d in repo["discussions"]["nodes"]
+            if d["title"] == title
+            and d["category"]["name"] == settings.discussion_category
+        ),
+        None,
+    )
+    if discussion is None:
+        msg = (
+            f"no {settings.discussion_category} discussion titled {title!r} "
+            f"in {settings.discussion_repo}"
+        )
+        raise LookupError(msg)
+    _, data = requester.graphql_query(
+        _COMMENT_MUTATION, {"id": discussion["id"], "body": text}
+    )
+    return data["data"]["addDiscussionComment"]["comment"]["url"]
 
 
 def _ago(age: timedelta) -> str:

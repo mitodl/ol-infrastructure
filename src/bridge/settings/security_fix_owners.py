@@ -41,7 +41,7 @@ NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
 
 #: Teams whose members fill in when a pilot repo has fewer than two developers
 #: with recent commits (`org/team-slug`). Picked at random, minus
-#: NON_DEVELOPER_GITHUB_LOGINS and anyone who can't be assigned in the repo.
+#: NON_DEVELOPER_GITHUB_LOGINS.
 FALLBACK_OWNER_TEAMS: tuple[str, ...] = (
     "mitodl/odl-engineering",
     "mitodl/arbisoft-contractors",

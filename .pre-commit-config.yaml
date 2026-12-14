@@ -28,7 +28,7 @@ repos:
     entry: ty check
     language: python
     additional_dependencies:
-    - ty==1.1.0
+    - ty==1.2.0
     - pydantic>2.10
     - types-PyYAML
     - types-requests
@@ -45,7 +45,7 @@ repos:
     entry: python bin/falco-vcl
     language: python
     additional_dependencies:
-    - cyclopts==5.7.2
+    - cyclopts==5.7.3
     files: |
       (?x)(
         \.vcl$|
@@ -168,7 +168,7 @@ repos:
   hooks:
   - id: packer_fmt
 - repo: https://github.com/hadolint/hadolint
-  rev: v2.15.1
+  rev: v2.16.1
   hooks:
   - id: hadolint-docker
     # BuildKit reads <Dockerfile>.dockerignore beside a Dockerfile; it is not
