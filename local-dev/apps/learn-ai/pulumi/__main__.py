@@ -375,8 +375,9 @@ bindings = definition.LearnAiBindings(
     ],
     k8s_labels=LABELS,
     secret_names=[SECRET_NAME],
-    # The shared mit-learn client, as deployed (sso/mitlearn); apps-infra writes
-    # this Secret into the learn-ai namespace.
+    # The shared mit-learn client (sso/mitlearn), for both route groups. Deployed,
+    # the direct group uses ol-learn-ai-client instead. apps-infra writes this
+    # Secret into the learn-ai namespace.
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
@@ -434,8 +435,8 @@ OLApplicationK8s(
     ),
 )
 
-# The gateway objects, built as the deployed __main__.py builds them. Both route
-# groups read the shared mit-learn client's Secret (bindings.oidc_secret_name).
+# The gateway objects, built as the deployed __main__.py builds them. Locally both
+# route groups read the shared mit-learn client's Secret (bindings.oidc_secret_name).
 direct_oidc = OLApisixOIDCResources(
     f"learn-ai-{ENV_SUFFIX}-oidc-resources",
     oidc_config=definition.direct_oidc_config(bindings),
