@@ -218,9 +218,19 @@ def create_identity_core(  # noqa: PLR0913
                 # visible. The plugin logs a warning when this is not "scim".
                 {"name": "spi-theme-welcome-theme", "value": "scim"},
             ],
+            # Without a CPU request Keycloak gets the smallest CPU share on its
+            # node and the gateway's token exchange (3s by default, 10s on
+            # mitxonline's login routes here) times out whenever the LMS or
+            # Studio is busy. The operator's default liveness tolerance (3
+            # misses, 10s apart, each with a 1s timeout) then restarts it under
+            # the same load, and a restart costs ~1.5 cores and every sign-in
+            # until it is back. failureThreshold 12 at the operator's default
+            # 10s period gives it two minutes.
             "resources": {
+                "requests": {"cpu": "500m"},
                 "limits": {"memory": "2Gi"},
             },
+            "livenessProbe": {"failureThreshold": 12},
             "env": [
                 # Image has OTel compiled in at build time. Without a
                 # receiver, SDK init timeouts destabilise the pod.
