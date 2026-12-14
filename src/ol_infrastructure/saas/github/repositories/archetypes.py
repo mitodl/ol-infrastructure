@@ -260,6 +260,15 @@ STRICT_REQUIRED_CHECKS_KEY = "required_status_checks_strict"
 COPILOT_REVIEW_KEY = "copilot_code_review"
 COPILOT_REVIEW_PARAMETERS = frozenset({"review_draft_pull_requests", "review_on_push"})
 
+#: The key a repo declares per-path required reviewers under, and the fields each
+#: entry carries. See `build_path_reviewers()` in rulesets.py.
+PATH_REVIEWERS_KEY = "path_reviewers"
+PATH_REVIEWER_FIELDS = frozenset({"team", "minimum_approvals", "file_patterns"})
+#: GitHub's limits on the required-reviewers rule: at most 15 teams, and 0-10
+#: approvals per team.
+MAX_PATH_REVIEWER_TEAMS = 15
+MAX_PATH_REVIEWER_APPROVALS = 10
+
 
 def _strict_problems(repo: dict[str, Any]) -> list[str]:
     if STRICT_REQUIRED_CHECKS_KEY not in repo:
@@ -300,8 +309,80 @@ def _copilot_review_problems(repo: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _path_reviewer_entry_problems(name: str, index: int, entry: Any) -> list[str]:
+    where = f"{name}: {PATH_REVIEWERS_KEY}[{index}]"
+    if not isinstance(entry, dict):
+        return [f"{where} must be a mapping of {sorted(PATH_REVIEWER_FIELDS)}"]
+    problems: list[str] = []
+    unknown = sorted(set(entry) - PATH_REVIEWER_FIELDS)
+    if unknown:
+        problems.append(f"{where} has unknown keys {unknown}")
+    missing = sorted(PATH_REVIEWER_FIELDS - set(entry))
+    if missing:
+        problems.append(f"{where} is missing {missing}")
+    team = entry.get("team")
+    if "team" in entry and team not in TEAM_IDS:
+        problems.append(f"{where} names unknown team {team!r}")
+    approvals = entry.get("minimum_approvals")
+    # bool is a subclass of int, and `minimum_approvals: true` would mean 1.
+    if "minimum_approvals" in entry and (
+        isinstance(approvals, bool)
+        or not isinstance(approvals, int)
+        or not 1 <= approvals <= MAX_PATH_REVIEWER_APPROVALS
+    ):
+        problems.append(
+            f"{where} minimum_approvals must be an int from 1 to "
+            f"{MAX_PATH_REVIEWER_APPROVALS}"
+        )
+    patterns = entry.get("file_patterns")
+    if "file_patterns" in entry and (
+        not isinstance(patterns, list)
+        or not patterns
+        or not all(isinstance(p, str) and p.strip() for p in patterns)
+    ):
+        problems.append(f"{where} file_patterns must be a non-empty list of strings")
+    return problems
+
+
+def _path_reviewers_problems(repo: dict[str, Any]) -> list[str]:
+    """Check one repo's `path_reviewers`, the data behind the path-reviewers ruleset.
+
+    Zero approvals is refused even though GitHub accepts it: it adds the team for
+    visibility and requires nothing, which reads as a review gate that is not one.
+    """
+    if PATH_REVIEWERS_KEY not in repo:
+        return []
+    name = repo["name"]
+    entries = repo[PATH_REVIEWERS_KEY]
+    if repo.get("archived"):
+        return [f"{name}: archived repos cannot carry rulesets"]
+    if not isinstance(entries, list) or not entries:
+        return [f"{name}: {PATH_REVIEWERS_KEY} must be a non-empty list"]
+    problems: list[str] = []
+    for index, entry in enumerate(entries):
+        problems.extend(_path_reviewer_entry_problems(name, index, entry))
+    teams: list[str] = [
+        e["team"]
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("team"), str)
+    ]
+    duplicates = sorted({t for t in teams if teams.count(t) > 1})
+    if duplicates:
+        problems.append(
+            f"{name}: {PATH_REVIEWERS_KEY} lists {duplicates} more than once; "
+            "give each team one entry with all of its file_patterns"
+        )
+    if len(entries) > MAX_PATH_REVIEWER_TEAMS:
+        problems.append(
+            f"{name}: {PATH_REVIEWERS_KEY} names {len(entries)} teams; GitHub "
+            f"allows at most {MAX_PATH_REVIEWER_TEAMS}"
+        )
+    return problems
+
+
 def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
-    """Fail on `required_status_checks_strict` or `copilot_code_review` data that lies.
+    """Fail on `required_status_checks_strict`, `copilot_code_review` or
+    `path_reviewers` data that lies.
 
     Both are read with `bool()` in rulesets.py, so a typo there does not crash. It
     gives the wrong answer quietly instead. `review_on_pusj: true` would be dropped
@@ -312,11 +393,16 @@ def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
     The strict flag also needs `required_status_checks`, because it is a setting on
     that ruleset. Without the checks there is no ruleset to apply it to, and it would
     be silently ignored.
+
+    `path_reviewers` is checked here too so that a misspelled team or a
+    `minimum_approvals: "2"` fails before preview rather than as a provider error
+    partway through the fleet.
     """
     problems: list[str] = []
     for repo in fleet:
         problems.extend(_strict_problems(repo))
         problems.extend(_copilot_review_problems(repo))
+        problems.extend(_path_reviewers_problems(repo))
     if problems:
         message = "fleet data carries invalid ruleset options:\n  " + "\n  ".join(
             problems
