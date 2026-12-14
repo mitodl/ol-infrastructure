@@ -36,11 +36,10 @@ actor on `baseline-default-branch`: it can push straight to a default branch
 on every repo it is installed on. This job needs every pilot repo, including
 libraries the release flow never touches, so reusing that App would extend
 the push path to all of them. Its key is also shared with every Concourse
-pipeline (`shared/github_app`). This App holds no bypass and only read access
-plus Issues write and organization Members read (for the fallback teams),
-which GitHub's App permissions docs list for adding
-assignees (confirm on the live App before turning assigning on). Its
-credentials are the
+pipeline (`shared/github_app`). This App holds no bypass: read access plus
+Issues and Pull requests write (assigning a PR and commenting on it need
+Pull requests write; without it GitHub answers 403) and organization Members
+read (for the fallback teams). Its credentials are the
 `SECURITY_FIXES_GITHUB_APP_*` env vars; without them the job does not start.
 """
 
@@ -50,7 +49,7 @@ import os
 import random
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -73,6 +72,8 @@ _TRACKING_ISSUE = "https://github.com/mitodl/hq/issues/14414"
 # tell. People who commit but aren't developers come from
 # NON_DEVELOPER_GITHUB_LOGINS (bridge.settings.security_fix_owners).
 _MACHINE_ACCOUNTS = frozenset({"odlbot"})
+# Tries per PR when GitHub drops an assignee and a team member replaces them.
+_ASSIGN_TRIES = 3
 
 _client: Github | None = None
 
@@ -419,24 +420,23 @@ def team_members(
 
 
 def _fallback_owners(
-    repo: Any, members: list[str], skip: set[str], slots: int, turns: Counter[str]
+    members: list[str], skip: set[str], slots: int, turns: Counter[str]
 ) -> list[Owner]:
-    """Return up to *slots* *members* who can be assigned in *repo*.
+    """Return up to *slots* *members*, fewest *turns* in this repo first.
 
-    Fewest *turns* in this repo first, random among equals. Members are
-    checked one at a time, so a repo needing two people costs a couple of
-    calls rather than one per team member.
+    Random among equals. Every team member counts, whatever GitHub's
+    assignee check says: under the App's token it answers no for anyone
+    whose org membership is private.
     """
-    found: list[Owner] = []
     # Picking people, not a secret, so the default generator is fine.
     shuffled = random.sample(members, len(members))
     # A stable sort keeps the random order among people with equal turns.
-    for login in sorted(shuffled, key=lambda login: turns.get(login, 0)):
-        if len(found) == slots:
-            break
-        if login not in skip and repo.has_in_assignees(login):
-            found.append(Owner(login, from_team=True))
-    return found
+    eligible = [
+        login
+        for login in sorted(shuffled, key=lambda login: turns.get(login, 0))
+        if login not in skip
+    ]
+    return [Owner(login, from_team=True) for login in eligible[:slots]]
 
 
 def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
@@ -694,7 +694,8 @@ def _repo_owners_sync(
 
     A fix with two or more assignees is left alone; one with fewer gets the
     missing owners and a comment naming them. *team* is the fallback teams'
-    members, used only when the repo has fewer than two committers.
+    members, used when the repo has fewer than two committers and to replace
+    anyone GitHub drops while assigning.
     """
     since = now - timedelta(days=settings.committer_days)
     repo = _get_client().get_repo(repo_slug)
@@ -738,17 +739,20 @@ def _repo_owners_sync(
         for user in issue.assignees
     )
     # GitHub silently drops an assignee without access to the repo (e.g. an
-    # outside contributor whose fork PR was merged), so only offer people who
-    # can be assigned.
+    # outside contributor whose fork PR was merged), so a committer outside the
+    # fallback teams must pass its assignee check. Team members skip it: under
+    # the App's token it says no to anyone whose org membership is private.
+    members = set(team)
     committers = [
         owner
         for owner in recent_committers(
             repo.get_commits(since=since), never_owner_logins()
         )
-        if repo.has_in_assignees(owner.login)
+        if owner.login in members or repo.has_in_assignees(owner.login)
     ]
     fallback: list[Owner] = []
-    # With two or more committers every PR can be filled without the teams.
+    # With two or more committers every PR is planned without the teams
+    # (they can still replace someone GitHub drops, in _assign_all).
     if len(committers) < 2:  # noqa: PLR2004
         slots = sum(
             max(
@@ -765,25 +769,50 @@ def _repo_owners_sync(
         assigned = {a for pr in needing for a in pr.assignees}
         skip = {c.login for c in committers}
         fallback = _fallback_owners(
-            repo, team, skip, slots + len(assigned & set(team)), turns
+            team, skip, slots + len(assigned & set(team)), turns
         )
     planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
         result.assignments = planned
         return result
-    for assignment in planned:
-        logins = assignment.new_logins()
-        if not logins:
+    _assign_all(result, planned, issues, team, committers, turns)
+    return result
+
+
+def _assign_all(  # noqa: PLR0913
+    result: RepoResult,
+    planned: list[Assignment],
+    issues: dict[int, Any],
+    team: list[str],
+    committers: list[Owner],
+    turns: Counter[str],
+) -> None:
+    """Assign *planned* on GitHub, recording what happened in *result*."""
+    # People GitHub dropped in this repo, and every turn taken this run, so a
+    # replacement is neither someone already dropped nor the busiest person.
+    unassignable: set[str] = set()
+    taken = turns + Counter(login for a in planned for login in a.new_logins())
+    for planned_assignment in planned:
+        if not planned_assignment.new_logins():
             # Nobody new to add, e.g. the one assignee is the only candidate.
-            result.assignments.append(assignment)
+            result.assignments.append(planned_assignment)
             continue
-        issue = issues[assignment.pr.number]
+        issue = issues[planned_assignment.pr.number]
         try:
-            issue.add_to_assignees(*logins)
+            assignment, dropped = _assign(
+                issue, planned_assignment, team, committers, unassignable, taken
+            )
         except Exception as exc:
-            log.exception("Security fix owners: failed to assign %s", assignment.pr)
+            log.exception("Security fix owners: failed to assign %s", issue)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
-            result.assign_failures.append((assignment.pr, status))
+            result.assign_failures.append((planned_assignment.pr, status))
+            continue
+        if dropped:
+            # A slot nobody could fill; whoever GitHub kept is still an owner.
+            result.assign_failures.append(
+                (assignment.pr, f"not assigned: {', '.join(dropped)}")
+            )
+        if not assignment.new_logins():
             continue
         result.assignments.append(assignment)
         try:
@@ -794,7 +823,84 @@ def _repo_owners_sync(
             log.exception("Security fix owners: failed to comment on %s", assignment.pr)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
             result.comment_failures.append((assignment.pr, status))
-    return result
+
+
+def _replacements(
+    count: int,
+    busy: set[str],
+    committers: list[Owner],
+    team: list[str],
+    taken: Counter[str],
+) -> list[Owner]:
+    """Return up to *count* people outside *busy*: committers, then the teams.
+
+    Committers go in the same order as pick_owners (fewest turns, then most
+    commits), so a repo with a third committer doesn't fall back to the teams.
+    """
+    free = sorted(
+        (c for c in committers if c.login not in busy),
+        key=lambda c: (taken[c.login], -c.commits, c.login.lower()),
+    )[:count]
+    skip = busy | {c.login for c in committers}
+    fresh = free + _fallback_owners(team, skip, count - len(free), taken)
+    taken.update(o.login for o in fresh)
+    return fresh
+
+
+def _assign(  # noqa: PLR0913
+    issue: Any,
+    assignment: Assignment,
+    team: list[str],
+    committers: list[Owner],
+    unassignable: set[str],
+    taken: Counter[str],
+) -> tuple[Assignment, list[str]]:
+    """Assign *assignment*'s new owners, replacing anyone GitHub drops.
+
+    GitHub silently leaves out an assignee without access to the repo (e.g. a
+    contractor whose team isn't granted it). Each one dropped is added to
+    *unassignable* and replaced, from the remaining committers first and then
+    the teams, for up to _ASSIGN_TRIES calls. Returns the assignment as it
+    ended (existing assignees plus the owners GitHub kept) and, when that is
+    short of the plan, the people not assigned. Raises only when the first call
+    fails; a later failure keeps whoever GitHub already has.
+    """
+    existing = set(assignment.pr.assignees)
+    owners = list(assignment.owners)
+    kept = set(existing)
+    lost: list[str] = []
+    for attempt in range(_ASSIGN_TRIES):
+        gone = [
+            o.login
+            for o in owners
+            if o.login in unassignable and o.login not in existing
+        ]
+        if gone:
+            busy = unassignable | {o.login for o in owners}
+            fresh = _replacements(len(gone), busy, committers, team, taken)
+            lost += [login for login in gone if login not in lost]
+            owners = [o for o in owners if o.login not in gone] + fresh
+        logins = [o.login for o in owners if o.login not in kept]
+        if not logins:
+            break
+        try:
+            issue.add_to_assignees(*logins)
+        except Exception:
+            if not attempt:
+                raise
+            # Earlier tries already assigned people; keep them as owners.
+            log.exception("Security fix owners: failed to assign %s", issue)
+            break
+        # add_to_assignees refreshes the issue from GitHub's reply, which
+        # leaves out anyone GitHub dropped instead of rejecting.
+        kept = {user.login for user in issue.assignees}
+        if dropped := [login for login in logins if login not in kept]:
+            log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
+            unassignable.update(dropped)
+    final = tuple(o for o in owners if o.login in kept)
+    short = len(final) < len(assignment.owners)
+    lost += [o.login for o in owners if o.login not in kept and o.login not in lost]
+    return replace(assignment, owners=final), lost if short else []
 
 
 def repo_owners(
@@ -838,7 +944,7 @@ def summarize(results: list[RepoResult], *, assign: bool) -> list[str]:
         for a in result.assignments:
             pr = f"{a.pr.repo}#{a.pr.number}"
             if not a.owners:
-                lines.append(f"{pr}: no owner, no assignable committer or team member")
+                lines.append(f"{pr}: no owner, no committer or team member to pick")
                 continue
             owners = ", ".join(_describe(o, a.pr) for o in a.owners)
             short = "" if len(a.owners) > 1 else "; no second developer to pick"

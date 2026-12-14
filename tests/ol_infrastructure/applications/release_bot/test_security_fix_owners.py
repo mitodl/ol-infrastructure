@@ -33,6 +33,10 @@ def _issue(number, title, *, state="open", assignees=(), is_pr=True):
     issue.html_url = f"https://github.com/mitodl/repo/pull/{number}"
     issue.assignees = [_user(a) for a in assignees]
     issue.pull_request = object() if is_pr else None
+    # Like PyGithub, adding assignees refreshes the issue from GitHub's reply.
+    issue.add_to_assignees.side_effect = lambda *logins: issue.assignees.extend(
+        _user(login) for login in logins
+    )
     # No assignment history unless a test gives it one (see _assigned).
     issue.requester.graphql_query.return_value = (
         {},
@@ -314,7 +318,7 @@ def test_summarize_one_line_per_pr_and_failure():
         "mitodl/repo#5: would assign (dry run) dave (already assigned), alice",
         "mitodl/repo#8: would assign (dry run) eve; no second developer to pick",
         "mitodl/repo#9: would assign (dry run) eve, finn (team fallback)",
-        "mitodl/repo#7: no owner, no assignable committer or team member",
+        "mitodl/repo#7: no owner, no committer or team member to pick",
         "mitodl/hacksnack: couldn't read it (404)",
     ]
 
@@ -462,24 +466,35 @@ def test_pick_owners_never_repeats_an_assignee_from_the_fallback():
     assert _logins(one) == ("tina",)
 
 
-def test_repo_owners_uses_assignable_team_members_when_committers_are_short(
-    repo, monkeypatch
-):
+def test_repo_owners_uses_team_members_when_committers_are_short(repo, monkeypatch):
     monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
     fix = _issue(5, "Update x [SECURITY]")
     _issues_by_state(repo, [fix])
     repo.get_commits.return_value = [_commit("alice")]
-    repo.has_in_assignees.side_effect = lambda login: login != "nope"
+    # GitHub's check says no to team members with private org membership
+    # under the App's token; they are picked anyway.
+    repo.has_in_assignees.side_effect = lambda login: login == "alice"
 
-    result = so.repo_owners(
-        "mitodl/repo", NOW, ASSIGN, ["alice", "nope", "tina", "tom"]
-    )
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "tina", "tom"])
 
     fix.add_to_assignees.assert_called_once_with("alice", "tina")
     (assignment,) = result.assignments
     assert [o.from_team for o in assignment.owners] == [False, True]
-    # Stops checking once the one open slot is filled.
-    assert "tom" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_repo_owners_fills_every_slot_from_the_teams(repo, monkeypatch):
+    """No committers: each PR gets two team members, spread across the team."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    _issues_by_state(repo, [_issue(n, "Update x [SECURITY]") for n in (1, 2)])
+    repo.get_commits.return_value = []
+    repo.has_in_assignees.return_value = False
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina", "tom", "uma", "val"])
+
+    assert [_logins(a) for a in result.assignments] == [
+        ("tina", "tom"),
+        ("uma", "val"),
+    ]
 
 
 def test_repo_owners_leaves_the_teams_alone_with_two_committers(repo):
@@ -489,7 +504,132 @@ def test_repo_owners_leaves_the_teams_alone_with_two_committers(repo):
     result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina"])
 
     assert _logins(result.assignments[0]) == ("alice", "bob")
-    assert "tina" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_repo_owners_keeps_team_committers_the_assignee_check_rejects(repo):
+    """Under the App's token the check says no to private org members."""
+    _issues_by_state(repo, [_issue(5, "Update x [SECURITY]")])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+    repo.has_in_assignees.return_value = False
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["alice", "tina"])
+
+    # alice is on a team, so she stays a committer; bob isn't, so he's dropped
+    # and tina fills in from the team.
+    (assignment,) = result.assignments
+    assert [(o.login, o.from_team) for o in assignment.owners] == [
+        ("alice", False),
+        ("tina", True),
+    ]
+
+
+def _drops(issue, *dropped):
+    """Make GitHub silently leave *dropped* out when they're assigned to *issue*."""
+    issue.add_to_assignees.side_effect = lambda *logins: issue.assignees.extend(
+        _user(login) for login in logins if login not in dropped
+    )
+
+
+def test_repo_owners_reports_an_assignee_github_dropped_and_nobody_replaced(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "bob")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    # alice stuck, so she is an owner and gets the comment; bob's slot is
+    # reported as unfilled.
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: bob")
+    ]
+    fix.create_comment.assert_called_once()
+
+
+def test_repo_owners_replaces_a_dropped_team_member_for_the_whole_run(
+    repo, monkeypatch
+):
+    """Mbilal has no access here: tina replaces him, and #7 never tries him."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fixes = [_issue(n, f"Update {n} [SECURITY]") for n in (5, 6, 7)]
+    for fix in fixes:
+        _drops(fix, "mbilal")
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal", "tina"])
+
+    # Planned: #5 mbilal, #6 tina, #7 mbilal again (two people, three slots).
+    assert result.assign_failures == []
+    assert [_logins(a) for a in result.assignments] == [("alice", "tina")] * 3
+    first, _, last = fixes
+    assert [c.args for c in first.add_to_assignees.call_args_list] == [
+        ("alice", "mbilal"),
+        ("tina",),
+    ]
+    assert [c.args for c in last.add_to_assignees.call_args_list] == [("alice", "tina")]
+    # The comment names who GitHub actually kept.
+    assert "tina" in first.create_comment.call_args.args[0]
+    assert "mbilal" not in first.create_comment.call_args.args[0]
+
+
+def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "a", "b", "c", "d")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["a", "b", "c", "d"])
+
+    assert fix.add_to_assignees.call_count == so._ASSIGN_TRIES
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: a, b, c")
+    ]
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+
+
+def test_repo_owners_still_assigns_the_committer_when_no_replacement_is_left(
+    repo, monkeypatch
+):
+    """mbilal, dropped on #5, is planned again on #6 with nobody to replace him."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fixes = [_issue(n, f"Update {n} [SECURITY]") for n in (5, 6)]
+    for fix in fixes:
+        _drops(fix, "mbilal")
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal"])
+
+    second = fixes[1]
+    second.add_to_assignees.assert_called_once_with("alice")
+    assert [_logins(a) for a in result.assignments] == [("alice",), ("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: mbilal"),
+        (6, "not assigned: mbilal"),
+    ]
+    assert "alice" in second.create_comment.call_args.args[0]
+
+
+def test_repo_owners_never_treats_an_existing_assignee_as_dropped(repo):
+    """Dave was dropped elsewhere this run but is already on #6: he stays."""
+    fixes = [
+        _issue(5, "Update 5 [SECURITY]"),
+        _issue(6, "Update 6 [SECURITY]", assignees=("dave",)),
+    ]
+    _drops(fixes[0], "dave")
+    _drops(fixes[1])
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice"), _commit("dave")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    assert _logins(result.assignments[-1]) == ("dave", "alice")
+    assert (6, "not assigned: dave") not in [
+        (pr.number, s) for pr, s in result.assign_failures
+    ]
 
 
 def test_team_members_dedupes_and_excludes_bots_and_non_developers(monkeypatch):
@@ -942,3 +1082,50 @@ def test_repo_owners_reports_alerts_when_a_lock_refresh_cannot_be_read(repo):
 
     assert result.follow_up_error == "#5: 502"
     assert [a.package for a in result.unfixed] == ["tar"]
+
+
+def test_repo_owners_replaces_a_dropped_committer_with_the_next_committer(
+    repo, monkeypatch
+):
+    """Bob is dropped; carol, a third committer, fills in before any team member."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    _drops(fix, "bob")
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [
+        _commit("alice"),
+        _commit("alice"),
+        _commit("bob"),
+        _commit("bob"),
+        _commit("carol"),
+    ]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["tina"])
+
+    assert [_logins(a) for a in result.assignments] == [("alice", "carol")]
+    assert result.assign_failures == []
+
+
+def test_repo_owners_keeps_owners_assigned_before_a_retry_fails(repo, monkeypatch):
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fix = _issue(5, "Update x [SECURITY]")
+    calls = []
+
+    def add(*logins):
+        calls.append(logins)
+        if len(calls) > 1:
+            msg = "GitHub is down"
+            raise RuntimeError(msg)
+        fix.assignees.extend(_user(x) for x in logins if x != "mbilal")
+
+    fix.add_to_assignees.side_effect = add
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal", "tina"])
+
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: mbilal, tina")
+    ]
+    fix.create_comment.assert_called_once()
