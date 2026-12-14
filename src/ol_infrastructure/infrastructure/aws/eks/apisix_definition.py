@@ -16,10 +16,14 @@ import textwrap
 from pathlib import Path
 from typing import Any, Literal
 
+from packaging.version import Version
 from pulumi import Output
 from pydantic import BaseModel, ConfigDict
 
-from bridge.lib.constants import mit_learn_session_cookie_name
+from bridge.lib.constants import (
+    mit_learn_session_cookie_name,
+    not_spot_node_match_expression,
+)
 from bridge.lib.magic_numbers import DEFAULT_HTTPS_PORT
 from ol_infrastructure.components.services.apisix import (
     OIDC_RECOVERY_SHARED_DICT,
@@ -31,15 +35,43 @@ APISIX_CHART_REPOSITORY = "https://apache.github.io/apisix-helm-chart"
 APISIX_RELEASE_NAME = "apache-apisix"
 APISIX_INGRESS_CLASS = "apache-apisix"
 APISIX_NAMESPACE = "operations"
-# The chart's gatewayProxy.createDefault names it "<release>-config".
+# The apisix chart creates it for the bundled controller (chart 3.0.0+) and
+# names it ingress-controller.gatewayProxy.name, "<release>-config" by default.
 APISIX_GATEWAY_PROXY_NAME = f"{APISIX_RELEASE_NAME}-config"
 GATEWAY_NAME = "apisix"
 GATEWAY_ERROR_PAGES_CONFIGMAP_NAME = "apache-apisix-error-pages"
 # Renaming the rule replaces it (delete_before_replace), leaving a window with
 # no strip at all, so it keeps this name although it now does more.
 IDENTITY_HEADER_STRIP_RULE_NAME = "identity-header-strip"
+# nginx's HTTP/2 code up to 1.31.8 has a remote code execution bug
+# (CVE-2026-123007, CVE-2026-123633, "nginx2root"). APISIX 3.21.0, the first
+# release shipped by this chart version, lists both as fixed.
+APISIX_HTTP2_MIN_CHART_VERSION = Version("3.1.0")
 DEFAULT_CPU_REQUEST = "100m"
 DEFAULT_MEMORY_REQUEST = "400Mi"
+
+# APISIX 3.21's prometheus exporter renders every series into one string, stores
+# it in the `prometheus-cache` shared dict, and serves /apisix/prometheus/metrics
+# only from there. Once the string outgrows the dict the write fails ("no
+# memory" from exporter.lua), the cached copy ages out, and every scrape gets a
+# 500. Series never expire by default, and the `node` label is the upstream pod
+# IP, so each upstream rollout or scale event adds series for the life of the
+# APISIX pod. On applications-production in November 2026 the long-lived pods
+# reached up to 366 `node` values and a 22 MB rendering against the 10m
+# default, and every one of them stopped being scraped. The expiry is an idle timeout
+# (nginx-lua-prometheus-api7 renews it on each update), so it only drops series
+# nobody has hit for a day. A day rather than an hour because a host's 5xx
+# series can sit idle for hours between errors, and a series that expires and
+# reappears starts at 1, which rate() cannot see.
+APISIX_PROMETHEUS_IDLE_SERIES_EXPIRE_SECONDS = 86400
+APISIX_PROMETHEUS_EXPIRING_METRICS = (
+    "http_status",
+    "http_latency",
+    "bandwidth",
+    "upstream_status",
+)
+# Headroom over APISIX's 10m default for legitimate growth in routes and hosts.
+APISIX_PROMETHEUS_CACHE_SIZE = "32m"
 
 _ERROR_PAGES_DIR = Path(__file__).resolve().parent / "error_pages"
 
@@ -63,8 +95,8 @@ GATEWAY_SSL_CIPHERS = (
 )
 
 # APISIX's default enabled-plugins list for the version shipped by the pinned
-# chart (chart 2.19.x => APISIX 3.20.x), taken from
-# https://github.com/apache/apisix/blob/3.20.0/apisix/cli/config.lua
+# chart (chart 3.1.x => APISIX 3.21.x), taken from
+# https://github.com/apache/apisix/blob/3.21.0/apisix/cli/config.lua
 #
 # Setting ``apisix.plugins`` in the Helm values REPLACES this default list
 # rather than extending it, so the full list must be reproduced here.  We do
@@ -73,18 +105,19 @@ GATEWAY_SSL_CIPHERS = (
 #
 # ``server-info`` is absent here because upstream comments it out of its own
 # default list ("deprecated and will be removed in a future release") in both
-# 3.17 through 3.20.  This list is the active set, so it stays out -- no local
+# 3.17 through 3.21.  This list is the active set, so it stays out -- no local
 # exception to carry forward on the next upgrade.
 #
 # 3.18 adds ``ai-cache``, ``ai-lakera-guard`` and ``ldap-auth-advanced`` to the
 # defaults and removes none.  3.19 adds ``openapi-to-mcp`` and
 # ``websocket-proxy``.  3.20 adds ``request-decompress`` and removes
-# ``mcp-bridge``, whose module no longer ships.
+# ``mcp-bridge``, whose module no longer ships.  3.21's config.lua is
+# identical to 3.20's.
 #
 # IMPORTANT: revisit this list on every APISIX major/minor upgrade.  If it
 # drifts from the APISIX default for the running version, plugins omitted here
 # will stop loading.  ``opentelemetry`` is appended at the end below.
-APISIX_DEFAULT_PLUGINS_3_20: list[str] = [
+APISIX_DEFAULT_PLUGINS_3_21: list[str] = [
     "real-ip",
     "ai",
     "client-control",
@@ -199,7 +232,7 @@ APISIX_DEFAULT_PLUGINS_3_20: list[str] = [
 # Full enabled-plugins list applied via the Helm chart: APISIX defaults plus the
 # opentelemetry plugin, which emits OTLP traces (not metrics) for every request.
 APISIX_ENABLED_PLUGINS: list[str] = [
-    *APISIX_DEFAULT_PLUGINS_3_20,
+    *APISIX_DEFAULT_PLUGINS_3_21,
     "opentelemetry",
 ]
 
@@ -308,6 +341,13 @@ class ApisixGatewayConfig(BaseModel):
     # PluginConfigs already exist; OLApisixRoute names the PluginConfig by a
     # plain string, so Pulumi does not order a new pair either.
     admission_webhook_enabled: bool
+    # Whether the controller subchart installs the standard-channel Gateway
+    # API CRDs. Since chart 3.0.0 they are templates, so skip_crds no longer
+    # keeps them out; clusters that install the bundle themselves turn this off.
+    install_gateway_api_crds: bool
+    # Use http2_safe_chart() for the chart being deployed: a rollback through
+    # the APISIX_CHART override must not turn HTTP/2 on over an affected nginx.
+    http2_enabled: bool
     trusted_ca: ApisixTrustedCA | None = None
     pod_annotations: dict[str, str] | None = None
 
@@ -319,6 +359,11 @@ class ApisixGatewayConfig(BaseModel):
     def effective_memory_limit(self) -> str:
         """Return memory_limit, or double memory_request when it is unset."""
         return self.memory_limit or _double_memory_quantity(self.memory_request)
+
+
+def http2_safe_chart(chart_version: str) -> bool:
+    """Return whether the chart's APISIX image is past the nginx HTTP/2 RCE."""
+    return Version(chart_version) >= APISIX_HTTP2_MIN_CHART_VERSION
 
 
 def gateway_error_pages() -> dict[str, str]:
@@ -449,21 +494,11 @@ def _high_availability_values(ha: ApisixHighAvailability) -> dict[str, Any]:
     # gateway pod is already disrupted. The node termination handler logged
     # rejected evictions for 37 gateway pods in Production over the 14 days
     # to 2026-11-16. A pod that is never evicted dies with its node and
-    # resets the client connections it holds. NotIn matches nodes
-    # without the label too, so this admits the on-demand core node groups
-    # and steers Karpenter to on-demand capacity when it provisions.
+    # resets the client connections it holds.
     placement["affinity"]["nodeAffinity"] = {
         "requiredDuringSchedulingIgnoredDuringExecution": {
             "nodeSelectorTerms": [
-                {
-                    "matchExpressions": [
-                        {
-                            "key": "karpenter.sh/capacity-type",
-                            "operator": "NotIn",
-                            "values": ["spot"],
-                        }
-                    ]
-                }
+                {"matchExpressions": [not_spot_node_match_expression()]}
             ]
         }
     }
@@ -604,6 +639,10 @@ def _nginx_values(env_suffix: str) -> dict[str, Any]:
                 "name": OIDC_RECOVERY_SHARED_DICT,
                 "size": OIDC_RECOVERY_SHARED_DICT_SIZE,
             },
+        ],
+        # A meta-level dict in APISIX 3.21; APISIX merges this over its defaults.
+        "metaLuaSharedDicts": [
+            {"name": "prometheus-cache", "size": APISIX_PROMETHEUS_CACHE_SIZE},
         ],
         "logs": {
             "enableAccessLog": True,
@@ -906,6 +945,14 @@ def apisix_helm_values(config: ApisixGatewayConfig) -> dict[str, Any]:
                 # Redirect http requests to port 443, not APISIX's
                 # internal TLS port 9443 (hq#10999)
                 "redirect": {"https_port": DEFAULT_HTTPS_PORT},
+                # The chart deep-merges this over the export_addr/export_uri it
+                # derives from ``apisix.prometheus`` below.
+                "prometheus": {
+                    "metrics": {
+                        metric: {"expire": APISIX_PROMETHEUS_IDLE_SERIES_EXPIRE_SECONDS}
+                        for metric in APISIX_PROMETHEUS_EXPIRING_METRICS
+                    },
+                },
                 **(
                     {"opentelemetry": otel_plugin_metadata}
                     if config.otel_tracing_enabled
@@ -920,12 +967,8 @@ def apisix_helm_values(config: ApisixGatewayConfig) -> dict[str, Any]:
             # Chart default is true, which sends "Server: APISIX/<version>"
             # on every response (hq#14079).
             "enableServerTokens": False,
-            # Chart default is true. nginx's HTTP/2 code up to 1.31.8 has a
-            # remote code execution bug (CVE-2026-123007, CVE-2026-123633,
-            # "nginx2root"), and every APISIX runtime so far bundles an affected
-            # nginx. Turn it back on once APISIX ships a runtime on nginx 1.31.9+.
-            # Clients fall back to HTTP/1.1; no route serves gRPC.
-            "enableHTTP2": False,
+            # See APISIX_HTTP2_MIN_CHART_VERSION. Clients fall back to HTTP/1.1.
+            "enableHTTP2": config.http2_enabled,
             # Enable comprehensive per-phase request lifecycle tracing
             # (SSL/SNI, rewrite, access, header_filter, body_filter, log).
             # Available since chart 2.16.0; without it OpenTelemetry only
@@ -1002,8 +1045,12 @@ def apisix_helm_values(config: ApisixGatewayConfig) -> dict[str, Any]:
                     "port": 9180,
                 },
             },
+            "crds": {"gatewayAPI": {"enabled": config.install_gateway_api_crds}},
+            # Since chart 3.0.0 the apisix chart itself renders this
+            # GatewayProxy from these fields, pointing it at its own Admin API
+            # Service with apisix.admin.credentials.admin, so neither the
+            # service nor the admin key is repeated here.
             "gatewayProxy": {
-                "createDefault": True,
                 "publishService": "apache-apisix-gateway",
                 # Global plugin metadata, keyed by plugin name, shared by
                 # every instance of that plugin.  The ingress controller
@@ -1018,21 +1065,6 @@ def apisix_helm_values(config: ApisixGatewayConfig) -> dict[str, Any]:
                     if config.otel_tracing_enabled
                     else {}
                 ),
-                "provider": {
-                    "type": "ControlPlane",
-                    "controlPlane": {
-                        "service": {
-                            "name": "apache-apisix-admin",
-                            "port": 9180,
-                        },
-                        "auth": {
-                            "type": "AdminKey",
-                            "adminKey": {
-                                "value": config.admin_key,
-                            },
-                        },
-                    },
-                },
             },
             "deployment": _ingress_controller_deployment_values(config),
             # The ingress-controller sub-chart's built-in PDB is disabled because

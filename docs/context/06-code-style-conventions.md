@@ -154,9 +154,8 @@ All linting is configured in `pyproject.toml`:
 line-length = 88
 target-version = "py312"
 
-[tool.mypy]
-python_version = "3.12"
-strict = true
+[tool.ty.environment]
+python-version = "3.12"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]  # errors, pyflakes, warnings, isort
@@ -166,5 +165,5 @@ Run validation:
 ```bash
 uv run ruff format src/    # Auto-format
 uv run ruff check src/     # Check for issues
-uv run mypy src/           # Type check
+uv run prek run ty --all-files  # Type check
 ```

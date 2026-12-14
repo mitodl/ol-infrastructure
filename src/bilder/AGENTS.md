@@ -144,7 +144,7 @@ packer validate src/bilder/images/<name>/  # validate template syntax
 
 uv run ruff format src/bilder/
 uv run ruff check src/bilder/
-uv run mypy src/bilder/
+uv run prek run ty --all-files   # type checks the whole repo
 ```
 
 ## Where NOT to put code

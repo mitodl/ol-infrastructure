@@ -26,12 +26,6 @@ config:
     limits:
       cpu: 500m
       memory: 512Mi
-  # Held on 25.8 while QA canaries 26.3 (CLICKHOUSE_SERVER_VERSION). Drop this
-  # pin and set compatibility to '25.8' in the change that moves Production.
-  clickhouse:version: 25.8.33.10003.altinitystable
-  # Left from the 24.8 -> 25.8 roll; every replica has run 25.8 since
-  # 2026-10-21.
-  clickhouse:compatibility: '24.8'
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   clickhouse:admin_password:
@@ -42,15 +36,26 @@ config:
     secure: v1:0YujLV7roc1zswg9:ox0Z4DETZ/LbiUgtBVe6rZv8uytuXkA33GnYRcwNauHglXKz3OaK7sZqsuqEpnMYZWppNBEwQrM=
   clickhouse:interserver_password:
     secure: v1:+DjkW8BtVkEq/axg:jiuaq5r7vTdvD+dGd/nalC8j0XQ33+BDBB+SJSyLsc0nb/Yq/wbom7f8VtHAefRISEZutCUdL8PfjkY=
-  # Set to "true" only after the apply that adds interserver_password has
-  # restarted every replica (see INTERSERVER_CREDENTIALS_XML in __main__.py).
-  clickhouse:interserver_credentials_enabled: "false"
-  # Set to "true" only after Keeper is verified serving TLS on 9281 in this
-  # environment; flipping it restarts every replica (see keeper_tls_enabled
-  # in __main__.py).
-  clickhouse:keeper_tls_enabled: "false"
-  # Set to "true" only after every chi-* pod mounts /etc/clickhouse-server/tls
-  # (see tls_listeners_enabled in __main__.py). Apply opik after this stack.
-  clickhouse:tls_listeners_enabled: "false"
+  # Second step of the interserver credentials rollout; every replica had the
+  # password env var on 2026-11-23 (see INTERSERVER_CREDENTIALS_XML).
+  clickhouse:interserver_credentials_enabled: "true"
+  # Keeper served verified TLS on 9281 and the live operator's zookeeper/*
+  # restart rule was "no" when checked on 2026-11-24, so the servers reload the
+  # new Keeper port without a restart, as CI and QA did that day (see
+  # keeper_tls_enabled in __main__.py).
+  clickhouse:keeper_tls_enabled: "true"
+  # Every chi-* pod had /etc/clickhouse-server/tls mounted when checked on
+  # 2026-11-24 (see tls_listeners_enabled in __main__.py). Apply opik only
+  # after the operator has restarted every replica onto 8443.
+  clickhouse:tls_listeners_enabled: "true"
+  # Stays off until QA has run cluster queries as a non-default user with the
+  # secret on (see cluster_secret_enabled in __main__.py).
+  clickhouse:cluster_secret_enabled: "false" # pragma: allowlist secret
+  # Vault-issued ClickHouse users (database-clickhouse mount). The password is
+  # 40 random alphanumerics: it sits in a Go MySQL DSN, where @, / and : would
+  # break parsing.
+  clickhouse:vault_database_enabled: "true"
+  clickhouse:vault_admin_password:
+    secure: v1:8C9EgCxB4LVTbOGO:po3GnKA+NJcouZfA2feXSAOgINbXT8sbhqB8vB0iRtpDgPiyOmVHKyRmWLFyx62JxRK81JPEzSA=
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHi3FG4qowC3UzOLWOAA4Y9/RTwqKjovG3wyVVYDxkR+zAHLtEgrQCjsmuo8KCBdgudpAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMxIEgSqVA8a3Tn4V6AgEQgDsUrzePlDlRE3LsXGQFZyYL8ydnDXuwV+uBRwua0UHc7xdUZxcCGUISGouz5NLtQeQ5AhlfyjsTrQAtWQ==

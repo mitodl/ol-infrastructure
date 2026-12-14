@@ -96,8 +96,8 @@ sys.exit(0 if sys.argv[1] in stacks else 1)
 }
 
 # Throw away a stack's state. `pulumi stack rm` deletes Pulumi.<stack>.yaml
-# along with it, and that config file is checked into this repo — save and
-# restore it. Returns nonzero if the state is still there afterwards, so
+# along with it, and that config file is either checked into this repo or, for
+# the core stack, the developer's own settings — save and restore it. Returns nonzero if the state is still there afterwards, so
 # callers stop rather than proceeding to delete the cluster.
 discard_stack_state() {
     local dir="$1" stack="$2" label="$3"
@@ -228,6 +228,9 @@ kept_image_volumes() {
 # Every failure returns nonzero, so with `set -e` teardown stops before
 # `k3d cluster delete`. The cluster's own copy of its images is still there
 # for a retry, or for --drop-images.
+#
+# Migration shim, added 2026-10-28: after 2026-12-27, remove the copy and
+# keep only the stop. Every cluster created since mounts the named volumes.
 keep_node_images() {
     local node vol src nodes
     # No mapfile and no expanding a possibly empty array: macOS ships bash
@@ -327,7 +330,16 @@ if cluster_listed; then
     log "  Ensuring cluster is running..."
     if ! k3d cluster list 2>/dev/null | grep -q "^${CLUSTER_NAME}.*1/1"; then
         log "  Starting cluster for resource cleanup..."
-        k3d cluster start "${CLUSTER_NAME}"
+        # Stop it first: with the server down, the agents and the load
+        # balancer can still be running and holding the server's fixed IP
+        # (see `subnet:` in k3d-config.yaml), and the start then fails.
+        k3d cluster stop "${CLUSTER_NAME}"
+        if ! k3d cluster start "${CLUSTER_NAME}"; then
+            warn "Could not start cluster '${CLUSTER_NAME}'; nothing was destroyed."
+            warn "If the output above says 'Address already in use', the registry may hold the"
+            warn "server's fixed IP: run 'docker stop k3d-registry.localhost' and re-run teardown."
+            exit 1
+        fi
         sleep 10  # Give cluster time to stabilize
         ok "Cluster started."
     else
@@ -342,6 +354,12 @@ if cluster_listed; then
 
     log "  Destroying learn-ai stack..."
     destroy_stack "local-dev/apps/learn-ai/pulumi" "Dev" "learn-ai"
+
+    log "  Destroying ol-analytics-api stack..."
+    destroy_stack "local-dev/apps/ol-analytics-api/pulumi" "Dev" "ol-analytics-api"
+
+    log "  Destroying mit-learn-nextjs stack..."
+    destroy_stack "local-dev/apps/mit-learn-nextjs/pulumi" "Dev" "mit-learn-nextjs"
 
     # Destroy apps_infra before core (it depends on core stack)
     log "  Destroying apps_infra stack..."
@@ -378,6 +396,8 @@ else
     log "Checking for Pulumi state left behind by the missing cluster..."
     drop_orphan_stack "local-dev/apps/mitxonline/pulumi" "Dev" "mitxonline"
     drop_orphan_stack "local-dev/apps/learn-ai/pulumi" "Dev" "learn-ai"
+    drop_orphan_stack "local-dev/apps/ol-analytics-api/pulumi" "Dev" "ol-analytics-api"
+    drop_orphan_stack "local-dev/apps/mit-learn-nextjs/pulumi" "Dev" "mit-learn-nextjs"
     drop_orphan_stack "local-dev/infra/apps_infra" "local-dev.apps-infra.Dev" "Apps infrastructure"
     drop_orphan_stack "local-dev/infra/core" "local-dev.core.Dev" "Core infrastructure"
     cd "${REPO_ROOT}"

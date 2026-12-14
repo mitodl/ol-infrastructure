@@ -29,8 +29,10 @@ from typing import Any
 
 import boto3
 import cyclopts
-import httpx
+import httpx2
 from kubernetes import client, config
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 # Constants for resource conversion
 MEMORY_UNITS = {
@@ -1033,7 +1035,7 @@ def get_instance_pricing_fallback(
 
         # Fetch pricing data from instances.vantage.sh
         url = f"https://instances.vantage.sh/api/ec2/pricing/{vantage_region}/on-demand/index.json"
-        with httpx.Client(timeout=10) as client:
+        with httpx2.Client(timeout=10, verify=CERTIFI_SSL_CONTEXT) as client:
             response = client.get(url)
             response.raise_for_status()
             pricing_data = response.json()

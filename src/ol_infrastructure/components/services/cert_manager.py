@@ -16,10 +16,14 @@ class OLCertManagerCertConfig(BaseModel):
     dest_secret_name: str
     dns_names: list[str]
     letsencrypt_env: Literal["staging", "production"] = "production"
-    # Issue from a namespace-local Issuer instead of the Let's Encrypt
-    # ClusterIssuer, e.g. a private CA whose certificates only in-cluster peers
-    # need to trust. letsencrypt_env is ignored when this is set.
+    # Issue from this issuer instead of the Let's Encrypt ClusterIssuer, e.g. a
+    # private CA whose certificates only in-cluster peers need to trust. A
+    # namespace-local Issuer unless issuer_kind says otherwise. letsencrypt_env
+    # is ignored when this is set.
     issuer_name: str | None = None
+    # A cluster-wide issuer other than Let's Encrypt is a ClusterIssuer, e.g.
+    # local-dev's CA (LOCAL_CA_ISSUER in lib/local_dev_program.py).
+    issuer_kind: Literal["Issuer", "ClusterIssuer"] = "Issuer"
     # Certificate lifetime as a Go duration, e.g. "87600h". cert-manager defaults
     # to 90 days.
     duration: str | None = None
@@ -94,7 +98,7 @@ class OLCertManagerCert(pulumi.ComponentResource):
         # Ref: https://cert-manager.io/docs/usage/certificate/
         # Ref: https://cert-manager.io/docs/reference/api-docs/#cert-manager.io/v1.Certificate
         issuer_ref = (
-            {"name": cert_config.issuer_name, "kind": "Issuer"}
+            {"name": cert_config.issuer_name, "kind": cert_config.issuer_kind}
             if cert_config.issuer_name
             else {
                 "name": f"letsencrypt-{cert_config.letsencrypt_env}",

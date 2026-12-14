@@ -102,6 +102,12 @@ def test_init_snippets_and_dictionaries_are_top_level():
     assert 'table redirects {\n  "/a": {"301|keep|/c?d="e%20f""},\n}' in vcl
 
 
+def test_backends_are_declared_before_the_subroutines_that_name_them():
+    suite = VclSuite(name="backends", snippets=[], backends=["F_origin"])
+    vcl = render_main_vcl(suite)
+    assert vcl.index("backend F_origin {") < vcl.index("sub vcl_recv")
+
+
 @pytest.mark.parametrize(
     ("items", "match"),
     [

@@ -11,6 +11,9 @@ from bridge.lib.magic_numbers import (
 from ol_infrastructure.applications.jupyterhub.deployment import (
     provision_jupyterhub_deployment,
 )
+from ol_infrastructure.applications.jupyterhub.fastly_service import (
+    provision_jupyterhub_fastly,
+)
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
@@ -344,3 +347,10 @@ for deployment_config in deployment_configs:
         service_account_name=jupyterhub_info.service_account_name,
         service_trust_role=jupyterhub_trust_role,
     )
+    if deployment_config.get("fastly_enabled"):
+        provision_jupyterhub_fastly(
+            stack_info,
+            domain_name=deployment_config["domain"],
+            origin_domain=deployment_config["origin_domain"],
+            cutover=deployment_config.get("fastly_cutover", False),
+        )

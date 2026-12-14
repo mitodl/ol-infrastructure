@@ -17,6 +17,7 @@ Requires the ``substructure.aws.eks.data.*`` stack to be deployed (which install
 the NVMe DaemonSet and local-path-provisioner) before deploying to QA/Production.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from textwrap import dedent
@@ -28,12 +29,26 @@ import pulumi_tls as tls
 import pulumi_vault as vault
 from pulumi import Config, Output, ResourceOptions, export
 
-from bridge.lib.constants import CLICKHOUSE_NAMESPACE
-from bridge.lib.magic_numbers import CLICKHOUSE_TERMINATION_GRACE_SECONDS
+from bridge.lib.constants import (
+    CLICKHOUSE_NAMESPACE,
+    not_spot_node_match_expression,
+)
+from bridge.lib.magic_numbers import (
+    CLICKHOUSE_TERMINATION_GRACE_SECONDS,
+    EIGHT_HOURS_SECONDS,
+    SECONDS_IN_ONE_DAY,
+)
 from bridge.lib.versions import (
     CLICKHOUSE_KEEPER_VERSION,
     CLICKHOUSE_OPERATOR_VERSION,  # noqa: F401 — for traceability
     CLICKHOUSE_SERVER_VERSION,
+    VAULT_PLUGIN_STARROCKS_SHA256,
+)
+from ol_infrastructure.applications.clickhouse.vault_database_roles import (
+    OPIK_CUTOVER_ROLE,
+    REVOCATION_STATEMENTS,
+    VAULT_ADMIN_GRANTS,
+    opik_cutover_creation_statements,
 )
 from ol_infrastructure.components.applications.eks import (
     OLEKSAuthBinding,
@@ -180,6 +195,10 @@ INTERSERVER_CREDENTIALS_XML = dedent(f"""\
       </interserver_http_credentials>
     </clickhouse>
 """)
+# Key in the clickhouse-interserver-credentials Secret and the Vault KV
+# `credentials` entry holding the `default` cluster's secret; see
+# cluster_secret_enabled.
+CLUSTER_SECRET_KEY = "cluster_secret"  # noqa: S105  # pragma: allowlist secret
 CLICKHOUSE_LOOPBACK_NETWORKS = ("127.0.0.1", "::1")
 # Names the operator derives its per-host Services from: chi-<chi>-<cluster>-
 # <shard>-<replica> and chk-<chk>-<cluster>-<shard>-<replica>.
@@ -188,7 +207,12 @@ CHK_CLUSTER_NAME = "cluster1"
 # TLS listeners, next to the plaintext ones rather than replacing them.
 CLICKHOUSE_HTTPS_PORT = 8443
 CLICKHOUSE_NATIVE_TLS_PORT = 9440
+# The server's mysql_port in every env. It serves TLS whenever openSSL/server
+# is configured, which tls_listeners_enabled does.
+CLICKHOUSE_MYSQL_PORT = 9004
 KEEPER_TLS_PORT = 9281
+VAULT_DATABASE_DEFAULT_TTL_SECONDS = EIGHT_HOURS_SECONDS
+VAULT_DATABASE_MAX_TTL_SECONDS = 7 * SECONDS_IN_ONE_DAY
 CLICKHOUSE_TLS_DIR = "/etc/clickhouse-server/tls"
 KEEPER_TLS_DIR = "/etc/clickhouse-keeper/tls"
 TLS_DISABLED_PROTOCOLS = "sslv2,sslv3,tlsv1,tlsv1_1"
@@ -270,23 +294,32 @@ IO_OPTIMIZED_TOLERATION = kubernetes.core.v1.TolerationArgs(
     value="true",
     effect="NoSchedule",
 )
-IO_OPTIMIZED_NODE_AFFINITY = kubernetes.core.v1.AffinityArgs(
-    node_affinity=kubernetes.core.v1.NodeAffinityArgs(
-        required_during_scheduling_ignored_during_execution=kubernetes.core.v1.NodeSelectorArgs(
-            node_selector_terms=[
-                kubernetes.core.v1.NodeSelectorTermArgs(
-                    match_expressions=[
-                        kubernetes.core.v1.NodeSelectorRequirementArgs(
-                            key="ol.mit.edu/io_optimized",
-                            operator="In",
-                            values=["true"],
-                        )
-                    ]
-                )
-            ]
+
+
+def _stateful_node_affinity(*, use_io_optimized: bool) -> dict[str, Any]:
+    """Keep ClickHouse and Keeper pods off Spot, and on io-optimized nodes if used.
+
+    A Spot interruption evicts the pod with two minutes' notice and the PDB
+    allows it, since only one replica goes. Production replica 0 was recreated
+    that way on 2026-11-23 23:46Z and 2026-11-24 16:25Z (Karpenter and
+    aws-node-termination-handler evictions in the EKS audit log, then an EC2
+    BidEvictedEvent for each node), dropping Opik's Liquibase target each time.
+
+    :param use_io_optimized: Also require the io-optimized node label.
+    :returns: A pod ``affinity.nodeAffinity`` value.
+    :rtype: dict[str, Any]
+    """
+    match_expressions: list[dict[str, Any]] = [not_spot_node_match_expression()]
+    if use_io_optimized:
+        match_expressions.append(
+            {"key": "ol.mit.edu/io_optimized", "operator": "In", "values": ["true"]}
         )
-    )
-)
+    return {
+        "requiredDuringSchedulingIgnoredDuringExecution": {
+            "nodeSelectorTerms": [{"matchExpressions": match_expressions}]
+        }
+    }
+
 
 # Profiles and quotas are expressed in the Altinity operator's native
 # slash-path map form (configuration.profiles / configuration.quotas). The
@@ -460,22 +493,9 @@ def _create_clickhouse_keeper_installation(  # noqa: PLR0913
                 }
             ]
         }
-    if use_io_optimized:
-        affinity["nodeAffinity"] = {
-            "requiredDuringSchedulingIgnoredDuringExecution": {
-                "nodeSelectorTerms": [
-                    {
-                        "matchExpressions": [
-                            {
-                                "key": "ol.mit.edu/io_optimized",
-                                "operator": "In",
-                                "values": ["true"],
-                            }
-                        ]
-                    }
-                ]
-            }
-        }
+    affinity["nodeAffinity"] = _stateful_node_affinity(
+        use_io_optimized=use_io_optimized
+    )
 
     return ebs_storageclass_output.apply(
         lambda sc: kubernetes.apiextensions.CustomResource(
@@ -548,7 +568,7 @@ def _create_clickhouse_keeper_installation(  # noqa: PLR0913
                             "spec": {
                                 "securityContext": {"fsGroup": 101},
                                 **io_scheduling,
-                                **({"affinity": affinity} if affinity else {}),
+                                "affinity": affinity,
                                 **(
                                     {
                                         "topologySpreadConstraints": _zone_spread(
@@ -634,6 +654,7 @@ def _create_clickhouse_installation(  # noqa: PLR0913
     users_secret_name: str,
     interserver_secret_name: str,
     interserver_credentials_enabled: bool,
+    cluster_secret_enabled: bool,
     client_networks: "Output[list[str]]",
     irsa_role_arn: "Output[str]",
     keeper_installation: "Output[kubernetes.apiextensions.CustomResource]",
@@ -645,6 +666,7 @@ def _create_clickhouse_installation(  # noqa: PLR0913
     tls_certificate: Any,
     tls_listeners_enabled: bool,
     keeper_tls_enabled: bool,
+    vault_admin_networks: "Output[list[str]] | None",
     reconcile_task_id: str | None,
 ) -> "Output[kubernetes.apiextensions.CustomResource]":
     """Build the ClickHouseInstallation CRD and return it wrapped in an Output.
@@ -666,63 +688,20 @@ def _create_clickhouse_installation(  # noqa: PLR0913
         else []
     )
     ch_node_selector = IO_OPTIMIZED_NODE_SELECTOR if use_io_optimized else {}
-    ch_affinity = (
-        {
-            "podAntiAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": [
-                    {
-                        "labelSelector": {
-                            "matchLabels": {"clickhouse.altinity.com/chi": "clickhouse"}
-                        },
-                        "topologyKey": "kubernetes.io/hostname",
-                    }
-                ]
-            },
-            **(
+    ch_affinity: dict[str, Any] = {
+        "nodeAffinity": _stateful_node_affinity(use_io_optimized=use_io_optimized)
+    }
+    if ch_replicas > 1:
+        ch_affinity["podAntiAffinity"] = {
+            "requiredDuringSchedulingIgnoredDuringExecution": [
                 {
-                    "nodeAffinity": {
-                        "requiredDuringSchedulingIgnoredDuringExecution": {
-                            "nodeSelectorTerms": [
-                                {
-                                    "matchExpressions": [
-                                        {
-                                            "key": "ol.mit.edu/io_optimized",
-                                            "operator": "In",
-                                            "values": ["true"],
-                                        }
-                                    ]
-                                }
-                            ]
-                        }
-                    }
+                    "labelSelector": {
+                        "matchLabels": {"clickhouse.altinity.com/chi": "clickhouse"}
+                    },
+                    "topologyKey": "kubernetes.io/hostname",
                 }
-                if use_io_optimized
-                else {}
-            ),
+            ]
         }
-        if ch_replicas > 1
-        else (
-            {
-                "nodeAffinity": {
-                    "requiredDuringSchedulingIgnoredDuringExecution": {
-                        "nodeSelectorTerms": [
-                            {
-                                "matchExpressions": [
-                                    {
-                                        "key": "ol.mit.edu/io_optimized",
-                                        "operator": "In",
-                                        "values": ["true"],
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                }
-            }
-            if use_io_optimized
-            else {}
-        )
-    )
 
     # hot_storage_size is a Kubernetes quantity in Gi, e.g. "1500Gi"; anything
     # else fails the int() conversion.
@@ -824,12 +803,35 @@ def _create_clickhouse_installation(  # noqa: PLR0913
     # operator reads them at reconcile and bakes them into its usersd configmap.
     #
     # networks/ip limits both users to loopback (kubectl exec clickhouse-client)
-    # and the data cluster's pod subnets. NetworkPolicy is not enforced on the
-    # data clusters, so without this any host routed into the VPC, including
-    # pods in peered VPCs, could log in with a leaked password. Users changes
+    # and the data cluster's pod subnets. That holds whether or not the cluster
+    # enforces NetworkPolicy (eks:enable_network_policy), so a host routed into
+    # the VPC, including pods in peered VPCs, can't log in with a leaked
+    # password even if the policy below is loosened or enforcement is off. Users changes
     # reload without a restart.
     def _secret_ref(key: str) -> dict[str, Any]:
         return {"valueFrom": {"secretKeyRef": {"name": users_secret_name, "key": key}}}
+
+    # vault_admin is the login Vault's database secrets engine uses to create
+    # and drop the users it issues (vault_database_roles.py). networks is
+    # Vault's VPC, which reaches the pods only through the NLB below (it
+    # preserves the client IP, and only Vault's SG may use it), so no pod on
+    # the data cluster can log in as vault_admin even with its password.
+    # double_sha1 because the MySQL interface authenticates those users with
+    # mysql_native_password, which any MySQL client speaks; a sha256_password
+    # user needs TLS or the server's RSA key on that path. No
+    # access_management: ClickHouse refuses a users.xml user that sets it
+    # alongside grants (Code 36, and the server does not start), so the grants
+    # are the whole of its access.
+    def _vault_admin(networks: list[str]) -> dict[str, Any]:
+        return {
+            "vault_admin/password_double_sha1_hex": _secret_ref(
+                "vault_admin_double_sha1"
+            ),
+            "vault_admin/profile": "default",
+            "vault_admin/quota": "default",
+            "vault_admin/networks/ip": networks,
+            "vault_admin/grants/query": list(VAULT_ADMIN_GRANTS),
+        }
 
     def _users(networks: list[str]) -> dict[str, Any]:
         return {
@@ -850,6 +852,8 @@ def _create_clickhouse_installation(  # noqa: PLR0913
             # ACCESS_DENIED SELECT(...) ON system.parts). Enumerating grants lets us
             # add that one system-table read without opening the whole ``system``
             # database (preserving cross-tenant isolation vs. e.g. system.query_log).
+            # The same metrics job also reads disk names/types from
+            # ``system.disks``; the column list keeps paths and sizes hidden.
             #
             # ``default`` is granted in addition to ``opik_db``: opik's Liquibase
             # migrations hard-code the DATABASECHANGELOG / DATABASECHANGELOGLOCK
@@ -871,6 +875,7 @@ def _create_clickhouse_installation(  # noqa: PLR0913
                 "GRANT ALL ON opik_db.*",
                 "GRANT ALL ON default.*",
                 "GRANT SELECT ON system.parts",
+                "GRANT SELECT(name, type) ON system.disks",
                 "GRANT CLUSTER ON *.*",
             ],
         }
@@ -883,6 +888,7 @@ def _create_clickhouse_installation(  # noqa: PLR0913
         storage_config=storage_config_xml,
         irsa_role_arn=irsa_role_arn,
         client_networks=client_networks,
+        vault_admin_networks=vault_admin_networks or [],
     ).apply(
         lambda kwargs: kubernetes.apiextensions.CustomResource(
             f"clickhouse-installation-{env_suffix}",
@@ -933,6 +939,20 @@ def _create_clickhouse_installation(  # noqa: PLR0913
                                 "shardsCount": 1,
                                 "replicasCount": ch_replicas,
                             },
+                            **(
+                                {
+                                    "secret": {
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": interserver_secret_name,
+                                                "key": CLUSTER_SECRET_KEY,
+                                            }
+                                        }
+                                    }
+                                }
+                                if cluster_secret_enabled
+                                else {}
+                            ),
                         }
                     ],
                     "files": {
@@ -1021,9 +1041,19 @@ def _create_clickhouse_installation(  # noqa: PLR0913
                         ),
                     },
                     "quotas": _LLMOPS_QUOTAS,
-                    "users": _users(
-                        [*CLICKHOUSE_LOOPBACK_NETWORKS, *kwargs["client_networks"]]
-                    ),
+                    "users": {
+                        **_users(
+                            [
+                                *CLICKHOUSE_LOOPBACK_NETWORKS,
+                                *kwargs["client_networks"],
+                            ]
+                        ),
+                        **(
+                            _vault_admin(kwargs["vault_admin_networks"])
+                            if kwargs["vault_admin_networks"]
+                            else {}
+                        ),
+                    },
                 },
                 "templates": {
                     "podTemplates": [
@@ -1176,22 +1206,68 @@ opik_password = _require_password(
 _XML_SPECIAL_CHARACTERS = frozenset("<>&'\"")
 
 
-def _require_xml_safe(password: str) -> str:
-    if _XML_SPECIAL_CHARACTERS.intersection(password):
-        msg = (
-            "clickhouse:interserver_password must not contain any of "
-            f"{''.join(sorted(_XML_SPECIAL_CHARACTERS))}"
-        )
-        raise ValueError(msg)
-    return password
+def _require_xml_safe_secret(key: str) -> Output[str]:
+    def _check(value: str) -> str:
+        if _XML_SPECIAL_CHARACTERS.intersection(value):
+            msg = (
+                f"clickhouse:{key} must not contain any of "
+                f"{''.join(sorted(_XML_SPECIAL_CHARACTERS))}"
+            )
+            raise ValueError(msg)
+        return value
+
+    return clickhouse_config.require_secret(key).apply(_check)
 
 
-interserver_password = clickhouse_config.require_secret("interserver_password").apply(
-    _require_xml_safe
-)
+interserver_password = _require_xml_safe_secret("interserver_password")
 # Second step of the interserver credentials rollout (INTERSERVER_CREDENTIALS_XML).
 interserver_credentials_enabled = clickhouse_config.require_bool(
     "interserver_credentials_enabled"
+)
+# Gives the `default` cluster a shared secret, so cluster()/clusterAllReplicas()
+# run on the other replicas as the initial user under that user's own grants,
+# instead of as the passwordless `default` user. That has to be live before
+# `default` gets a password, or every cluster query fails auth. Distributed DDL
+# (ON CLUSTER) does not go through these connections and is unaffected.
+#
+# The peer trusts whatever initial user and client address the caller sends
+# once the hash of the secret checks out, and does not check that the caller is
+# a cluster member. So the secret is as good as every user's password, admin's
+# included, from anywhere that reaches 9000. The connections are plaintext 9000,
+# so a sniffed query exposes a hash an attacker can brute-force offline: use a
+# long random value (48 alphanumerics), not the operator's `auto` secret, which
+# is 10 to 20 letters.
+#
+# The operator adds it to every server pod as CLICKHOUSE_INTERNODE_CLUSTER_SECRET
+# and renders <secret from_env=...> into remote_servers for `default` and its
+# generated all-replicated/all-sharded/all-clusters clusters, in the shared configd
+# ConfigMap. Its restart check (IsConfigurationChangeRequiresReboot) does not
+# look at clusters, so the pod template change rolls each replica as a plain
+# StatefulSet update. The ConfigMap reaches every pod first; on a pod that has
+# not restarted yet the variable is unset, the server resolves the secret to
+# empty and keeps connecting as `default`. Until the roll finishes, a cluster
+# query started on a restarted replica fails on a peer that has not restarted
+# (Code 516, "Interserver authentication failed (no salt/cluster secret)"); the
+# reverse direction still works. Don't flip it while a cutover backfill or
+# anything else that fans out across replicas is running.
+#
+# VSO adds the key to clickhouse-interserver-credentials after Pulumi has moved
+# on, so the first apply targets the KV secret and the VaultStaticSecret, then
+# applies the rest once the key is there; a replica restarted before then fails
+# with CreateContainerConfigError until VSO catches up.
+#
+# Pods read the variable only at start, so changing clickhouse:cluster_secret
+# means restarting every replica; fan-out between replicas holding different
+# values fails in both directions until they all have.
+#
+# Turning it off is the same two steps in reverse. One apply would also drop
+# the key from the Secret, and a replica the operator has not rolled yet that
+# restarts in the meantime fails with CreateContainerConfigError. Apply the CHI
+# alone first (--target), let every replica roll, then apply the rest. See
+# "The `default` cluster secret" in docs/clickhouse-llmops-runbook.md.
+cluster_secret_enabled = clickhouse_config.require_bool("cluster_secret_enabled")
+cluster_secret = (
+    _require_xml_safe_secret("cluster_secret") if cluster_secret_enabled else None
 )
 # Turns on the server's 8443 and 9440 listeners. Rolled out in two applies,
 # like the interserver credentials, because the settings and the certificate
@@ -1248,6 +1324,50 @@ if keeper_tls_enabled and not tls_listeners_enabled:
 # prefixed IDs are excluded), so a new value forces a reconcile of an
 # otherwise unchanged CHI. Unset in normal operation.
 reconcile_task_id = clickhouse_config.get("reconcile_task_id")
+# Vault's database secrets engine issuing ClickHouse users (see "Vault dynamic
+# credentials" below). QA first. Turning it on adds vault_admin's password
+# env var to the pod template, so the operator restarts every replica once.
+vault_database_enabled = clickhouse_config.require_bool("vault_database_enabled")
+
+
+def _require_dsn_safe(password: str) -> str:
+    """Refuse a vault_admin password that would break Vault's connection URL.
+
+    It is substituted into a Go MySQL DSN, where @, / and : end the field, and
+    verify_connection is off, so a bad value would otherwise surface only as
+    failed credential issuance.
+
+    :param password: The configured vault_admin password.
+    :returns: The password, unchanged.
+    :rtype: str
+    :raises ValueError: If the password is not ASCII letters and digits.
+    """
+    if not (password.isascii() and password.isalnum()):
+        msg = "clickhouse:vault_admin_password must be ASCII letters and digits only."
+        raise ValueError(msg)
+    return password
+
+
+vault_admin_password = (
+    clickhouse_config.require_secret("vault_admin_password").apply(_require_dsn_safe)
+    if vault_database_enabled
+    else None
+)
+vault_server = (
+    make_stack_reference(
+        projects.VAULT_SERVER, f"operations.{stack_info.name}"
+    ).require_output("vault_server")
+    if vault_database_enabled
+    else None
+)
+# Vault's servers connect from addresses in this VPC (an ASG, so no fixed IPs).
+vault_vpc_cidrs = (
+    aws.ec2.get_vpc_output(id=vault_server["vpc_id"]).cidr_block.apply(
+        lambda cidr: [cidr]
+    )
+    if vault_server is not None
+    else None
+)
 
 ############################################################
 # S3 Cold Storage Bucket
@@ -1411,6 +1531,22 @@ clickhouse_credentials_kv = vault.kv.SecretV2(
         admin=admin_password,
         opik=opik_password,
         interserver=interserver_password,
+        **({CLUSTER_SECRET_KEY: cluster_secret} if cluster_secret is not None else {}),
+        # password_double_sha1_hex is SHA1 of the raw SHA1 digest, not of its
+        # hex, so unlike the sha256sum templates below it is computed here
+        # and only the hash is stored. Vault's database connection config
+        # holds the plaintext.
+        **(
+            {
+                "vault_admin_double_sha1": vault_admin_password.apply(
+                    lambda password: hashlib.sha1(  # noqa: S324
+                        hashlib.sha1(password.encode()).digest()  # noqa: S324
+                    ).hexdigest()
+                )
+            }
+            if vault_admin_password
+            else {}
+        ),
     ).apply(json.dumps),
 )
 
@@ -1430,6 +1566,11 @@ clickhouse_credentials_kv = vault.kv.SecretV2(
 USERS_HASH_TEMPLATES = {
     "admin_sha256": '{{ get .Secrets "admin" | sha256sum }}',
     "opik_sha256": '{{ get .Secrets "opik" | sha256sum }}',
+    **(
+        {"vault_admin_double_sha1": '{{ get .Secrets "vault_admin_double_sha1" }}'}
+        if vault_database_enabled
+        else {}
+    ),
 }
 
 users_secret_name = "clickhouse-users"  # pragma: allowlist secret  # noqa: S105
@@ -1449,14 +1590,20 @@ users_secret = OLVaultK8SSecret(
         refresh_after="1h",
         vaultauth=clickhouse_app.vault_k8s_resources.auth_name,
     ),
+    # A template change makes VSO re-sync straight away, so the KV write has to
+    # land first or a new key renders empty. VSO still syncs after this
+    # resource completes: when a change adds a user, confirm its key is in the
+    # clickhouse-users Secret before applying the CHI, or a replica the
+    # operator restarts fails with CreateContainerConfigError.
     opts=ResourceOptions(
         delete_before_replace=True,
-        depends_on=clickhouse_app.vault_k8s_resources,
+        depends_on=[clickhouse_app.vault_k8s_resources, clickhouse_credentials_kv],
     ),
 )
 
-# Plaintext on purpose: the server reads it as the interserver password, not as
-# a user's hash. Kept out of clickhouse-users, whose keys are hashes only.
+# Plaintext on purpose: the server reads these as the interserver password and
+# the `default` cluster's secret, not as a user's hash. Kept out of
+# clickhouse-users, whose keys are hashes only.
 interserver_secret_name = (
     "clickhouse-interserver-credentials"  # pragma: allowlist secret  # noqa: S105
 )
@@ -1472,7 +1619,18 @@ interserver_secret = OLVaultK8SSecret(
         mount=clickhouse_vault_kv_path,
         mount_type="kv-v2",
         path="credentials",
-        templates={"password": '{{- get .Secrets "interserver" -}}'},
+        templates={
+            "password": '{{- get .Secrets "interserver" -}}',
+            **(
+                {
+                    CLUSTER_SECRET_KEY: (
+                        f'{{{{- get .Secrets "{CLUSTER_SECRET_KEY}" -}}}}'
+                    )
+                }
+                if cluster_secret_enabled
+                else {}
+            ),
+        },
         refresh_after="1h",
         vaultauth=clickhouse_app.vault_k8s_resources.auth_name,
     ),
@@ -1664,6 +1822,7 @@ clickhouse_installation = _create_clickhouse_installation(
     users_secret_name=users_secret_name,
     interserver_secret_name=interserver_secret_name,
     interserver_credentials_enabled=interserver_credentials_enabled,
+    cluster_secret_enabled=cluster_secret_enabled,
     client_networks=data_pod_subnet_cidrs,
     irsa_role_arn=clickhouse_app.irsa_role.arn,
     keeper_installation=keeper_installation,
@@ -1674,6 +1833,7 @@ clickhouse_installation = _create_clickhouse_installation(
     tls_certificate=clickhouse_server_certificate,
     tls_listeners_enabled=tls_listeners_enabled,
     keeper_tls_enabled=keeper_tls_enabled,
+    vault_admin_networks=vault_vpc_cidrs,
     reconcile_task_id=reconcile_task_id,
 )
 
@@ -1712,11 +1872,12 @@ clickhouse_installation = _create_clickhouse_installation(
 #      readable by any ClickHouse at the same or a newer version.
 #
 # Runs against replica 0 by name, not the load-balanced service. With one
-# shard every replica holds the same replicated data, but Opik's Liquibase
-# ledger (default.DATABASECHANGELOG*) has rows only on replica 0, where
-# migrations are pinned (CLICKHOUSE_MIGRATIONS_HOST in applications/opik).
-# Replicas 1 and 2 carry empty tables of the same name. A restore without the
-# ledger would replay every migration against existing tables.
+# shard every replica holds the same replicated data, Opik's Liquibase ledger
+# (default.DATABASECHANGELOG*) included since 2026-11-25 (runbook, "Opik's
+# Liquibase ledger"), so the backup has it whichever replica runs it. Replica 0
+# is where migrations are pinned (CLICKHOUSE_MIGRATIONS_HOST in
+# applications/opik). A restore without the ledger would replay every
+# migration against existing tables.
 #
 # ASYNC plus polling rather than a synchronous BACKUP: the statement's outcome
 # lives in system.backups on the server, so the job exits non-zero on
@@ -1856,10 +2017,11 @@ clickhouse_backup_cron_job = kubernetes.batch.v1.CronJob(
 #   • A stable ClusterIP service (``clickhouse``) that load-balances across
 #     all healthy ClickHouse replicas via the HTTP (8123) and Native (9000)
 #     ports for intra-cluster LLMOps clients.
-#   • A NetworkPolicy that restricts external access: only pods within the
-#     ``clickhouse`` namespace and the LLMOps namespaces (opik) may reach
-#     ClickHouse on the data ports; inter-replica and Keeper traffic is
-#     allowed namespace-wide.
+#   • A NetworkPolicy on the server pods admitting: the ``clickhouse``
+#     namespace on all ports (replicas, backup CronJob), the LLMOps namespaces
+#     (opik) on the data ports, the operator in kube-system on 8123, Grafana's
+#     Alloy on the 9363 metrics port, and, where the Vault database engine is
+#     on, Vault (through its NLB) on 9004.
 ############################################################
 clickhouse_client_service = kubernetes.core.v1.Service(
     f"clickhouse-client-service-{stack_info.env_suffix}",
@@ -1971,7 +2133,8 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
         ),
         policy_types=["Ingress"],
         ingress=[
-            # Allow same-namespace traffic (Keeper, operator, admin)
+            # Same-namespace traffic: replicas to each other (9009 part
+            # fetches, 9000 cluster queries) and the backup CronJob.
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
                 from_=[
                     kubernetes.networking.v1.NetworkPolicyPeerArgs(
@@ -1982,6 +2145,24 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
                         )
                     )
                 ],
+            ),
+            # The Altinity operator runs in kube-system. It and its
+            # metrics-exporter sidecar query every replica over HTTP on 8123
+            # (as clickhouse_operator, whose networks are the operator pod
+            # IP); without this, reconciles and the exporter stop once
+            # NetworkPolicy is enforced.
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"kubernetes.io/metadata.name": "kube-system"},
+                        ),
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"app": "clickhouse-operator"},
+                        ),
+                    )
+                ],
+                ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=8123)],
             ),
             # Allow HTTP + Native from LLMOps namespaces
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
@@ -2011,12 +2192,9 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
             ),
             # Allow Prometheus scraping from Alloy, which runs in the `grafana`
             # namespace (this used to name `monitoring`, where nothing runs).
-            #
-            # NetworkPolicy is not enforced on the data clusters today
-            # (amazon-vpc-cni enable-network-policy-controller: "false"), so
-            # none of these rules restrict anything yet. They are kept
-            # accurate so that turning enforcement on does not cut off
-            # scraping or clients.
+            # The data clusters enforce NetworkPolicy once
+            # eks:enable_network_policy is on for them, so a client missing
+            # from these rules is refused.
             kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
                 from_=[
                     kubernetes.networking.v1.NetworkPolicyPeerArgs(
@@ -2031,9 +2209,207 @@ clickhouse_network_policy = kubernetes.networking.v1.NetworkPolicy(
                     ),
                 ],
             ),
+            # Vault's NLB (below). It preserves the client IP, so Vault's
+            # connections arrive from Vault's VPC; its health checks come from
+            # the NLB's own addresses in the pod subnets. Neither is a pod, so
+            # only an ipBlock matches.
+            *(
+                [
+                    kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                        from_=Output.all(vault_vpc_cidrs, data_pod_subnet_cidrs).apply(
+                            lambda cidr_lists: [
+                                kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                                    ip_block=kubernetes.networking.v1.IPBlockArgs(
+                                        cidr=cidr
+                                    )
+                                )
+                                for cidrs in cidr_lists
+                                for cidr in cidrs
+                            ]
+                        ),
+                        ports=[
+                            kubernetes.networking.v1.NetworkPolicyPortArgs(
+                                port=CLICKHOUSE_MYSQL_PORT
+                            ),
+                        ],
+                    )
+                ]
+                if vault_database_enabled
+                else []
+            ),
         ],
     ),
 )
+
+############################################################
+# Vault dynamic credentials
+#
+# Vault's database secrets engine issues ClickHouse users from the roles in
+# vault_database_roles.py. Vault ships no ClickHouse plugin, so this registers
+# vault-plugin-database-starrocks (already in the Vault AMI for
+# substructure/starrocks) under its own catalog name. It is Vault's MySQL plugin
+# sending every statement as COM_QUERY, which ClickHouse's MySQL interface
+# serves on 9004. It does not run rollback statements, so a creation statement
+# that fails after CREATE USER leaves that user behind (see
+# vault_database_roles.py).
+#
+# Vault runs on EC2 in the operations VPC and ClickHouse has only ClusterIP
+# Services, so an internal NLB exposes 9004 to the data VPC. Supplying the SG
+# through the LBC annotation makes it the only authority on the NLB's ingress,
+# and only Vault's SG is admitted. The NLB preserves the client IP, which is
+# what lets vault_admin's networks name Vault's VPC instead of the pod subnets
+# the NLB's own addresses sit in.
+############################################################
+if vault_server is not None:
+    mysql_nlb_security_group = aws.ec2.SecurityGroup(
+        f"clickhouse-{stack_info.env_suffix}-mysql-nlb-security-group",
+        name=f"clickhouse-{stack_info.env_suffix}-mysql-nlb",
+        description="Access control for the ClickHouse MySQL protocol NLB",
+        vpc_id=network_stack.require_output("data_vpc")["id"],
+        ingress=[
+            aws.ec2.SecurityGroupIngressArgs(
+                security_groups=[vault_server["security_group"]],
+                protocol="tcp",
+                from_port=CLICKHOUSE_MYSQL_PORT,
+                to_port=CLICKHOUSE_MYSQL_PORT,
+                description="Allow Vault to reach the ClickHouse MySQL port.",
+            ),
+        ],
+        # The bridged provider drops AWS's default allow-all egress once any
+        # rule is given, and the NLB needs it to forward to and health-check
+        # the pod targets (target type ip).
+        egress=[
+            aws.ec2.SecurityGroupEgressArgs(
+                cidr_blocks=data_pod_subnet_cidrs,
+                protocol="tcp",
+                from_port=CLICKHOUSE_MYSQL_PORT,
+                to_port=CLICKHOUSE_MYSQL_PORT,
+                description="Allow the NLB to forward to ClickHouse pod targets.",
+            ),
+        ],
+        tags=aws_config.tags,
+    )
+    mysql_nlb_service = kubernetes.core.v1.Service(
+        f"clickhouse-mysql-nlb-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name="clickhouse-mysql",
+            namespace=CLICKHOUSE_NAMESPACE,
+            labels={**k8s_global_labels, "app": "clickhouse"},
+            annotations={
+                "service.beta.kubernetes.io/aws-load-balancer-type": "external",
+                "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type": "ip",
+                "service.beta.kubernetes.io/aws-load-balancer-scheme": "internal",
+                "service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled": "true",
+                "service.beta.kubernetes.io/aws-load-balancer-security-groups": (
+                    mysql_nlb_security_group.id
+                ),
+                "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes": "preserve_client_ip.enabled=true",
+                # With the client IP preserved, Vault's packets reach the pod
+                # from Vault's VPC, which the node SG does not admit. This makes
+                # the controller attach its shared backend SG to the NLB, which
+                # the node SG does admit. Without it the NLB's health checks
+                # (from its pod-subnet addresses) pass while every Vault
+                # connection is dropped.
+                "service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules": "true",
+            },
+        ),
+        spec=kubernetes.core.v1.ServiceSpecArgs(
+            type="LoadBalancer",
+            # Same selector as the client Service: a replica the operator has
+            # taken out of service gets no new connections.
+            selector={
+                "clickhouse.altinity.com/chi": "clickhouse",
+                "clickhouse.altinity.com/ready": "yes",
+            },
+            ports=[
+                kubernetes.core.v1.ServicePortArgs(
+                    name="mysql",
+                    port=CLICKHOUSE_MYSQL_PORT,
+                    target_port=CLICKHOUSE_MYSQL_PORT,
+                    protocol="TCP",
+                ),
+            ],
+        ),
+    )
+    mysql_nlb_host = mysql_nlb_service.status.apply(
+        lambda status: status.load_balancer.ingress[0].hostname
+    )
+
+    vault_database_mount = vault.Mount(
+        f"clickhouse-{stack_info.env_suffix}-vault-database-mount",
+        path="database-clickhouse",
+        type="database",
+        max_lease_ttl_seconds=VAULT_DATABASE_MAX_TTL_SECONDS,
+        default_lease_ttl_seconds=VAULT_DATABASE_DEFAULT_TTL_SECONDS,
+        description=f"Dynamic credentials for ClickHouse ({clickhouse_env})",
+    )
+    # Its own catalog entry for the same binary, so this stack and
+    # substructure/starrocks each own what they register.
+    vault_database_plugin = vault.Plugin(
+        f"clickhouse-{stack_info.env_suffix}-vault-database-plugin",
+        type="database",
+        name="clickhouse-database-plugin",
+        command="vault-plugin-database-starrocks",
+        sha256=VAULT_PLUGIN_STARROCKS_SHA256,
+    )
+    # tls=skip-verify: the server's certificate comes from this stack's CA and
+    # names the cluster Services, not the NLB's AWS hostname, and the plugin's
+    # connection producer takes no CA. Never call rotate-root on this mount:
+    # vault_admin is a users.xml user, which ALTER USER cannot change.
+    vault_database_connection = vault.generic.Secret(
+        f"clickhouse-{stack_info.env_suffix}-vault-database-connection",
+        path=Output.concat(vault_database_mount.path, "/config/clickhouse"),
+        # Vault redacts the password on read, which would diff on every run.
+        disable_read=True,
+        data_json=Output.all(mysql_nlb_host, vault_admin_password).apply(
+            lambda args: json.dumps(
+                {
+                    "plugin_name": "clickhouse-database-plugin",
+                    "connection_url": (
+                        f"{{{{username}}}}:{{{{password}}}}@tcp({args[0]}:"
+                        f"{CLICKHOUSE_MYSQL_PORT})/"
+                        f"{'?tls=skip-verify' if tls_listeners_enabled else ''}"
+                    ),
+                    "username": "vault_admin",
+                    "password": args[1],
+                    "allowed_roles": [OPIK_CUTOVER_ROLE],
+                    # The first apply writes this before the NLB has healthy
+                    # targets and before the operator has rolled vault_admin
+                    # onto the replicas, so a check here would fail it.
+                    "verify_connection": False,
+                    "username_template": (
+                        '{{printf "v-%.8s-%.8s-%.20s"'
+                        " (.DisplayName) (.RoleName) (random 20) | truncate 32}}"
+                    ),
+                }
+            )
+        ),
+        opts=ResourceOptions(
+            parent=vault_database_mount,
+            depends_on=[vault_database_plugin],
+        ),
+    )
+    # The cutover backfill is budgeted in days, and a driver opens a new
+    # connection per chunk, so the lease is renewable for a week; issue one per
+    # working session and revoke it when the window closes.
+    vault.database.SecretBackendRole(
+        f"clickhouse-{stack_info.env_suffix}-vault-database-role-{OPIK_CUTOVER_ROLE}",
+        backend=vault_database_mount.path,
+        db_name="clickhouse",
+        name=OPIK_CUTOVER_ROLE,
+        # Loopback covers clickhouse-client through kubectl exec or
+        # port-forward; the pod subnets cover a driver running in the cluster.
+        creation_statements=data_pod_subnet_cidrs.apply(
+            lambda cidrs: opik_cutover_creation_statements(
+                [*CLICKHOUSE_LOOPBACK_NETWORKS, *cidrs]
+            )
+        ),
+        revocation_statements=REVOCATION_STATEMENTS,
+        default_ttl=VAULT_DATABASE_DEFAULT_TTL_SECONDS,
+        max_ttl=VAULT_DATABASE_MAX_TTL_SECONDS,
+        opts=ResourceOptions(parent=vault_database_connection),
+    )
+    export("vault_database_mount", vault_database_mount.path)
 
 ############################################################
 # Monitoring — ServiceMonitor for Prometheus Operator

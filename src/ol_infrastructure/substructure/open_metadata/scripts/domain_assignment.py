@@ -8,7 +8,7 @@ as ``openmetadata_domains.json``.  This job applies the same rules, and the
 domains they produce, to what dbt leaves out:
 
 Lake tables dbt does not know
-    Tables of the lake service (Trino) in the dbt layer schemas that are neither
+    Tables of the lake service (Data Lake) in the dbt layer schemas that are neither
     a dbt node nor a declared source, mostly raw tables Airbyte loads that no
     model reads.  Each gets the domain of the first rule its name matches, the
     same lookup the lakehouse code does for dbt nodes.  Tables dbt knows are
@@ -16,8 +16,8 @@ Lake tables dbt does not know
 
 Superset datasets (dashboardDataModel)
     The domain of the lake tables the dataset reads, found through the lineage
-    the Superset ingestion records.  A Glue table counts as its Trino twin of
-    the same schema and name.
+    the Superset ingestion records.  A table in another service counts as its
+    lake-service twin of the same schema and name.
 
 Superset dashboards
     The domain of the datasets the dashboard reads, again from lineage.  The
@@ -35,11 +35,11 @@ in the UI included.  An asset with no derived domain keeps the one it has.
 
 Left without domains on purpose:
 
-Glue tables
-    The Glue service holds a second copy of the lake tables Trino catalogs.
-    Giving them domains would list every table twice under each domain.  The
-    domain lookups here treat a Glue table as its Trino twin, so nothing needs
-    them to carry one.
+Lake tables in other services
+    Starburst Galaxy and the older Glue service hold copies of the lake tables
+    until they are deleted.  Giving them domains would list every table twice
+    under each domain.  The domain lookups here treat such a table as its
+    lake-service twin, so nothing needs them to carry one.
 
 Pipelines (Dagster, Airbyte)
     A Dagster pipeline is one asset group of one code location, and an Airbyte
@@ -53,7 +53,7 @@ Environment variables
 ---------------------
 OM_SERVER_URL              OpenMetadata API base URL.
 OM_BOT_JWT_TOKEN           Ingestion-bot JWT (om-ingestion-bot secret).
-OM_LAKE_SERVICE_NAME       OM database service holding the lake tables (Trino).
+OM_LAKE_SERVICE_NAME       OM database service holding the lake tables.
 OM_SUPERSET_SERVICE_NAME   OM dashboard service holding Superset.
 OM_AWS_REGION              AWS region for the S3 client.
 OM_DBT_BUCKET              S3 bucket written by DbtS3ArtifactsResource.

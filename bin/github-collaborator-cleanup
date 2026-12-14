@@ -109,27 +109,29 @@ def apply(
         print("\nDry run -- pass --yes to actually delete these grants.")
         return 0
 
-    import httpx  # noqa: PLC0415 -- only `apply --yes` needs the API
+    import httpx2  # noqa: PLC0415 -- only `apply --yes` needs the API
 
     from ol_infrastructure.lib.github_helper import (  # noqa: PLC0415
         API_HEADERS,
         GITHUB_API,
         get_installation_token,
     )
+    from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT  # noqa: PLC0415
 
     token = get_installation_token()
     failures: list[str] = []
     print()
-    with httpx.Client(
+    with httpx2.Client(
         base_url=GITHUB_API,
         headers={**API_HEADERS, "Authorization": f"Bearer {token}"},
         timeout=60,
         follow_redirects=True,
+        verify=CERTIFI_SSL_CONTEXT,
     ) as client:
         for row in rows:
             repo, login = row["repo"], row["login"]
             response = client.delete(f"/repos/mitodl/{repo}/collaborators/{login}")
-            if response.status_code == httpx.codes.NO_CONTENT:
+            if response.status_code == httpx2.codes.NO_CONTENT:
                 print(f"  deleted  {repo}:{login}")
             else:
                 detail = f"{repo}:{login} -> HTTP {response.status_code} {response.text[:200]}"

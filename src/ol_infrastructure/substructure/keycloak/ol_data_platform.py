@@ -1,6 +1,7 @@
 """Keycloak realm definition for the OL Data Platform."""
 
 import json
+from collections.abc import Callable
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
@@ -29,17 +30,19 @@ STARROCKS_TOKEN_LIFESPAN_SECONDS = 3600
 
 # eduPersonPrincipalName, e.g. "tmacey@mit.edu".
 TOUCHSTONE_EPPN_ATTRIBUTE = "urn:oid:1.3.6.1.4.1.5923.1.1.1.6"
-TOUCHSTONE_SCOPE = "mit.edu"
 # Shared realm roles whose holders also get the same client role on
-# ol-starrocks-client. ol_instructor and ol_researcher are left out: their
-# StarRocks grants are catalog-wide SELECT today, and their access will come
-# from dbt-level grants instead.
+# ol-starrocks-client. ol_instructor and ol_researcher are left out.
+# ol_instructor: instructors read course data through Superset under instructor
+# RLS, and the StarRocks role holds no grants. ol_researcher: access will come
+# from dbt-level grants.
 STARROCKS_SHARED_REALM_ROLES = frozenset(
     {
         "ol_platform_admin",
         "ol_data_engineer",
         "ol_data_analyst",
         "ol_business_analyst",
+        "ol_commerce_operations",
+        "ol_learner_support",
     }
 )
 # The OpenMetadata role each realm role grants. Each value is a client role on
@@ -80,6 +83,92 @@ KEYCLOAK_STOCK_DEFAULT_ROLES = (
 )
 
 
+def _starrocks_username_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.UserPropertyProtocolMapper:
+    """Put the Keycloak user id in the client's ``starrocks_username`` claim.
+
+    StarRocks' security integrations and Gravitino name a user by this claim
+    (``principal_field``), and the StarRocks group sync and Gravitino reconciler
+    write the same value. The user id exists for every account however it logs
+    in (Touchstone or passkey), nobody can edit it, and StarRocks accepts it as a
+    user name. ``preferred_username`` is an email address, which StarRocks
+    refuses, and the old ``saml_uid`` attribute was written only by Touchstone
+    logins.
+    """
+    return keycloak.openid.UserPropertyProtocolMapper(
+        f"{resource_prefix}-user-id-mapper",
+        name="starrocks-username-user-id",
+        realm_id=realm_id,
+        client_id=client_id,
+        user_property="id",
+        claim_name="starrocks_username",
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=True,
+        opts=opts,
+    )
+
+
+def _starrocks_role_keys_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.UserClientRoleProtocolMapper:
+    """Put the user's ol-starrocks-client roles in the client's ``role_keys`` claim.
+
+    Gravitino reads a user's groups from this claim, and the groups carry the
+    governance role names. ``multivalued=True`` matters: Gravitino drops a
+    claim that is not a list without saying so.
+    """
+    return keycloak.openid.UserClientRoleProtocolMapper(
+        f"{resource_prefix}-role-keys-mapper",
+        claim_name="role_keys",
+        realm_id=realm_id,
+        add_to_access_token=True,
+        add_to_id_token=True,
+        add_to_userinfo=True,
+        claim_value_type="String",
+        client_id=client_id,
+        client_id_for_role_mappings="ol-starrocks-client",
+        multivalued=True,
+        name="starrocks-role-keys",
+        opts=opts,
+    )
+
+
+def _gravitino_audience_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    audience: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.AudienceProtocolMapper:
+    """Add the Gravitino catalog's audience to both of the client's tokens.
+
+    Gravitino accepts exactly one serviceAudience, so every client whose tokens
+    reach it has to carry the same aud value. StarRocks forwards whichever token
+    the user logged in with: the ID token on the mysql client-plugin path, an
+    access token for service accounts and APISIX. Keycloak appends rather than
+    replaces aud, and StarRocks checks aud by containment, so existing StarRocks
+    logins are unaffected.
+    """
+    return keycloak.openid.AudienceProtocolMapper(
+        f"{resource_prefix}-gravitino-audience-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="gravitino-audience",
+        included_client_audience=audience,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        opts=opts,
+    )
+
+
 def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
@@ -89,7 +178,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mit_email_username: str,
     mit_email_host: str,
     mit_touchstone_cert: str,
-    session_secret: str,
+    session_secret_for: Callable[[str], str],
     fetch_realm_public_key_partial,
 ):
     """Create the OL Data Platform realm and all of its resources."""
@@ -191,14 +280,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         events_listeners=["jboss-logging"],
     )
 
-    # saml_uid has to be a managed attribute. With no unmanagedAttributePolicy
-    # the admin API omits unmanaged attributes from user representations
-    # (DefaultAttributes.isAllowUnmanagedAttribute), while protocol mappers
-    # read the user model directly. Without this,
-    # substructure/starrocks/keycloak_group_sync.py and the Gravitino grant
-    # reconciler, which read saml_uid through GET /users, could never see it.
-    #
-    # RealmUserProfile replaces the whole profile, so the first four attributes
+    # RealmUserProfile replaces the whole profile, so the four attributes
     # and the group restate Keycloak's keycloak-default-user-profile.json.
     _user_and_admin = keycloak.RealmUserProfileAttributePermissionsArgs(
         views=["admin", "user"], edits=["admin", "user"]
@@ -253,19 +335,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     permissions=_user_and_admin,
                 )
                 for name in ("firstName", "lastName")
-            ),
-            keycloak.RealmUserProfileAttributeArgs(
-                name="saml_uid",
-                display_name="Touchstone uid",
-                group="user-metadata",
-                required_for_roles=[],
-                # Not editable by anyone: this value is the StarRocks principal,
-                # and only the Touchstone IdP mapper, which writes the user
-                # model directly, should set it. An editable attribute is also
-                # cleared by any admin API user update that omits it.
-                permissions=keycloak.RealmUserProfileAttributePermissionsArgs(
-                    views=["admin"], edits=[]
-                ),
             ),
         ],
         groups=[
@@ -333,10 +402,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=ol_data_platform_superset_client.client_id,
             client_secret=ol_data_platform_superset_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=ol_data_platform_superset_client.realm_id,
             realm_name="ol-data-platform",
             realm_public_key=ol_data_platform_superset_client.realm_id.apply(
@@ -345,27 +410,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ).apply(json.dumps),
     )
 
-    # Provision service account with necessary roles for API operations
-    # This enables users calling the Superset API to have their tokens validated
-    # and user details looked up via Keycloak admin API
     realm_mgmt_client = keycloak.openid.get_client(
         realm_id="ol-data-platform",
         client_id="realm-management",
         opts=InvokeOptions(provider=keycloak_provider),
     )
-
-    for resource_name, role in [
-        ("ol-superset-service-account-view-realm", "view-realm"),
-        ("ol-superset-service-account-view-users", "view-users"),
-    ]:
-        keycloak.openid.ClientServiceAccountRole(
-            resource_name,
-            realm_id=ol_data_platform_realm.id,
-            service_account_user_id=ol_data_platform_superset_client.service_account_user_id,
-            client_id=realm_mgmt_client.id,
-            role=role,
-            opts=resource_options,
-        )
 
     # Grant the service account the ol_platform_admin Superset client role so that
     # client_credentials JWTs include it in the role_keys claim (via the
@@ -464,13 +513,12 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ],
         opts=resource_options,
     )
-    # Optional, not default: this client also signs users in, and their tokens
-    # should not carry the Admin API audience. The service account requests it.
+    # No kc-admin-api: Superset never calls the Keycloak Admin API.
     keycloak.openid.ClientOptionalScopes(
         "ol-data-platform-superset-client-optional-scopes",
         realm_id=ol_data_platform_realm.id,
         client_id=ol_data_platform_superset_client.id,
-        optional_scopes=[*REALM_DEFAULT_OPTIONAL_SCOPES, ADMIN_API_SCOPE_NAME],
+        optional_scopes=REALM_DEFAULT_OPTIONAL_SCOPES,
         opts=resource_options,
     )
 
@@ -572,10 +620,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=ol_data_platform_openmetadata_client.client_id,
             client_secret=ol_data_platform_openmetadata_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=ol_data_platform_openmetadata_client.realm_id,
             realm_name="ol-data-platform",
             realm_public_key=ol_data_platform_openmetadata_client.realm_id.apply(
@@ -673,6 +717,20 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "Business analyst role similar to existing business_intelligence "
             "and finance roles",
         ),
+        (
+            "ol-commerce-operations",
+            "ol-commerce-operations",
+            "ol_commerce_operations",
+            "Customer service and finance: order and payment lookups. Reads the "
+            "orders tables only; held alongside a general role for anything else",
+        ),
+        (
+            "ol-learner-support",
+            "ol-learner-support",
+            "ol_learner_support",
+            "Support staff: learner lookups by email or name. Reads the learner "
+            "lookup table only; held alongside a general role for anything else",
+        ),
     ):
         keycloak.Role(
             resource_name,
@@ -709,10 +767,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=ol_data_platform_starrocks_client.client_id,
             client_secret=ol_data_platform_starrocks_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=ol_data_platform_starrocks_client.realm_id,
             realm_name="ol-data-platform",
             realm_public_key=ol_data_platform_starrocks_client.realm_id.apply(
@@ -798,7 +852,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             realm_id=ol_data_platform_realm.id,
             name="ol-starrocks-instructor",
             description=(
-                "StarRocks instructor with read-only access to gold-tier course data"
+                "StarRocks instructor role; grants no StarRocks access (instructors"
+                " read course data through Superset under instructor RLS)"
             ),
             composite_roles=[
                 ol_data_platform_starrocks_client_role_refs["ol_instructor"].id
@@ -869,22 +924,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
-    # StarRocks 4.x rejects '@' in usernames.  Expose the Kerberos short username
-    # stored in the "saml_uid" user attribute (populated by the Touchstone eppn
-    # mapper below) as the "starrocks_username" JWT claim so that the
-    # StarRocks security integration principal_field can reference it.
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-starrocks-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_starrocks_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-starrocks-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_client.id,
+        resource_options,
     )
 
     # Public client for CLI / developer PKCE flows (no client secret required).
@@ -921,37 +965,21 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ],
         opts=resource_options,
     )
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-starrocks-cli-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_starrocks_cli_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-starrocks-cli-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_cli_client.id,
+        resource_options,
     )
     # The interactive PKCE path issues through ol-starrocks-cli, so without this
     # mapper role-driven policy downstream of the token (e.g. Gravitino groups)
     # matched nothing for the tokens humans actually arrive with. It projects the
     # same ol-starrocks-client roles as the confidential client's mapper.
-    # multivalued=True matters: Gravitino drops a non-list groups claim silently.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-starrocks-cli-role-keys-mapper",
-        claim_name="role_keys",
-        realm_id=ol_data_platform_realm.id,
-        add_to_access_token=True,
-        add_to_id_token=True,
-        add_to_userinfo=True,
-        claim_value_type="String",
-        client_id=ol_data_platform_starrocks_cli_client.id,
-        client_id_for_role_mappings="ol-starrocks-client",
-        multivalued=True,
-        name="starrocks-role-keys",
-        opts=resource_options,
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-starrocks-cli",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_cli_client.id,
+        resource_options,
     )
     # STARROCKS [END] # noqa: ERA001
 
@@ -991,6 +1019,17 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         service_accounts_enabled=True,
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
     )
+    # Optional, not default: a default list would replace the scopes Gravitino
+    # reads this token through (preferred_username for the principal, the
+    # catalog audience), so the optional set is the one that leaves them alone.
+    # The reconciler requests it with scope=kc-admin-api.
+    keycloak.openid.ClientOptionalScopes(
+        "ol-gravitino-admin-client-optional-scopes",
+        realm_id=ol_data_platform_realm.id,
+        client_id=ol_data_platform_gravitino_admin_client.id,
+        optional_scopes=[*REALM_DEFAULT_OPTIONAL_SCOPES, ADMIN_API_SCOPE_NAME],
+        opts=resource_options,
+    )
     for resource_name, role in [
         ("ol-gravitino-admin-service-account-view-users", "view-users"),
         ("ol-gravitino-admin-service-account-view-clients", "view-clients"),
@@ -1022,31 +1061,26 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ).apply(json.dumps),
         )
 
-    # Gravitino accepts exactly one serviceAudience, so every client whose tokens
-    # reach it has to carry the same aud value. The two StarRocks paths forward
-    # the ID token; the service accounts only have an access token. Keycloak
-    # appends rather than replaces aud, and StarRocks checks aud by containment,
-    # so existing StarRocks logins are unaffected.
     for mapper_name, audience_client in (
         ("starrocks", ol_data_platform_starrocks_client),
         ("starrocks-cli", ol_data_platform_starrocks_cli_client),
         ("gravitino-catalog", ol_data_platform_gravitino_catalog_client),
         ("gravitino-admin", ol_data_platform_gravitino_admin_client),
     ):
-        keycloak.openid.AudienceProtocolMapper(
-            f"ol-data-platform-{mapper_name}-gravitino-audience-mapper",
-            realm_id=ol_data_platform_realm.id,
-            client_id=audience_client.id,
-            name="gravitino-audience",
-            included_client_audience=ol_data_platform_gravitino_catalog_client.client_id,
-            add_to_id_token=True,
-            add_to_access_token=True,
-            opts=resource_options,
+        _gravitino_audience_mapper(
+            f"ol-data-platform-{mapper_name}",
+            ol_data_platform_realm.id,
+            audience_client.id,
+            ol_data_platform_gravitino_catalog_client.client_id,
+            resource_options,
         )
     # GRAVITINO [END] # noqa: ERA001
 
     # MARIMO [START] # noqa: ERA001
-    # ol-marimo-client: used by JupyterHub GenericOAuthenticator (auth code flow)
+    # ol-marimo-client: used only by JupyterHub GenericOAuthenticator (auth code
+    # flow). oauthenticator 17.4.0 (the k8s-hub 4.4.5 image) sends S256 with
+    # enable_pkce on by default. Published-notebook routes use
+    # ol-marimo-app-client below.
     ol_data_platform_marimo_client = keycloak.openid.Client(
         "ol-data-platform-marimo-client",
         name="ol-data-platform-marimo-client",
@@ -1058,7 +1092,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         enabled=True,
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
-        **MANAGED_CLIENT_ARGS,
+        **PKCE_REQUIRED_CLIENT_ARGS,
         service_accounts_enabled=False,
         valid_redirect_uris=[
             "https://nb.data.ol.mit.edu/hub/oauth_callback",
@@ -1080,7 +1114,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=ol_data_platform_marimo_client.client_id,
             client_secret=ol_data_platform_marimo_client.client_secret,
-            secret=session_secret,
+            secret=session_secret_for("secret-operations/sso/marimo"),
             realm_id=ol_data_platform_marimo_client.realm_id,
             realm_name="ol-data-platform",
         ).apply(json.dumps),
@@ -1090,11 +1124,13 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         "ol-data-platform-marimo-client-default-scopes",
         realm_id=ol_data_platform_realm.id,
         client_id=ol_data_platform_marimo_client.id,
+        # No "ol_roles": it writes role_keys from ol-superset-client roles, and
+        # two mappers on one claim leave Keycloak emitting only one of them.
+        # Nothing in JupyterHub reads role_keys; Gravitino does, below.
         default_scopes=[
             "acr",
             "basic",
             "email",
-            "ol_roles",
             "profile",
             "roles",
             "web-origins",
@@ -1102,13 +1138,37 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
+    # JupyterHub keeps each user's tokens from this client, and notebooks log in
+    # to StarRocks' keycloak_jwt integration with the ID token, which names the
+    # user by this claim. StarRocks forwards that token to the Gravitino catalog
+    # (ol_governed_lake_<env>), the one catalog the read-only governance roles
+    # may read, so it also carries the claims Gravitino reads: the user's
+    # ol-starrocks-client roles as role_keys, and the catalog's audience.
+    _starrocks_username_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        resource_options,
+    )
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        resource_options,
+    )
+    _gravitino_audience_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        ol_data_platform_gravitino_catalog_client.client_id,
+        resource_options,
+    )
+
     # ol-marimo-app-client: the APISIX openid-connect client for the published
     # apps host (applications/marimo_data). APISIX forwards the viewer's access
     # token to the app, which logs in to StarRocks with it as the viewer, and
-    # StarRocks passes it on to Gravitino. So its access tokens carry the claims
-    # those two read, which ol-marimo-client (JupyterHub) can't take: its ol_roles
-    # scope already writes role_keys from ol-superset-client roles, and two
-    # mappers on one claim leave Keycloak emitting only one of them.
+    # StarRocks passes it on to Gravitino, so it carries the same claims as
+    # ol-marimo-client.
     ol_data_platform_marimo_app_client = keycloak.openid.Client(
         "ol-data-platform-marimo-app-client",
         name="ol-data-platform-marimo-app-client",
@@ -1144,7 +1204,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=ol_data_platform_marimo_app_client.client_id,
             client_secret=ol_data_platform_marimo_app_client.client_secret,
-            secret=session_secret,
+            secret=session_secret_for("secret-operations/sso/marimo-app"),
             realm_id=ol_data_platform_marimo_app_client.realm_id,
             realm_name="ol-data-platform",
         ).apply(json.dumps),
@@ -1168,44 +1228,24 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
     # StarRocks' keycloak_jwt integration logs the viewer in by this claim.
-    keycloak.openid.UserAttributeProtocolMapper(
-        "ol-data-platform-marimo-app-client-username-mapper",
-        name="starrocks-username",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_app_client.id,
-        user_attribute="saml_uid",
-        claim_name="starrocks_username",
-        claim_value_type="String",
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    _starrocks_username_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        resource_options,
     )
-    # Gravitino reads groups from role_keys and needs a list, as on
-    # ol-starrocks-cli above.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-marimo-app-client-role-keys-mapper",
-        claim_name="role_keys",
-        realm_id=ol_data_platform_realm.id,
-        add_to_access_token=True,
-        add_to_id_token=True,
-        add_to_userinfo=True,
-        claim_value_type="String",
-        client_id=ol_data_platform_marimo_app_client.id,
-        client_id_for_role_mappings="ol-starrocks-client",
-        multivalued=True,
-        name="starrocks-role-keys",
-        opts=resource_options,
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        resource_options,
     )
-    keycloak.openid.AudienceProtocolMapper(
-        "ol-data-platform-marimo-app-client-gravitino-audience-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_app_client.id,
-        name="gravitino-audience",
-        included_client_audience=ol_data_platform_gravitino_catalog_client.client_id,
-        add_to_id_token=True,
-        add_to_access_token=True,
-        opts=resource_options,
+    _gravitino_audience_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        ol_data_platform_gravitino_catalog_client.client_id,
+        resource_options,
     )
     # MARIMO [END] # noqa: ERA001
 
@@ -1241,7 +1281,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 ),
                 client_id=ol_data_platform_label_studio_client.client_id,
                 client_secret=ol_data_platform_label_studio_client.client_secret,
-                secret=session_secret,
+                secret=session_secret_for("secret-operations/sso/label-studio"),
                 realm_id=ol_data_platform_label_studio_client.realm_id,
                 realm_name="ol-data-platform",
             ).apply(json.dumps),
@@ -1398,40 +1438,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         user_attribute="fullName",
         extra_config={
             "syncMode": "INHERIT",
-        },
-        opts=resource_options,
-    )
-    # Store the Kerberos short username (e.g. "tmacey") as the "saml_uid" user
-    # attribute, so that protocol mappers on StarRocks clients can expose it as
-    # the "starrocks_username" claim (StarRocks 4.x rejects "@" in usernames).
-    #
-    # Touchstone does not release a "uid" attribute by default, and an importer
-    # keyed on one left saml_uid unset for every user. It does send
-    # eduPersonPrincipalName ("tmacey@mit.edu"), which is already this IdP's
-    # principal attribute. The XPath importer wraps a plain value in <root>, so
-    # the expression takes the part before the "@". An eppn in any other scope
-    # yields the empty string, which the mapper discards: two people who share
-    # a local part across scopes must not become one principal.
-    #
-    # FORCE, so that existing users get the attribute at their next login
-    # whatever sync mode the IdP itself carries.
-    #
-    # The old "uid" importer had to go rather than sit beside this one: on a
-    # login where "uid" is absent it sets saml_uid to an empty list.
-    keycloak.CustomIdentityProviderMapping(
-        "ol-data-platform-touchstone-saml-uid-from-eppn",
-        name="ol-data-platform-touchstone-saml-uid-from-eppn",
-        realm=ol_data_platform_realm.id,
-        identity_provider_alias=ol_data_platform_touchstone_saml_identity_provider.alias,
-        identity_provider_mapper="saml-xpath-attribute-idp-mapper",
-        extra_config={
-            "attribute.name": TOUCHSTONE_EPPN_ATTRIBUTE,
-            "attribute.xpath": (
-                f"substring-before(/root[substring-after(., '@') = "
-                f"'{TOUCHSTONE_SCOPE}'], '@')"
-            ),
-            "user.attribute": "saml_uid",
-            "syncMode": "FORCE",
         },
         opts=resource_options,
     )

@@ -78,6 +78,8 @@ from ol_infrastructure.lib.aws.route53_helper import (
 )
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    permanent_redirect_no_store_snippet,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -804,7 +806,8 @@ if k8s_deploy:
             target_name=_celery_name,
             controlled_resources=["cpu", "memory"],
             container_name="celery-worker",
-            **_worker_vpa_bounds,
+            min_allowed=_worker_vpa_bounds["min_allowed"],
+            max_allowed=_worker_vpa_bounds["max_allowed"],
             opts=ResourceOptions(depends_on=[xpro_k8s_app]),
         )
     if xpro_k8s_app.beat_deployment_name:
@@ -815,10 +818,15 @@ if k8s_deploy:
             target_name=xpro_k8s_app.beat_deployment_name,
             controlled_resources=["cpu", "memory"],
             container_name="celery-beat",
-            **_worker_vpa_bounds,
+            min_allowed=_worker_vpa_bounds["min_allowed"],
+            max_allowed=_worker_vpa_bounds["max_allowed"],
             opts=ResourceOptions(depends_on=[xpro_k8s_app]),
         )
 
+
+# VCL expression for the legacy program redirects: the request's query string,
+# with its "?", or nothing when there is none.
+REDIRECT_QUERY_STRING = 'if(req.url.qs == "", "", "?" + req.url.qs)'
 
 xpro_service = fastly.ServiceVcl(
     "xpro-service",
@@ -850,32 +858,22 @@ xpro_service = fastly.ServiceVcl(
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for QCF redirect",
-            statement='req.url == "/programs/program-v1:xPRO+QCF+R5/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for QCR redirect",
-            statement='req.url == "/programs/program-v1:xPRO+QCR+R2/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
             name="Set location for SysEngx redirect",
-            statement='req.url == "/programs/program-v1:xPRO+SysEngx+R7/" && resp.status == 301',  # noqa: E501
+            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/" && resp.status == 301',  # noqa: E501
             type="RESPONSE",
         ),
         fastly.ServiceVclConditionArgs(
             name="Wagtail Images",
             statement='req.url.path ~ "^/images/"',
-            type="REQUEST",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="navair emergency response condition",
-            statement='req.url == "/checkout/?product=76" && resp.status == 301',
-            type="RESPONSE",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="navair product 76",
-            statement='req.url ~ "^/checkout/\\?product=76"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
@@ -885,17 +883,17 @@ xpro_service = fastly.ServiceVcl(
         ),
         fastly.ServiceVclConditionArgs(
             name="path is QCF",
-            statement='req.url == "/programs/program-v1:xPRO+QCF+R5/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
             name="path is QCR",
-            statement='req.url == "/programs/program-v1:xPRO+QCR+R2/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
             name="path is SysEngx",
-            statement='req.url == "/programs/program-v1:xPRO+SysEngx+R7/"',
+            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
@@ -958,7 +956,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for LASERx redirect",
             priority=10,
             response_condition="Set location for LASERx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+LASERx/?" + req.url.qs',  # noqa: E501
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+LASERx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -967,7 +965,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for QCF redirect",
             priority=10,
             response_condition="Set location for QCF redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCF/"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCF/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -976,7 +974,7 @@ xpro_service = fastly.ServiceVcl(
             name="Location for SysEngx redirect",
             priority=10,
             response_condition="Set location for SysEngx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+SysEngx/"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+SysEngx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -985,16 +983,7 @@ xpro_service = fastly.ServiceVcl(
             name="location for QCR redirect",
             priority=10,
             response_condition="Set location for QCR redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCR/"',
-            type="response",
-        ),
-        fastly.ServiceVclHeaderArgs(
-            action="set",
-            destination="http.Location",
-            name="location for navair emergency redirect",
-            priority=10,
-            response_condition="navair emergency response condition",
-            source=f'"https://{frontend_domain}/checkout/?product=80"',
+            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCR/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
             type="response",
         ),
         fastly.ServiceVclHeaderArgs(
@@ -1051,12 +1040,6 @@ xpro_service = fastly.ServiceVcl(
             status=301,
         ),
         fastly.ServiceVclResponseObjectArgs(
-            name="navair emergency",
-            request_condition="navair product 76",
-            response="Moved Permanently",
-            status=301,
-        ),
-        fastly.ServiceVclResponseObjectArgs(
             name="redirect to QCR",
             request_condition="path is QCR",
             response="Moved Permanently",
@@ -1064,6 +1047,7 @@ xpro_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
+        *security_txt_snippets(),
         vcl_snippet(
             content=f"""// The app needx X-Forwarded-Host to be accurate, and it must not be the
 // comma-separated list that it would be if using a Fastly shield POP and
@@ -1082,6 +1066,7 @@ set bereq.http.x-forwarded-host = "{frontend_domain}";""",  # noqa: E501
             name="Set x-forwarded-host - pass",
             type="pass",
         ),
+        permanent_redirect_no_store_snippet(),
     ],
     **fastly_logging_args(
         name=f"fastly-xpro-{stack_info.env_suffix}",

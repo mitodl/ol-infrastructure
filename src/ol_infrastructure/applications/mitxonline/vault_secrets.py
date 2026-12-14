@@ -78,8 +78,6 @@ def vault_secrets(
                 "MITX_ONLINE_FASTLY_AUTH_TOKEN": ("fastly", "api_key"),
                 "MITX_ONLINE_FASTLY_SERVICE_ID": ("fastly", "service_id"),
                 "MIT_LEARN_FASTLY_SERVICE_ID": ("fastly", "mit_learn_service_id"),
-                "HUBSPOT_HOME_PAGE_FORM_GUID": ("hubspot", "formId"),
-                "HUBSPOT_PORTAL_ID": ("hubspot", "portalId"),
                 "MITOL_GOOGLE_SHEETS_DRIVE_API_PROJECT_ID": (
                     "google-sheets",
                     "drive-api-project-id",
@@ -167,13 +165,6 @@ def vault_secrets(
                 # Rotating this makes every user look new to Sentry.
                 "SENTRY_USER_HASH_KEY": ("sentry", "user-hash-key"),
                 "STATUS_TOKEN": ("django", "status-token"),
-                "TRINO_CATALOG": Template("ol_data_lake_production"),
-                "TRINO_HOST": Template(
-                    "mitol-ol-data-interactive.trino.galaxy.starburst.io"
-                ),
-                "TRINO_PASSWORD": ("data_platform", "trino_password"),
-                "TRINO_PORT": Template("443"),
-                "TRINO_USER": ("data_platform", "trino_username"),
             },
         ),
         VaultSecret(

@@ -93,6 +93,8 @@ from ol_infrastructure.applications.omnigraph.storage import (
     validate_storage_prefix_progression,
 )
 from ol_infrastructure.applications.omnigraph.storage_migration import (
+    DEFAULT_MIGRATION_MEMORY_LIMIT,
+    DEFAULT_MIGRATION_MEMORY_REQUEST,
     create_storage_migration,
 )
 from ol_infrastructure.applications.omnigraph.token_sync import (
@@ -108,6 +110,7 @@ from ol_infrastructure.applications.omnigraph.version_census import (
 from ol_infrastructure.applications.witan.ci_indexer import (
     CRONJOB_NAME as CI_INDEXER_CRONJOB_NAME,
 )
+from ol_infrastructure.applications.witan.deployment import WITAN_SERVICE_NAME
 from ol_infrastructure.applications.witan.view_reaper import (
     CRONJOB_NAME as VIEW_REAPER_CRONJOB_NAME,
 )
@@ -218,6 +221,14 @@ SERVER_MEMORY_REQUEST: str = (
 )
 SERVER_MEMORY_LIMIT: str = (
     omnigraph_config.get("server_memory_limit") or DEFAULT_SERVER_MEMORY_LIMIT
+)
+# The storage-migration Job's migrate container. See
+# DEFAULT_MIGRATION_MEMORY_LIMIT in storage_migration.py.
+MIGRATION_MEMORY_REQUEST: str = (
+    omnigraph_config.get("migration_memory_request") or DEFAULT_MIGRATION_MEMORY_REQUEST
+)
+MIGRATION_MEMORY_LIMIT: str = (
+    omnigraph_config.get("migration_memory_limit") or DEFAULT_MIGRATION_MEMORY_LIMIT
 )
 
 # The image to migrate FROM — the one currently deployed, whose binary can
@@ -1128,14 +1139,14 @@ actor_tokens_secret = OLVaultK8SSecret(
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
-        # Whichever of the two writers this environment uses has to have
-        # written the Vault path before the VSO is asked to render it —
-        # otherwise the Secret comes up empty and the Deployment that mounts it
-        # sits in ContainerCreating. Exactly one of these is ever non-None.
+        # The token-sync bootstrap Job has to have written the Vault path before
+        # the VSO is asked to render it — otherwise the Secret comes up empty
+        # and the Deployment that mounts it sits in ContainerCreating. The SOPS
+        # writer above never runs: an unset omnigraph:keycloak_url raises
+        # before it.
         depends_on=[
             omnigraph_auth_binding.vault_k8s_resources,
-            *([actor_tokens_vault_secret] if actor_tokens_vault_secret else []),
-            *([token_sync.bootstrap_job] if token_sync else []),
+            token_sync.bootstrap_job,
         ],
     ),
 )
@@ -1240,6 +1251,9 @@ if MIGRATE_FROM_IMAGE:
         # output; the Job waits until it has.
         witan_namespace=WITAN_NAMESPACE,
         witan_writer_cronjobs=[CI_INDEXER_CRONJOB_NAME, VIEW_REAPER_CRONJOB_NAME],
+        witan_server_deployment=WITAN_SERVICE_NAME,
+        memory_request=MIGRATION_MEMORY_REQUEST,
+        memory_limit=MIGRATION_MEMORY_LIMIT,
     )
     export("storage_migration_job", storage_migration.job.metadata.name)
 

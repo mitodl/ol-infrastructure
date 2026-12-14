@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from pyinfra import host
 
 from bilder.components.baseline.steps import install_baseline_packages
@@ -33,7 +31,7 @@ static_config = traefik_static.TraefikStaticConfig(
         "letsencrypt_resolver": traefik_static.CertificatesResolvers(
             acme=traefik_static.Acme(
                 email="odl-devops@mit.edu",
-                storage=Path("/etc/ssl/acme.json"),
+                storage="/etc/ssl/acme.json",
                 dns_challenge=traefik_static.DnsChallenge(provider="route53"),
             )
         )

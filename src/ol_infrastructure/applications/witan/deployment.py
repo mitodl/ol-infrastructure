@@ -510,7 +510,7 @@ def create_serving_tier(  # noqa: PLR0913
     sentry_dsn_secret_name: str,
     sentry_dsn_secret_key: str,
     sentry_dsn_secret: Resource,
-    migration_job: Resource,
+    migration_job: Resource | None,
     service_version: str,
     remote_write_max_inflight: str = "",
     remote_write_queue_seconds: str = "",
@@ -518,8 +518,19 @@ def create_serving_tier(  # noqa: PLR0913
     cpu_request: str = DEFAULT_CPU_REQUEST,
     memory_request: str = DEFAULT_MEMORY_REQUEST,
     memory_limit: str = DEFAULT_MEMORY_LIMIT,
+    *,
+    writers_frozen: bool = False,
 ) -> WitanServingTier:
     """Provision witan's ServiceAccount, Deployment, Service and route policy.
+
+    ``writers_frozen`` (the omnigraph stack's output, true while a
+    storage-format migration is armed) takes the Deployment to zero replicas.
+    Left running against a stopped omnigraph-server, witan retries each write
+    for up to 150s and then returns a tool error, which the CLI proxy never
+    journals, so every write in the window would hang and be lost. With no
+    endpoint the connection fails instead, and the proxy journals the task
+    writes it buffers. ``migration_job`` is ``None`` then: it writes to the
+    council, and the migration has frozen it.
 
     ``remote_write_max_inflight`` / ``remote_write_queue_seconds`` retune
     witan's client-side write admission. Empty (the default) leaves witan's own
@@ -564,7 +575,7 @@ def create_serving_tier(  # noqa: PLR0913
             # Scaling this out is a real option, but it is a design change
             # (moving admission to the data tier or a shared lease), not a
             # replica-count edit. Do NOT add an HPA.
-            replicas=1,
+            replicas=0 if writers_frozen else 1,
             # ── RollingUpdate, changed from Recreate on 2026-08-20 ───────────
             # Recreate was chosen to avoid ever running two pods, on the
             # grounds that two pods means two write gates. That reasoning is
@@ -990,7 +1001,7 @@ def create_serving_tier(  # noqa: PLR0913
                 witan_code_token_secret,
                 sentry_dsn_secret,
                 actor_tokens_secret,
-                migration_job,
+                *([migration_job] if migration_job is not None else []),
             ]
         ),
     )

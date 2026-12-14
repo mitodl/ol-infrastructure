@@ -3,7 +3,7 @@
 #
 # Builds the theme from an ol-keycloakify checkout into a Keycloak image
 # (local-dev/keycloak/Dockerfile), pushes it to the k3d registry, and points the
-# core stack at it through `keycloak_image` in tilt_config.json. A running
+# core stack at it through its `keycloak_image` config. A running
 # `tilt up` picks the change up on its own: local-infra-core re-applies and the
 # operator rolls keycloak-0, which takes a minute or two and logs every local
 # session out.
@@ -29,8 +29,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DOCKERFILE="${REPO_ROOT}/local-dev/keycloak/Dockerfile"
-TILT_CONFIG="${REPO_ROOT}/tilt_config.json"
-CORE_STACK="${REPO_ROOT}/local-dev/infra/core/__main__.py"
+CORE_STACK_DIR="${REPO_ROOT}/local-dev/infra/core"
+CORE_STACK="local-dev.core.Dev"
+CORE_STACK_FILE="${CORE_STACK_DIR}/Pulumi.${CORE_STACK}.yaml"
+# The projection of LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST in src/bridge/lib/versions.py
+# that the sync-version-pins hook keeps in step with it.
+BASE_DIGEST_PIN="${REPO_ROOT}/src/bridge/lib/version_pins/LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST"
 
 DOCKER="${DOCKER:-docker}"
 # The daemon treats `localhost` as insecure automatically but insists on TLS for
@@ -44,27 +48,26 @@ die() { echo "error: $*" >&2; exit 1; }
 
 usage() { sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-write_keycloak_image() {
-  local value="$1" tmp
-  tmp="$(mktemp)"
-  if [[ -f "${TILT_CONFIG}" ]]; then
-    jq --arg v "${value}" '.keycloak_image = $v' "${TILT_CONFIG}" > "${tmp}"
-  else
-    jq -n --arg v "${value}" '{keycloak_image: $v}' > "${tmp}"
-  fi
-  # cat, not mv: keep the file's mode and identity (mktemp creates 0600).
-  cat "${tmp}" > "${TILT_CONFIG}" && rm -f "${tmp}"
-}
+core_config() { pulumi -C "${CORE_STACK_DIR}" config "$@" --stack "${CORE_STACK}"; }
 
-for tool in "${DOCKER}" jq curl git shasum; do
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+
+for tool in "${DOCKER}" jq curl git shasum kubectl pulumi; do
   command -v "${tool}" >/dev/null || die "${tool} is required"
 done
+# Run against a missing stack file, `pulumi config set` would write one holding
+# only keycloak_image, without the example's encryptionsalt or APISIX keys; the
+# root Tiltfile creates it from the example. `config` itself also fails until
+# the stack exists in state, which local-infra-core's first apply ensures.
+# Checked here so a fresh checkout fails before the build, not after it.
+if [[ ! -f "${CORE_STACK_FILE}" ]] || ! core_config >/dev/null 2>&1; then
+  die "the core stack is not set up yet; start Tilt (./local-dev/scripts/start.sh) and let local-infra-core apply once"
+fi
 
 case "${1:-}" in
-  -h|--help) usage; exit 0 ;;
   --reset)
-    write_keycloak_image ""
-    echo "keycloak_image cleared in ${TILT_CONFIG}. If Tilt is running, local-infra-core re-applies and keycloak-0 rolls back to the published image (a minute or two)."
+    core_config rm keycloak_image
+    echo "keycloak_image removed from ${CORE_STACK_FILE}. If Tilt is running, local-infra-core re-applies and keycloak-0 rolls back to the published image (a minute or two)."
     exit 0
     ;;
   -*) die "unknown option: $1 (see --help)" ;;
@@ -81,12 +84,21 @@ curl -sf "http://${PUSH_REGISTRY}/v2/" >/dev/null \
 
 # The Dockerfile's base must be the image the core stack runs by default, so
 # read the digest from the one place it is pinned rather than duplicating it.
-BASE_DIGEST="$(grep -o 'sha256:[0-9a-f]\{64\}' "${CORE_STACK}" | head -1)"
-[[ -n "${BASE_DIGEST}" ]] || die "no mitodl/keycloak digest found in ${CORE_STACK}"
+BASE_DIGEST="$(grep -o '^sha256:[0-9a-f]\{64\}$' "${BASE_DIGEST_PIN}")"
+[[ -n "${BASE_DIGEST}" ]] || die "no mitodl/keycloak digest in ${BASE_DIGEST_PIN}"
+
+# The base is published for amd64 and arm64. Build for the k3d nodes'
+# architecture, not the builder's default: a remote buildx builder would build
+# its own, and containerd runs a lone manifest for another arch under
+# emulation.
+node_arch="$(kubectl --context local-dev get nodes \
+  -o jsonpath='{.items[0].status.nodeInfo.architecture}')"
+[[ -n "${node_arch}" ]] || die "could not read the k3d node architecture"
 
 # Tag: short HEAD plus a hash of the tracked modifications, untracked files
-# (gitignored ones excluded), and the Dockerfile, so edits made without
-# committing still get a fresh tag and a fresh rollout.
+# (gitignored ones excluded), the Dockerfile, the base and the target
+# architecture, so edits made without committing still get a fresh tag and a
+# fresh rollout.
 head_sha="$(git -C "${CHECKOUT}" rev-parse --short HEAD)"
 input_hash="$(
   {
@@ -95,20 +107,18 @@ input_hash="$(
       | (cd "${CHECKOUT}" && xargs -0 cat 2>/dev/null)
     cat "${DOCKERFILE}"
     echo "${BASE_DIGEST}"
+    echo "linux/${node_arch}"
   } | shasum -a 256 | cut -c1-8
 )"
 TAG="${head_sha}-${input_hash}"
 PUSH_REF="${PUSH_REGISTRY}/${REPO}:${TAG}"
 PULL_REF="${PULL_REGISTRY}/${REPO}:${TAG}"
 
-echo "Building ${PUSH_REF} from ${CHECKOUT} ..."
-# The base image is linux/amd64 only. --provenance=false --sbom=false keeps the
-# push a single image manifest: BuildKit's default attestation turns it into an
-# OCI index, and containerd on the arm64 k3d nodes then looks for an arm64
-# entry, finds none, and fails the pull with "no match for platform in
-# manifest". A plain amd64 manifest is pulled as-is, like the published base.
+echo "Building ${PUSH_REF} for linux/${node_arch} from ${CHECKOUT} ..."
+# --provenance=false --sbom=false keeps the push a single image manifest:
+# BuildKit's default attestation turns it into an OCI index.
 "${DOCKER}" build \
-  --platform linux/amd64 \
+  --platform "linux/${node_arch}" \
   --provenance=false --sbom=false \
   --build-arg "BASE_IMAGE=mitodl/keycloak@${BASE_DIGEST}" \
   -f "${DOCKERFILE}" \
@@ -127,9 +137,9 @@ case "${media}" in
     die "${PUSH_REF} was pushed as a multi-manifest index (${media}); the cluster nodes cannot pull it. Is a buildx driver overriding --provenance/--sbom?" ;;
 esac
 
-write_keycloak_image "${PULL_REF}"
+core_config set keycloak_image "${PULL_REF}"
 cat <<EOF
-keycloak_image = ${PULL_REF} written to ${TILT_CONFIG}
+keycloak_image = ${PULL_REF} set in ${CORE_STACK_FILE}
 
 If Tilt is running it re-applies local-infra-core now and the operator rolls
 keycloak-0 (a minute or two). Every local session is logged out by the restart.

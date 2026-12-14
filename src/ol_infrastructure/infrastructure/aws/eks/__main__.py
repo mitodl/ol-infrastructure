@@ -46,7 +46,10 @@ from ol_infrastructure.infrastructure.aws.eks.apisix_official import (
     setup_apisix,
 )
 from ol_infrastructure.infrastructure.aws.eks.aws_backup import setup_eks_backup
-from ol_infrastructure.infrastructure.aws.eks.aws_utils import setup_aws_integrations
+from ol_infrastructure.infrastructure.aws.eks.aws_utils import (
+    NTH_NODE_TERMINATION_GRACE_PERIOD_SECONDS,
+    setup_aws_integrations,
+)
 from ol_infrastructure.infrastructure.aws.eks.cert_manager import setup_cert_manager
 from ol_infrastructure.infrastructure.aws.eks.core_dns import create_core_dns_resources
 from ol_infrastructure.infrastructure.aws.eks.external_dns import setup_external_dns
@@ -381,6 +384,69 @@ control_plane_log_group = aws.cloudwatch.LogGroup(
     opts=ResourceOptions(retain_on_delete=True),
 )
 
+k8s_global_labels = {
+    "pulumi_managed": "true",
+    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
+    # TMM)
+    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
+}
+
+# The EKS-managed addons are not Helm releases, but each one's addon
+# configuration schema has a podLabels key. Setting it there rather than
+# patching the DaemonSet means an addon version bump carries the labels along
+# instead of reconciling them away.
+vpc_cni_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.aws_vpc_cni,
+    component=Component.agent,
+    # One pod per node, so a failure takes out pod networking on that node only.
+    alert_tier=AlertTier.notify,
+)
+kube_proxy_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.kube_proxy,
+    component=Component.agent,
+    alert_tier=AlertTier.notify,
+)
+
+
+def csi_driver_configuration(
+    service: Services, node: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Addon configuration labeling a CSI driver's node and controller pods.
+
+    :param service: The CSI driver addon.
+    :param node: Further node DaemonSet settings, merged beside its podLabels.
+    :returns: The addon's ``configuration_values``.
+    """
+    return {
+        # A node plugin only serves volumes on its own node.
+        "node": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.agent,
+                alert_tier=AlertTier.notify,
+            ),
+            **(node or {}),
+        },
+        # Two replicas, and losing both blocks new attaches and provisioning
+        # but leaves every mounted volume serving.
+        "controller": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.controller,
+                alert_tier=AlertTier.notify,
+            ),
+        },
+    }
+
+
 # Actually make the cluster
 cluster = eks.Cluster(
     f"{cluster_name}-eks-cluster",
@@ -397,6 +463,9 @@ cluster = eks.Cluster(
     endpoint_public_access=True,
     fargate=False,
     ip_family="ipv4",
+    kube_proxy_addon_options=eks.KubeProxyAddonOptionsArgs(
+        configuration_values={"podLabels": kube_proxy_labels},
+    ),
     kubernetes_service_ip_address_range=service_ip_block,
     provider_credential_opts=eks.KubeconfigOptionsArgs(role_arn=administrator_role.arn),
     service_role=cluster_role,
@@ -413,10 +482,16 @@ cluster = eks.Cluster(
     # Ref: https://github.com/aws/amazon-vpc-cni-k8s/blob/master/README.md
     vpc_cni_options=eks.VpcCniOptionsArgs(
         cni_external_snat=False,
-        configuration_values={"env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"}},
+        configuration_values={
+            "env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"},
+            "podLabels": vpc_cni_labels,
+        },
         custom_network_config=False,
         disable_tcp_early_demux=True,
-        enable_network_policy=False,
+        # Turns on the node agent that enforces Kubernetes NetworkPolicy. With
+        # the agent's default NETWORK_POLICY_ENFORCING_MODE (standard), a pod
+        # no policy selects keeps allowing all traffic.
+        enable_network_policy=eks_config.get_bool("enable_network_policy") or False,
         enable_pod_eni=True,
         enable_prefix_delegation=True,
         external_snat=False,
@@ -609,12 +684,6 @@ node_access_entry = aws.eks.AccessEntry(
 )
 
 # Initalize the k8s pulumi provider
-k8s_global_labels = {
-    "pulumi_managed": "true",
-    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
-    # TMM)
-    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
-}
 k8s_provider = kubernetes.Provider(
     "k8s-provider",
     kubeconfig=cluster.kubeconfig,
@@ -623,6 +692,7 @@ k8s_provider = kubernetes.Provider(
 
 # Loop through the node group definitions and add them to the cluster
 node_groups = []
+node_group_security_group_ids: dict[str, Output[str]] = {}
 configured_node_groups = eks_config.require_object("nodegroups")
 if USE_IO_OPTIMIZED_STATEFUL_WORKLOAD_STORAGE and (
     "io-optimized" not in configured_node_groups
@@ -663,6 +733,11 @@ def pod_subnet_ids_in_zone(zone: str | None) -> Output[list[str]]:
     )
 
 
+# Headroom past the handler's drain timeout for the delay between the hook firing
+# and the drain starting: the handler polls IMDS every 2 seconds, then cordons
+# and taints the node before it evicts anything.
+NODE_DRAIN_HOOK_MARGIN_SECONDS = 60
+
 for ng_name, ng_config in configured_node_groups.items():
     node_group_subnet_ids = pod_subnet_ids_in_zone(ng_config.get("availability_zone"))
     taint_list = {}
@@ -680,51 +755,68 @@ for ng_name, ng_config in configured_node_groups.items():
         vpc_id=target_vpc["id"],
         tags=aws_config.tags,
     )
-    # Even though this is in the loop, it will only export the first one (the 'core nodes')
-    export("node_group_security_group_id", node_group_sec_group.security_group.id)
+    node_group_security_group_ids[ng_name] = node_group_sec_group.security_group.id
 
-    node_groups.append(
-        eks.NodeGroupV2(
-            f"{cluster_name}-eks-nodegroup-{ng_name}",
-            cluster=eks.CoreDataArgs(
-                cluster=cluster.eks_cluster,
-                cluster_iam_role=cluster_role,
-                endpoint=cluster.eks_cluster.endpoint,
-                instance_roles=[node_role],
-                node_group_options=eks.ClusterNodeGroupOptionsArgs(
-                    node_associate_public_ip_address=False,
-                ),
-                provider=k8s_provider,
-                subnet_ids=node_group_subnet_ids,
-                vpc_id=target_vpc["id"],
+    node_group = eks.NodeGroupV2(
+        f"{cluster_name}-eks-nodegroup-{ng_name}",
+        cluster=eks.CoreDataArgs(
+            cluster=cluster.eks_cluster,
+            cluster_iam_role=cluster_role,
+            endpoint=cluster.eks_cluster.endpoint,
+            instance_roles=[node_role],
+            node_group_options=eks.ClusterNodeGroupOptionsArgs(
+                node_associate_public_ip_address=False,
             ),
-            launch_template_tag_specifications=[
-                aws.ec2.LaunchTemplateTagSpecificationArgs(
-                    resource_type="instance",
-                    tags=aws_config.tags,
-                ),
-                aws.ec2.LaunchTemplateTagSpecificationArgs(
-                    resource_type="volume",
-                    tags=aws_config.tags,
-                ),
-            ],
-            gpu=ng_config.get("gpu") or False,
-            min_refresh_percentage=eks_config.get_int("min_refresh_percentage") or 90,
-            instance_type=ng_config["instance_type"],
-            instance_profile=node_instance_profile,
-            labels=ng_config["labels"] or {},
-            node_security_group=node_group_sec_group.security_group,
-            node_root_volume_size=ng_config["disk_size_gb"] or 250,
-            node_root_volume_delete_on_termination=True,
-            node_root_volume_type="gp3",
-            node_user_data=DISABLE_SCTP_USER_DATA,
-            cluster_ingress_rule=node_group_sec_group.security_group_rule,
-            desired_capacity=ng_config["scaling"]["desired"] or 3,
-            max_size=ng_config["scaling"]["max"] or 5,
-            min_size=ng_config["scaling"]["min"] or 2,
-            taints=taint_list,
-            opts=ResourceOptions(parent=cluster, depends_on=cluster),
-        )
+            provider=k8s_provider,
+            subnet_ids=node_group_subnet_ids,
+            vpc_id=target_vpc["id"],
+        ),
+        launch_template_tag_specifications=[
+            aws.ec2.LaunchTemplateTagSpecificationArgs(
+                resource_type="instance",
+                tags=aws_config.tags,
+            ),
+            aws.ec2.LaunchTemplateTagSpecificationArgs(
+                resource_type="volume",
+                tags=aws_config.tags,
+            ),
+        ],
+        gpu=ng_config.get("gpu") or False,
+        min_refresh_percentage=eks_config.get_int("min_refresh_percentage") or 90,
+        instance_type=ng_config["instance_type"],
+        instance_profile=node_instance_profile,
+        labels=ng_config["labels"] or {},
+        node_security_group=node_group_sec_group.security_group,
+        node_root_volume_size=ng_config["disk_size_gb"] or 250,
+        node_root_volume_delete_on_termination=True,
+        node_root_volume_type="gp3",
+        node_user_data=DISABLE_SCTP_USER_DATA,
+        cluster_ingress_rule=node_group_sec_group.security_group_rule,
+        desired_capacity=ng_config["scaling"]["desired"] or 3,
+        max_size=ng_config["scaling"]["max"] or 5,
+        min_size=ng_config["scaling"]["min"] or 2,
+        taints=taint_list,
+        opts=ResourceOptions(parent=cluster, depends_on=cluster),
+    )
+    node_groups.append(node_group)
+
+    # Without a termination hook the ASG shuts an instance down the moment it
+    # decides to terminate it, and the node termination handler (IMDS mode) only
+    # sees the "Terminated" target lifecycle state after the kubelet has begun
+    # shutting down. Nothing is drained, so a pod with an EBS volume waits out
+    # the attach/detach controller's 6 minute force-detach timeout before it can
+    # start on another node. The hook holds the instance in Terminating:Wait
+    # while the handler drains it. IMDS mode cannot complete a lifecycle action,
+    # so every termination waits the full timeout and then CONTINUEs.
+    aws.autoscaling.LifecycleHook(
+        f"{cluster_name}-eks-nodegroup-{ng_name}-drain-hook",
+        name=f"{cluster_name}-eks-nodegroup-{ng_name}-drain",
+        autoscaling_group_name=node_group.auto_scaling_group.name,
+        lifecycle_transition="autoscaling:EC2_INSTANCE_TERMINATING",
+        default_result="CONTINUE",
+        heartbeat_timeout=NTH_NODE_TERMINATION_GRACE_PERIOD_SECONDS
+        + NODE_DRAIN_HOOK_MARGIN_SECONDS,
+        opts=ResourceOptions(parent=node_group),
     )
 
     allow_all_ingress_from_pod_cidrs = aws.ec2.SecurityGroupRule(
@@ -737,6 +829,8 @@ for ng_name, ng_config in configured_node_groups.items():
         to_port=0,
         cidr_blocks=pod_ip_blocks,
     )
+
+export("node_group_security_group_ids", node_group_security_group_ids)
 
 
 # Every cluster gets an 'operations' namespace.
@@ -1087,6 +1181,7 @@ if eks_config.get_bool("ebs_csi_provisioner"):
             "aws-ebs-csi-driver", pinned_version=VERSIONS["EBS_CSI_DRIVER"]
         ),
         service_account_role_arn=ebs_csi_driver_role.role.arn,
+        configuration_values=csi_driver_configuration(Services.aws_ebs_csi_driver),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1227,8 +1322,9 @@ if eks_config.get_bool("efs_csi_provisioner"):
         # guaranteed CPU share; the probe is widened to ~50s of grace, which still
         # restarts a genuinely wedged driver but not one that is merely slow to
         # answer under node contention.
-        configuration_values={
-            "node": {
+        configuration_values=csi_driver_configuration(
+            Services.aws_efs_csi_driver,
+            node={
                 "resources": {
                     "requests": {"cpu": "25m", "memory": "64Mi"},
                 },
@@ -1240,7 +1336,7 @@ if eks_config.get_bool("efs_csi_provisioner"):
                     "failureThreshold": 5,
                 },
             },
-        },
+        ),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1295,6 +1391,7 @@ cert_manager_release = setup_cert_manager(
 
 create_core_dns_resources(
     cluster_name=cluster_name,
+    stack_info=stack_info,
     k8s_global_labels=k8s_global_labels,
     k8s_provider=k8s_provider,
     cluster=cluster,

@@ -19,3 +19,9 @@ path "sys/leases/revoke" {
     "lease_id" = ["database-starrocks/creds/group_provider_admin/*"]
   }
 }
+
+# Grafana Cloud metrics credentials for the CN ScaledObject's Prometheus
+# trigger (lib/k8s_keda.create_webapp_prometheus_trigger_auth).
+path "secret-global/data/grafana" {
+  capabilities = ["read"]
+}

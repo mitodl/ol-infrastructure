@@ -67,7 +67,7 @@ Install these tools before running setup. The install commands shown are Homebre
 | Docker Desktop, OrbStack, or Docker Engine (Linux) | 12–16 GB RAM for the VM (see note) | https://docs.docker.com/desktop/ or https://orbstack.dev/ |
 | kubectl | ≥ 1.28 | `brew install kubectl` |
 | k3d | ≥ 5.9 (tested; `setup.sh` uses `k3d registry create --image -v`) | `brew install k3d` |
-| Tilt | ≥ 0.33 | https://docs.tilt.dev/install.html |
+| Tilt | ≥ 0.37.7 (the Tiltfile refuses older versions) | https://docs.tilt.dev/install.html |
 | Helm | ≥ 3.14 | `brew install helm` |
 | mkcert | ≥ 1.4 | `brew install mkcert` |
 | Pulumi CLI | ≥ 3.x | `brew install pulumi` |
@@ -83,7 +83,7 @@ Install all tools listed above **inside WSL** (not on Windows), then note these 
 - **Docker Desktop WSL integration:** Settings → Resources → WSL Integration → enable your distro. The k3d cluster runs inside WSL; Docker Desktop forwards `127.0.0.1` to Windows so browsers can reach it.
 - **`/etc/hosts` persistence:** WSL regenerates `/etc/hosts` by default on every restart. `setup.sh` adds `generateHosts = false` to `/etc/wsl.conf` automatically. If it does, run `wsl --shutdown` in Windows PowerShell then reopen your terminal before proceeding.
 - **Windows hosts file:** Your Windows browser resolves DNS from `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/etc/hosts`. `setup.sh` attempts to update the Windows hosts file automatically; if it cannot (the file requires Windows admin elevation), it prints the entries and an `Add-Content` PowerShell command to paste into an elevated terminal.
-- **TLS trust on Windows:** The mkcert root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
+- **TLS trust on Windows:** The local-dev root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
 
 ---
 
@@ -114,7 +114,7 @@ cp tilt_config.json.example tilt_config.json
 
 At minimum, review `enabled_apps` to enable only the services you need.
 
-For per-developer app env vars and secrets (API keys, feature flags), don't edit the tracked manifests — drop a gitignored `app-env.local.yaml` ConfigMap next to the app's tracked one instead (for mitxonline and learn-ai, the gitignored stack file of their programs). See [Local Configuration Overrides](#local-configuration-overrides).
+For per-developer app env vars and secrets (API keys, feature flags), don't edit the tracked manifests or programs. Apps rendered by a Pulumi program (mitxonline, learn-ai, ol-analytics-api, mit-learn-nextjs) take them in the program's gitignored stack file, `apps/<app>/pulumi/Pulumi.Dev.yaml`; the YAML-applied apps (mit-learn, micromasters, ocw-studio, odl-video-service) take a gitignored `app-env.local.yaml` ConfigMap next to the app's tracked one. See [Local Configuration Overrides](#local-configuration-overrides).
 
 ### 3. Start the environment
 
@@ -212,6 +212,12 @@ developers who have no use for them. The
 Tiltfile forwards `enabled_apps` to both Pulumi stacks and to the app Tiltfiles as
 `LOCAL_DEV_ENABLED_APPS` so they can make that call.
 
+Editing `enabled_apps` while Tilt runs re-runs both Pulumi stacks and builds the
+added apps. The other apps keep their images, because Tilt rebuilds a resource on
+reload only when its definition changed. An app is rebuilt only when its own config
+depends on the toggled app: mit-learn on `data-platform`, and mit-learn's Next.js
+frontend and mitxonline on `ol-analytics-api`.
+
 Remove an app from `enabled_apps` while Tilt is running and Tilt deletes its
 workloads when it reloads. A later `tilt up` cleans up only what it applied
 itself, so an app removed while Tilt was stopped keeps running: start Tilt
@@ -239,11 +245,13 @@ How the split works, and why it is not a fork of lehrer's manifests:
 |---|---|
 | Platform/notes/codejail images, all k8s manifests, MariaDB + MongoDB | Which shared services to reuse, ingress, hostnames |
 
-`local-dev/apps/openedx/Tiltfile` calls lehrer's `setup()` with this cluster's topology. Valkey and OpenSearch come from the shared `local-infra` namespace rather than a second copy in `openedx` (`manage_infra: False`); MariaDB and MongoDB stay lehrer's, since this cluster has neither. Ingress is APISIX on the shared wildcard cert.
+`local-dev/apps/openedx/Tiltfile` calls lehrer's `setup()` with this cluster's topology. Valkey comes from the shared `local-infra` namespace rather than a second copy in `openedx` (`manage_infra: False`); MariaDB and MongoDB stay lehrer's, since this cluster has neither. lehrer also runs Typesense (forum and courseware search) and Meilisearch (notes) in `openedx`, since `local-infra` has neither; Open edX does not use `local-infra`'s OpenSearch. Ingress is APISIX on the shared wildcard cert.
 
 Config differences live in `local-dev/apps/openedx/configmaps/` as `*-config-overrides` ConfigMaps, which lehrer's manifests layer **last** in `envFrom`. Only the keys that actually differ belong there — hosts and public URLs. Everything else is inherited, so a key added on lehrer's side arrives without an edit here. Overriding one more key means adding one line, not copying a ConfigMap, with one constraint: an override reaches Django only if lehrer's settings model declares that key. Check with `kubectl -n openedx exec deploy/lms -- python -c 'import django; django.setup(); from django.conf import settings; print(settings.KEY)'` before trusting a new override.
 
 Two MFEs that lehrer's local-dev does not build are built here through lehrer's dagger module and served under the platform hosts, as in production: the learning MFE at `https://lms.mit.test/learn` and the course-authoring MFE at `https://studio.mit.test/authoring`. Studio depends on the second one: on the master release its home page is a redirect into the authoring MFE and every Studio page links to it, so without it Studio has no working page. Each build is a `dagger call mfe build-legacy-configured` run of a minute or two. The MFE source is cloned inside dagger, so Tilt has nothing local to watch for it; trigger `mfe-learning` or `mfe-authoring` by hand in the Tilt UI to pick up a new upstream commit.
+
+Studio content search (the Libraries V2 pages in the authoring MFE) runs on the Meilisearch lehrer deploys in `openedx`. The browser reaches it at `https://studio.mit.test/meilisearch`, an APISIX route that strips the prefix (`meilisearch-route` in `local-dev/apps/openedx/apisix-routes.yaml`).
 
 To run Open edX on its own instead — no MIT Learn, no shared infra — use `lehrer dev setup` && `lehrer dev start` in the lehrer repo, which brings up a self-contained cluster.
 
@@ -257,9 +265,10 @@ odl-video-service derives Django permissions from Keycloak group membership: `ad
 
 With an app repo checked out next to `ol-infrastructure`, Tilt live-syncs your edits into the running containers — no rebuild. (Curious how? See [Two transports](ARCHITECTURE.md#two-transports-how-your-code-reaches-a-pod) in ARCHITECTURE.md.) What to expect:
 
-- **Django apps:** granian runs with `--reload` and restarts its workers on each change — the new code serves once Django finishes re-importing (roughly 10–30 s depending on the app). Watch for `Changes detected, reloading workers..` in the app logs. Celery workers and beat don't auto-reload — restart those resources from the Tilt UI after changing task code. When `pyproject.toml` or `uv.lock` changes, Tilt rebuilds the image and rolls the pods, so web, Celery and beat all run the new packages.
+- **Django apps:** granian runs with `--reload` and restarts its workers on each change — the new code serves once Django finishes re-importing (roughly 10–30 s depending on the app). Watch for `Changes detected, reloading workers..` in the app logs. Celery workers and beat don't auto-reload — restart them from the Tilt UI after changing task code: click the Celery resource's update button, or, for mitxonline and learn-ai (whose Celery pods are under `<app>-app`), that resource's **Restart Celery** button. When `pyproject.toml` or `uv.lock` changes, Tilt rebuilds the image and rolls the pods, so web, Celery and beat all run the new packages.
+- **Pod starts (mitxonline, learn-ai, mit-learn, ocw-studio, odl-video-service):** a webapp, Celery or beat container holds its process until Tilt has copied your checkout in, so a new or restarted pod comes up on your code even when its image is older. The copy adds and overwrites files but never removes one: after you delete or rename a module (switching branches can do it), a restarted pod has the image's copy of it again until that pod's image is rebuilt, which clicking its resource's update button in Tilt does. When no copy arrives within 30 s (Tilt is stopped, say), the process starts on the image's files and logs `No copy from Tilt`; restart the pod once Tilt is running to get your code.
 - **mitxonline frontends:** the bundles are compiled in the image, so an edit under `frontend/` or to the root yarn files rebuilds the image (about two minutes, including the pre-deploy Job, which re-runs `migrate`) and rolls the pods. The edit is live once the new pods are up.
-- **Next.js frontend:** Tilt builds the `local-dev` stage of `Dockerfile.web`, which runs `next dev` (Turbopack). Changes under `frontends/` hot-reload in roughly a second (the first request to each page after a pod start pays a one-time on-demand compile). HMR websockets are proxied through apisix, so the browser hot-updates on `https://learn.mit.test` too. `NEXT_PUBLIC_*` values are runtime env vars (see its `configmaps/app-env.yaml`), not build args, so changing them needs no rebuild. When `yarn.lock` changes, Tilt runs `yarn install` inside the container.
+- **Next.js frontend:** Tilt builds the `local-dev` stage of `Dockerfile.web`, which runs `next dev` (Turbopack). Changes under `frontends/` hot-reload in roughly a second (the first request to each page after a pod start pays a one-time on-demand compile). HMR websockets are proxied through apisix, so the browser hot-updates on `https://learn.mit.test` too. `NEXT_PUBLIC_*` values are runtime env vars (built by its program, `local-dev/apps/mit-learn-nextjs/pulumi/`), not build args, so changing them needs no rebuild. When `yarn.lock` changes, Tilt runs `yarn install` inside the container.
 - **No checkout:** Tilt deploys the pre-built Docker Hub image (`mitodl/<app>-app:latest`). To run a specific release instead, add `"<app>=<tag>"` to `prebuilt_tags` in `tilt_config.json` (the Next.js frontend's key is `mit-learn-nextjs`). It works, but does not hot-reload — you can work on mit-learn without having learn-ai checked out.
 
 ### Access logs
@@ -306,6 +315,25 @@ Python tests need the app's environment (database, settings), so run them inside
 ```bash
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-webapp -c app -- pytest main/envs_test.py
 ```
+
+#### From a worktree
+
+The app's pod only sees the main checkout. To test another branch, or to run several suites at once, run `local-dev/scripts/test-in-pod.py` from a worktree of the app, with pytest's arguments after `--` (paths relative to the worktree's root):
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/test-in-pod.py -- -n 4 courses/
+```
+
+It starts a short-lived pod from the image of the app's running Deployment, copies the worktree's files into it (tracked and untracked, minus anything gitignored), runs pytest there and deletes the pod. The pod runs its own Valkey beside pytest, reaches Postgres and StarRocks by their cluster names, and has the image's system packages, so the host needs only `uv` and `kubectl`. If the worktree's `uv.lock` differs from the image's, the pod installs the worktree's dependencies before running pytest. The image must be the `local-dev` one Tilt builds from the app's checkout: the published image Tilt runs without a checkout has no test dependencies, so the script refuses it.
+
+- **Environment.** The pod gets none of the running Deployment's environment, which turns on features and integrations the suites don't expect. It gets the worktree's database and its own Valkey's address, plus StarRocks's when `data-platform` is enabled (mit-learn's StarRocks tests skip without it); the app's own pytest config (`pytest-env`) supplies the rest.
+- **Overrides.** `-e KEY=VALUE` before the `--`, repeatable, sets a variable in the pod, e.g. `-e STARROCKS_HOST=` to skip mit-learn's StarRocks tests. It can't change a key the app's pytest config sets without `skip_if_set`, because `pytest-env` overwrites those.
+- **Database.** Each worktree gets its own databases, named after the worktree's path and app, so runs from different worktrees never share one with each other or with the running apps, and the apps' `--reuse-db` keeps working from one run to the next. Each run also drops the databases of worktrees that no longer exist. Each run gets its own Valkey, so cache keys, locks and Celery queues never cross runs. StarRocks is shared: two mit-learn runs at once can collide in its scratch tables, so pass `-e STARROCKS_HOST=` to one of them.
+- **Runs at once.** One per worktree; a second one exits. Two across all worktrees, which Postgres's default limits fit beside the running stack; a third exits, naming the runs in progress. To run more, raise `postgres_memory_limit` and `postgres_max_connections` (see [Pulumi stack config](#pulumi-stack-config)) and set `TEST_IN_POD_MAX_RUNS`.
+- **Apps.** mitxonline and mit-learn, which must be enabled in Tilt. Another Django app needs an entry in the script's `APPS`.
+- **Edits during a run** don't reach it: the pod has a copy taken when the run started.
+
+Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `-n 4` at the same time. The pods' memory limits (3Gi for mitxonline, 5Gi for mit-learn, plus 64Mi for Valkey) fit `-n 4`; with more workers pytest can be killed for memory, and the script says so. Linux and WSL2 are unverified.
 
 Frontend (jest) tests don't need the cluster at all — run them from your mit-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
@@ -368,7 +396,8 @@ tilt trigger seed-mit-learn-fixtures
 | mit-learn | `seed-mit-learn-mitxonline` | Backpopulate MITx Online resources |
 | mit-learn | `seed-mit-learn-featured-lists` | Create dev-only featured lists per offeror channel |
 | learn-ai | `seed-learn-ai-checkpoints` | Backpopulate tutor checkpoints |
-| mitxonline | `seed-mitxonline-instance` | DEDP program with its financial assistance form and tiers, two courses with open runs and $999 products, and `admin@ol.test` as a superuser (waits for `kc-seed-users`) |
+| learn-ai | `seed-learn-ai-superuser` | Make `admin@ol.test` a superuser for `https://ai.learn.mit.test/admin/`, before or after its first login (waits for `kc-seed-users`) |
+| mitxonline | `seed-mitxonline-instance` | DEDP program with its financial assistance form and tiers, two courses with open runs and $999 products, and `admin@ol.test` as a superuser (waits for `kc-seed-users`). Runs mitxonline's `seed_local_instance`, which mitxonline has from 8c00f07 (Oct 28, 2026; release 2026.11.3.1). An older checkout, or a `prebuilt_tags` pin to an older image, fails with "Unknown command": pull the checkout or bump the pin |
 | mitxonline | `seed-mitxonline-course-data` | Populate test course data |
 | mitxonline | `seed-mitxonline-income-thresholds` | Load country income thresholds |
 | odl-video-service | `seed-ovs-presets` | Create encoding presets (requires real AWS creds) |
@@ -416,11 +445,9 @@ The `keycloak` database is deliberately never restored — Pulumi owns the realm
 | `prebuilt_tags` | `[]` (run `latest`) | `["app=tag"]` list of published image tags to run in place of `latest` when the app repo is not checked out locally. An entry for an app that has a checkout is ignored. Entries were not applied before this setting was wired up, so a `tilt_config.json` copied from an older example file carries release tags from early 2026: clear the list unless you want those releases. |
 | `lake_host_ports` | `starrocks=9030`, `gravitino=9001`, `rustfs=9000` | `["service=port"]` list moving the host side of a [data lake](#data-lake-gravitino--starrocks) forward off a port something else on your machine holds. |
 | `disk_keep_tags`, `disk_buildcache_max_gb` | `3`, 10% of disk | Disk retention knobs — see [Disk Management](#disk-management). |
-| `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
-| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image for the core stack — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
 | `per_app_databases` | — | Declared but not wired to anything yet; setting it has no effect. |
 
-The rule of thumb for which config surface a knob belongs to: settings that change **which/how Tilt runs things** (apps, image tags) go in `tilt_config.json`; anything that sets an **env var or secret value inside a workload** (API keys, feature flags, endpoints) goes in a gitignored `app-env.local.yaml` override ConfigMap — see [Local Configuration Overrides](#local-configuration-overrides). mitxonline and learn-ai, whose workloads a Pulumi program renders, take both their env and their memory limits from the gitignored stack file of their programs instead (same section).
+The rule of thumb for which config surface a knob belongs to: settings that change **which/how Tilt runs things** (apps, image tags) go in `tilt_config.json`; anything that sets an **env var or secret value inside a workload** (API keys, feature flags, endpoints) goes in the app's gitignored override file — see [Local Configuration Overrides](#local-configuration-overrides). That is the program's stack file (`Pulumi.Dev.yaml`, which also takes memory limits) for the Pulumi-rendered apps — mitxonline, learn-ai, ol-analytics-api and mit-learn-nextjs — and an `app-env.local.yaml` ConfigMap for the YAML-applied apps.
 
 ### Root domain
 
@@ -428,47 +455,37 @@ Every service hostname derives from the `LOCAL_DEV_ROOT_DOMAIN` environment vari
 
 `tilt up` fails immediately if `sso.ol.<root_domain>` does not resolve, whether through DNS or `/etc/hosts`.
 
-After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificate's SANs cover one root domain, so requests to hostnames outside it fail at the TLS layer. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's `mitxonline:vars` or `learn_ai:env_vars`, passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
+After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificates' SANs cover one root domain, and so does local-dev's root CA: it is name constrained to the root domain, so `setup.sh` replaces it (removing the old one from your trust stores) and the core stack refuses to run until you have. On WSL, also run the two `certutil` commands it prints, which remove the old root from Windows and add the new one. Every checkout shares the one root, so run `setup.sh --skip-hosts` in each other checkout you use too, to copy it there. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's env map (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`, `nextjs:env_vars`), passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
 
 ### Log retention
 
-Logs are kept for **one week** (`168h`). To change that for yourself, set `log_retention_period` in your gitignored `tilt_config.json`:
-
-```json
-{
-  "log_retention_period": "72h"
-}
-```
-
-Tilt forwards it to the core Pulumi stack as `LOCAL_DEV_LOG_RETENTION`, so the same value works for a hand-run `pulumi up`:
+Logs are kept for **one week** (`168h`). To change that for yourself, set `log_retention_period` in your copy of the core stack file (see [Pulumi stack config](#pulumi-stack-config)):
 
 ```bash
-cd local-dev/infra/core
-LOCAL_DEV_LOG_RETENTION=72h LOCAL_DEV_ENABLED_APPS="${LOCAL_DEV_ENABLED_APPS:-}" \
-  pulumi up --stack local-dev.core.Dev
+pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev log_retention_period 72h
 ```
 
-`LOCAL_DEV_ENABLED_APPS` has to be set on any hand-run of this stack, listing
-the same apps as your `enabled_apps`. The stack refuses to run without it
-rather than assume none: assuming none would delete the resources of every
-optional app you have enabled. Set it to an empty value if you run none.
+A running `tilt up` re-applies `local-infra-core` when the file changes; to apply it by hand, see [Modifying Shared Infrastructure](EXTENDING.md#modifying-shared-infrastructure), which covers the `LOCAL_DEV_ENABLED_APPS` a hand-run needs. Loki only honours a retention window that is a **whole number of days**, so give it hours in multiples of 24 (`48h`, `168h`) or days (`3d`, `7d`). Anything else fails the deploy with an explanatory error rather than being silently ignored.
 
-Loki only honours a retention window that is a **whole number of days**, so give it hours in multiples of 24 (`48h`, `168h`) or days (`3d`, `7d`). Anything else fails the deploy with an explanatory error rather than being silently ignored.
-
-This knob is deliberately *not* pinned in `Pulumi.local-dev.core.Dev.yaml` — Pulumi config takes precedence over the environment, so a value committed there would override every developer's `tilt_config.json`. Changing it replaces the Loki ConfigMap and restarts Loki; already-ingested logs are re-evaluated against the new window on the next compaction pass (within ~15 minutes).
+Changing it replaces the Loki ConfigMap and restarts Loki; already-ingested logs are re-evaluated against the new window on the next compaction pass (within ~15 minutes).
 
 ### Pulumi stack config
 
 The infrastructure is split across two Pulumi stacks:
 
-**`local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`** — operators, Keycloak, APISIX, database, cache. Chart, operator and image versions are not stack config: they are read from `src/bridge/lib/versions.py`. Components that also run deployed (APISIX, cert-manager, the Keycloak operator, Tika) use the deployed pins; the rest have local-only constants there.
+**`local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`** — operators, Keycloak, APISIX, database, cache. The file is yours: it is gitignored, and the root Tiltfile copies it from the committed `Pulumi.local-dev.core.Dev.yaml.example` on the first run. Set a key with `pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev <key> <value>`, or edit the file; either way a running `tilt up` re-applies the stack. Chart, operator and image versions are not stack config: they are read from `src/bridge/lib/versions.py`. Components that also run deployed (APISIX, cert-manager, the Keycloak operator, Tika) use the deployed pins; the rest have local-only constants there.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `keycloak_hostname` | `sso.ol.mit.test` | Keycloak ingress hostname |
 | `tls_cert_path` | `local-dev/certs/local-dev.pem` | mkcert cert (relative to repo root) |
-| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image. Leave unset here and use `tilt_config.json` instead — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
+| `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
+| `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
 | `observability_enabled` | `true` | Deploy Grafana + Loki + Alloy (~2.9GB). Set to `false` on a constrained Docker VM. |
+| `postgres_memory_limit` | `512Mi` | Memory limit of the shared Postgres. Raise it to run more [worktree test suites](#from-a-worktree) at once. |
+| `postgres_max_connections` | `100` | `max_connections` of the shared Postgres. Raise it with the memory limit. |
+
+The file used to be committed. If you had local edits to it, `git pull` refuses to delete it; copy it aside, `git checkout -- local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`, pull, and copy it back.
 
 **`local-dev/infra/apps_infra/Pulumi.local-dev.apps-infra.Dev.yaml`** — Keycloak realm and OIDC clients:
 
@@ -490,19 +507,10 @@ Each store is bounded by retention config owned by the component that enforces i
 |---|---|---|
 | `disk-janitor` (automatic, runs with every `tilt up`) | Old tilt-built image tags in the local daemon; build-cache size cap; registry repos left manifest-less by an interrupted push | `local-dev/scripts/disk-janitor.sh`, wired as a `serve_cmd` resource in the root Tiltfile |
 | zot registry retention + GC | The k3d registry — zot keeps the 10 most recently pushed tags per repo and garbage-collects the rest itself | `local-dev/cluster/zot-config.json` (the registry image is [zot](https://zotregistry.dev), not registry:2; created by `setup.sh`) |
-| kubelet image GC | Node containerd stores | Thresholds in `local-dev/cluster/k3d-config.yaml` (applies at cluster creation; existing clusters keep the old 85/80 until you run `local-dev/scripts/migrate-kubelet-gc-thresholds.sh`) |
+| kubelet image GC | Node containerd stores | Thresholds in `local-dev/cluster/k3d-config.yaml` (applies at cluster creation) |
 | `prune-docker` (manual, break-glass) | Local daemon + registry, destructively (node stores only with `--sweep-nodes` — read the script header first; it orphans running containers) | Tilt UI button / `tilt trigger prune-docker`, or run `local-dev/scripts/prune-docker.sh` directly |
 
 Nothing in that table removes a container or a volume, and that is deliberate: every node's data — the k3s datastore and every local-path PersistentVolume, Postgres included — lives in an anonymous Docker volume owned by its node container. **`docker system prune` removes stopped containers**, so a cluster paused by `stop.sh` loses its nodes and their volumes are left dangling: still on disk, but `k3d cluster create` makes fresh ones and will not adopt them. Add `--volumes` and they are deleted outright. The one exception is the nodes' image stores, which are named volumes (`local-dev-containerd-<node>`) so that a new cluster does adopt them; see [Teardown](#teardown). `prune-docker.sh` is scoped to images, build cache, and the registry, and never touches any of these.
-
-**Existing setups:** a registry container created before the zot swap (2026-07) still runs `registry:2`, which has no retention and will grow unbounded — the janitor warns about this each cycle until you migrate:
-
-```bash
-k3d registry delete k3d-registry.localhost
-./local-dev/scripts/setup.sh   # recreates it as zot, reconnects the cluster network
-```
-
-Registry contents are a disposable cache — Tilt re-pushes whatever the current build needs on its next build, and running pods are unaffected (nodes cache their images).
 
 Retention (keep the newest N) is safe to apply at any moment — unlike a wipe, it can never delete an image something is about to need. Janitor knobs, via `tilt_config.json` (or env var fallback):
 
@@ -560,7 +568,63 @@ it prints the exact `pulumi stack rm` to run; do that and re-run teardown.
 
 ### Local Configuration Overrides
 
-The ConfigMaps and Secrets are tracked by the repository. For per-developer customizations (API keys, feature flags, custom endpoints), each app has an optional, gitignored override ConfigMap:
+The tracked ConfigMaps, Secrets and Pulumi programs are shared by everyone. For per-developer customizations (API keys, feature flags, custom endpoints, memory limits), every app has a gitignored override file, and **which file depends on how the app is deployed**. Apps rendered by a Pulumi program from their deployed definition take overrides in that program's stack file; apps Tilt still applies as plain YAML manifests take an override ConfigMap.
+
+| App | Deployed by | Override file (gitignored) | Where the env vars go |
+|-----|-------------|----------------------------|-----------------------|
+| mitxonline | Pulumi | `local-dev/apps/mitxonline/pulumi/Pulumi.Dev.yaml` | `mitxonline:vars` |
+| learn-ai | Pulumi | `local-dev/apps/learn-ai/pulumi/Pulumi.Dev.yaml` | `learn_ai:env_vars` |
+| ol-analytics-api | Pulumi | `local-dev/apps/ol-analytics-api/pulumi/Pulumi.Dev.yaml` | `ol_analytics_api:env_vars` |
+| mit-learn-nextjs | Pulumi | `local-dev/apps/mit-learn-nextjs/pulumi/Pulumi.Dev.yaml` | `nextjs:env_vars` |
+| mit-learn | YAML | `local-dev/apps/mit-learn/configmaps/app-env.local.yaml` | `data:` |
+| micromasters | YAML | `local-dev/apps/micromasters/configmaps/app-env.local.yaml` | `data:` |
+| ocw-studio | YAML | `local-dev/apps/ocw-studio/configmaps/app-env.local.yaml` | `data:` |
+| odl-video-service | YAML | `local-dev/apps/odl-video-service/configmaps/app-env.local.yaml` | `data:` |
+| learn-ai's sandbox (`learnai-sandbox`) | YAML | `local-dev/apps/learn-ai/configmaps/sandbox-env.local.yaml` | `data:` |
+
+Each override file has a tracked `.example` next to it. Open edX takes no per-developer file: its differences from lehrer's config are the tracked `*-config-overrides` ConfigMaps described under [Open edX](#open-edx). In both kinds of file, values must be YAML **strings**: quote `"True"` and `"8080"`. Secret values are fine in either, since neither file leaves your machine.
+
+#### Pulumi-rendered apps: the stack file
+
+mitxonline, learn-ai, ol-analytics-api and mit-learn-nextjs have no `deployment.yaml`. A Pulumi program under `local-dev/apps/<app>/pulumi/` renders each one's workloads (and, except for mit-learn-nextjs, its routes) from the deployed definition in `src/ol_infrastructure/applications/<app>/`, so the overrides go where a deployed stack's config goes: in the program's stack file, `Pulumi.Dev.yaml`. The first apply writes that file with only an `encryptionsalt`; add a `config:` block below it, copying the keys you need from `Pulumi.Dev.yaml.example`:
+
+```yaml
+# local-dev/apps/mitxonline/pulumi/Pulumi.Dev.yaml
+encryptionsalt: v1:...   # written by the first apply; leave it alone
+config:
+  mitxonline:vars:
+    FEATURE_IGNORE_EDX_FAILURES: "True"
+  mitxonline:web_memory_limit: 2Gi
+```
+
+Save the file and Tilt re-runs the program; the pods roll with the new values in about 15 seconds, with no Tilt restart. Edit the file rather than running `pulumi config set`, which quotes values a second time.
+
+How it works, and what else the stack file controls:
+
+- Each app's tracked environment is `LOCAL_ENV_DEFAULTS` in its program (for mitxonline, the local counterpart of the deployed program's `DEPLOYED_ENV_DEFAULTS`); the definition's `LOCAL_AND_DEPLOYED_ENV` sits under it.
+- The `mitxonline:vars`, `learn_ai:env_vars` or `ol_analytics_api:env_vars` map is merged over both into each container's `env:`, so it beats the tracked defaults, as an override ConfigMap does for the YAML-applied apps; because `env:` beats `envFrom`, a key set there also beats the same key in `secrets.yaml`. The keys are the deployed stacks' own: `src/ol_infrastructure/applications/mitxonline/Pulumi.Production.yaml` carries the same `vars` block, and `learn_ai/Pulumi.Production.yaml` and `ol_analytics_api/Pulumi.Production.yaml` the same `env_vars` block.
+- The same file sets memory limits: `mitxonline:web_memory_limit` (production's key) plus `worker_memory_limit`, `pre_deploy_memory_limit` and `beat_memory_limit`; learn-ai's are `learn_ai:web_memory_limit` (2Gi), `worker_memory_limit` (1536Mi), `beat_memory_limit` (1Gi) and `pre_deploy_memory_limit` (1Gi); ol-analytics-api's is `ol_analytics_api:web_memory_limit` (512Mi, as deployed). Requests stay at the program's laptop values, so a limit below the request fails Kubernetes' validation and the apply says so. learn-ai's web limit cannot go below 1335Mi, where Granian's derived RSS cap would respawn workers continuously; the apply fails below it (the `.example` gives the arithmetic).
+- The definition adds `OTEL_RESOURCE_ATTRIBUTES`, the app's `<app>-secrets` Secret arrives through `envFrom`, and the component adds `PORT`.
+- Each app's Secret holds the variables deployed stacks read from Vault, described once in `src/ol_infrastructure/applications/<app>/vault_secrets.py`. Its `secrets.yaml` gives each of them a local value (`values:`) or leaves it unset (`unset:`), and the apply stops on a variable it does not account for, so a variable added for deployed stacks needs a local decision. A variable deployed stacks set outside Vault belongs in `LOCAL_ENV_DEFAULTS`, not in `secrets.yaml`. learn-ai's file also carries `canvas_syllabus_token`, the gateway's key for the `/http/canvas_*` routes, which is not a pod variable. mitxonline's also has `supplied_by:`, for variables another local Secret sets. ol-analytics-api's MITx Online client pair is in neither list: its program takes it from `local-dev/apps/mitxonline/pulumi/inputs.py`, the pair mitxonline's pre-deploy Job registers.
+- Editing the program, the stack file or `secrets.yaml` re-runs the program and rolls the pods; for mitxonline and learn-ai a `secrets.yaml` edit also re-runs the migrate Job (ol-analytics-api has none).
+- The overridden key names and the image in use (and learn-ai's model backend) appear in the `mitxonline-app`, `learn-ai-app`, `ol-analytics-api-app` or `mitlearn-nextjs` resource's log; `kubectl --context local-dev get deploy -n <app> <app>-app -o yaml` (for the frontend, `-n mit-learn mitlearn-nextjs`) shows the merged result. Override values sit in the pod spec and in the Pulumi state under `local-dev/infra/.pulumi/`, so treat both as sensitive output.
+- mitxonline and learn-ai each have one Tilt resource (`mitxonline-app`, `learn-ai-app`) for the webapp, Celery worker, beat and routes, and learn-ai's model stub, so all their logs are under it. After changing task code or the beat schedule, click that resource's **Restart Celery** button (at the top of the resource's page, and in the table view's Widgets column): it restarts the Celery worker and beat pods on your checkout and leaves the webapp alone. It runs no migrations and does not rebuild the image. The resource's update button recreates the whole stack; a Celery change needs it only after you delete or rename a module (see **Pod starts** under [Editing code](#editing-code)).
+- mitxonline's pre-deploy Job also runs `configure_wagtail`, so a fresh database gets its Wagtail site and index pages without a seed step (`seed.sh` has no mitxonline default for the same reason; `tilt trigger mitxonline-app` recreates the stack, Job included, so it repeats them). Logins come from Keycloak, and mitxonline finds the Django user by its Keycloak user id, so `seed-mitxonline-instance` looks up `admin@ol.test`'s id in Keycloak on the host and creates the superuser with it; the first login then signs in as that user.
+- The Job carries the component's `ttlSecondsAfterFinished` of 30 minutes, so `kubectl --context local-dev -n <app> logs job/<app>-app-pre-deploy` answers NotFound after that, and the next apply, whatever triggered it, re-creates the Job and re-runs migrate (about 25 s for mitxonline) before the pods roll. learn-ai's Job runs `migrate` then `createcachetable`, which is why `seed.sh` has no learn-ai default.
+- **mit-learn-nextjs** is rendered by `local-dev/apps/mit-learn-nextjs/pulumi/` too, but only its environment comes from the deployed definition (`src/ol_infrastructure/applications/mit_learn_nextjs/definition.py`): the Deployment and Service are the program's own, since the deployed frontend is a raw Deployment behind Traefik, and its APISIX route stays in `apisix-routes.yaml`. Its stack file takes `nextjs:env_vars` (e.g. per-developer PostHog credentials; see `Pulumi.Dev.yaml.example`) and `nextjs:memory_limit` (6Gi); both keys are local, since the deployed stacks set each variable from its own `nextjs:*` key. It has no Secret and no `secrets.yaml`. It runs in mit-learn's namespace, which its `pulumi/apply.env` names to `pulumi-app-apply.sh`, with the `app=mitlearn-nextjs` label that tells its objects from mit-learn's.
+
+Moving from an `app-env.local.yaml` to the stack file: a `configmaps/app-env.local.yaml` for any of these apps is no longer read. Move its `data:` entries under the app's env key in `Pulumi.Dev.yaml` and delete the old file; until you do, the apply log names its keys. A cluster that still runs one of these apps from its old YAML manifests also needs a one-time cleanup, and switching back to an older branch needs a `tilt down` first:
+
+- One-time step after pulling the change that moved certificates to cert-manager: run `./local-dev/scripts/setup.sh --skip-hosts`, then `./local-dev/scripts/stop.sh`, then `./local-dev/scripts/start.sh`. The core stack stops with a message naming the `setup.sh` command until you run it. `setup.sh` creates local-dev's own root CA in `~/.local/share/ol-local-dev/ca` (one for all your checkouts), trusts it, and reissues the wildcard certificate from it; on WSL, run the `certutil` command it prints again, since Windows needs the new root too. The stop and start recreate every app, including the ones rendered by Pulumi programs: the new root changes none of their Deployments, so nothing else restarts them, and an app that loaded the old root at startup keeps it until its pods are replaced. The mkcert default root it used before stays trusted; remove it with `mkcert -uninstall` if nothing else of yours uses it. The apply removes the `mitxonline-tls`, `learnai-tls` and `ol-analytics-api-tls` ApisixTls objects that the apps' Tiltfiles used to apply.
+- One-time step for a cluster that still runs mitxonline from YAML manifests (`mitxonline-webapp`): run `tilt down --context local-dev` before pulling. `pulumi-app-apply.sh mitxonline up` refuses to run while the old objects exist, since Pulumi adopts none of them.
+- Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline`, `learn-ai`, `ol-analytics-api` or `mit-learn-nextjs`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
+- One-time step for a cluster that still runs learn-ai from YAML manifests (`learnai-webapp`): run `tilt down` before pulling, or the apply stops and prints the `kubectl delete` that removes the leftovers. If Tilt was running when you pulled, run `tilt trigger learnai-sandbox`, then `tilt trigger learn-ai-app`: `learnai-sandbox` is a manual resource, so its Deployment, Service and route count as leftovers until it is re-applied with its new label. Move `configmaps/app-env.local.yaml` under `learn_ai:env_vars` as above; `ai.learn` then asks for one login, because its gateway cookie is `learn_ai_apisix_session_dev`.
+- One-time step for a cluster that still runs mit-learn-nextjs from YAML manifests: the same `tilt down` before pulling, or the apply stops on the leftover Deployment and Service `mitlearn-nextjs` and prints the `kubectl delete`. The old ConfigMaps (`mitlearn-nextjs-env`, `-env-analytics`, `-env-local`) are no longer read; delete them with `kubectl --context local-dev -n mit-learn delete cm mitlearn-nextjs-env mitlearn-nextjs-env-analytics mitlearn-nextjs-env-local --ignore-not-found`. Move `configmaps/app-env.local.yaml` under `nextjs:env_vars`.
+- One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, run `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
+
+#### YAML-applied apps: the override ConfigMap
+
+mit-learn, micromasters, ocw-studio, odl-video-service and learn-ai's sandbox are still applied by Tilt from tracked YAML, so their override is an optional, gitignored ConfigMap next to the tracked one. Copy the example rather than writing it from scratch, because the ConfigMap's name has to match the one `deployment.yaml` references:
 
 ```bash
 cp local-dev/apps/mit-learn/configmaps/app-env.local.yaml.example \
@@ -569,30 +633,14 @@ cp local-dev/apps/mit-learn/configmaps/app-env.local.yaml.example \
 #   CONTENT_FILE_EMBEDDING_CHUNK_SIZE: "1024"
 ```
 
-How it works — plain Kubernetes, visible in each YAML-applied app's `deployment.yaml`: every container's `envFrom` list references the override ConfigMap (`mitlearn-env-local` etc.) **last** and with `optional: true`. Kubernetes resolves duplicate `envFrom` keys by letting the last source win, so your overrides beat the tracked ConfigMaps *and* the tracked Secret — secret values are fine in this file, it never leaves your machine. `optional: true` means no file → no ConfigMap → no-op for everyone else.
-
-**mitxonline and learn-ai** have no `deployment.yaml`: a Pulumi program renders each app's workloads and routes from its deployed definition (`local-dev/apps/mitxonline/pulumi/`, `local-dev/apps/learn-ai/pulumi/`). What that changes for overrides:
-
-- Each app's tracked environment is `LOCAL_ENV_DEFAULTS` in its program (for mitxonline, the local counterpart of the deployed program's `DEPLOYED_ENV_DEFAULTS`); the definition's `LOCAL_AND_DEPLOYED_ENV` sits under it.
-- The override file is the program's stack file, `local-dev/apps/mitxonline/pulumi/Pulumi.Dev.yaml` or `local-dev/apps/learn-ai/pulumi/Pulumi.Dev.yaml`: gitignored, written on the first apply, with the `.example` next to it listing the keys. The `mitxonline:vars` or `learn_ai:env_vars` map is merged over both into each container's `env:`, so the precedence is the same as for the other apps; because `env:` beats `envFrom`, a key set there also beats the same key in `secrets.yaml`. The keys are the deployed stacks' own: `src/ol_infrastructure/applications/mitxonline/Pulumi.Production.yaml` carries the same `vars` block, and `src/ol_infrastructure/applications/learn_ai/Pulumi.Production.yaml` the same `env_vars` block. Values must be strings: quote `"True"` and `"8080"`.
-- The same file sets memory limits: `mitxonline:web_memory_limit` (production's key) plus `worker_memory_limit`, `pre_deploy_memory_limit` and `beat_memory_limit`; learn-ai's are `learn_ai:web_memory_limit` (2Gi), `worker_memory_limit` (1536Mi), `beat_memory_limit` (1Gi) and `pre_deploy_memory_limit` (1Gi). Requests stay at the program's laptop values, so a limit below the request fails Kubernetes' validation and the apply says so. learn-ai's web limit cannot go below 1335Mi, where Granian's derived RSS cap would respawn workers continuously; the apply fails below it (the `.example` gives the arithmetic).
-- The definition adds `OTEL_RESOURCE_ATTRIBUTES`, the `mitxonline-secrets` or `learn-ai-secrets` Secret arrives through `envFrom`, and the component adds `PORT`.
-- Each app's Secret holds the variables deployed stacks read from Vault, described once in `src/ol_infrastructure/applications/<app>/vault_secrets.py`. Its `secrets.yaml` gives each of them a local value (`values:`) or leaves it unset (`unset:`), and the apply stops on a variable it does not account for, so a variable added for deployed stacks needs a local decision. A variable deployed stacks set outside Vault belongs in `LOCAL_ENV_DEFAULTS`, not in `secrets.yaml`. learn-ai's file also carries `canvas_syllabus_token`, the gateway's key for the `/http/canvas_*` routes, which is not a pod variable. mitxonline's also has `supplied_by:`, for variables another local Secret sets.
-- Editing the program, the stack file or `secrets.yaml` re-runs the program and rolls the pods; a `secrets.yaml` edit also re-runs the migrate Job. A `configmaps/app-env.local.yaml` for either app is not read: move its `data:` entries under `mitxonline:vars:` or `learn_ai:env_vars:` in the stack file and delete it; until then the apply log names its keys.
-- The overridden key names and the image in use (and learn-ai's model backend) appear in the `mitxonline-app` or `learn-ai-app` resource's log; `kubectl --context local-dev get deploy -n <app> <app>-app -o yaml` shows the merged result. Override values sit in the pod spec and in the Pulumi state under `local-dev/infra/.pulumi/`, so treat both as sensitive output.
-- learn-ai has one Tilt resource, `learn-ai-app`, for its webapp, Celery worker, beat, model stub and routes, so all their logs are under it.
-- mitxonline's pre-deploy Job also runs `configure_wagtail`, so a fresh database gets its Wagtail site and index pages without a seed step (`seed.sh` has no mitxonline default for the same reason; `tilt trigger mitxonline-app` recreates the stack, Job included, so it repeats them). Logins come from Keycloak, and mitxonline finds the Django user by its Keycloak user id, so `seed-mitxonline-instance` looks up `admin@ol.test`'s id in Keycloak on the host and creates the superuser with it; the first login then signs in as that user.
-- The Job carries the component's `ttlSecondsAfterFinished` of 30 minutes, so `kubectl --context local-dev -n <app> logs job/<app>-app-pre-deploy` answers NotFound after that, and the next apply, whatever triggered it, re-creates the Job and re-runs migrate (about 25 s for mitxonline) before the pods roll. learn-ai's Job runs `migrate` then `createcachetable`, which is why `seed.sh` has no learn-ai default.
-- Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline` or `learn-ai`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
-- One-time step for a cluster that still runs learn-ai from YAML manifests (`learnai-webapp`): run `tilt down` before pulling, or the apply stops and prints the `kubectl delete` that removes the leftovers. If Tilt was running when you pulled, run `tilt trigger learnai-sandbox`, then `tilt trigger learn-ai-app`: `learnai-sandbox` is a manual resource, so its Deployment, Service and route count as leftovers until it is re-applied with its new label. Move `configmaps/app-env.local.yaml` under `learn_ai:env_vars` as above; `ai.learn` then asks for one login, because its gateway cookie is `learn_ai_apisix_session_dev`.
+How it works — plain Kubernetes, visible in each app's `deployment.yaml`: every container's `envFrom` list references the override ConfigMap (`mitlearn-env-local` etc.) **last** and with `optional: true`. Kubernetes resolves duplicate `envFrom` keys by letting the last source win, so your overrides beat the tracked ConfigMaps *and* the tracked Secret — secret values are fine in this file, it never leaves your machine. `optional: true` means no file → no ConfigMap → no-op for everyone else.
 
 Day-to-day behavior:
 
-- Creating or editing the file mid-session re-applies it — no Tilt restart. Pods roll automatically so new values actually take effect: because Kubernetes does not restart pods on ConfigMap/Secret changes, `tiltlib.star` stamps a fingerprint of every applied ConfigMap's and Secret's data onto each Deployment's pod template (the `ol.mit.edu/config-hash` annotation; this is for the apps Tilt applies as YAML — the mitxonline and learn-ai programs hash the Secret onto the pod template themselves) — this covers edits to the tracked `app-env.yaml`/`secrets.yaml` too, not just this override file — which is also the idiomatic production pattern (cf. Helm `checksum/config` annotations).
-- Overridden key **names** (never values) are printed in the **Tiltfile resource's log** in the Tilt UI, and your full delta is inspectable in-cluster at any time: `kubectl --context local-dev get cm -n mit-learn mitlearn-env-local -o yaml` (the Pulumi-rendered apps apply no such ConfigMap; see above)
-- Gotchas: for the YAML-applied apps the ConfigMap's `metadata.name` must match what `deployment.yaml` references (`<app>-env-local` — copy the example, don't type it), and all `data:` values must be YAML **strings** (quote things like `"True"` and `"8080"`). A typo'd key is applied but ignored by the app. If you *delete* the file mid-session, prefer emptying `data:` instead — the already-applied ConfigMap can linger in-cluster until `tilt down`.
-
-Every YAML-applied app supports this, including **mit-learn-nextjs** (e.g. per-developer PostHog credentials — see its `app-env.local.yaml.example`); the Pulumi-rendered apps' equivalent is their stack file, above.
+- Creating or editing the file mid-session re-applies it — no Tilt restart. Pods roll automatically so new values actually take effect: because Kubernetes does not restart pods on ConfigMap/Secret changes, `tiltlib.star` stamps a fingerprint of every applied ConfigMap's and Secret's data onto each Deployment's pod template (the `ol.mit.edu/config-hash` annotation) — this covers edits to the tracked `app-env.yaml`/`secrets.yaml` too, not just this override file — which is also the idiomatic production pattern (cf. Helm `checksum/config` annotations).
+- Overridden key **names** (never values) are printed in the **Tiltfile resource's log** in the Tilt UI, and your full delta is inspectable in-cluster at any time: `kubectl --context local-dev get cm -n mit-learn mitlearn-env-local -o yaml`
+- Gotchas: the ConfigMap's `metadata.name` must match what `deployment.yaml` references (`<app>-env-local` — copy the example, don't type it), and all `data:` values must be YAML **strings** (quote things like `"True"` and `"8080"`). A typo'd key is applied but ignored by the app. If you *delete* the file mid-session, prefer emptying `data:` instead — the already-applied ConfigMap can linger in-cluster until `tilt down`.
+- learn-ai's sandbox is the exception to the automatic re-apply: `learnai-sandbox` is a manual Tilt resource, so after editing `sandbox-env.local.yaml` click its update button (see [learn-ai sandbox](#learn-ai-sandbox-frontend-demo)).
 
 Scope notes:
 
@@ -630,7 +678,7 @@ The login, account, and email themes in local Keycloak come from the [ol-keycloa
 ./local-dev/scripts/kc-theme-image.sh ~/src/ol-keycloakify   # or any checkout
 ```
 
-The script builds the theme from the checkout's sources inside Docker (no Node, Yarn, Maven, or JDK needed on the host), bakes the jar into a Keycloak image based on the published one, pushes it to the k3d registry, and writes the image into `keycloak_image` in your gitignored `tilt_config.json`. A running `tilt up` picks that up on its own: `local-infra-core` re-applies and the operator rolls `keycloak-0`, which takes a minute or two and logs you out of every local app. A first build takes about three minutes, mostly downloading the theme's dependencies; later builds reuse them. If the build fails at `yarn install --immutable`, the checkout's `yarn.lock` is out of date: run `yarn install` there and commit it.
+The script builds the theme from the checkout's sources inside Docker (no Node, Yarn, Maven, or JDK needed on the host), bakes the jar into a Keycloak image based on the published one, pushes it to the k3d registry, and sets the image as `keycloak_image` in your copy of the [core stack file](#pulumi-stack-config). A running `tilt up` picks that up on its own: `local-infra-core` re-applies and the operator rolls `keycloak-0`, which takes a minute or two and logs you out of every local app. A first build takes about three minutes, mostly downloading the theme's dependencies; later builds reuse them. If the build fails at `yarn install --immutable`, the checkout's `yarn.lock` is out of date: run `yarn install` there and commit it.
 
 Confirm the pod is on your tag, then log in again or trigger a password reset to see the login and email themes:
 
@@ -640,15 +688,15 @@ kubectl --context local-dev -n local-infra get pod keycloak-0 -o jsonpath='{.spe
 
 Emails land in [Mailpit](#inspect-emails-mailpit); the olapps realm enables the `UPDATE_EMAIL` required action, so changing an email from the [account console](https://sso.ol.mit.test/realms/olapps/account/) exercises the email-update confirmation template as well.
 
-Edit, re-run the script, and Keycloak rolls again. The tag is the checkout's short commit plus a hash of its uncommitted changes (tracked edits and untracked files; gitignored files don't count) and of the Dockerfile, so each distinct input gets its own tag and the operator, which only rolls when the image string changes, rolls once per change. The registry keeps the ten most recent tags per repository, so if `keycloak-0` ever fails to pull an old tag after many builds, re-run the script. To return to the published image:
+Edit, re-run the script, and Keycloak rolls again. The tag is the checkout's short commit plus a hash of its uncommitted changes (tracked edits and untracked files; gitignored files don't count), the Dockerfile, the base digest and the cluster's architecture, so each distinct input gets its own tag and the operator, which only rolls when the image string changes, rolls once per change. The registry keeps the ten most recent tags per repository, so if `keycloak-0` ever fails to pull an old tag after many builds, re-run the script. To return to the published image:
 
 ```bash
-./local-dev/scripts/kc-theme-image.sh --reset   # sets keycloak_image back to ""
+./local-dev/scripts/kc-theme-image.sh --reset   # removes keycloak_image
 ```
 
-The realm, clients, and seeded users live in Postgres and are untouched by the image swap. Under the hood, Tilt forwards `keycloak_image` to the core Pulumi stack as `LOCAL_DEV_KEYCLOAK_IMAGE`, so the same value works for a hand-run `pulumi up`.
+The realm, clients, and seeded users live in Postgres and are untouched by the image swap.
 
-Why an image at all: Keycloak runs `--optimized`, and an optimized Keycloak refuses to start when a jar in `providers/` differs from the one it was built against, so the theme cannot be copied into the running pod. The Dockerfile (`local-dev/keycloak/Dockerfile`) starts from the same `mitodl/keycloak` digest the core stack defaults to (the script reads it from `local-dev/infra/core/__main__.py`) and reruns `kc.sh build` with the flags from `Dockerfile.hosted` in [ol-keycloak](https://github.com/mitodl/ol-keycloak); when bumping the digest, check those flags still match.
+Why an image at all: Keycloak runs `--optimized`, and an optimized Keycloak refuses to start when a jar in `providers/` differs from the one it was built against, so the theme cannot be copied into the running pod. The Dockerfile (`local-dev/keycloak/Dockerfile`) starts from the same `mitodl/keycloak` digest the core stack defaults to, `LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST` in `src/bridge/lib/versions.py`, and reruns `kc.sh build` with the flags from `Dockerfile.hosted` in [ol-keycloak](https://github.com/mitodl/ol-keycloak). Renovate moves that digest whenever the Keycloak pipeline pushes a new `mitodl/keycloak:latest`; its PR notes that the flags must still match. A theme image is built on the digest that was pinned when you ran the script, so after pulling a digest bump re-run the script (or `--reset`) to move onto the new base.
 
 ### S3 Storage (RustFS)
 
@@ -656,10 +704,10 @@ The stack runs [RustFS](https://rustfs.com), an S3-compatible object store, as t
 local stand-in for AWS S3. It is the maintained replacement for MinIO, whose community
 server is effectively frozen.
 
-It is **not** deployed by default. The core Pulumi stack brings it up only when
-`enabled_apps` contains an app listed in `OBJECT_STORE_APPS`
-(`local-dev/infra/modules/objectstore.py`), which today means `ocw-studio` or
-`data-platform`.
+The core Pulumi stack brings it up whenever `enabled_apps` contains an app listed in
+`OBJECT_STORE_APPS` (`local-dev/infra/modules/objectstore.py`), which today means
+`mit-learn`, `ocw-studio` or `data-platform`. `mit-learn` is in the default
+`enabled_apps`, so a default setup runs RustFS.
 
 Two addresses, and apps generally need both:
 
@@ -671,11 +719,20 @@ Two addresses, and apps generally need both:
 Credentials are the fixed local-dev pair `localdevaccess` / `localdevsecret123`,
 defined in `objectstore.py` and repeated in each app's `secrets.yaml`.
 
-A bootstrap Job creates the buckets of every enabled app. ocw-studio's are each
-granted anonymous read with a bucket policy; the data lake's bucket is left private. The policy matters: RustFS does not implement S3 ACLs, so the canned
-`public-read` header boto3 sends is accepted and ignored, and a bucket policy is the
-only grant that actually takes effect. Published sites are served with no credentials,
-so without it every page would 403.
+A bootstrap Job creates the buckets of every enabled app. ocw-studio's buckets and
+mit-learn's `ol-mitlearn-app-local` are each granted anonymous read with a bucket
+policy; the data lake's bucket is left private. The policy matters: RustFS does not
+implement S3 ACLs, so the canned `public-read` header boto3 sends is accepted and
+ignored, and a bucket policy is the only grant that actually takes effect. Published
+sites and mit-learn's unsigned media URLs (such as figures cropped from OCR'd PDFs)
+are fetched with no credentials, so without it they would 403.
+
+mit-learn uses the bucket as its default file storage. Its storage credentials come
+from `AWS_S3_ACCESS_KEY_ID` / `AWS_S3_SECRET_ACCESS_KEY` in `secrets.yaml`, so real
+AWS keys set as `AWS_ACCESS_KEY_ID` in `app-env.local.yaml` (for the OCW ETL) do not
+redirect storage away from RustFS. This needs a mit-learn image whose `settings.py`
+reads the `AWS_S3_*` endpoint settings; an older image sends storage to real AWS
+and uploads fail.
 
 To add buckets for another app, add it to `OBJECT_STORE_BUCKETS` with an
 `AppBuckets` saying which of its buckets are public, private or versioned.
@@ -683,8 +740,9 @@ To add buckets for another app, add it to `OBJECT_STORE_BUCKETS` with an
 Removing the last such app from `enabled_apps` tears the object store back down on the
 next reconcile. The objects survive: the StatefulSet's `data-rustfs-0` PVC is not
 garbage collected with it, so re-enabling the app reattaches the same volume and the
-buckets are still there. Delete the PVC as well if you actually want the disk back,
-and note that this does discard the objects:
+buckets are still there. Delete the PVC as well if you actually want the disk back.
+This is a full RustFS reset: it discards every bucket on it, mit-learn's,
+ocw-studio's and the data lake's, including those of apps you have since disabled:
 
 ```bash
 kubectl --context local-dev -n local-infra delete pvc data-rustfs-0
@@ -915,13 +973,24 @@ differs from it in ways that can hide a problem:
 
 Removing `data-platform` from `enabled_apps` tears all of it down on the next
 reconcile. The `data-starrocks-0` and `data-rustfs-0` PVCs and the two Postgres
-databases are left behind, so re-enabling it picks the lake back up. To start clean
-(leave `data-rustfs-0` alone if ocw-studio is enabled, it holds those buckets too):
+databases are left behind, so re-enabling it picks the lake back up. To start the lake
+clean, empty its `ol-data-lake-local` bucket rather than deleting `data-rustfs-0`,
+which also holds every other app's buckets:
 
 ```bash
-kubectl --context local-dev -n local-infra delete pvc data-starrocks-0 data-rustfs-0
+kubectl --context local-dev -n local-infra delete pvc data-starrocks-0
 kubectl --context local-dev -n local-infra exec local-pg-1 -- psql -U postgres -c 'DROP DATABASE gravitino WITH (FORCE)' -c 'DROP DATABASE iceberg WITH (FORCE)'
+kubectl --context local-dev -n local-infra run lake-reset --rm -i --restart=Never \
+  --image=amazon/aws-cli --env AWS_ACCESS_KEY_ID=localdevaccess \
+  --env AWS_SECRET_ACCESS_KEY=localdevsecret123 --env AWS_DEFAULT_REGION=us-east-1 \
+  -- --endpoint-url http://rustfs.local-infra.svc.cluster.local:9000 \
+  s3 rm s3://ol-data-lake-local --recursive
 ```
+
+The bucket can only be emptied while RustFS is running, that is, while another app in
+`OBJECT_STORE_APPS` is still enabled. If none is, RustFS is already gone, and the full
+reset under [S3 Storage (RustFS)](#s3-storage-rustfs) (deleting `data-rustfs-0`) loses
+nothing you still use.
 
 #### Rehearsing a webhook cutover
 
@@ -1122,16 +1191,22 @@ it without them:
 Re-run `./local-dev/scripts/setup.sh` first if your `/etc/hosts` predates the app. Tilt
 builds the image from a sibling `ol-analytics-api` checkout and syncs `src/` into the
 pod, where granian reloads on change; a `pyproject.toml` or `uv.lock` edit rebuilds the
-image.
+image. Without a checkout the published image runs without reload.
 
+A Pulumi program (`local-dev/apps/ol-analytics-api/pulumi/`) renders the Deployment
+(`ol-analytics-api-app`), Service, Secret, gateway plugins and route from the deployed
+definition (`src/ol_infrastructure/applications/ol_analytics_api/definition.py`), as
+for mitxonline and learn-ai (see [Local Configuration Overrides](#local-configuration-overrides)).
 It is wired the way the deployed Learn-scoped host is:
 
 - `https://analytics.learn.mit.test` routes to it through an openid-connect plugin that
   reads mit-learn's session cookie and never redirects, so a browser logged in to MIT
-  Learn reaches it with `X-Userinfo` and an anonymous one gets a JSON 401.
-- The Next.js frontend gets `NEXT_PUBLIC_ANALYTICS_API_BASE_URL` only while the app is
-  enabled (`apps/mit-learn-nextjs/configmaps/analytics-env.yaml`). Without it the
-  dashboard says analytics is unavailable.
+  Learn reaches it with `X-Userinfo` and an anonymous one gets a JSON 401. The
+  canonical host and its bearer-only `/api/v1/learner-records` rule are not rendered:
+  the dashboard uses neither.
+- The Next.js frontend's `NEXT_PUBLIC_ANALYTICS_API_BASE_URL` names this host only while
+  the app is enabled (`local-dev/apps/mit-learn-nextjs/pulumi/__main__.py`), and is empty
+  otherwise, as in CI. Empty, the dashboard says analytics is unavailable.
 - The app reads the lake's StarRocks as `root`, from the `b2b_analytics` and
   `b2b_learner_records` databases the lake creates empty.
 - The org-manager check calls the local MITx Online at `https://api.mitxonline.mit.test`
@@ -1188,8 +1263,8 @@ pages also need `b2b-learner-analytics`. Enabling the app sets both as
 `NEXT_PUBLIC_FEATURE_*` on the frontend, but that only bootstraps them, and today the
 pages wait for PostHog's server to answer before they render, so the bootstrapped values
 alone do not open them (https://github.com/mitodl/mit-learn/pull/4189 changes that). Set
-`NEXT_PUBLIC_POSTHOG_API_KEY` (and `_API_HOST`) in
-`apps/mit-learn-nextjs/configmaps/app-env.local.yaml` and turn the flags on for yourself,
+`NEXT_PUBLIC_POSTHOG_API_KEY` (and `_API_HOST`) under `nextjs:env_vars` in
+`apps/mit-learn-nextjs/pulumi/Pulumi.Dev.yaml` and turn the flags on for yourself,
 e.g. with an override from the PostHog toolbar.
 
 ### GitLab
@@ -1204,7 +1279,7 @@ before switching it on, particularly if you already run several apps.
 Sign in as `root` with the password in `local-dev/apps/gitlab/secrets.yaml`.
 
 Publishing from ocw-studio to this instance works because Concourse's resource
-containers are given the local mkcert CA (`CONCOURSE_CERTS_DIR` in
+containers are given the local-dev root CA (`CONCOURSE_CERTS_DIR` in
 `local-dev/apps/ocw-studio/concourse.yaml`). Without it the git resource
 cannot verify a certificate issued for `*.<root domain>` and every clone
 fails. Note that this covers resource containers only, which is what checks
@@ -1395,11 +1470,12 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi up --refresh --stack local-dev.apps-infra.Dev
 Common causes:
 - **kubeconfig not set:** The stacks target the `local-dev` context, so `kubectl config get-contexts local-dev` must succeed. If it does not, run `k3d kubeconfig merge local-dev --kubeconfig-merge-default`, then `kubectl config rename-context k3d-local-dev local-dev` (k3d names the context `k3d-local-dev`; `setup.sh` renames it). If your `~/.kube` directory is a symlink pointing to a Windows-side path (common in WSL2), see [WSL2: kubeconfig context not found](#wsl2-kubeconfig-context-not-found) below.
 - **Cert files missing:** Run `setup.sh --skip-hosts` to regenerate certs without touching `/etc/hosts`.
+- **`no resource plugin 'pulumi-resource-<name>' found in the workspace`:** Tilt runs the stacks with `PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true`, after `scripts/pulumi-plugins.py` installs the providers each stack lists, so a program that started using another provider needs it added to that list ([EXTENDING.md](EXTENDING.md#common-modifications)). The commands above leave the download on, so run by hand they first fetch every provider the repository depends on that isn't installed yet.
 
 ### `local-infra-apps` fails with `Missing required argument "client_id"`
 
 ```
-keycloak:openid/clientServiceAccountRole:ClientServiceAccountRole resource 'olapps-mitxonline-b2b-view-realm'
+keycloak:openid/clientServiceAccountRole:ClientServiceAccountRole resource 'olapps-mitxonline-b2b-view-users'
 has a problem: Missing required argument. The argument "client_id" is required, but no definition was found.
 ```
 
@@ -1495,10 +1571,10 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi stack output --stack local-dev.apps-infra.Dev
 ### TLS certificate not trusted
 
 ```bash
-mkcert -install   # Install the mkcert root CA into your OS trust store
+CAROOT="${XDG_DATA_HOME:-$HOME/.local/share}/ol-local-dev/ca" mkcert -install   # Install local-dev's root CA into your OS trust store
 ```
 
-Then restart your browser. The cert was generated with the correct wildcard SANs but the root CA must be in your OS trust store.
+Then restart your browser. Without `CAROOT`, mkcert installs its own default root, which local-dev no longer issues from. If that directory is missing, run `./local-dev/scripts/setup.sh --skip-hosts` instead.
 
 ### App pods stuck in `ImagePullBackOff` with `number of layers and diffIDs don't match`
 
@@ -1511,6 +1587,40 @@ kubectl --context local-dev -n mit-learn describe pods | grep diffIDs
 The cluster's nodes run a k3s image with containerd 1.7, which does not understand the zstd layer media type that Tilt's `docker_build` emits for images based on `mitodl/ol-python-base` (see the comment on `image:` in `local-dev/cluster/k3d-config.yaml`). Nothing about the registry or the build is wrong; the node image is too old. k3d cannot change a running cluster's node image, so recreate it: follow [Backing Up and Restoring Postgres](#backing-up-and-restoring-postgres), which covers the teardown, `setup.sh` picking up the new image, and carrying your Postgres data across.
 
 Already-pushed images pull fine on the new nodes without a rebuild — the registry volume is separate from the cluster and survives teardown.
+
+### k3s exits with `failed to find interface with specified node ip`
+
+After `stop.sh` and `start.sh`, a reboot, or an OrbStack update, the cluster doesn't come back: `start.sh` hangs or fails at `k3d cluster start`, `kubectl --context local-dev` can't connect, and a node's log shows the error:
+
+```bash
+docker logs k3d-local-dev-server-0 2>&1 | grep 'failed to find interface'
+# ... failed to start networking: unable to initialize network policy controller: error getting node subnet: failed to find interface with specified node ip
+```
+
+**Why:** k3s saves each node's IP, and on startup it shuts down if that IP isn't on the node any more, which happens when Docker gave the node container a different address. An agent recovers by itself within about a minute, once the server records its new address. The server can stay down for good; the comment on `subnet:` in `local-dev/cluster/k3d-config.yaml` explains why.
+
+**`start.sh` warns that the server has no fixed IP:** the cluster was created before `k3d-config.yaml` set `subnet: auto`. Recreate it to give the server a fixed IP, following [Backing Up and Restoring Postgres](#backing-up-and-restoring-postgres) to keep your data. `setup.sh` removes the old cluster network so the setting takes effect.
+
+**The server is stuck now:** start it once with network policy off, so it records its new address, then turn network policy back on. Restart the load balancer after the server each time, so it looks up the server's new address; restarted while the server is stopped, it can take the server's address instead. Each server restart can take about 10 seconds.
+
+```bash
+docker exec k3d-local-dev-server-0 sh -c 'mkdir -p /etc/rancher/k3s/config.yaml.d && echo "disable-network-policy: true" > /etc/rancher/k3s/config.yaml.d/zz-recover.yaml'
+docker restart k3d-local-dev-server-0 && docker restart k3d-local-dev-serverlb
+# wait until `kubectl --context local-dev get nodes` shows the server Ready
+docker exec k3d-local-dev-server-0 rm /etc/rancher/k3s/config.yaml.d/zz-recover.yaml
+docker restart k3d-local-dev-server-0 && docker restart k3d-local-dev-serverlb
+```
+
+On a cluster without a fixed IP, back it up and recreate it once it is running.
+
+**`start.sh` or `teardown.sh` fails with `Address already in use`:** after a VM restart, another container took the server's fixed IP. Run `stop.sh`, then the script again. `stop.sh` leaves the registry running, so check whether the registry is the one holding the address:
+
+```bash
+docker inspect -f '{{index .Config.Labels "k3d.node.staticIP"}}' k3d-local-dev-server-0   # the server's fixed IP
+docker network inspect k3d-local-dev -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'
+```
+
+If `k3d-registry.localhost` has that address, run `docker stop k3d-registry.localhost` before re-running the script; `start.sh` starts it again after the cluster.
 
 ### Docker image build fails (Next.js)
 
@@ -1736,7 +1846,7 @@ Your Windows browser reads `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/
 
 ### TLS certificate not trusted in Windows browser
 
-The mkcert root CA is installed in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
+`setup.sh` installs local-dev's root CA in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
 
 ```powershell
 certutil -addstore Root '<path printed by setup.sh>'

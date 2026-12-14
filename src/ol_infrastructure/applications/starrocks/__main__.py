@@ -1,6 +1,9 @@
 """Deploy the StarRocks application to the data EKS cluster."""
 
+import base64
+import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, cast
 
@@ -8,7 +11,7 @@ import pulumi_command as command
 import pulumi_kubernetes as kubernetes
 import pulumi_vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions, export
-from pulumi_aws import ec2, iam
+from pulumi_aws import ec2, iam, s3
 
 from bridge.lib.versions import STARROCKS_CHART_VERSION, STARROCKS_VERSION
 from ol_infrastructure.components.applications.eks import (
@@ -38,8 +41,14 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
+    IAM_POLICY_VERSION,
     cross_environment_glue_denial,
+    lint_iam_policy,
     query_engine_lake_access,
+)
+from ol_infrastructure.lib.k8s_keda import (
+    PROMETHEUS_SERVER,
+    create_webapp_prometheus_trigger_auth,
 )
 from ol_infrastructure.lib.ol_types import (
     Application,
@@ -53,6 +62,12 @@ from ol_infrastructure.lib.pulumi_helper import (
     make_stack_reference,
     parse_stack,
     require_stack_output_value,
+)
+from ol_infrastructure.lib.starrocks_audit_loader import (
+    PLUGIN_MOUNT_DIR,
+    PLUGIN_ZIP_NAME,
+    UPSTREAM_ZIP,
+    build_plugin_zip,
 )
 from ol_infrastructure.lib.vault import setup_vault_provider
 
@@ -181,9 +196,10 @@ def _starrocks_pod_anti_affinity(component: str, *, required: bool) -> dict[str,
     co-locating them after eviction, dropping FE below BDBJE quorum. `component`
     must match the chart's `app.kubernetes.io/component` pod label (fe/be/cn).
     `required` is hard (blocks scheduling) for FE/BE, whose small fixed replica
-    counts make co-location a quorum/redundancy risk; CN uses soft/preferred
-    since it's HPA-autoscaled and a hard constraint would force one Karpenter
-    node per CN replica even at max (10-20) replicas.
+    counts make co-location a quorum/redundancy risk. CN on the shared Karpenter
+    fleet uses soft/preferred, since a hard constraint would force one node per
+    CN replica even at max (10-20) replicas. CN on its dedicated node pool uses
+    hard, because there each CN is sized to fill a node.
     """
     pod_affinity_term = {
         "labelSelector": {
@@ -361,16 +377,60 @@ if starrocks_config.get_bool("enable_data_lake_integration"):
 # The bucket name follows the pattern ol-starrocks-<env_prefix>-<env_suffix>,
 # e.g. ol-starrocks-lakehouse-qa.
 #
-# The IRSA role already covers Glue + data-lake S3 (read); here we add an
-# inline policy granting full read/write on the dedicated shared-data bucket so
-# FE and CN pods can write tablet data, metadata snapshots, and compaction
-# output without relying on the broader data-lake policy.
+# The IRSA role already covers Glue + data-lake S3 (read); here we add a
+# policy granting full read/write on the dedicated shared-data bucket so FE and
+# CN pods can write tablet data, metadata snapshots, and compaction output
+# without relying on the broader data-lake policy. It is a managed policy rather
+# than an inline one for the same reason as the cross-environment Glue denial
+# above: the Concourse deploy role cannot call iam:PutRolePolicy.
+#
+# Versioning is what makes the cluster snapshot restorable to more than one point
+# in time. StarRocks keeps a single automated cluster snapshot and purges the
+# previous one as soon as the next is taken (substructure/starrocks), so a mistake
+# that is snapshotted over is unrecoverable from the cluster's own view. The
+# purged meta image and the tablet files only it referenced survive here as
+# noncurrent versions for this window. See docs/starrocks-restore-runbook.md.
+SHARED_DATA_NONCURRENT_VERSION_DAYS = 14
+# Spill to object storage (substructure/starrocks, spill_storage_volume) writes a
+# query's intermediate results here once its CN's local spill directory is full,
+# and deletes them when the query ends. The bucket is separate from the
+# shared-data one because that one is versioned: every freed spill file would be
+# kept as a noncurrent version for SHARED_DATA_NONCURRENT_VERSION_DAYS. Files a
+# CN leaves behind when it dies mid-query expire after a day, past the default
+# insert_timeout (4 hours) and query_timeout (300 s), which no stack overrides.
+SPILL_OBJECT_EXPIRATION_DAYS = 1
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
 shared_data_bucket: OLBucket | None = None
 shared_data_bucket_name: str | None = None
+spill_bucket: OLBucket | None = None
 if starrocks_config.get_bool("use_cn"):
     shared_data_bucket_name = (
         f"ol-starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}"
+    )
+    spill_bucket_name = f"{shared_data_bucket_name}-spill"
+    spill_bucket = OLBucket(
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-spill-bucket",
+        S3BucketConfig(
+            tags=aws_config.tags,
+            bucket_name=spill_bucket_name,
+            server_side_encryption_enabled=True,
+            kms_key_id=s3_kms_key["arn"],
+            bucket_key_enabled=True,
+            versioning_enabled=False,
+            intelligent_tiering_enabled=False,
+            abort_incomplete_mpu_days=SPILL_OBJECT_EXPIRATION_DAYS,
+            lifecycle_rules=[
+                s3.BucketLifecycleConfigurationRuleArgs(
+                    id="expire-orphaned-spill",
+                    status="Enabled",
+                    filter=s3.BucketLifecycleConfigurationRuleFilterArgs(prefix=""),
+                    expiration=s3.BucketLifecycleConfigurationRuleExpirationArgs(
+                        days=SPILL_OBJECT_EXPIRATION_DAYS
+                    ),
+                )
+            ],
+        ),
+        opts=ResourceOptions(parent=starrocks_auth_binding),
     )
     shared_data_bucket = OLBucket(
         f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-bucket",
@@ -380,46 +440,72 @@ if starrocks_config.get_bool("use_cn"):
             server_side_encryption_enabled=True,
             kms_key_id=s3_kms_key["arn"],
             bucket_key_enabled=True,
+            versioning_enabled=True,
+            noncurrent_version_expiration_days=SHARED_DATA_NONCURRENT_VERSION_DAYS,
         ),
         opts=ResourceOptions(parent=starrocks_auth_binding),
     )
-    iam.RolePolicy(
-        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-s3-policy",
-        role=starrocks_auth_binding.irsa_role.name,
+    shared_data_s3_policy_name = (
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-shared-data-s3"
+    )
+    shared_data_s3_policy = iam.Policy(
+        f"{shared_data_s3_policy_name}-managed-policy",
+        name=shared_data_s3_policy_name,
+        path="/ol-infrastructure/starrocks/",
+        description=(
+            "Read/write on the StarRocks shared-data and spill buckets for the"
+            " FE and CN IRSA role."
+        ),
         policy=s3_kms_key["arn"].apply(
             lambda kms_arn: json.dumps(
-                {
-                    "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "s3:GetObject",
-                                "s3:PutObject",
-                                "s3:DeleteObject",
-                            ],
-                            "Resource": f"arn:aws:s3:::{shared_data_bucket_name}/*",
-                        },
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "s3:ListBucket",
-                                "s3:GetBucketLocation",
-                            ],
-                            "Resource": f"arn:aws:s3:::{shared_data_bucket_name}",
-                        },
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "kms:GenerateDataKey",
-                                "kms:Decrypt",
-                            ],
-                            "Resource": kms_arn,
-                        },
-                    ],
-                }
+                lint_iam_policy(
+                    {
+                        "Version": IAM_POLICY_VERSION,
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "s3:GetObject",
+                                    "s3:PutObject",
+                                    "s3:DeleteObject",
+                                    "s3:AbortMultipartUpload",
+                                ],
+                                "Resource": [
+                                    f"arn:aws:s3:::{shared_data_bucket_name}/*",
+                                    f"arn:aws:s3:::{spill_bucket_name}/*",
+                                ],
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "s3:ListBucket",
+                                    "s3:GetBucketLocation",
+                                ],
+                                "Resource": [
+                                    f"arn:aws:s3:::{shared_data_bucket_name}",
+                                    f"arn:aws:s3:::{spill_bucket_name}",
+                                ],
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "kms:GenerateDataKey",
+                                    "kms:Decrypt",
+                                ],
+                                "Resource": kms_arn,
+                            },
+                        ],
+                    }
+                )
             )
         ),
+        tags=aws_config.tags,
+        opts=ResourceOptions(parent=starrocks_auth_binding),
+    )
+    iam.RolePolicyAttachment(
+        f"{shared_data_s3_policy_name}-policy-attachment",
+        policy_arn=shared_data_s3_policy.arn,
+        role=starrocks_auth_binding.irsa_role.name,
         opts=ResourceOptions(parent=starrocks_auth_binding),
     )
 
@@ -746,36 +832,130 @@ if starrocks_config.get_bool("use_be"):
             **io_optimized_node_affinity,
         }
 
+# starrocksCnSpec.config from the chart's values.yaml (5 lines in 1.11.8).
+STARROCKS_CHART_CN_CONF = (
+    "sys_log_level = INFO",
+    "thrift_port = 9060",
+    "webserver_port = 8040",
+    "heartbeat_service_port = 9050",
+    "brpc_port = 8060",
+)
+# The CPU limit sits above the request, so one heavy query can push average
+# utilization past target on its own. New CNs do not help a query already
+# running and start with a cold cache, so only scale out on load sustained
+# across the window.
+CN_SCALE_UP_STABILIZATION_SECONDS = 300
+CN_CPU_TARGET_UTILIZATION_PERCENT = 80
+
 if starrocks_config.get_bool("use_cn"):
     # shared storage configuration
     cn_config = starrocks_config.get_object("cn_config") or {}
+    # Lines appended to the chart's cn.conf. Setting starrocksCnSpec.config
+    # replaces the chart's file, so it is only set when there is something to
+    # add.
+    cn_conf_extra: list[str] = []
+    if cn_config.get("dedicated_nodepool", False):
+        # The starrocks-cn Karpenter NodePool (substructure/aws/eks, config
+        # starrocks:cn_nodepool) is on-demand, tainted, and puts the node's
+        # instance-store NVMe under its ephemeral storage. One CN per node:
+        # the pod is sized to fill the node, and the required anti-affinity
+        # keeps a node loss to one CN. The emptyDirs move datacache (under
+        # storage_root_path) and spill off the container layer and onto that
+        # NVMe.
+        cn_scheduling: dict[str, Any] = {
+            "nodeSelector": {"ol.mit.edu/starrocks_cn": "true"},
+            "tolerations": [
+                {
+                    "key": "ol.mit.edu/starrocks_cn",
+                    "operator": "Equal",
+                    "value": "true",
+                    "effect": "NoSchedule",
+                }
+            ],
+            "affinity": _starrocks_pod_anti_affinity("cn", required=True),
+            "emptyDirs": [
+                {"name": "cn-storage", "mountPath": "/opt/starrocks/cn/storage"},
+                {"name": "cn-spill", "mountPath": "/opt/starrocks/cn/spill"},
+            ],
+        }
+        # The local disk quotas. Both are fractions of the NVMe filesystem,
+        # which the cache and spill directories share, and they sum to 0.8 so
+        # kubelet's 10% nodefs.available eviction threshold is never reached.
+        # Auto-adjust is off so the cache keeps a fixed share instead of
+        # filling the disk and shrinking only once usage reaches
+        # disk_high_level (90%).
+        cn_conf_extra.extend(
+            (
+                "enable_datacache_disk_auto_adjust = false",
+                f"datacache_disk_size = {cn_config['datacache_disk_size']}",
+                f"spill_max_dir_bytes_ratio = {cn_config['spill_max_dir_bytes_ratio']}",
+            )
+        )
+    else:
+        cn_scheduling = {
+            # Incident 2026-10-09 (prod): with no node constraint, both CN pods
+            # landed on core nodes, and cn-1 took 16Gi on the only core node in
+            # fe-0's EBS zone. fe-0 sat Pending for days. CN is stateless, so
+            # keep it on the Karpenter fleet and leave core capacity for FE.
+            "affinity": {
+                **_starrocks_pod_anti_affinity("cn", required=False),
+                "nodeAffinity": {
+                    "requiredDuringSchedulingIgnoredDuringExecution": {
+                        "nodeSelectorTerms": [
+                            {
+                                "matchExpressions": [
+                                    {
+                                        "key": "ol.mit.edu/core_node",
+                                        "operator": "NotIn",
+                                        "values": ["true"],
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                },
+            },
+        }
+    # The operator's preStop runs `stop_cn.sh -g`, and on SIGTERM the CN waits
+    # for its running fragments for loop_count_wait_fragments_finish x 10 s
+    # (default 2, so 20 s) before it exits, whatever the pod's grace period.
+    # Raising terminationGracePeriodSeconds alone does not let a batch query
+    # finish (ExecEnv::_wait_for_fragments_finish, StarRocks 4.1.7).
+    # graceful_exit_wait_for_frontend_heartbeat keeps the CN up until the FE
+    # has seen it shutting down, so the FE stops planning new fragments onto
+    # it. The grace period adds a minute for the rest of the shutdown.
+    cn_graceful_exit_seconds = cn_config.get("graceful_exit_seconds")
+    if cn_graceful_exit_seconds:
+        cn_conf_extra.extend(
+            (
+                "loop_count_wait_fragments_finish = "
+                f"{math.ceil(cn_graceful_exit_seconds / 10)}",
+                "graceful_exit_wait_for_frontend_heartbeat = true",
+            )
+        )
+    # A KEDA ScaledObject (below) scales the CN when cn_config sets keda. Its
+    # HPA and the operator's would fight over the same scale subresource, so
+    # the operator's autoScalingPolicy is left out. The values leave out
+    # replicas either way: the HPA writes spec.starRocksCnSpec.replicas, and a
+    # field absent from both the old and the new release manifest is not
+    # touched by Helm's upgrade patch.
+    cn_keda_config = cn_config.get("keda")
     starrocks_values["starrocksCnSpec"] = {
         "imagePullPolicy": "IfNotPresent",
         "image": {"tag": STARROCKS_VERSION},
         "serviceAccount": "starrocks",
         "runAsNonRoot": True,
-        # Incident 2026-10-09 (prod): with no node constraint, both CN pods
-        # landed on core nodes, and cn-1 took 16Gi on the only core node in
-        # fe-0's EBS zone. fe-0 sat Pending for days. CN is stateless, so keep
-        # it on the Karpenter fleet and leave core capacity for FE.
-        "affinity": {
-            **_starrocks_pod_anti_affinity("cn", required=False),
-            "nodeAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": {
-                    "nodeSelectorTerms": [
-                        {
-                            "matchExpressions": [
-                                {
-                                    "key": "ol.mit.edu/core_node",
-                                    "operator": "NotIn",
-                                    "values": ["true"],
-                                }
-                            ]
-                        }
-                    ]
-                }
-            },
-        },
+        **cn_scheduling,
+        **(
+            {"config": "\n".join((*STARROCKS_CHART_CN_CONF, *cn_conf_extra))}
+            if cn_conf_extra
+            else {}
+        ),
+        **(
+            {"terminationGracePeriodSeconds": cn_graceful_exit_seconds + 60}
+            if cn_graceful_exit_seconds
+            else {}
+        ),
         "resources": {
             "requests": {
                 # StarRocks recommends 16 CPU cores and 64 GB RAM per CN node.
@@ -791,37 +971,41 @@ if starrocks_config.get_bool("use_cn"):
                 "memory": cn_config.get("memory_limit", "32Gi"),
             },
         },
-        "autoScalingPolicy": {
-            "minReplicas": cn_config.get("min_replicas", 1),
-            "maxReplicas": cn_config.get("max_replicas", 10),
-            "hpaPolicy": {
-                # The CPU limit sits above the request, so one heavy query can
-                # push average utilization past target on its own. New CNs do
-                # not help a query already running and start with a cold cache,
-                # so only scale out on load sustained across the window.
-                "behavior": {
-                    "scaleUp": {
-                        "stabilizationWindowSeconds": cn_config.get(
-                            "scale_up_stabilization_seconds", 300
-                        ),
-                    },
-                },
-                "metrics": [
-                    {
-                        "type": "Resource",
-                        "resource": {
-                            "name": "cpu",
-                            "target": {
-                                "type": "Utilization",
-                                "averageUtilization": cn_config.get(
-                                    "cpu_target_utilization_percentage", 80
+        **(
+            {}
+            if cn_keda_config
+            else {
+                "autoScalingPolicy": {
+                    "minReplicas": cn_config.get("min_replicas", 1),
+                    "maxReplicas": cn_config.get("max_replicas", 10),
+                    "hpaPolicy": {
+                        "behavior": {
+                            "scaleUp": {
+                                "stabilizationWindowSeconds": cn_config.get(
+                                    "scale_up_stabilization_seconds",
+                                    CN_SCALE_UP_STABILIZATION_SECONDS,
                                 ),
                             },
                         },
+                        "metrics": [
+                            {
+                                "type": "Resource",
+                                "resource": {
+                                    "name": "cpu",
+                                    "target": {
+                                        "type": "Utilization",
+                                        "averageUtilization": cn_config.get(
+                                            "cpu_target_utilization_percentage",
+                                            CN_CPU_TARGET_UTILIZATION_PERCENT,
+                                        ),
+                                    },
+                                },
+                            },
+                        ],
                     },
-                ],
-            },
-        },
+                }
+            }
+        ),
         # CN registration requires the starmgr to have a stable leader after FE
         # recovery. With extended FE downtime, starmgr journal replay takes time,
         # during which ADD COMPUTE NODE commands fail. 7200s gives CN enough
@@ -849,6 +1033,11 @@ if starrocks_config.get_bool("use_cn"):
 # byte-identical.
 # Reviewed for 1.11.8: the starrocks subchart changed only its Chart.yaml
 # version; values.yaml and the fe.conf config block are unchanged.
+# STARROCKS_CHART_CN_CONF above copies starrocksCnSpec.config from the same
+# values.yaml, so review it on a chart bump too. The cn.conf built from it sets
+# neither storage_root_path nor spill_local_storage_dir: the CN defaults
+# them to ${STARROCKS_HOME}/storage and /spill, which a running CN reports as
+# /opt/starrocks/cn/storage and /opt/starrocks/cn/spill, the emptyDir mounts.
 #
 # fe.conf is rendered into a ConfigMap, which the shared cluster readonly role
 # can read, so no secret value goes into it. The FE's config loader
@@ -864,7 +1053,8 @@ if (
     or starrocks_config.get_bool("use_be")
 ) and (STARROCKS_CHART_VERSION not in ("1.11.6", "1.11.7", "1.11.8")):
     msg = (
-        f"_FE_CONFIG_BASE was sourced from chart 1.11.6-1.11.8; review defaults"
+        f"_FE_CONFIG_BASE and the dedicated-nodepool cn.conf were sourced from"
+        f" chart 1.11.6-1.11.8; review defaults"
         f" for {STARROCKS_CHART_VERSION} before deploying with SSL, CN, or BE"
         f" enabled"
     )
@@ -943,8 +1133,8 @@ _FE_CONFIG_BASE = (
     # The claim a login name is compared with. These FE-level values are what a
     # user created with an explicit auth plugin is checked against (it skips the
     # security integrations), so they have to name the same claim the
-    # integrations do. StarRocks user names are the short starrocks_username
-    # (saml_uid); with preferred_username here, which is an email address in
+    # integrations do. StarRocks user names are the starrocks_username claim
+    # (the Keycloak user id); with preferred_username here, which is an email address in
     # this realm, `CREATE USER 'tmacey' IDENTIFIED WITH authentication_jwt` was
     # refused with "Login name tmacey is not matched to user tmacey@mit.edu".
     "oauth2_principal_field = starrocks_username\n"
@@ -1158,6 +1348,56 @@ if _needs_fe_config:
     if _fe_secret_env_vars:
         fe_spec["feEnvVars"] = [*fe_spec.get("feEnvVars", []), *_fe_secret_env_vars]
 
+# AuditLoader (lib/starrocks_audit_loader.py), installed by substructure/starrocks.
+# The zip's plugin.conf holds the loader user's password, so it is a Secret. It
+# is mounted on every FE because each FE extracts the plugin from this path on
+# every start. Its md5 is a pod annotation, so a changed zip rolls the FEs and
+# each one loads the new copy: StarRocks checks no checksum on a local zip, and
+# a running pod sees a changed Secret only when its kubelet syncs it.
+audit_loader_secrets: list[kubernetes.core.v1.Secret] = []
+if starrocks_config.get_bool("audit_loader_enabled"):
+    _audit_loader_password = starrocks_config.require_secret("audit_loader_password")
+    _audit_loader_zip = _audit_loader_password.apply(
+        lambda password: build_plugin_zip(UPSTREAM_ZIP.read_bytes(), password)
+    )
+    _audit_loader_secret_name = f"{stack_info.env_prefix}-starrocks-audit-loader"
+    audit_loader_secrets.append(
+        kubernetes.core.v1.Secret(
+            f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-audit-loader-secret",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=_audit_loader_secret_name,
+                namespace=namespace,
+                labels=k8s_app_labels.model_dump(),
+            ),
+            data={
+                PLUGIN_ZIP_NAME: _audit_loader_zip.apply(
+                    lambda zip_bytes: base64.b64encode(zip_bytes).decode()
+                )
+            },
+        )
+    )
+    _fe_audit_spec = cast(dict[str, Any], starrocks_values["starrocksFESpec"])
+    _fe_audit_spec["secrets"] = [
+        *_fe_audit_spec.get("secrets", []),
+        {"name": _audit_loader_secret_name, "mountPath": PLUGIN_MOUNT_DIR},
+    ]
+    # Not a secret: a digest of a 20 KB zip gives the password away no more
+    # than the zip's size does, and a secret value would hide the Helm diff.
+    _audit_loader_md5 = Output.unsecret(
+        _audit_loader_zip.apply(
+            lambda zip_bytes: hashlib.md5(zip_bytes, usedforsecurity=False).hexdigest()
+        )
+    )
+    _fe_audit_spec["annotations"] = {
+        **_fe_audit_spec.get("annotations", {}),
+        "ol.mit.edu/audit-loader-zip-md5": _audit_loader_md5,
+    }
+    # substructure/starrocks resets the loader's password when the md5 changes.
+    export(
+        "audit_loader",
+        {"zip_md5": _audit_loader_md5, "password": _audit_loader_password},
+    )
+
 starrocks_release = kubernetes.helm.v3.Release(
     f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-helm-release",
     kubernetes.helm.v3.ReleaseArgs(
@@ -1183,9 +1423,176 @@ starrocks_release = kubernetes.helm.v3.Release(
             starrocks_auth_binding,
             *([ssl_keystore_password_secret] if ssl_keystore_password_secret else []),
             *gravitino_fe_configmaps,
+            *audit_loader_secrets,
         ],
     ),
 )
+
+############################################################
+# CN autoscaling with KEDA (cn_config:keda)
+#
+# CPU does not see the batch failure mode: QA's dbt builds failed on memory
+# while CN CPU peaked near 1.3 cores, and the CPU-only HPA scaled QA's CNs
+# 4 -> 1 mid-build on 2026-11-23, failing the run with "No alive backend or
+# compute node". The ScaledObject takes the replica count from the larger of:
+#   cron        a floor of build_window.replicas through the scheduled build
+#               window, started early enough for Karpenter to add nodes. A
+#               stack with no recurring StarRocks build leaves build_window
+#               out and scales on the other two.
+#   prometheus  the batch resource group's memory across the CNs, per CN, for
+#               builds outside the window (dev builds, OpenMetadata, the
+#               mit-learn pull)
+#   prometheus  optionally (spill_bytes_per_cn), the CNs' local spill in use,
+#               per CN. A new CN cannot take spill off a query already
+#               running, whose fragments were placed at plan time, but it
+#               spreads the queries that start after it
+#   cpu         the backstop the operator's HPA used to be
+# Scale-down waits out scale_down_stabilization_seconds of lower demand and
+# then sheds one CN per 5 minutes, so a lull between models does not drop
+# CNs a build is still using.
+#
+# The KEDA webhook refuses a ScaledObject while another HPA targets the
+# StarRocksCluster. The operator deletes its own HPA once the upgraded release
+# drops autoScalingPolicy, so if the first `pulumi up` loses that race, run it
+# again.
+############################################################
+if starrocks_config.get_bool("use_cn") and cn_keda_config:
+    # Grafana Cloud serves every stack from the same Prometheus host and picks
+    # the stack from the basic-auth user. secret-global/grafana holds each
+    # environment's own stack credentials (alloy/grafana.<env>.yaml), so the
+    # query reads this environment's metrics.
+    cn_trigger_auth, cn_trigger_auth_name = create_webapp_prometheus_trigger_auth(
+        application_name="starrocks",
+        env_name=stack_info.env_prefix,
+        namespace=namespace,
+        k8s_global_labels=k8s_app_labels.model_dump(),
+        stack_info=stack_info,
+        vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
+    )
+    cn_build_window = cn_keda_config.get("build_window")
+    cn_cron_triggers = (
+        [
+            {
+                "type": "cron",
+                "metadata": {
+                    "timezone": "Etc/UTC",
+                    "start": cn_build_window["start"],
+                    "end": cn_build_window["end"],
+                    "desiredReplicas": str(cn_build_window["replicas"]),
+                },
+            }
+        ]
+        if cn_build_window
+        else []
+    )
+    # starrocks_be_resource_group_mem_inuse_bytes is per CN, so the sum is the
+    # batch group's total. A Prometheus trigger's default AverageValue target
+    # divides it by the replica count, which makes the threshold per CN. Batch
+    # memory moves query by query: on QA it stayed above 4 GiB for 2-5
+    # scattered minutes a day, and the scale-up stabilization takes the lowest
+    # recommendation over its window, so the raw sum would never hold long
+    # enough to add a CN. The 10-minute max holds a peak past that window.
+    cn_batch_memory_query = (
+        "max_over_time(sum(starrocks_be_resource_group_mem_inuse_bytes"
+        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+        'container="cn",name="batch"})[10m:1m])'
+    )
+    # Spill is freed when its query ends, so the sum is the spill of the
+    # queries running now. The same 10-minute max holds a peak past the
+    # scale-up stabilization. Only the CNs' local disks count: spill to object
+    # storage (storage_type="remote") takes no CN disk.
+    cn_spill_bytes_per_cn = cn_keda_config.get("spill_bytes_per_cn")
+    cn_spill_triggers = (
+        [
+            {
+                "type": "prometheus",
+                "metadata": {
+                    "serverAddress": PROMETHEUS_SERVER,
+                    "query": (
+                        "max_over_time(sum(starrocks_be_spill_disk_bytes_used"
+                        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+                        'container="cn",storage_type="local"})[10m:1m])'
+                    ),
+                    "threshold": str(cn_spill_bytes_per_cn),
+                    "authModes": "basic",
+                },
+                "authenticationRef": {"name": cn_trigger_auth_name},
+            }
+        ]
+        if cn_spill_bytes_per_cn
+        else []
+    )
+    kubernetes.apiextensions.CustomResource(
+        f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-cn-scaledobject",
+        api_version="keda.sh/v1alpha1",
+        kind="ScaledObject",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{starrocks_cluster_name}-cn",
+            namespace=namespace,
+            labels=k8s_app_labels.model_dump(),
+        ),
+        spec={
+            # The CRD's scale subresource maps to spec.starRocksCnSpec.replicas,
+            # which the operator copies to the CN StatefulSet.
+            "scaleTargetRef": {
+                "apiVersion": "starrocks.com/v1",
+                "kind": "StarRocksCluster",
+                "name": starrocks_cluster_name,
+            },
+            "minReplicaCount": cn_config["min_replicas"],
+            "maxReplicaCount": cn_config["max_replicas"],
+            # The metrics are scraped every 60 s.
+            "pollingInterval": 60,
+            "advanced": {
+                "horizontalPodAutoscalerConfig": {
+                    "behavior": {
+                        "scaleUp": {
+                            "stabilizationWindowSeconds": cn_config.get(
+                                "scale_up_stabilization_seconds",
+                                CN_SCALE_UP_STABILIZATION_SECONDS,
+                            ),
+                        },
+                        "scaleDown": {
+                            "stabilizationWindowSeconds": cn_keda_config[
+                                "scale_down_stabilization_seconds"
+                            ],
+                            "policies": [
+                                {"type": "Pods", "value": 1, "periodSeconds": 300}
+                            ],
+                        },
+                    }
+                }
+            },
+            "triggers": [
+                *cn_cron_triggers,
+                {
+                    "type": "prometheus",
+                    "metadata": {
+                        "serverAddress": PROMETHEUS_SERVER,
+                        "query": cn_batch_memory_query,
+                        "threshold": str(cn_keda_config["batch_memory_per_cn_bytes"]),
+                        "authModes": "basic",
+                    },
+                    "authenticationRef": {"name": cn_trigger_auth_name},
+                },
+                *cn_spill_triggers,
+                {
+                    "type": "cpu",
+                    "metricType": "Utilization",
+                    "metadata": {
+                        "value": str(
+                            cn_config.get(
+                                "cpu_target_utilization_percentage",
+                                CN_CPU_TARGET_UTILIZATION_PERCENT,
+                            )
+                        ),
+                        "containerName": "cn",
+                    },
+                },
+            ],
+        },
+        opts=ResourceOptions(depends_on=[starrocks_release, cn_trigger_auth]),
+    )
 
 ############################################################
 # Monitoring — ServiceMonitors for FE and CN
@@ -1223,6 +1630,7 @@ STARROCKS_FE_KEEP_METRICS = [
     "starrocks_fe_(tablet_num|total_data_size_bytes)",
     "starrocks_fe_thrift_server_rejected_connections_total",
     "starrocks_fe_mv_global_refresh_(failed_jobs_total|jobs_total)",
+    "starrocks_fe_cluster_snapshot_(consecutive_failures|last_finished_time)",
 ]
 STARROCKS_CN_KEEP_METRICS = [
     "starrocks_be_(process|query|load|compaction|metadata)_mem_bytes",
@@ -1310,12 +1718,14 @@ for component, port, keep_metrics in (
         opts=ResourceOptions(depends_on=[starrocks_release]),
     )
 
-if stack_info.name == "Production":
+if fe_config.get("replicas", 3) > 1:
     # Backstop for any voluntary-eviction path other than Karpenter (e.g. a
     # manual `kubectl drain`, an EKS-managed node group upgrade) that respects
     # PDBs but not the karpenter.sh/do-not-disrupt annotation set above.
     # max_unavailable=1 preserves FE's 2-of-3 quorum requirement while still
     # allowing one replica at a time to be evicted when genuinely necessary.
+    # QA runs the same three-FE quorum, so it gets the same budget. CI's single
+    # FE does not: a budget there would block every drain of its node.
     starrocks_fe_pdb = kubernetes.policy.v1.PodDisruptionBudget(
         f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-pdb",
         metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -1456,8 +1866,8 @@ starrocks_apisix_httproute = OLApisixHTTPRoute(
 # Consumers on the data cluster (OpenMetadata, Superset, ol-analytics-api,
 # JupyterHub, Marimo) do not use this NLB. They dial the operator's in-cluster
 # FE Service, exported below as fe_mysql_internal_host. That path needs no SG
-# entry: NetworkPolicy is not enforced on the data clusters (the VPC CNI runs
-# with enableNetworkPolicy false), and the FE pods carry no pod security group.
+# entry: no NetworkPolicy selects the FE pods, so the VPC CNI's standard mode
+# admits all traffic to them, and they carry no pod security group.
 FE_MYSQL_PORT = 9030
 
 fe_mysql_nlb_security_group = ec2.SecurityGroup(
@@ -1471,8 +1881,8 @@ fe_mysql_nlb_security_group = ec2.SecurityGroup(
                 vault_stack.require_output("vault_server")["security_group"],
                 mit_learn_stack.require_output("mit_learn")["app_security_group_id"],
                 applications_cluster_stack.require_output(
-                    "node_group_security_group_id"
-                ),
+                    "node_group_security_group_ids"
+                )["worker-xlarge"],
                 concourse_stack.require_output("worker_security_group"),
             ],
             protocol="tcp",
@@ -1594,3 +2004,5 @@ if shared_data_bucket is not None:
         "shared_data_bucket_name",
         shared_data_bucket.bucket_v2.bucket,
     )
+if spill_bucket is not None:
+    export("spill_bucket_name", spill_bucket.bucket_v2.bucket)

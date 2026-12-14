@@ -2,6 +2,11 @@
 # Run: ./local-dev/scripts/start.sh (or tilt up --context local-dev)
 # Docs: local-dev/README.md
 
+# The app Tiltfiles start their live_update with initial_sync(). Tilt before
+# 0.37.7 cancels that copy, without an error, when the synced files include a
+# fall_back_on path (https://github.com/tilt-dev/tilt/pull/6823).
+version_settings(constraint=">=0.37.7")
+
 # Tilt applies to, and `tilt down` deletes from, the kubeconfig's current
 # context unless --context overrides it. Its own guard stops only contexts it
 # does not recognize as local: an orbstack or docker-desktop context passes it
@@ -26,14 +31,66 @@ config.define_string_list("prebuilt_tags", usage="Published image tag to run for
 config.define_string_list("lake_host_ports", usage="Host ports for the data-platform lake forwards, e.g. rustfs=9100 gravitino=9101 (defaults: starrocks=9030 gravitino=9001 rustfs=9000). Move one that another process on your machine already holds.")
 config.define_string("disk_keep_tags", usage="Newest tilt-built image tags kept per repo by the disk janitor (default: 3). Overrides LOCAL_DEV_DISK_KEEP_TAGS env var.")
 config.define_string("disk_buildcache_max_gb", usage="Docker build-cache size cap in GB (default: 10% of total disk; 0 disables). Overrides LOCAL_DEV_BUILDCACHE_MAX_GB env var.")
-config.define_string("log_retention_period", usage="How long Grafana/Loki keeps local-dev logs, as a whole number of days, e.g. 72h or 3d (default: 168h). Overrides LOCAL_DEV_LOG_RETENTION env var.")
-config.define_string("keycloak_image", usage="Keycloak server image for the core stack (default: the published mitodl/keycloak digest). Set and cleared by local-dev/scripts/kc-theme-image.sh to test an unreleased ol-keycloakify theme. Overrides LOCAL_DEV_KEYCLOAK_IMAGE env var.")
+
+# The core stack's per-developer config lives in this gitignored file, which
+# setup.sh creates from the committed example. It is recreated here before the
+# moved-settings check below, whose fix is a `pulumi config set` on this file:
+# run against a missing file, that would write one holding only the new key,
+# without the example's encryptionsalt or APISIX keys.
+core_stack_file = config.main_dir + "/local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml"
+_core_config_set = "pulumi -C local-dev/infra/core config set --stack local-dev.core.Dev"
+if not os.path.exists(core_stack_file):
+    local(["cp", core_stack_file + ".example", core_stack_file], quiet=True)
+    # Added 2026-12-08; delete this warning after 2027-02-06. Git deletes the
+    # file when you leave a commit that still tracked it, which happens once on
+    # the pull that gitignores it and again on every return from an older
+    # checkout. The second case silently discards the developer's settings.
+    warn(("Created local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml from its .example. "
+          + "This is expected once, on your first Tilt run since 2026-12-08. "
+          + "If you see it again, checking out an older commit deleted the file, and any log_retention_period "
+          + "or keycloak_image you set there is back to its default; set it again, from the repository root, with:\n"
+          + "  %s <key> <value>") % _core_config_set)
+
+# tilt_config.json settings (and the environment variables that stood in for
+# them) that moved elsewhere. Tilt refuses an unknown key with "specified
+# unknown setting name" and no hint of where it went, and an environment
+# variable nothing reads is silently ignored, so these fail here first with
+# the command that sets the value in its new home. Each entry may be deleted
+# 60 days after its date: until then it fires only for a developer who still
+# sets the old name.
+moved_settings = [
+    # (date added, tilt_config.json key, environment variable, command that sets it now)
+    ("2026-12-04", "log_retention_period", "LOCAL_DEV_LOG_RETENTION", _core_config_set + " log_retention_period"),
+    ("2026-12-04", "keycloak_image", "LOCAL_DEV_KEYCLOAK_IMAGE", _core_config_set + " keycloak_image"),
+]
+_tilt_config = read_json(config.main_dir + "/tilt_config.json", {})
+_moved_errors = []
+for _added, _key, _env, _set_cmd in moved_settings:
+    _json_value = _tilt_config.get(_key)
+    _env_value = os.environ.get(_env)
+    _sources = []
+    if _json_value != None:
+        _sources.append("tilt_config.json's " + _key)
+    if _env_value != None:
+        _sources.append("the " + _env + " environment variable")
+    if not _sources:
+        continue
+    _error = "%s moved to the core Pulumi stack's config. Remove %s" % (_key, " and ".join(_sources))
+    # The value that took effect: a non-empty tilt_config.json value won over
+    # the environment variable.
+    _value = _json_value or _env_value
+    if _value:
+        _error += ", then run, from the repository root:\n  %s '%s'" % (_set_cmd, _value)
+    _moved_errors.append(_error + "\n")
+if _moved_errors:
+    fail("".join(_moved_errors))
+
 cfg = config.parse()
 
-# ocw-studio is deliberately absent from this default. It brings an object
-# store and a privileged Concourse worker along with it, which is a lot of
-# machine for a developer who is not working on OCW — add it to enabled_apps
-# in tilt_config.json to switch it on.
+# ocw-studio is deliberately absent from this default. It brings a privileged
+# Concourse worker along with it, which is a lot of machine for a developer
+# who is not working on OCW — add it to enabled_apps in tilt_config.json to
+# switch it on. (The object store it also needs already runs for mit-learn.)
 # Split each entry on commas, because the Pulumi stacks split
 # LOCAL_DEV_ENABLED_APPS on commas. Without this, `--enabled_apps a,b` is one
 # entry here (loading no app Tiltfile) but two apps to Pulumi.
@@ -48,11 +105,14 @@ per_app_databases = cfg.get("per_app_databases", False)
 # An included Tiltfile shares no variables with this one, so an app that
 # configures itself differently when another is enabled reads the list here.
 os.putenv("LOCAL_DEV_ENABLED_APPS", ",".join(enabled_apps))
-# update_settings is session-wide, so this applies to every app's apply:
-# a Pulumi-rendered app's apply includes its migrate Job, which Tilt's 30 s
-# default cuts off on a first apply.
-if "mitxonline" in enabled_apps or "learn-ai" in enabled_apps:
-    update_settings(k8s_upsert_timeout_secs=300)
+# A Pulumi-rendered app's apply (mitxonline, learn-ai) runs its migrate Job
+# inside `pulumi up`, which Tilt's 30 s default cuts off on a first apply.
+# update_settings is session-wide, and Tilt copies this timeout into every
+# Kubernetes resource's apply spec, so it is set whatever the selection. When
+# it followed the selection, selecting the first of those apps or dropping the
+# last changed every resource's definition, and Tilt rebuilt every image. For
+# other resources the longer limit only delays the error from a hung apply.
+update_settings(k8s_upsert_timeout_secs=300)
 
 # Every service hostname, CORS origin, APISIX route, and Keycloak redirect URI
 # derives from this value, the same one local-dev/tiltlib.star substitutes into
@@ -84,18 +144,6 @@ for _kv in cfg.get("prebuilt_tags", []):
     if not (_key and _tag) or "=" in _tag:
         fail('prebuilt_tags: expected "app=tag", got "%s"' % _kv)
     prebuilt_tags[_key] = _tag
-
-# How long Loki keeps logs. Empty means the Pulumi program's own default (168h).
-# Set it per-developer in the gitignored tilt_config.json — it is deliberately
-# not pinned in Pulumi.local-dev.core.Dev.yaml, since Pulumi config would win
-# over the environment and silently override this.
-log_retention_period = cfg.get("log_retention_period") or os.environ.get("LOCAL_DEV_LOG_RETENTION", "")
-
-# Keycloak server image. Empty means the Pulumi program's own default (the
-# published mitodl/keycloak digest). Set it to a locally built image to test an
-# unreleased ol-keycloakify theme -- see "Testing a local ol-keycloakify build"
-# in local-dev/README.md. Same not-pinned-in-Pulumi-config caveat as above.
-keycloak_image = cfg.get("keycloak_image") or os.environ.get("LOCAL_DEV_KEYCLOAK_IMAGE", "")
 
 # Workspace root: directory that contains ol-infrastructure and sibling app repos.
 # Override with MITOL_WORKSPACE_ROOT environment variable.
@@ -149,74 +197,6 @@ local_resource(
     trigger_mode=TRIGGER_MODE_MANUAL,
     auto_init=False,
 )
-
-# What mitxonline's configure_instance would seed, minus what cannot run here.
-# configure_instance exits 255 with no platform argument (the gateway check),
-# and with `none` it still fails at its first course because it passes
-# create_courseware a run_url option that command no longer takes. Its
-# createsuperuser and create_user steps prompt, and kubectl exec has no TTY.
-# mitxonline's gateway backend looks users up by global_id (the Keycloak user
-# id) and fills in the rest on every login, so admin@ol.test is created here
-# with the id its seed resource resolves on the host (ADMIN_GLOBAL_ID). Its
-# first login then finds this row; a row without the id would collide with the
-# login on email. Objects are created only when missing, and configure_tiers
-# matches the current year's discounts, so a re-trigger creates nothing within
-# a calendar year; in a new year configure_tiers adds that year's discounts and
-# expires the old ones. The courseware and the superuser are two transactions:
-# a failure rolls back its own step, and an admin@ol.test row left from an
-# earlier realm fails only the second. Passed to `manage.py shell -c` in single
-# quotes, so the script must not contain one.
-MITXONLINE_SEED_INSTANCE = """
-import os
-
-from django.contrib.auth import get_user_model
-from django.core.management import call_command
-from django.db import transaction
-from django.db.models import Q
-from courses.models import Course, Program
-
-PROGRAM = "program-v1:MITx+DEDP"
-COURSES = [
-    ("course-v1:edX+DemoX", "Demonstration Course", "Demo_Course", "Science", PROGRAM),
-    ("course-v1:edX+E2E-101", "E2E Test Course", "course", "Math", None),
-]
-ADMIN_EMAIL = "admin@ol.test"
-with transaction.atomic():
-    if not Program.objects.filter(readable_id=PROGRAM).exists():
-        call_command(
-            "create_courseware", "program", PROGRAM,
-            "Data, Economics and Development Policy",
-            live=True, depts=["Economics"], create_depts=True, create_page=True,
-        )
-        call_command("create_finaid_form", PROGRAM, live=True)
-    call_command("configure_tiers", program=PROGRAM)
-    for readable_id, title, run_tag, dept, program in COURSES:
-        if not Course.objects.filter(readable_id=readable_id).exists():
-            call_command(
-                "create_courseware", "course", readable_id, title,
-                live=True, create_run=run_tag, program=program,
-                required=program is not None, depts=[dept], create_depts=True,
-                create_page=True, set_courserun_dates_automatically=True,
-                price=999, mode_audit=True, mode_verified=True,
-            )
-User = get_user_model()
-admin_id = os.environ["ADMIN_GLOBAL_ID"]
-with transaction.atomic():
-    if not User.objects.filter(global_id=admin_id).exists():
-        stale = User.objects.filter(
-            Q(email__iexact=ADMIN_EMAIL) | Q(username=ADMIN_EMAIL)
-        ).first()
-        if stale is not None:
-            raise SystemExit(
-                f"mitxonline user {stale.id} ({ADMIN_EMAIL}) has global_id "
-                f"{stale.global_id}, not the current Keycloak id {admin_id}: "
-                "the olapps realm was recreated after it was made. Set its "
-                "global_id to the current id, or delete it, and run this seed "
-                "again. The program and courses are already seeded."
-            )
-        User.objects.create(global_id=admin_id, username=ADMIN_EMAIL, email=ADMIN_EMAIL)
-    call_command("promote_user", "promote", "--superuser", "--email", ADMIN_EMAIL)
-"""
 
 # ---------------------------------------------------------------------------
 # Application registry
@@ -296,6 +276,36 @@ APPS = [
                 "description": "Backpopulate tutor checkpoints from Open edX",
                 "cmd": "python manage.py backpopulate_tutor_checkpoints",
             },
+            {
+                "label": "seed-learn-ai-superuser",
+                "description": "Make admin@ol.test a superuser, for /admin/ on ai.learn",
+                # learn-ai finds gateway users by global_id (the Keycloak user
+                # id) and creates them unprivileged, so the row gets
+                # admin@ol.test's id, resolved on the host, and its first login
+                # finds it. Run after that login, it promotes the existing row.
+                # is_active too: learn-ai's User defaults it to False, and the
+                # admin site turns away inactive staff.
+                "cmd": (
+                    "python manage.py shell -c " +
+                    "'import os; " +
+                    "from django.contrib.auth import get_user_model; " +
+                    "U = get_user_model(); " +
+                    "u, created = U.objects.get_or_create(" +
+                    "global_id=os.environ[\"ADMIN_GLOBAL_ID\"], " +
+                    "defaults={\"username\": \"admin@ol.test\", " +
+                    "\"email\": \"admin@ol.test\", \"name\": \"Admin\"}); " +
+                    "u.set_unusable_password(); " +
+                    "u.is_active = True; u.is_staff = True; " +
+                    "u.is_superuser = True; u.save(); " +
+                    "print((\"created\" if created else \"promoted\"), u.email)'"
+                ),
+                "host_env": {
+                    "ADMIN_GLOBAL_ID": "LOCAL_DEV_ROOT_DOMAIN={rd} {main}/local-dev/scripts/kc-user-id.sh admin@ol.test".format(
+                        rd=root_domain, main=config.main_dir,
+                    ),
+                },
+                "resource_deps": ["kc-seed-users"],
+            },
         ],
     },
     {
@@ -309,7 +319,11 @@ APPS = [
             {
                 "label": "seed-mitxonline-instance",
                 "description": "DEDP program with financial assistance, two courses with open runs and products, admin@ol.test superuser",
-                "cmd": "python manage.py shell -c '" + MITXONLINE_SEED_INSTANCE + "'",
+                # mitxonline's gateway backend finds users by global_id (the
+                # Keycloak user id), so the superuser gets admin@ol.test's id,
+                # resolved on the host, and its first login finds that row.
+                # The command is in mitxonline from 8c00f07 (mitxonline#4205).
+                "cmd": 'python manage.py seed_local_instance --superuser-email admin@ol.test --superuser-global-id "$ADMIN_GLOBAL_ID"',
                 "host_env": {
                     "ADMIN_GLOBAL_ID": "LOCAL_DEV_ROOT_DOMAIN={rd} {main}/local-dev/scripts/kc-user-id.sh admin@ol.test".format(
                         rd=root_domain, main=config.main_dir,
@@ -470,7 +484,8 @@ APPS = [
         "name": "ol-analytics-api",
         "dir": "ol-analytics-api",
         "namespace": "ol-analytics-api",
-        "deploy_name": "ol-analytics-api",
+        # The Deployment the program renders, and the Tilt resource that applies it.
+        "deploy_name": "ol-analytics-api-app",
         "images": {"ol-analytics-api": "mitodl/ol-analytics-api-app"},
         "tiltfile": "./local-dev/apps/ol-analytics-api/Tiltfile",
     },
@@ -526,6 +541,15 @@ host_gateway = str(local(
 # Shared infrastructure (Pulumi stacks)
 # ---------------------------------------------------------------------------
 
+# Pulumi's Python host asks for a plugin for every pulumi-* package in the
+# repository's virtualenv, which holds the providers of every deployed stack.
+# Pulumi downloads the missing ones before the program runs, so each provider
+# Renovate bumped on main cost the next Tilt start its binary (AWS, Azure Native
+# and GCP alone are about 1.7 GB), although these programs only use Kubernetes
+# and Keycloak. The Pulumi stacks below run with automatic plugin acquisition
+# off, after pulumi-plugins.py installs the plugins each one does use.
+pulumi_plugins = "uv run --project {root} python {root}/local-dev/scripts/pulumi-plugins.py".format(root=config.main_dir)
+
 # Core stack (operators, foundational services, Keycloak instance)
 local_resource(
     "local-infra-core",
@@ -533,15 +557,14 @@ local_resource(
     # `uv export` and parses its stdout as TOML, and uv honours FORCE_COLOR
     # even when piped, so the ANSI escapes break the parse ("TOML files cannot
     # contain control characters: '0x1b'"). Unset it for the Pulumi run.
-    cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'",
-    # Passed as environment rather than interpolated into the command string:
-    # log_retention_period is developer-supplied, and a value containing shell
-    # metacharacters would otherwise be interpreted here instead of reaching
-    # validate_retention_period() in observability.py.
+    #
+    # A run that dies mid-update (Tilt stopped or killed, a crash) leaves its
+    # lock file behind, and every later refresh and up fails with "the stack
+    # is currently locked". pulumi-clear-stale-lock.sh removes only locks
+    # whose process is gone.
+    cmd="bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; pulumi stack init local-dev.core.Dev 2>/dev/null; {plugins} local-dev.core.Dev pulumi_kubernetes && {clear} {locks} && pulumi refresh --yes --skip-preview --stack local-dev.core.Dev && pulumi up --yes --skip-preview --logtostderr --stack local-dev.core.Dev'".format(plugins=pulumi_plugins, clear="{}/local-dev/scripts/pulumi-clear-stale-lock.sh".format(config.main_dir), locks="{}/local-dev/infra/.pulumi/.pulumi/locks/organization/ol-local-dev-core/local-dev.core.Dev".format(config.main_dir)),
     env={
         "LOCAL_DEV_ROOT_DOMAIN": root_domain,
-        "LOCAL_DEV_LOG_RETENTION": log_retention_period,
-        "LOCAL_DEV_KEYCLOAK_IMAGE": keycloak_image,
         # Gates the per-app resources added since enabled_apps existed (the
         # ocw-studio namespace/databases, the RustFS object store and the
         # data-platform lake). The four original apps are still provisioned
@@ -549,11 +572,16 @@ local_resource(
         "LOCAL_DEV_ENABLED_APPS": ",".join(enabled_apps),
         "LOCAL_DEV_HOST_GATEWAY": host_gateway,
         "PULUMI_CONFIG_PASSPHRASE": "",
+        "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
     },
     dir="./local-dev/infra/core",
     deps=[
         "./local-dev/infra/modules",
         "./local-dev/infra/core/__main__.py",
+        # A `pulumi config set` (kc-theme-image.sh's among them) re-applies.
+        core_stack_file,
+        "./local-dev/scripts/pulumi-plugins.py",
+        "./local-dev/scripts/pulumi-clear-stale-lock.sh",
         # APISIX's values, Gateway and global rule come from the deployed
         # definition and the shared APISIX component it builds on.
         "./src/ol_infrastructure/infrastructure/aws/eks/apisix_definition.py",
@@ -600,15 +628,34 @@ local_resource(
 # create that times out on a fresh cluster still lands in Keycloak, and the
 # second run adopts it; without the retry the resource stays red, and
 # kc-seed-users and every app wait on it until someone retriggers it by hand.
+#
+# REQUESTS_CA_BUNDLE is how the SCIM remote-provider resource trusts the mkcert
+# root that signs sso.ol.<domain>; it is the one resource here that calls
+# Keycloak from Python rather than through pulumi_keycloak. Set unconditionally
+# and pointed at a file write-ca-bundle.sh creates in the command below, rather
+# than at one setup.sh may or may not have left behind: this env is computed when
+# the Tiltfile loads, so a file that appears later is not picked up until the
+# next reload, and `tilt trigger local-infra-apps` alone would keep failing.
+apps_infra_env = {
+    # Gates the per-app Keycloak clients whose k8s Secrets land in a namespace
+    # the core stack only creates on demand.
+    "LOCAL_DEV_ENABLED_APPS": ",".join(enabled_apps),
+    "REQUESTS_CA_BUNDLE": "{}/local-dev/certs/combined-ca.pem".format(config.main_dir),
+    "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
+}
+
 local_resource(
     "local-infra-apps",
     # FORCE_COLOR is unset for the same reason as local-infra-core above.
-    cmd="LOCAL_DEV_ROOT_DOMAIN={rd} PULUMI_CONFIG_PASSPHRASE='' bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; {wait} sso.ol.{rd} && {{ pulumi stack init local-dev.apps-infra.Dev 2>/dev/null; {retry} 2 {locks} --refresh --run-program --yes --skip-preview --parallel 1 --logtostderr --stack local-dev.apps-infra.Dev; }}'".format(rd=root_domain, wait="{}/local-dev/scripts/wait-for-keycloak-admin.sh".format(config.main_dir), retry="{}/local-dev/scripts/pulumi-up-retry.sh".format(config.main_dir), locks="{}/local-dev/infra/.pulumi/.pulumi/locks/organization/ol-local-dev-apps-infra/local-dev.apps-infra.Dev".format(config.main_dir)),
-    # Gates the per-app Keycloak clients whose k8s Secrets land in a namespace
-    # the core stack only creates on demand.
-    env={"LOCAL_DEV_ENABLED_APPS": ",".join(enabled_apps)},
+    #
+    # write-ca-bundle.sh runs first, and a failure there stops the build: without
+    # the bundle every Keycloak call in the program fails, `--refresh` hits one
+    # before the program runs, and requests reports a missing bundle as an
+    # invalid path rather than as a cause.
+    cmd="LOCAL_DEV_ROOT_DOMAIN={rd} PULUMI_CONFIG_PASSPHRASE='' bash -c 'unset FORCE_COLOR CLICOLOR_FORCE; {bundle} >/dev/null && {wait} sso.ol.{rd} && {{ pulumi stack init local-dev.apps-infra.Dev 2>/dev/null; {plugins} local-dev.apps-infra.Dev pulumi_kubernetes pulumi_keycloak && {retry} 2 {locks} --refresh --run-program --yes --skip-preview --parallel 1 --logtostderr --stack local-dev.apps-infra.Dev; }}'".format(rd=root_domain, plugins=pulumi_plugins, bundle="{}/local-dev/scripts/write-ca-bundle.sh".format(config.main_dir), wait="{}/local-dev/scripts/wait-for-keycloak-admin.sh".format(config.main_dir), retry="{}/local-dev/scripts/pulumi-up-retry.sh".format(config.main_dir), locks="{}/local-dev/infra/.pulumi/.pulumi/locks/organization/ol-local-dev-apps-infra/local-dev.apps-infra.Dev".format(config.main_dir)),
+    env=apps_infra_env,
     dir="./local-dev/infra/apps_infra",
-    deps=["./local-dev/infra/modules", "./local-dev/infra/apps_infra/__main__.py", "./local-dev/scripts/wait-for-keycloak-admin.sh", "./local-dev/scripts/pulumi-up-retry.sh", "./local-dev/scripts/pulumi-clear-stale-lock.sh"],
+    deps=["./local-dev/infra/modules", "./local-dev/infra/apps_infra/__main__.py", "./src/ol_infrastructure/providers/keycloak_scim", "./local-dev/scripts/wait-for-keycloak-admin.sh", "./local-dev/scripts/write-ca-bundle.sh", "./local-dev/scripts/pulumi-up-retry.sh", "./local-dev/scripts/pulumi-clear-stale-lock.sh", "./local-dev/scripts/pulumi-plugins.py"],
     labels=["infra"],
     resource_deps=["local-infra-core"],
 )
@@ -656,6 +703,30 @@ local_resource(
     labels=["infra"],
     resource_deps=["local-infra-apps"],
 )
+
+# Write the bearer tokens Keycloak authenticates its outbound SCIM pushes with
+# into each app's database. The apps-infra stack configures the same values on
+# the Keycloak side; the apps validate them as django-oauth-toolkit AccessToken
+# rows, which exist only once something creates them. It execs into each app's
+# web Deployment, so it waits for those resources; on a fresh `tilt up` it would
+# otherwise run before either exists and fail. A Pulumi-rendered app's resource
+# is ready when the apply finishes, before its pods are, so the script also
+# waits for each rollout.
+#
+# Only the apps that receive SCIM need it, so it is skipped unless one is on.
+scim_app_deploys = [
+    a["deploy_name"]
+    for a in APPS
+    if a["name"] in ("mit-learn", "mitxonline") and a["name"] in enabled_apps
+]
+if scim_app_deploys:
+    local_resource(
+        "seed-scim-tokens",
+        cmd="{}/local-dev/scripts/seed-scim-tokens.sh".format(config.main_dir),
+        deps=["./local-dev/scripts/seed-scim-tokens.sh"],
+        labels=["infra"],
+        resource_deps=["kc-seed-users"] + scim_app_deploys,
+    )
 
 # Re-assert the realm's browser/first-broker-login flow bindings. The Keycloak
 # provider resets them to built-in defaults whenever the keycloak.Realm resource

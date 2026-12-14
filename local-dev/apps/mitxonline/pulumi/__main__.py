@@ -29,8 +29,13 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.local_dev_program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
@@ -42,6 +47,7 @@ from ol_infrastructure.lib.local_dev_program import (
     manifest,
     merged_env,
     secrets_hash,
+    start_after_live_update,
     warn_leftover_app_env_local,
 )
 from ol_infrastructure.lib.ol_types import (
@@ -95,6 +101,7 @@ LOCAL_ENV_DEFAULTS = {
     # to a Learn host and falls back to https://learn.mit.edu, so "local" would
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
+    "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
     # The pair each deployed stack sets. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.
@@ -122,6 +129,9 @@ LOCAL_ENV_DEFAULTS = {
     # no secret.
     "KEYCLOAK_CLIENT_ID": "ol-mitxonline-client",
     "KEYCLOAK_CLIENT_SECRET": "local-dev-mitxonline-secret",  # pragma: allowlist secret
+    # scim_sync's target, as each deployed stack's vars set it. The client pair
+    # comes from mitxonline-keycloak-scim (supplied_by in secrets.yaml).
+    "MITOL_SCIM_KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}/realms/olapps/",
     # Required for Django's CSRF origin check on POSTs behind HTTPS (e.g. the
     # admin login form); defaults to empty, which rejects them with DEBUG=False.
     "CSRF_TRUSTED_ORIGINS": (
@@ -209,10 +219,10 @@ opts = ResourceOptions(providers=[provider])
 # Deployed stacks get these variables from Vault through VSO. Here one plain
 # Secret carries the same names, with the values secrets.yaml gives them.
 local_secrets = manifest(APP_DIR / "secrets.yaml", root_domain)
-# The admin and membership client pairs, which apps-infra writes into this
-# namespace (the deployed stacks read them from keycloak-admin-b2b and
-# keycloak-admin-b2b-membership in Vault).
-MOUNTED_SECRETS = [SECRET_NAME, "mitxonline-keycloak-admin"]
+# The admin and membership client pairs and the SCIM client pair, which
+# apps-infra writes into this namespace (the deployed stacks read them from
+# keycloak-admin-b2b, keycloak-admin-b2b-membership and keycloak-scim in Vault).
+MOUNTED_SECRETS = [SECRET_NAME, "mitxonline-keycloak-admin", "mitxonline-keycloak-scim"]
 unmounted = sorted(set(local_secrets["supplied_by"].values()) - set(MOUNTED_SECRETS))
 if unmounted:
     msg = f"secrets.yaml supplied_by names Secrets no workload mounts: {unmounted}"
@@ -256,6 +266,11 @@ sizing = definition.MitxonlineSizing(
     ),
 )
 
+# Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches the
+# gate. Test it with a stand-in LMS (see PR #6402).
+openedx_login_gate = definition.OpenedxLoginGate(
+    lms_host=f"courses.learn.{root_domain}"
+)
 bindings = definition.MitxonlineBindings(
     env_suffix=ENV_SUFFIX,
     hostnames=definition.MitxonlineHostnames(
@@ -283,11 +298,7 @@ bindings = definition.MitxonlineBindings(
     # /login/.apisix/redirect).
     oidc_timeout=10,
     celery_topology="merged",
-    # Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches
-    # the gate. Test it with a stand-in LMS (see PR #6402).
-    openedx_login_gate=definition.OpenedxLoginGate(
-        lms_host=f"courses.learn.{root_domain}"
-    ),
+    openedx_login_gate=openedx_login_gate,
 )
 
 config_hash = secrets_hash(secret_data)
@@ -321,9 +332,32 @@ OLApplicationK8s(
         transforms=[
             partial(
                 await_policy, job_annotations={"ol.mit.edu/config-hash": config_hash}
-            )
+            ),
+            partial(start_after_live_update, environ=os.environ),
         ],
     ),
+)
+
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. It also covers the frontend host, which Fastly terminates deployed,
+# and the Open edX login gate's host.
+OLCertManagerCert(
+    f"mitxonline-cert-manager-certificate-{ENV_SUFFIX}",
+    cert_config=OLCertManagerCertConfig(
+        application_name="mitxonline",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        dest_secret_name="mitxonline-tls-pair",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[
+            bindings.hostnames.api,
+            bindings.hostnames.frontend,
+            openedx_login_gate.lms_host,
+        ],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
+    opts=opts,
 )
 
 # The gateway routes, built as the deployed __main__.py builds them.
@@ -379,7 +413,7 @@ OLApisixRoute(
 gate_upstream = OLApisixExternalUpstream(
     f"mitxonline-openedx-login-gate-upstream-{ENV_SUFFIX}",
     external_upstream_config=definition.openedx_login_gate_upstream_config(
-        bindings.openedx_login_gate, ENV_SUFFIX, LABELS
+        openedx_login_gate, ENV_SUFFIX, LABELS
     ),
     opts=opts,
 )

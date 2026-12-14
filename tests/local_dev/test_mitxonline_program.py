@@ -58,7 +58,7 @@ def _env(deployment):
 
 
 def _await_result(mocks, typ, inputs):
-    (transform,) = mocks.transforms[APP_COMPONENT]
+    transform = mocks.transforms[APP_COMPONENT][0]
     return transform(
         pulumi.ResourceTransformArgs(
             custom=True,
@@ -80,10 +80,11 @@ def test_workloads_are_the_deployed_shape_without_a_readiness_wait(
     assert containers[0]["ports"][0]["containerPort"] == 8073
     service = _one(mocks, SERVICE, "mitxonline-webapp")
     assert service["spec"]["ports"][0]["port"] == 8073
-    # await_policy itself is covered in test_local_dev_program.py; here, that the
-    # component gets it.
-    (transform,) = mocks.transforms[APP_COMPONENT]
-    assert getattr(transform, "func", transform).__name__ == "await_policy"
+    # The transforms themselves are covered in test_local_dev_program.py; here,
+    # that the component gets them.
+    assert [
+        getattr(t, "func", t).__name__ for t in mocks.transforms[APP_COMPONENT]
+    ] == ["await_policy", "start_after_live_update"]
 
 
 def _resources(workload):
@@ -198,9 +199,11 @@ def test_the_pre_deploy_job_is_the_deployed_command_plus_the_oauth_app_step(
     mocks = _render(tmp_path, monkeypatch)
     job = _one(mocks, JOB, "mitxonline-app-pre-deploy")
     (container,) = job["spec"]["template"]["spec"]["containers"]
-    ((name, deployed),) = definition.application_config(
+    pre_deploy_commands = definition.application_config(
         _any_bindings()
     ).pre_deploy_commands
+    assert pre_deploy_commands is not None
+    ((name, deployed),) = pre_deploy_commands
     assert container["name"] == name
     assert container["command"][:-1] == deployed[:-1]
     # Appended to the same shell, so they run after migrate, never beside it:
@@ -351,6 +354,22 @@ def test_the_root_domain_flows_into_hosts_and_env(tmp_path, monkeypatch):
     assert not [v for v in [*env.values(), *secret.values()] if "mit.test" in v]
 
 
+def test_scim_sync_targets_the_realm_production_does(tmp_path, monkeypatch):
+    """The same olapps realm URL as Production, on the local Keycloak host."""
+    production = yaml.safe_load(
+        (
+            REPO
+            / "src/ol_infrastructure/applications/mitxonline/Pulumi.Production.yaml"
+        ).read_text()
+    )["config"]["mitxonline:vars"]["MITOL_SCIM_KEYCLOAK_BASE_URL"]
+    mocks = _render(tmp_path, monkeypatch)
+    env = _env(_one(mocks, DEPLOYMENT, "mitxonline-app"))
+
+    assert env["MITOL_SCIM_KEYCLOAK_BASE_URL"] == production.replace(
+        "sso.ol.mit.edu", "sso.ol.mit.test"
+    )
+
+
 def _webapp_container(mocks):
     return _one(mocks, DEPLOYMENT, "mitxonline-app")["spec"]["template"]["spec"][
         "containers"
@@ -445,6 +464,7 @@ def test_the_overrides_replace_fields_the_definition_leaves_empty():
     assert config.extra_volumes == []
     assert config.extra_volume_mounts == []
     assert config.config_hash_inputs == {}
+    assert config.pre_deploy_commands is not None
     assert len(config.pre_deploy_commands) == 1
 
 

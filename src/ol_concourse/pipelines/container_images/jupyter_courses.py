@@ -1,8 +1,12 @@
 import dataclasses
 import sys
+from pathlib import Path
 
+from ol_concourse.lib.constants import REGISTRY_IMAGE
 from ol_concourse.lib.containers import container_build_task
 from ol_concourse.lib.models.pipeline import (
+    AnonymousResource,
+    Command,
     GetStep,
     Identifier,
     Input,
@@ -10,9 +14,13 @@ from ol_concourse.lib.models.pipeline import (
     Pipeline,
     PutStep,
     Resource,
+    TaskConfig,
+    TaskStep,
 )
 from ol_concourse.lib.resources import s3_object, ssh_git_repo
 
+from bridge.lib.constants import JUPYTER_STATIC_BUCKET
+from ol_concourse.pipelines.constants import ECR_REGION, dockerhub_ecr_image_uri
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 
 
@@ -212,6 +220,46 @@ course_image = Resource(
 )
 
 
+def publish_static_task() -> TaskStep:
+    """Publish the Jupyter static bundles the built image ships to the static bucket.
+
+    The image is read only for package versions; the files come from PyPI.
+
+    It runs after the image is pushed, so a failure here never holds back a
+    course image: files that are not in the bucket are served by the pod.
+    """
+    return TaskStep(
+        task=Identifier("publish-jupyter-static"),
+        config=TaskConfig(
+            platform="linux",
+            # For python3 with boto3.
+            image_resource=AnonymousResource(
+                type=REGISTRY_IMAGE,
+                source={
+                    "repository": dockerhub_ecr_image_uri("mitodl/ol-infrastructure"),
+                    "tag": "latest",
+                    "aws_region": ECR_REGION,
+                },
+            ),
+            inputs=[Input(name=Identifier("image"))],
+            params={
+                "STATIC_BUCKET": JUPYTER_STATIC_BUCKET,
+                "AWS_DEFAULT_REGION": "us-east-1",
+            },
+            run=Command(
+                path="python3",
+                args=[
+                    "-c",
+                    Path(__file__)
+                    .parent.joinpath("scripts", "publish_jupyter_static.py")
+                    .read_text(),
+                    "image/image.tar",
+                ],
+            ),
+        ),
+    )
+
+
 def pipeline_for_github():
     course_repository = ssh_git_repo(
         name=Identifier("course_name"),
@@ -241,6 +289,7 @@ def pipeline_for_github():
                             f"/.git/describe_ref",
                         },
                     ),
+                    publish_static_task(),
                 ],
             )
         ],
@@ -278,6 +327,7 @@ def pipeline_for_s3():
                             "image": "image/image.tar",
                         },
                     ),
+                    publish_static_task(),
                 ],
             )
         ],
@@ -290,7 +340,11 @@ if __name__ == "__main__":
             "Template for `jupyter_notebook_docker_image_build`, an "
             "instance-group pipeline (one instance per `image_name`) that "
             "builds a per-course Jupyter authoring image and publishes it to "
-            "ECR as `ol-course-notebooks:{image_name}`. This script emits two "
+            "ECR as `ol-course-notebooks:{image_name}`, then publishes the "
+            "content-hashed static bundles of the Jupyter packages the image "
+            f"ships, fetched from PyPI, to the `{JUPYTER_STATIC_BUCKET}` "
+            "bucket for the edge to serve. This "
+            "script emits two "
             "interchangeable pipeline bodies -- `github_definition.json` "
             "(source pulled from an `ol-notebooks` GitHub repo via "
             "`((course_repo))`) and `s3_definition.json` (source unpacked "

@@ -8,13 +8,14 @@ function is run here under Pulumi mocks, once per case.
 """
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pulumi
 import pulumi_kubernetes as kubernetes
 import pytest
 
 from ol_infrastructure.applications.omnigraph import data_tier
+from ol_infrastructure.components.applications.eks import OLEKSAuthBinding
 from ol_infrastructure.lib.ol_types import AWSBase
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
@@ -75,12 +76,13 @@ def _build(  # noqa: PLR0913
     served_format: int,
     image_format: int,
     image_min_format: int | None = None,
+    image_cluster_floor: int | None = None,
     migration_armed: bool = False,
     boot_budget_seconds: int | None = None,
     withheld_graphs: list[str] | None = None,
     deployed_marks: dict[str, float] | None = None,
     deployed_witan_http_api_contracts: list[str] | None = None,
-    memory: dict[str, str] | None = None,
+    memory: dict[str, Any] | None = None,
 ) -> tuple[_Mocks, data_tier.OmnigraphDataTier]:
     mocks = _Mocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
@@ -92,6 +94,7 @@ def _build(  # noqa: PLR0913
         lambda *_: (
             image_format if image_min_format is None else image_min_format,
             image_format,
+            image_cluster_floor,
         ),
     )
     service_account = kubernetes.core.v1.ServiceAccount("omnigraph-server-sa")
@@ -100,9 +103,12 @@ def _build(  # noqa: PLR0913
         namespace="omnigraph",
         k8s_global_labels={},
         aws_config=AWSBase(tags={"OU": "operations", "Environment": "ci"}),
-        auth_binding=SimpleNamespace(
-            irsa_role=SimpleNamespace(name="omnigraph-role"),
-            irsa_service_accounts=[service_account],
+        auth_binding=cast(
+            "OLEKSAuthBinding",
+            SimpleNamespace(
+                irsa_role=SimpleNamespace(name="omnigraph-role"),
+                irsa_service_accounts=[service_account],
+            ),
         ),
         actor_tokens_secret_name="omnigraph-actor-tokens",  # pragma: allowlist secret
         actor_tokens_secret=kubernetes.core.v1.Secret("actor-tokens"),
@@ -158,6 +164,7 @@ def test_format_9_keeps_the_apply_job_and_the_two_sweeps(monkeypatch):
 @pulumi.runtime.test
 def test_format_14_has_the_plan_gate_and_one_stop_window(monkeypatch):
     mocks, tier = _build(monkeypatch, served_format=14, image_format=14)
+    assert tier.plan_gate_job is not None
 
     def check(_: object) -> None:
         assert _job_commands(mocks) == [["/usr/local/bin/omnigraph_plan_gate.py"]]
@@ -247,6 +254,18 @@ def test_the_mark_is_exported_before_the_server_deployment(monkeypatch):
 
     assert exported == {"written_internal_schema": {"": 16}}
     assert deployments == []
+
+
+def test_an_image_below_its_cluster_floor_is_refused(monkeypatch):
+    """A 0.18 image's cluster floor reaches the steady-state guard."""
+    with pytest.raises(ValueError, match="only at storage format 19 or later"):
+        _build(
+            monkeypatch,
+            served_format=14,
+            image_format=20,
+            image_min_format=14,
+            image_cluster_floor=19,
+        )
 
 
 def test_a_server_contract_the_deployed_witan_cannot_speak_is_refused(monkeypatch):
@@ -448,6 +467,7 @@ def test_the_gate_and_the_boot_may_drop_views_on_the_declared_code_graphs(
         image_format=14,
         withheld_graphs=withheld_graphs,
     )
+    assert tier.plan_gate_job is not None
 
     def check(_: object) -> None:
         (gate,) = mocks.of_type(JOB)

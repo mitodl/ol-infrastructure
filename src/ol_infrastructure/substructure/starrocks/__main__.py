@@ -37,9 +37,10 @@ import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, ResourceOptions, export
 from pulumi_vault.generic.get_secret import get_secret_output as vault_get_secret_output
 
-from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
+from bridge.lib.magic_numbers import ONE_MONTH_SECONDS, SECONDS_IN_ONE_DAY
 from bridge.lib.versions import VAULT_PLUGIN_STARROCKS_SHA256
 from ol_infrastructure.lib import pulumi_projects
+from ol_infrastructure.lib import starrocks_audit_loader as audit_loader
 from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
 from ol_infrastructure.lib.aws.iam_helper import query_engine_lake_access
 from ol_infrastructure.lib.data_lake_access import GOVERNANCE_ROLES
@@ -66,8 +67,9 @@ from ol_infrastructure.substructure.starrocks.group_sync_job import (
     create_group_sync_job,
 )
 from ol_infrastructure.substructure.starrocks.lake_grants import (
+    catalog_wide_grants_sql,
+    glue_catalog_revokes_sql,
     governance_grants_sql,
-    layer_scoped_grants_sql,
     layer_scoped_revokes_sql,
     revoke_step,
 )
@@ -101,6 +103,15 @@ setup_k8s_provider(_kube_config)
 STARROCKS_MYSQL_PORT = 9030
 MAX_TTL = ONE_MONTH_SECONDS * 6
 DEFAULT_TTL = ONE_MONTH_SECONDS * 3
+# Each admin user holds GRANT admin. Dagster asks for one per connection (and one
+# per dbt invocation) and revokes them when the step ends; ol-dbt and
+# bin/starrocks-auth ask for one per command. None of them renew. A step pod that
+# is killed never revokes, so its admin users lived until the lease or the Vault
+# token that created it expired: 3,686 live admin leases in production on
+# 2026-12-10, the oldest a month old. A dbt invocation that runs past this TTL
+# loses its login partway through. The longest production lakehouse run in the 30
+# days to 2026-12-10 was 17.6 h (on Trino, so no admin login).
+ADMIN_TTL = SECONDS_IN_ONE_DAY
 
 # Read the FE MySQL NLB hostname and admin password from the applications stack so
 # both values stay in sync with the deployed cluster without duplication.
@@ -117,10 +128,10 @@ db_admin_username = starrocks_config.require("db_admin_username")
 # role (admin, batch_readonly), set as user properties when Vault creates the user.
 # Only a new user gets them: Vault renews a lease in place, under the same user.
 # Dagster's dbt build asks Vault for a new admin user on every build, so it picks
-# a change up on its next build. The batch_readonly users OpenMetadata and the
-# mit-learn pull hold through VaultDynamicSecrets are renewed until the role's
-# max TTL (6 months), so they keep the old values until their leases are revoked
-# and reissued.
+# a change up on its next build. The openmetadata and batch_readonly users
+# OpenMetadata and the mit-learn pull hold through VaultDynamicSecrets are
+# renewed until the role's max TTL (6 months), so they keep the old values until
+# their leases are revoked and reissued.
 #   enable_spill: lets aggregations, joins and sorts spill to the CN's disk
 #     instead of failing at the process memory limit. QA's dim_course_content
 #     asked for 8 GiB on top of 7.9 GB against a 10.4 GB process limit on
@@ -129,9 +140,25 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     information_schema read of the Glue raw schema (2,744 tables on QA) took
 #     8-15 s on 2026-11-17. dbt reads it whenever it looks up a relation in a
 #     source schema.
+#   enable_spill_to_remote_storage, spill_storage_volume,
+#     disable_spill_to_local_disk: spill straight to SPILL_STORAGE_VOLUME (S3),
+#     never to the CN's local spill directory. In the 2026-12-03 full
+#     production dev build, three tracking-log models failed together when
+#     both CNs' ~380 GB spill directories filled ("acquire size error: dir
+#     /opt/starrocks/cn/spill"). Local-first spill with remote fallback did
+#     not help: rerun on 2026-12-08 with remote spill on, two of the models
+#     failed with the same error and wrote 0 bytes to S3. On 4.1 the CN
+#     falls back to S3 only when it allocates a new spill block, and the
+#     error comes from a block already on local disk growing. If the volume
+#     does not exist, StarRocks turns remote spill off and
+#     disable_spill_to_local_disk with it, so spill goes local again.
+SPILL_STORAGE_VOLUME = "spill_volume"
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
     "session.new_planner_optimize_timeout": "30000",
+    "session.enable_spill_to_remote_storage": "true",
+    "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
+    "session.disable_spill_to_local_disk": "true",
 }
 _batch_session_properties_sql = ", ".join(
     f'"{key}" = "{value}"' for key, value in BATCH_SESSION_PROPERTIES.items()
@@ -167,6 +194,22 @@ starrocks_role_statements: dict[str, dict[str, list[str]]] = {
             "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
             "GRANT batch_readonly TO USER '{{name}}'@'%';",
             "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly;",
+            _SET_BATCH_SESSION_PROPERTIES,
+        ],
+        "revoke": ["DROP USER '{{name}}'@'%';"],
+        "renew": [],
+        "rollback": [],
+    },
+    # OpenMetadata's ingestion jobs: batch_readonly plus audit_reader, which
+    # reads the AuditLoader view (lib/starrocks_audit_loader.py). The batch
+    # classifier still matches: it checks the session's active roles, and both
+    # are active.
+    "openmetadata": {
+        "create": [
+            "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
+            "GRANT batch_readonly TO USER '{{name}}'@'%';",
+            "GRANT audit_reader TO USER '{{name}}'@'%';",
+            "ALTER USER '{{name}}'@'%' DEFAULT ROLE batch_readonly, audit_reader;",
             _SET_BATCH_SESSION_PROPERTIES,
         ],
         "revoke": ["DROP USER '{{name}}'@'%';"],
@@ -298,8 +341,8 @@ for role_name, role_defs in starrocks_role_statements.items():
         revocation_statements=role_defs["revoke"],
         renew_statements=role_defs["renew"],
         rollback_statements=role_defs["rollback"],
-        max_ttl=MAX_TTL,
-        default_ttl=DEFAULT_TTL,
+        max_ttl=ADMIN_TTL if role_name == "admin" else MAX_TTL,
+        default_ttl=ADMIN_TTL if role_name == "admin" else DEFAULT_TTL,
         opts=ResourceOptions(
             parent=starrocks_db_connection,
             delete_before_replace=True,
@@ -384,6 +427,87 @@ gravitino_catalog_enabled = (
     starrocks_config.get_bool("gravitino_catalog_enabled") or False
 )
 aws_region = starrocks_config.get("aws_region") or "us-east-1"
+
+# --- Spill storage volume ---------------------------------------------------
+# Where BATCH_SESSION_PROPERTIES sends a query's spill once its CN's local spill
+# directory is full: the spill bucket applications/starrocks creates. CNs write
+# and read it with their IRSA role through the SDK default chain, as fe.conf does
+# for the shared-data volume; applications/starrocks grants that role the spill
+# bucket and its KMS key in the shared-data-s3-policy. LOCATIONS can't be
+# altered, so a new bucket replaces the volume.
+_spill_volume_sql = applications_stack.require_output("spill_bucket_name").apply(
+    lambda bucket: (
+        f"CREATE STORAGE VOLUME IF NOT EXISTS {SPILL_STORAGE_VOLUME}\n"
+        "TYPE = S3\n"
+        f"LOCATIONS = ('s3://{bucket}/')\n"
+        "COMMENT 'Query spill once a CN local spill directory is full'\n"
+        "PROPERTIES (\n"
+        '    "enabled" = "true",\n'
+        f'    "aws.s3.region" = "{aws_region}",\n'
+        f'    "aws.s3.endpoint" = "https://s3.{aws_region}.amazonaws.com",\n'
+        '    "aws.s3.use_aws_sdk_default_behavior" = "true"\n'
+        ");"
+    )
+)
+spill_volume_setup = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-storage-volume",
+    create=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": _spill_volume_sql,
+        "STARROCKS_DELETE_SQL": (
+            f"DROP STORAGE VOLUME IF EXISTS {SPILL_STORAGE_VOLUME};"
+        ),
+    },
+    triggers=[_spill_volume_sql],
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
+
+# Remote spill for every session that starts from the global defaults rather
+# than BATCH_SESSION_PROPERTIES: OIDC logins (no StarRocks user to carry
+# properties, e.g. developers' starrocks_dev_* builds), Vault readonly and app
+# users, and async materialized view refreshes (a TaskRun resets to the
+# globals). enable_spill stays off globally, so these reach only statements
+# that spill anyway:
+#   - INSERTs into Iceberg and Hive tables and FILES(): while
+#     enable_connector_sink_spill is set (the default), InsertPlanner turns
+#     enable_spill on for the statement and leaves the remote spill variables
+#     as they are. The 2026-12-03 OIDC dev build filled cn-0's and cn-1's
+#     ~380 GB local spill directories that way.
+#   - async MV refreshes, which spill while the FE's
+#     enable_materialized_view_spill is on (the default).
+# Both kinds spill straight to S3, for the reason on BATCH_SESSION_PROPERTIES.
+spill_remote_globals_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-spill-remote-globals",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = true;\n"
+            f"SET GLOBAL spill_storage_volume = '{SPILL_STORAGE_VOLUME}';\n"
+            "SET GLOBAL disable_spill_to_local_disk = true;"
+        ),
+        # SessionVariable.java defaults on branch-4.1.
+        "STARROCKS_DELETE_SQL": (
+            "SET GLOBAL enable_spill_to_remote_storage = false;\n"
+            "SET GLOBAL spill_storage_volume = '';\n"
+            "SET GLOBAL disable_spill_to_local_disk = false;"
+        ),
+    },
+    # No triggers, for the reason on query_queue_cmd. delete_before_replace
+    # keeps a replace from ending on the old resource's reset. depends_on puts
+    # the delete (back to the defaults) before the volume's DROP.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[spill_volume_setup],
+    ),
+)
 
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
@@ -496,7 +620,9 @@ if enable_data_lake:
             ],
             opts=ResourceOptions(depends_on=[catalog_setups[-1]]),
         )
-        _iceberg_revokes_sql += "\n" + layer_scoped_revokes_sql(
+        # The layer-scoped governance roles read through the Gravitino catalog
+        # only (lake_grants.py), so a Glue catalog grants them nothing.
+        _iceberg_revokes_sql += "\n" + glue_catalog_revokes_sql(
             _catalog_name, _catalog_env
         )
         if _catalog_access == "read":
@@ -507,9 +633,7 @@ if enable_data_lake:
                 f"\nSET CATALOG default_catalog;"
                 for _role in _MACHINE_ROLES
             )
-            _iceberg_roles_sql += "\n" + governance_grants_sql(
-                _catalog_name, _catalog_env
-            )
+            _iceberg_roles_sql += "\n" + catalog_wide_grants_sql(_catalog_name)
             continue
         _iceberg_roles_sql += (
             f"\nGRANT USAGE ON CATALOG {_catalog_name} TO ROLE readonly;"
@@ -539,8 +663,6 @@ if enable_data_lake:
             f"\nGRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nGRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"
             f"\nSET CATALOG default_catalog;"
-            f"\n"
-            f"\n{layer_scoped_grants_sql(_catalog_name, _catalog_env)}"
         )
 
 # --- Native StarRocks roles -------------------------------------------------
@@ -560,9 +682,12 @@ if enable_data_lake:
 # layers or the catalogs): it also revokes what lake_grants.py says they may
 # not hold, so narrowing data_lake_access takes effect. An unchanged apply
 # skips it, so a grant restored by hand stays until the next change or a
-# `pulumi up --replace` of the Command. Every other GRANT here is additive. If
-# enable_data_lake_integration is later set to false, or a catalog is dropped
-# from query_engine_lake_access, the grants already on the roles are NOT
+# `pulumi up --replace` of the Command. The same goes for the revoke of
+# ol_instructor's default_catalog read (_base_revokes_sql below) and of the
+# serving roles' ALL DATABASES grants (_serving_revokes_sql). Every other
+# GRANT here is additive. If enable_data_lake_integration is later set to
+# false, or a catalog is dropped from query_engine_lake_access, the grants
+# already on the roles are NOT
 # revoked, and removing them takes a manual REVOKE.
 _base_roles_sql = """\
 -- Machine-access roles assigned to Vault-issued ephemeral service accounts.
@@ -574,6 +699,10 @@ CREATE ROLE IF NOT EXISTS admin;
 -- included. It exists only to classify its users into the batch resource group.
 CREATE ROLE IF NOT EXISTS batch_readonly;
 GRANT readonly TO ROLE batch_readonly;
+-- audit_reader: SELECT on the AuditLoader view (every user's query text), held
+-- only by OpenMetadata's Vault users. Created on every stack because the
+-- openmetadata Vault role grants it whether or not the AuditLoader is enabled.
+CREATE ROLE IF NOT EXISTS audit_reader;
 -- group_provider_admin: held only by the group sync CronJob's Vault user, to run
 -- ALTER GROUP PROVIDER (group_sync_job.py).
 CREATE ROLE IF NOT EXISTS group_provider_admin;
@@ -590,14 +719,10 @@ CREATE ROLE IF NOT EXISTS ol_data_analyst;
 CREATE ROLE IF NOT EXISTS ol_researcher;
 CREATE ROLE IF NOT EXISTS ol_instructor;
 CREATE ROLE IF NOT EXISTS ol_business_analyst;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE readonly;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE readonly;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE readonly;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN ALL DATABASES TO ROLE app;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE app;
+-- ol_commerce_operations and ol_learner_support read single lake tables (orders;
+-- the learner lookup) and nothing in default_catalog, so they have no grant below.
+CREATE ROLE IF NOT EXISTS ol_commerce_operations;
+CREATE ROLE IF NOT EXISTS ol_learner_support;
 
 GRANT cluster_admin TO ROLE admin;
 GRANT db_admin TO ROLE admin;
@@ -618,57 +743,116 @@ GRANT ALL ON ALL DATABASES TO ROLE ol_platform_admin;
 GRANT db_admin TO ROLE ol_data_engineer;
 GRANT USAGE ON CATALOG default_catalog TO ROLE ol_data_engineer;
 GRANT ALL ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_engineer;
-GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;
+GRANT ALL ON ALL DATABASES TO ROLE ol_data_engineer;"""
 
--- The four read-only roles below read every database in default_catalog. It is
--- for StarRocks-native serving tables and MVs (b2b_analytics); the dbt layers
--- live in the lake, where their access is per layer (Iceberg catalog grants).
---
--- Each also needs SELECT ON ALL MATERIALIZED VIEWS.  MATERIALIZED VIEW is its
--- own privilege object type in StarRocks, so an ALL TABLES grant does not reach
--- an MV -- which is why readonly and app above carry the same pair.  Without it
--- these roles cannot read b2b_analytics.mv_b2b_*, the whole B2B analytics
--- surface.  admin, ol_platform_admin and ol_data_engineer need no equivalent:
--- db_admin already covers every MV.
---
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_data_analyst;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_data_analyst;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_data_analyst;
+# The StarRocks-native databases in default_catalog that people and services
+# read: the dbt b2b_analytics and b2b_learner_records groups (ol-data-platform
+# dbt_project.yml builds no other native database). The dbt layers live in the
+# lake, where access is per layer (Iceberg catalog grants above).
+#
+# The non-admin roles read these by name, not ALL DATABASES, so any other
+# database in default_catalog stays private until it is granted on its own.
+# StarRocks has no deny, and a database such as an AuditLoader audit table,
+# which holds every user's query text, has to stay out of reach of these
+# roles. The databases are created here, IF NOT EXISTS, because a
+# database grant fails on a database that does not exist yet (an empty FE after
+# a rebuild). Nothing drops them: roles_setup_cmd has no delete step, so a
+# replacement never touches the tables and MVs in them.
+#
+# Each grant comes in a pair because MATERIALIZED VIEW is its own privilege
+# object type, for reads and for creation: an ALL TABLES grant does not reach an
+# MV, so without the second these roles cannot read b2b_analytics.mv_b2b_*, and
+# app needs CREATE TABLE and CREATE MATERIALIZED VIEW on each database to build
+# the dbt models. admin, ol_platform_admin and ol_data_engineer need none of
+# these: db_admin covers every database and MV.
+#
+# b2b_learner_records holds individually identifying learner records (names and
+# email addresses) for ol-analytics-api's b2b_learner_records tenant, which
+# reads them as app. app is the only role below that reads it. Superset
+# (readonly), the batch readers (batch_readonly, which inherits readonly) and
+# the governance roles read b2b_analytics only, because none of them goes
+# through the tenant's consent checks. The database moves from app to a role of
+# the tenant's own once per-tenant users exist.
+SERVING_DATABASES = ("b2b_analytics", "b2b_learner_records")
+_AGGREGATES_ONLY = ("b2b_analytics",)
+# Role -> its table privileges, and the SERVING_DATABASES it reads. app also
+# writes, for `ol-dbt starrocks` builds from a laptop.
+_SERVING_GRANTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "readonly": ("SELECT", _AGGREGATES_ONLY),
+    "app": ("SELECT, INSERT, UPDATE, DELETE", SERVING_DATABASES),
+    "ol_data_analyst": ("SELECT", _AGGREGATES_ONLY),
+    "ol_researcher": ("SELECT", _AGGREGATES_ONLY),
+    "ol_business_analyst": ("SELECT", _AGGREGATES_ONLY),
+}
+_serving_grants_sql = "\n".join(
+    [
+        *(f"CREATE DATABASE IF NOT EXISTS {db};" for db in SERVING_DATABASES),
+        *(
+            statement
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
+            for statement in (
+                f"GRANT USAGE ON CATALOG default_catalog TO ROLE {role};",
+                *(
+                    f"GRANT {privileges} ON ALL TABLES IN DATABASE {db} TO ROLE {role};"
+                    f"\nGRANT SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
+                    f" TO ROLE {role};"
+                    for db in databases
+                ),
+            )
+        ),
+        *(
+            f"GRANT CREATE TABLE ON DATABASE {db} TO ROLE app;"
+            f"\nGRANT CREATE MATERIALIZED VIEW ON DATABASE {db} TO ROLE app;"
+            for db in SERVING_DATABASES
+        ),
+    ]
+)
+# These roles held the same privileges ON ALL ... IN ALL DATABASES until
+# 2026-12, and every one of them held them IN DATABASE b2b_learner_records until
+# the grants above were narrowed. StarRocks revokes only the exact object named,
+# so the ALL DATABASES revokes leave the per-database grants above in place.
+_serving_revokes_sql = "\n".join(
+    [
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN ALL DATABASES FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES"
+            f" FROM ROLE {role};"
+            for role, (privileges, _) in _SERVING_GRANTS.items()
+        ),
+        *(
+            f"REVOKE {privileges} ON ALL TABLES IN DATABASE {db} FROM ROLE {role};"  # noqa: S608
+            f"\nREVOKE SELECT ON ALL MATERIALIZED VIEWS IN DATABASE {db}"
+            f" FROM ROLE {role};"
+            for role, (privileges, databases) in _SERVING_GRANTS.items()
+            for db in SERVING_DATABASES
+            if db not in databases
+        ),
+    ]
+)
 
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_researcher;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_researcher;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_researcher;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_instructor;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_instructor;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_instructor;
-
-GRANT USAGE ON CATALOG default_catalog TO ROLE ol_business_analyst;
-GRANT SELECT ON ALL TABLES IN ALL DATABASES TO ROLE ol_business_analyst;
-GRANT SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES TO ROLE ol_business_analyst;"""
-
-_roles_sql = _base_roles_sql + _iceberg_roles_sql
+_roles_sql = _base_roles_sql + "\n\n" + _serving_grants_sql + _iceberg_roles_sql
+# ol_instructor read every database in default_catalog until 2026-12. Instructors
+# get their course data through Superset under instructor RLS, which a direct
+# StarRocks login bypasses, and b2b_analytics aggregates every organization.
+# These run first, while the session is still in default_catalog.
+_base_revokes_sql = """\
+REVOKE SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES FROM ROLE ol_instructor;
+REVOKE SELECT ON ALL TABLES IN ALL DATABASES FROM ROLE ol_instructor;
+REVOKE USAGE ON CATALOG default_catalog FROM ROLE ol_instructor;"""
+_revokes_sql = _base_revokes_sql + "\n" + _serving_revokes_sql + _iceberg_revokes_sql
 _role_deps: list[pulumi.Resource] = [starrocks_db_connection, *catalog_setups]
 
 # Valid Keycloak ol-starrocks-client role names.  These match StarRocks role
 # names 1:1 so no translation is needed when creating OIDC user accounts.
-_GOVERNANCE_ROLES: frozenset[str] = frozenset(
-    {
-        "ol_platform_admin",
-        "ol_data_engineer",
-        "ol_data_analyst",
-        "ol_researcher",
-        "ol_instructor",
-        "ol_business_analyst",
-    }
-)
+_GOVERNANCE_ROLES: frozenset[str] = frozenset(GOVERNANCE_ROLES)
 
 # Allowlist for OIDC usernames before they are interpolated into SQL string
-# literals.  Keycloak preferred_username values are emails or short login ids;
-# restricting to this character set prevents SQL-breaking / injection input
-# (quotes, backslashes, whitespace, control characters) from reaching the
-# generated CREATE USER / GRANT statements.
-_OIDC_USERNAME_RE = re.compile(r"^[A-Za-z0-9._%+@-]+$")
+# literals, so quotes, backslashes, whitespace and control characters never
+# reach the generated CREATE USER / GRANT statements. It is StarRocks 4.1's own
+# rule (FeNameFormat.checkUserName), which a Keycloak user id (a UUID) passes,
+# so a name StarRocks would refuse fails here rather than at the deploy's SQL.
+# Java's \w is ASCII-only, hence re.ASCII.
+_OIDC_USERNAME_RE = re.compile(r"^\w{1,64}/?[.\w-]{0,63}$", re.ASCII)
 
 # No delete step. Dropping a StarRocks role revokes it from every user that
 # holds it, and nothing re-grants roles to Vault-issued users that already
@@ -684,11 +868,11 @@ roles_setup_cmd = command.local.Command(
     environment={
         **_mysql_env,
         "STARROCKS_SQL": _roles_sql,
-        "STARROCKS_REVOKE_SQL": _iceberg_revokes_sql,
+        "STARROCKS_REVOKE_SQL": _revokes_sql,
     },
     triggers=[
         hashlib.sha256(_roles_sql.encode()).hexdigest(),
-        hashlib.sha256(_iceberg_revokes_sql.encode()).hexdigest(),
+        hashlib.sha256(_revokes_sql.encode()).hexdigest(),
     ],
     opts=ResourceOptions(depends_on=_role_deps),
 )
@@ -806,76 +990,6 @@ if gravitino_catalog_enabled:
         opts=ResourceOptions(depends_on=[gravitino_catalog_setup, roles_setup_cmd]),
     )
 
-# --- b2b_analytics database ---------------------------------------------
-# Dedicated database (default_catalog) backing the B2B self-serve analytics
-# StarRocks MVs (see hq#10006 / hq#10012). The `app` role has
-# SELECT/INSERT/UPDATE/DELETE ON ALL TABLES IN ALL DATABASES plus (see base
-# roles SQL above) SELECT ON ALL MATERIALIZED VIEWS IN ALL DATABASES, which
-# together cover dbt's write path and ol-analytics-api's read path once
-# tables/MVs exist in this database. MATERIALIZED VIEW is its own privilege
-# object type in StarRocks, distinct from TABLE for both DDL and DML/SELECT
-# grants -- an "ALL TABLES" grant alone does not grant SELECT on MVs (this
-# was the cause of ol-analytics-api's "Access denied ... SELECT privilege(s)
-# on MATERIALIZED VIEW" errors querying mv_b2b_program_funnel and friends
-# before the explicit MV grant was added above). What's missing beyond that
-# — and StarRocks-specific — is that creating new tables/materialized views
-# requires its own CREATE TABLE / CREATE MATERIALIZED VIEW privilege,
-# granted at the database level, distinct from the table-level DML
-# privileges above.
-_b2b_analytics_db_sql = """\
-CREATE DATABASE IF NOT EXISTS b2b_analytics;
-GRANT CREATE TABLE ON DATABASE b2b_analytics TO ROLE app;
-GRANT CREATE MATERIALIZED VIEW ON DATABASE b2b_analytics TO ROLE app;"""
-
-# No delete step and no delete_before_replace. The database is persistent
-# infrastructure holding every b2b_analytics MV, and `triggers` replaces this
-# command whenever the SQL changes -- so with a DROP DATABASE delete, adding a
-# grant would destroy the tables and MVs before recreating an empty database,
-# and a stack teardown would do the same. CREATE DATABASE IF NOT EXISTS is
-# idempotent, so a replacement simply re-runs it. Same reasoning as
-# roles_setup_cmd above: dropping the database is a deliberate manual act.
-command.local.Command(
-    f"starrocks-{stack_info.env_suffix}-b2b-analytics-database-setup",
-    create=_exec_sql,
-    update=_exec_sql,
-    environment={
-        **_mysql_env,
-        "STARROCKS_SQL": _b2b_analytics_db_sql,
-    },
-    triggers=[hashlib.sha256(_b2b_analytics_db_sql.encode()).hexdigest()],
-    opts=ResourceOptions(
-        depends_on=[roles_setup_cmd],
-    ),
-)
-
-# --- b2b_learner_records database -------------------------------------------
-# Individually identifying learner records for ol-analytics-api's
-# b2b_learner_records tenant (ol-data-platform models/b2b_learner_records).
-# Kept out of b2b_analytics so these PII-bearing MVs can be granted to that
-# tenant's role on their own once per-tenant StarRocks users with
-# schema-scoped grants land; until then the catalog-wide SELECT grants above
-# still reach them. Same privilege shape as b2b_analytics (see there).
-_b2b_learner_records_db_sql = """\
-CREATE DATABASE IF NOT EXISTS b2b_learner_records;
-GRANT CREATE TABLE ON DATABASE b2b_learner_records TO ROLE app;
-GRANT CREATE MATERIALIZED VIEW ON DATABASE b2b_learner_records TO ROLE app;"""
-
-# No delete step, for the same reason as b2b_analytics above -- more so here,
-# since this database holds individually identifying learner records.
-command.local.Command(
-    f"starrocks-{stack_info.env_suffix}-b2b-learner-records-database-setup",
-    create=_exec_sql,
-    update=_exec_sql,
-    environment={
-        **_mysql_env,
-        "STARROCKS_SQL": _b2b_learner_records_db_sql,
-    },
-    triggers=[hashlib.sha256(_b2b_learner_records_db_sql.encode()).hexdigest()],
-    opts=ResourceOptions(
-        depends_on=[roles_setup_cmd],
-    ),
-)
-
 # --- Resource groups and query queue (ADR 0012 decision 3) -----------------
 # One cluster per environment serves both interactive and batch traffic, so
 # isolation comes from resource groups: OSS 4.1 stubs multi-warehouse and CN
@@ -890,8 +1004,8 @@ command.local.Command(
 #   admin           Dagster: the lakehouse dbt build. Its REFRESH MATERIALIZED
 #                   VIEW does not land here: an MV task run sets its session
 #                   resource_group to the MV's property, else default_mv_wg.
-#   batch_readonly  OpenMetadata's ingestion jobs and the mit-learn warehouse
-#                   pull
+#   batch_readonly  OpenMetadata's ingestion jobs (with audit_reader, which no
+#                   classifier names) and the mit-learn warehouse pull
 #   governance      OIDC-authenticated people, from the file group provider
 #
 # Interactive takes only SELECTs, so a write from any of those principals falls
@@ -980,6 +1094,131 @@ for _resource_group in resource_groups:
             # match anyone.
             depends_on=[query_queue_cmd, roles_setup_cmd],
         ),
+    )
+
+# --- Automated cluster snapshot --------------------------------------------
+# FE metadata (databases, native tables, MVs, users, grants, catalogs, resource
+# groups) lives on the FE PVs, not in the shared-data bucket. An automated cluster
+# snapshot checkpoints it into builtin_storage_volume (the shared-data bucket, at
+# <service_id>/meta/image/automated_cluster_snapshot_<ms>) and keeps every tablet
+# file it references out of vacuum, so the bucket alone can restore the cluster.
+# StarRocks keeps one snapshot and purges the last when the next finishes; the
+# bucket's versioning (applications/starrocks) is what keeps older ones for its
+# noncurrent window. Restore: docs/starrocks-restore-runbook.md.
+#
+# Neither statement is idempotent on 4.1 (ClusterSnapshotAnalyzer): ON fails once
+# snapshots are on and ALTER/OFF fail while they are off. So create and update try
+# ALTER first and fall back to ON, whose error is the informative one if both fail.
+# Every lakehouse stack runs shared-data (starrocks:use_cn), which ON requires.
+#
+# There is deliberately no delete. OFF deletes the snapshot from S3
+# (ClusterSnapshotMgr.clearFinishedAutomatedClusterSnapshot), so a rename, a
+# replace or a stack destroy would throw away the restore point, and OFF also
+# fails when snapshots are already off. Turning snapshots off is a manual
+# `ADMIN SET AUTOMATED CLUSTER SNAPSHOT OFF`.
+CLUSTER_SNAPSHOT_INTERVAL_HOURS = 1
+_cluster_snapshot_on_sql = (
+    "ADMIN SET AUTOMATED CLUSTER SNAPSHOT ON"
+    f" INTERVAL {CLUSTER_SNAPSHOT_INTERVAL_HOURS} HOUR;"
+)
+_cluster_snapshot_alter_sql = (
+    "ADMIN ALTER AUTOMATED CLUSTER SNAPSHOT SET INTERVAL"
+    f" {CLUSTER_SNAPSHOT_INTERVAL_HOURS} HOUR;"
+)
+_exec_alter_or_on_sql = (
+    f"{_mysql_opts_setup}"
+    f" && {{ printf '%s' \"$STARROCKS_ALTER_SQL\" | {_mysql_client} 2>/dev/null"
+    f" || printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}; }}"
+    f"; {_mysql_opts_cleanup}"
+)
+cluster_snapshot_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-automated-cluster-snapshot",
+    create=_exec_alter_or_on_sql,
+    update=_exec_alter_or_on_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": _cluster_snapshot_on_sql,
+        "STARROCKS_ALTER_SQL": _cluster_snapshot_alter_sql,
+    },
+    opts=ResourceOptions(depends_on=[starrocks_db_connection]),
+)
+
+# --- AuditLoader: the query log OpenMetadata reads -------------------------
+# See lib/starrocks_audit_loader.py. applications/starrocks mounts the zip on
+# every FE and exports the loader password and the zip's md5, so turn
+# audit_loader_enabled on there first and off here first. A changed zip (a new
+# password or plugin.conf) rolls the FEs, and each FE extracts it again as it
+# starts, so the plugin is installed once and only the password is reset here;
+# loads fail authentication between the two stacks' applies.
+#
+# The install does not uninstall first. The app stack's Helm release skips
+# await, so on a first apply the FEs may not have the zip mounted yet, and an
+# UNINSTALL there would remove a working plugin ahead of an INSTALL that fails.
+# INSTALL PLUGIN refuses a plugin that is already installed. The create skips it
+# when SHOW PLUGINS lists the plugin from this zip's path (restore Path 2 keeps
+# the install and resets this Command's state). A plugin installed by hand from
+# another path (QA's) still fails it, and is removed with
+# `UNINSTALL PLUGIN AuditLoader;` once the FEs have rolled, right before the
+# first substructure apply.
+if starrocks_config.get_bool("audit_loader_enabled"):
+    _audit_loader_output = applications_stack.require_output("audit_loader")
+    _audit_setup_sql = audit_loader.setup_sql()
+    # No delete step: dropping the database would lose the retained query log.
+    _audit_setup_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-setup",
+        create=_exec_sql,
+        update=_exec_sql,
+        environment={**_mysql_env, "STARROCKS_SQL": _audit_setup_sql},
+        triggers=[hashlib.sha256(_audit_setup_sql.encode()).hexdigest()],
+        opts=ResourceOptions(depends_on=[roles_setup_cmd]),
+    )
+    _audit_user_cmd = command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-user",
+        create=_exec_sql_then_revokes,
+        update=_exec_sql_then_revokes,
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": _audit_loader_output.apply(
+                lambda loader: audit_loader.loader_user_sql(loader["password"])
+            ),
+            "STARROCKS_REVOKE_SQL": audit_loader.LOADER_REVOKE_SQL,
+            "STARROCKS_DELETE_SQL": (
+                f"DROP USER IF EXISTS '{audit_loader.LOADER_USER}'@'%';"
+            ),
+        },
+        # No triggers: a new password changes STARROCKS_SQL, which runs the
+        # update. pulumi-command replaces on a changed trigger even with an
+        # update command, and the create-before-delete replacement would run
+        # the old resource's DROP USER after the new one set the password.
+        opts=ResourceOptions(depends_on=[_audit_setup_cmd]),
+    )
+    # SHOW PLUGINS' Sources column is the path INSTALL was given.
+    _exec_install_unless_present = (
+        f"{_mysql_opts_setup}"
+        f" && if printf 'SHOW PLUGINS;' | {_mysql_client}"
+        ' | grep -qF "$PLUGIN_ZIP_PATH"; then'
+        ' echo "AuditLoader is already installed from $PLUGIN_ZIP_PATH";'
+        f" else printf '%s' \"$STARROCKS_SQL\" | {_mysql_client}; fi"
+        f"; {_mysql_opts_cleanup}"
+    )
+    command.local.Command(
+        f"starrocks-{stack_info.env_suffix}-audit-loader-plugin",
+        create=_exec_install_unless_present,
+        # A no-op: an environment change (the admin password) leaves the
+        # install as it is.
+        update="true",
+        delete=_exec_delete_sql,
+        environment={
+            **_mysql_env,
+            "STARROCKS_SQL": audit_loader.INSTALL_SQL,
+            "STARROCKS_DELETE_SQL": audit_loader.UNINSTALL_SQL,
+            "PLUGIN_ZIP_PATH": audit_loader.PLUGIN_ZIP_PATH,
+        },
+        # A new path replaces the Command, and the old plugin has to be
+        # uninstalled before the new INSTALL.
+        triggers=[audit_loader.INSTALL_SQL],
+        opts=ResourceOptions(delete_before_replace=True, depends_on=[_audit_user_cmd]),
     )
 
 # --- OIDC / OAuth2 authentication via Keycloak ------------------------------
@@ -1139,8 +1378,7 @@ if oidc_enabled:
     # starrocks-auth PKCE script) and sends it over the MySQL wire using
     # the authentication_openid_connect_client plugin (MySQL 9.2+).
     # StarRocks verifies the id_token signature against the JWKS and maps
-    # starrocks_username (the local part of preferred_username, without @domain)
-    # to the StarRocks identity.
+    # starrocks_username (the Keycloak user id) to the StarRocks identity.
     #
     # This coexists with keycloak_oauth2 so that:
     #   - JDBC users:      keycloak_oauth2 (the driver opens a browser for the
@@ -1264,8 +1502,9 @@ if oidc_enabled:
     # role and writes the result to a Kubernetes ConfigMap mounted in the FE pods.
     # StarRocks' file group provider reads that file; combined with
     # GRANT role TO EXTERNAL GROUP, any OAuth2-authenticated user whose
-    # starrocks_username (saml_uid) appears in the file receives the corresponding
-    # StarRocks role automatically — no starrocks:oidc_users entry needed.
+    # starrocks_username (Keycloak user id) appears in the file receives the
+    # corresponding StarRocks role automatically — no starrocks:oidc_users entry
+    # needed.
     #
     # Upstream feature request for a native JWT-claims group provider that
     # would eliminate the sync entirely:
@@ -1427,12 +1666,10 @@ if oidc_enabled:
     # account becomes visible to SHOW GRANTS and to per-user GRANT statements.
     #
     # Each entry must supply:
-    #   username    - the starrocks_username claim value (local part of the Keycloak
-    #                 preferred_username, without @domain); whitespace is stripped,
-    #                 empty strings are rejected
-    #   keycloak_role - one of the six governance role names in _GOVERNANCE_ROLES
-    #                   (ol_platform_admin / ol_data_engineer / ol_data_analyst /
-    #                    ol_researcher / ol_instructor / ol_business_analyst)
+    #   username    - the starrocks_username claim value (the user's Keycloak
+    #                 id); whitespace is stripped, empty strings are rejected
+    #   keycloak_role - one of the governance role names in _GOVERNANCE_ROLES,
+    #                   which comes from GOVERNANCE_ROLES in data_lake_access
     # The keycloak_role value matches the StarRocks role name exactly (1:1 mapping).
     # One Pulumi resource is created per user so that removing an entry from config
     # during `pulumi up` triggers the DROP USER for that specific account.
@@ -1450,8 +1687,9 @@ if oidc_enabled:
         if not _OIDC_USERNAME_RE.match(_username):
             msg = (
                 f"starrocks:oidc_users entry has an invalid username '{_username}'."
-                " Usernames may only contain letters, digits, and the characters"
-                " . _ % + @ - (no quotes, whitespace, or control characters)."
+                " StarRocks accepts up to 64 letters, digits and underscores,"
+                " optionally followed by '/' and up to 63 of those, '.' or '-'"
+                " (a Keycloak user id fits)."
             )
             raise ValueError(msg)
         if _role not in _GOVERNANCE_ROLES:

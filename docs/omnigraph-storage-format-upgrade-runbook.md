@@ -17,6 +17,14 @@ every direct write keeps the root's lock). The 0.13 forms below were run on
 2026-10-12 with the released 0.13.0 binary against local `file://` roots, not
 in a pod against S3.
 
+omnigraph 0.18 changed the rebuild again: it refuses the v2 cluster ledger
+every older root carries, so the new root is bootstrapped by one `cluster
+apply` and every graph is loaded through a 0.18 server running inside the Job's
+pod. The automated path below describes that shape. It was rehearsed on
+2026-12-07 with the released 0.17.1 and 0.18.0 binaries against a local copy
+of CI's `fmt14` root, not in a pod against S3. The manual procedure further
+down still shows the 0.13 forms.
+
 ## When this applies
 
 Before 0.14, omnigraph storage is strict-single-version: a binary reads exactly
@@ -227,11 +235,14 @@ number → continue.
   which is why both conditions are checked. A Job counts as running until it
   has a terminal condition, not only while `.status.active` is set, because a
   Job created just before suspension reads `status: {}` until the Job
-  controller reconciles it. It also waits for the `omnigraph-server`
-  Deployment to declare 0 replicas and for every pod behind its selector to
-  be gone or in phase `Failed` or `Succeeded`: the pod keeps committing until
-  its containers exit, and Pulumi does not put `replicas` back if something
-  else changes it. The Job logs `waiting on graph writers: ...` while it waits. If
+  controller reconciles it. It also waits for the `omnigraph-server` and
+  `witan-server` Deployments to declare 0 replicas and for every pod behind
+  their selectors to be gone or in phase `Failed` or `Succeeded`: a pod keeps
+  committing until its containers exit, and Pulumi does not put `replicas`
+  back if something else changes it. `witan-server` goes to zero with the
+  same witan deploy that suspends its CronJobs (`writers_frozen` in
+  `applications/witan`), so clients queue task writes in their local journal
+  instead of hanging on a server whose graphs are gone. The Job logs `waiting on graph writers: ...` while it waits. If
   it gives up it exits before exporting anything, naming every writer still
   able to write. The usual cause is a witan deploy that has not run yet. Once
   the writers are quiet, re-create the Job by replacing it (its spec is
@@ -404,7 +415,14 @@ Read the preview before accepting it. One apply does all of this, in order: the
 two maintenance CronJobs are suspended, the Deployment goes to zero replicas,
 and the Job is created behind both. It cannot start while maintenance is still
 schedulable or the server is still serving. Then run the witan deploy so the
-other two writers suspend (see **Before you start**). The Job waits for them.
+other two writers suspend and witan-server goes to zero (see **Before you
+start**). The Job waits for them.
+
+The apply returns as soon as the Job is created and does not wait for it to
+finish (the Job carries `pulumi.com/skipAwait`). It has to: the stack
+publishes `writers_frozen` only when the apply finishes, and the witan deploy
+the Job is waiting on reads that output. So a failed migration does not fail
+the apply. Follow the Job with `kubectl logs -f` and read its verdict.
 
 Before the pre-flight, an initContainer copies `<old root>/__cluster` to
 `s3://<bucket>/backups/pre-fmt<N>-<UTC timestamp>/__cluster/` and fails the Job
@@ -457,26 +475,46 @@ It also **suspends `optimize` and `cleanup`** for the duration, because both
 write directly to the store and scaling the Deployment to zero does not stop
 them. Clearing `migrate_from_image` resumes them in the same `pulumi up`.
 
-After loading each graph it runs `optimize` against the new store, because
-`load` builds no indexes (see step 4). Anything optimize defers is logged as
-`indexes deferred by optimize`, not treated as a failure.
+The rebuild runs in three steps, because 0.18 only serves a graph from a v5
+ledger and only a fresh bootstrap writes one:
 
-From omnigraph 0.12 every direct write on a cluster root (`cluster apply`,
-`load`, `optimize`) keeps the root's exclusive lock after the command exits,
-and the next writer is refused with `state_lock_held` until that lock id is
-force-unlocked. The Job releases each lock by the id the command printed, as
-soon as the command has exited, and fails if the new root is still locked when
-the rebuild ends, because the server's first boot there would be refused. A
-step that fails keeps its lock, so a failed run leaves `fmt<N>` half-built
-_and_ locked. Nothing serves it. Before re-creating the Job, delete the
-prefix (`aws s3 rm --recursive s3://ol-data-witan-<env>/fmt<N>/`, after
-checking `storage_prefix` does not name it) so the next run's apply starts
-from an empty root.
+1. The old binary exports every graph's `main` (and only the old binary ever
+   opens the old root). Each export is checked against the `snapshot` row
+   counts and fingerprinted row by row before anything is written.
+2. One direct `cluster apply` bootstraps the new root. It writes the v5
+   ledger, creates each graph at `graphs/<id>.<ULID>.omni` and releases its
+   admission lock. The policy it applies is rendered for the Job's own two
+   actors only (`svc-witan-admin`, `svc-witan-ci`); the server's first boot on
+   the new root renders the live membership and applies it.
+3. A 0.18 `omnigraph-server` starts on 127.0.0.1 inside the pod with a bearer
+   token minted for this run. Every graph is loaded through it
+   (`POST /graphs/<id>/load/ndjson`, as the actor whose bundle grants `change`
+   on `main`: `svc-witan-admin` for council, `svc-witan-ci` for the code
+   graphs and the bridge), then indexed by a served `optimize` operation as
+   `svc-witan-admin`. A direct `optimize --claim` is not an option: our
+   bundles grant no actor `branch_claim` on `main`, and 0.18 denies it.
 
-It verifies two things before reporting success: per-table row counts match for
-every graph, and the storage format actually moved — to one version, the same
-across all of them. A format that did not change means either the two images
-share one, so the outage bought nothing, or the wrong `migrate_from_image`.
+Neither the bootstrap nor a clean server stop leaves the root locked, and the
+Job checks `cluster status` after each. A failed run leaves `fmt<N>` part-built
+and the Job refuses a root that already has a ledger, so before re-creating
+the Job, delete the prefix (`aws s3 rm --recursive
+s3://ol-data-witan-<env>/fmt<N>/`, after checking `storage_prefix` does not
+name it).
+
+It verifies all of this before reporting success:
+
+- per-table row counts match for every graph (a table the new schema added
+  must be empty);
+- every row of a 0.18 export of the new graph matches the old export's
+  fingerprint for that row, so a row that loaded with a changed value fails;
+- `omnigraph index status` shows every index `current` (`unsupported` is a
+  schema fact and passes), and the served `optimize` deferred nothing;
+- the BM25 stem pairs (`cluster`/`clusters`, `write`/`writes`,
+  `migration`/`migrations`) rank the same council memories, which is the
+  0.18 analyzer working on the new root;
+- the storage format actually moved, to one version across every graph. A
+  format that did not change means either the two images share one, so the
+  outage bought nothing, or the wrong `migrate_from_image`.
 
 The Job stops after verification. It does **not** cut over: that needs Pulumi
 credentials a workload has no business holding, and writing the ConfigMap
@@ -512,7 +550,11 @@ bin/omnigraph-cutover-pr --env QA \
 
 It refuses unless the verdict is `ok`, every graph landed on one format, the
 verdict's roots are in that environment's bucket, and the stack config still
-serves the verdict's old root with this migration armed. It edits the four
+serves the verdict's old root with this migration armed. The old root has to be
+named `fmt<N>`, with `internal_schema_version` set to that `N`, and the old
+graphs' format has to sit between `N` and the target: a server since omnigraph
+0.14 upgrades graphs in place, so an `fmt14` root can hold format 16 graphs. It
+edits the four
 config lines in a fresh clone of `main`, checks the diff touched only those
 lines and that yamlfmt leaves the file unchanged, then prints the diff and the
 PR body. Without `--dry-run` it pushes `omnigraph-cutover-<env>-fmt<N>` and

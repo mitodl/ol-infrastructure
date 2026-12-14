@@ -13,13 +13,18 @@ from ol_concourse.lib.models.pipeline import (
 from ol_concourse.lib.resources import git_repo, registry_image
 
 from bridge.settings.openedx.accessors import filter_deployments_by_application
-from ol_concourse.pipelines.constants import PULUMI_CODE_PATH, PULUMI_WATCHED_PATHS
+from bridge.settings.openedx.types import OpenEdxApplication, OpenEdxSupportedRelease
+from ol_concourse.pipelines.constants import (
+    OPENEDX_GH_ISSUES_REPOSITORY,
+    PULUMI_CODE_PATH,
+    PULUMI_WATCHED_PATHS,
+)
 from ol_concourse.pipelines.jobs import pulumi_jobs_chain
 from ol_concourse.pipelines.secrets_map import project_secrets_paths
 from ol_concourse.pipelines.versions_map import project_version_paths
 
 
-def build_xqwatcher_pipeline(release_name: str):
+def build_xqwatcher_pipeline(release_name: OpenEdxSupportedRelease):
     xqwatcher_repo = git_repo(
         name=Identifier("xqueue-watcher-code"),
         uri="https://github.com/mitodl/xqueue-watcher",
@@ -76,13 +81,18 @@ def build_xqwatcher_pipeline(release_name: str):
     )
 
     loop_fragments = []
-    for deployment in filter_deployments_by_application(release_name, "xqwatcher"):
+    for deployment in filter_deployments_by_application(
+        release_name, OpenEdxApplication.xqwatcher
+    ):
         pulumi_fragment = pulumi_jobs_chain(
             xqwatcher_pulumi_code,
             refresh_stack=True,
             topology="preview-gated",
             record_deployments=False,
             auto_deploy_stages=["CI"],
+            github_issue_repository=OPENEDX_GH_ISSUES_REPOSITORY[
+                deployment.deployment_name
+            ],
             stack_names=[
                 f"{deployment.deployment_name}.{stage}"
                 for stage in deployment.envs_by_release(release_name)
@@ -118,8 +128,6 @@ def build_xqwatcher_pipeline(release_name: str):
 
 
 if __name__ == "__main__":
-    from bridge.settings.openedx.types import OpenEdxSupportedRelease
-
     if len(sys.argv) < 2:  # noqa: PLR2004
         releases = [r.name for r in OpenEdxSupportedRelease]
         sys.stderr.write(
@@ -129,7 +137,7 @@ if __name__ == "__main__":
         sys.exit(1)
     from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 
-    release_name = sys.argv[1]
+    release_name = OpenEdxSupportedRelease[sys.argv[1]]
     xqwatcher_pipeline = build_xqwatcher_pipeline(
         release_name,
     )

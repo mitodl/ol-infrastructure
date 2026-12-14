@@ -35,6 +35,7 @@ from ol_infrastructure.components.gcp.project import (
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
+    OLGCPProjectIAMMemberConfig,
     OLGCPRecaptchaKeyConfig,
     OLGCPServiceAccountConfig,
     OLGCPWorkloadIdentityPoolConfig,
@@ -79,6 +80,20 @@ def oidc_provider_config(provider: dict[str, Any]) -> OLGCPOIDCProviderConfig:
     return OLGCPOIDCProviderConfig(**provider)
 
 
+def workload_identity_pool_config(
+    pool: dict[str, Any],
+) -> OLGCPWorkloadIdentityPoolConfig:
+    """Build a pool config, building each of its OIDC providers."""
+    pool_args: dict[str, Any] = {
+        **pool,
+        "oidc_providers": [
+            oidc_provider_config(provider)
+            for provider in pool.get("oidc_providers") or []
+        ],
+    }
+    return OLGCPWorkloadIdentityPoolConfig(**pool_args)
+
+
 for project in managed_projects:
     project_id = project["project_id"]
     region = project.get("region") or "us-east1"
@@ -107,6 +122,10 @@ for project in managed_projects:
             OLGCPServiceAccountConfig(**account)
             for account in project.get("service_accounts") or []
         ],
+        project_iam_members=[
+            OLGCPProjectIAMMemberConfig(**grant)
+            for grant in project.get("project_iam_members") or []
+        ],
         api_keys=[
             OLGCPAPIKeyConfig(**api_key) for api_key in project.get("api_keys") or []
         ],
@@ -115,15 +134,7 @@ for project in managed_projects:
             for recaptcha_key in project.get("recaptcha_keys") or []
         ],
         workload_identity_pools=[
-            OLGCPWorkloadIdentityPoolConfig(
-                **{
-                    **pool,
-                    "oidc_providers": [
-                        oidc_provider_config(provider)
-                        for provider in pool.get("oidc_providers") or []
-                    ],
-                }
-            )
+            workload_identity_pool_config(pool)
             for pool in project.get("workload_identity_pools") or []
         ],
     )

@@ -71,6 +71,18 @@ ol-superset promote \\
 GOVERNANCE_JSON=ol-infrastructure-repository/src/ol_infrastructure/applications/superset/ol_governance_roles.json
 RLS_POLICY_FILE=ol-data-platform-repository/src/ol_superset/policies/ol_rls_policies.json
 
+# Row-level filters go on before roles sync grants dataset access: sync grants
+# every dataset in a role's allowed schemas, including ones created since the
+# last run, so running it first would leave those readable without their
+# filters until apply-rls finished, or until the next successful run if it
+# failed. apply-rls needs only the datasets (from promote or the lakehouse
+# code location) and the roles (imported by the Superset Pulumi deploy), not
+# anything sync does. The cost: a failing RLS policy now also holds back
+# sync's revocations until the policy is fixed and the job re-run.
+ol-superset apply-rls superset-production \\
+    --yes \\
+    --policy-file "${RLS_POLICY_FILE}"
+
 ROLES_SYNC_LOG=$(mktemp)
 ol-superset roles sync superset-production \\
     --yes \\
@@ -83,17 +95,11 @@ ol-superset roles sync superset-production \\
 # silently unsynced -- re-run this job once the role has been imported.
 # stderr is folded into the log too: the image is pulled at tag "latest",
 # so the CLI's own stdout/stderr choices aren't pinned to what's true today.
-# Checked before apply-rls, not after: set -e would skip this check entirely
-# if apply-rls failed while it ran second.
 if grep -qF "Role not found in" "${ROLES_SYNC_LOG}"; then
     echo "One or more governance roles are missing from superset-production." >&2
     echo "Re-run this job after the Production Superset Pulumi deploy imports them." >&2
     exit 1
 fi
-
-ol-superset apply-rls superset-production \\
-    --yes \\
-    --policy-file "${RLS_POLICY_FILE}"
 """
 
 deploy_pipeline = Pipeline(

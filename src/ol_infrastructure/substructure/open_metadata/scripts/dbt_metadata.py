@@ -3,7 +3,7 @@
 Downloads manifest.json, catalog.json, and the recent run_results.json files
 from the Dagster S3 bucket (uploaded by DbtS3ArtifactsResource from the
 lakehouse code location) and enriches the existing tables of one database
-service in OpenMetadata (Trino, or StarRocks for the StarRocks manifest) with:
+service in OpenMetadata (Data Lake, or StarRocks for the StarRocks manifest) with:
   - Model and column descriptions from dbt YAML docs
   - dbt model tags (stored under the "dbtTags" classification)
   - Test results (dbt test outcomes surfaced as OM test cases)
@@ -160,8 +160,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
         "source": {
             "type": "dbt",
             # OM must match the service name the tables were ingested under.
-            # For the lake that is Trino (Starburst Galaxy), the engine dbt
-            # writes the Iceberg tables with; Glue catalogs the same tables.
+            # For the lake that is the Data Lake service, which the Glue job
+            # fills from the Glue catalog.
             "serviceName": os.environ["OM_SERVICE_NAME"],
             "sourceConfig": {
                 "config": {
@@ -177,12 +177,16 @@ with tempfile.TemporaryDirectory() as tmpdir:
                         else None,
                     },
                     "dbtUpdateDescriptions": True,
-                    # A table with no owner takes the one its dbt node declares
-                    # (meta.openmetadata.owner) whatever this is set to.  True
-                    # also replaces an existing owner on a model's table, so
-                    # one set in the UI lasts until the next run.  A source's
-                    # table is never overwritten.
-                    "dbtUpdateOwners": True,
+                    # A table with no owner, its own or inherited from its
+                    # schema or database, still takes the one its dbt node
+                    # declares (meta.openmetadata.owner): the dataModel write
+                    # carries it over.  True would also replace an existing
+                    # owner, but in 2.1.1 that owner patch erases every column
+                    # tag.  It replaces /columns from a copy of the table
+                    # fetched without tags whenever the column ordinals differ,
+                    # and the Glue ingestion leaves them null every morning, so
+                    # glossary terms and PII labels were deleted daily.
+                    "dbtUpdateOwners": False,
                     "includeTags": True,
                     "schemaFilterPattern": {"includes": _SCHEMA_INCLUDES},
                 }

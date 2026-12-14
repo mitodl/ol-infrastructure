@@ -97,7 +97,7 @@ PROJECT_SECRETS: dict[str, list[str]] = {
     "applications/gravitino/": [],
     "applications/gwarek/": [],
     "applications/hindsight/": [],
-    "applications/jupyterhub/": [],
+    "applications/jupyterhub/": ["fastly.yaml", "vector/"],
     "applications/jupyterhub_data/": ["jupyterhub_data/"],
     "applications/keycloak/": ["keycloak/"],
     "applications/kubewatch/": ["kubewatch/"],

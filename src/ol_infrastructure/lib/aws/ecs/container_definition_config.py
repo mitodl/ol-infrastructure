@@ -67,7 +67,7 @@ class OLFargateContainerDefinitionConfig(BaseModel):
             ),
             parameter_name="memory",
         ),
-    ] = PositiveInt(HALF_GIGABYTE_MB)
+    ] = HALF_GIGABYTE_MB
     image: Annotated[
         str,
         Field(
@@ -91,7 +91,7 @@ class OLFargateContainerDefinitionConfig(BaseModel):
             description="What port will be assigned to container.",
             parameter_name="containerPort",
         ),
-    ] = PositiveInt(DEFAULT_HTTP_PORT)
+    ] = DEFAULT_HTTP_PORT
     command: Annotated[
         list[str] | None,
         Field(

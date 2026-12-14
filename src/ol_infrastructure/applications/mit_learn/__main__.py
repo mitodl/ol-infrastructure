@@ -42,6 +42,11 @@ from ol_infrastructure.applications.mit_learn.k8s_autoscaling import (
 from ol_infrastructure.applications.mit_learn.k8s_secrets import (
     create_mitlearn_k8s_secrets,
 )
+from ol_infrastructure.applications.mit_learn.vcl import (
+    PATH_REDIRECTS,
+    PREFIX_REDIRECTS,
+    mit_learn_snippets,
+)
 from ol_infrastructure.components.aws.cache import (
     OLAmazonCache,
     OLAmazonRedisConfig,
@@ -94,14 +99,10 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
-from ol_infrastructure.lib.azure_workload_identity import (
-    azure_identity_env,
-    azure_identity_token_mount,
-    azure_identity_token_volume,
-    azure_openai_env,
-)
+from ol_infrastructure.lib.azure_workload_identity import azure_app_wiring
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
+    security_txt_snippets,
     vcl_snippet,
 )
 from ol_infrastructure.lib.fastly_logging import fastly_logging_args
@@ -163,6 +164,9 @@ qdrant_provider = qdrant_cloud.Provider(
     account_id=qdrant_secrets["account_id"],
 )
 qdrant_cluster_id = qdrant_cloud_stack.require_output("cluster_id")
+# Prefix of Learn's collections ({base}.content_files, ...): mitlearn-qa in QA,
+# not the -rc suffix Learn's bucket names use.
+qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
 qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
     f"mitlearn-qdrant-api-key-{stack_info.env_suffix}",
     cluster_id=qdrant_cluster_id,
@@ -203,6 +207,41 @@ if stack_info.env_suffix in ("qa", "production"):
             {
                 "host": qdrant_cloud_stack.require_output("cluster_url"),
                 "api_key": qdrant_dagster_read_only_api_key.key,
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    # Write key for the ml code location's projection of the platform's Learn
+    # embeddings. It can write the platform's own collections and nothing else, so
+    # the projection cannot touch the collections Learn serves from. The collections
+    # are created once by an admin with ol-data-platform's
+    # bin/qdrant-platform-collections.py
+    # (https://github.com/mitodl/ol-data-platform/pull/3715), since a
+    # collection-scoped key cannot create one. Same base as dagster's
+    # LEARN_QDRANT_COLLECTION_BASE.
+    qdrant_dagster_platform_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
+        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}",
+        cluster_id=qdrant_cluster_id,
+        name=f"dagster-platform-collections-{stack_info.env_suffix}",
+        collection_access_rules=[
+            qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
+                access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
+                collection_name=f"{qdrant_collection_base}.{collection}",
+            )
+            for collection in ("platform_content_files", "platform_topics")
+        ],
+        opts=ResourceOptions(
+            provider=qdrant_provider,
+            additional_secret_outputs=["key"],
+        ),
+    )
+    vault.generic.Secret(
+        f"mitlearn-qdrant-dagster-platform-vault-secret-{stack_info.env_suffix}",
+        path="secret-data/pipelines/qdrant_platform",
+        data_json=Output.json_dumps(
+            {
+                "host": qdrant_cloud_stack.require_output("cluster_url"),
+                "api_key": qdrant_dagster_platform_api_key.key,
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -864,95 +903,30 @@ for k, v in mimetypes.types_map.items():
     ):
         gzip_settings["extensions"].add(k.strip("."))
         gzip_settings["content_types"].add(v)
+# Next.js serves its RSC payloads (client-side navigations) as
+# text/x-component, a type no file extension maps to. Fastly narrows a
+# brotli-capable client's Accept-Encoding to "br" before it reaches the origin,
+# and Next only compresses with gzip, so the origin sends these uncompressed
+# and this policy is the only thing that compresses them.
+gzip_settings["content_types"].add("text/x-component")
 fastly_shielding_enabled = mitlearn_config.get_bool("enable_fastly_shielding") or False
+fastly_image_optimization_enabled = (
+    mitlearn_config.get_bool("enable_fastly_image_optimization") or False
+)
+if fastly_image_optimization_enabled and not fastly_shielding_enabled:
+    # The Image Optimizer runs at the shield, and the Fastly provider wants one
+    # on every backend of a service that enables it.
+    msg = (
+        "mitlearn:enable_fastly_image_optimization requires "
+        "mitlearn:enable_fastly_shielding"
+    )
+    raise ValueError(msg)
+not_an_ocw_course_image_condition = "Not an OCW course image"
 bucket_backend_name = "MIT Learn S3 Media Storage"
 ocw_courses_bucket_backend_name = "OCW S3 Courses"
 ocw_courses_bucket_fqdn = ocw_site_buckets["buckets"]["live"].apply(
     lambda name: f"{name}.s3.us-east-1.amazonaws.com"
 )
-
-# Query params that actually change what the Next.js origin renders, used to
-# narrow the Fastly cache key (see snippets/cache_key_query_whitelist.vcl).
-# See https://github.com/mitodl/hq/issues/12925 for the traffic analysis.
-#
-# The "search facet" and "application" groups mirror SERVER_KEYED_PARAMS in
-# mit-learn's frontends/main/src/common/searchParams.ts entry-for-entry (that
-# registry makes reading an unregistered param a frontend type error, so the
-# two lists are meant to move together) -- keep the param names and grouping
-# in the same order as that list so a diff between the two is easy to read.
-# The trailing "drawer" group is specific to this repo: LearningResourceDrawer
-# reads those params directly (exempt from mit-learn's registry) but they
-# still select distinct SSR HTML variants of the force-dynamic root layout,
-# so they need the same cache-key protection.
-CACHE_KEY_QUERY_PARAM_WHITELIST = [
-    # React Server Component marker. Its value is a per-navigation token, so
-    # the VCL snippet normalizes it to a constant instead of keying on it
-    # directly -- see the snippet for that logic.
-    "_rsc",
-    # Search facet params.
-    "aggregations",
-    "certification",
-    "certification_type",
-    "completeness_penalty",
-    "content_file_score_weight",
-    "course_feature",
-    "delivery",
-    "department",
-    "dev_mode",
-    "free",
-    "id",
-    "level",
-    "limit",
-    "max_incompleteness_penalty",
-    "min_score",
-    "ocw_topic",
-    "offered_by",
-    "offset",
-    "platform",
-    "professional",
-    "program_boost",
-    "q",
-    "resource_category",
-    "resource_type",
-    "resource_type_group",
-    "score_cutoff",
-    "search_mode",
-    "show_ocw_files",
-    "slop",
-    "sortby",
-    "staleness_horizon_years",
-    "staleness_penalty",
-    "topic",
-    "yearly_decay_percent",
-    # Application params.
-    "resource",
-    "page",
-    "vector_search",
-    "playlist",
-    "t",
-    "token",
-    "error_code",
-    "content_type",
-    "next",
-    "enrollment_status",
-    "error_type",
-    "enrollment_title",
-    "enrollment_org_id",
-    "order_status",
-    "order_id",
-    "account_action",
-    "account_action_status",
-    "is_new_user",
-    "status",
-    "module",
-    "modules",
-    "needs_attention",
-    "view",
-    # LearningResourceDrawer params (not in mit-learn's registry).
-    "syllabus",
-    "syllabus_only",
-    "recommender",
-]
 
 
 # The SHA256 hash of an empty string -- a fixed, public constant (not a
@@ -1110,12 +1084,28 @@ mitlearn_fastly_service = fastly.ServiceVcl(
     gzips=[
         fastly.ServiceVclGzipArgs(
             name="enable-gzip-compression",
+            # Where the Image Optimizer runs, OCW course images skip this policy
+            # so that they reach it uncompressed.
+            cache_condition=(
+                not_an_ocw_course_image_condition
+                if fastly_image_optimization_enabled
+                else None
+            ),
             extensions=sorted(gzip_settings["extensions"]),
             content_types=sorted(gzip_settings["content_types"]),
         )
     ],
+    image_optimizer_default_settings=(
+        # WebP for browsers that accept it when a URL names no format, as
+        # ocw_site serves the same images.
+        fastly.ServiceVclImageOptimizerDefaultSettingsArgs(name="", webp=True)
+        if fastly_image_optimization_enabled
+        else None
+    ),
     product_enablement=fastly.ServiceVclProductEnablementArgs(
         brotli_compression=True,
+        # None rather than False, so a stack without it sends what it always has
+        image_optimizer=fastly_image_optimization_enabled or None,
     ),
     cache_settings=[],
     conditions=[
@@ -1138,6 +1128,25 @@ mitlearn_fastly_service = fastly.ServiceVcl(
             name="S3 response has a site id",
             statement="beresp.http.x-amz-meta-site-id",
             type="CACHE",
+        ),
+        # Goes on the gzip policy above, which also compresses these image
+        # formats. At a shield POP vcl_fetch runs on the bucket's response before
+        # the Image Optimizer reads it, and the optimizer rejects a
+        # Content-Encoding it does not support. By vcl_fetch, vcl_recv has
+        # rewritten /courses/o/ to /ocw-course-v3/.
+        *(
+            [
+                fastly.ServiceVclConditionArgs(
+                    name=not_an_ocw_course_image_condition,
+                    statement=(
+                        r'!(req.url.path ~ "^/ocw-course-v3/" && '
+                        r'req.url.ext ~ "(?i)^(?:gif|png|jpe?g)\z")'
+                    ),
+                    type="CACHE",
+                )
+            ]
+            if fastly_image_optimization_enabled
+            else []
         ),
     ],
     dictionaries=[
@@ -1188,90 +1197,19 @@ mitlearn_fastly_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
-        vcl_snippet(
-            name="handle domain redirect",
-            content=textwrap.dedent(
-                rf"""
-                if (req.restarts == 0) {{
-                  set req.http.orig-req-url = req.url;
-                }}
-                unset req.http.Cookie;
-
-                # If the request is for the old DNS name, redirect
-                if (req.http.host == "{mitlearn_config.require("legacy_frontend_domain")}") {{
-                  error 618 "redirect-host";
-                }}
-                """
-            ),
-            type="recv",
-            priority=10,
-        ),
-        vcl_snippet(
-            content=textwrap.dedent(
-                r"""
-            declare local var.is_media_request BOOL;
-            set var.is_media_request = false;
-            if( req.url ~ "^/media" ) {
-              set var.is_media_request = true;
-              unset req.http.Cookie;
-            }"""
-            ),
-            name="Route media requests to S3",
-            priority=200,
-            type="recv",
-        ),
-        vcl_snippet(
-            content=textwrap.dedent(
-                r"""
-            declare local var.is_ocw_request BOOL;
-            set var.is_ocw_request = false;
-            if (req.url.path ~ "^/courses/o/") {
-              set req.url = regsub(
-                req.url, "^/courses/o/", "/ocw-course-v3/courses/"
-              );
-            }
-            if (req.url.path ~ "^/static_shared/") {
-              set var.is_ocw_request = true;
-            }
-            if (req.url.path ~ "^/ocw-course-v3/") {
-              set var.is_ocw_request = true;
-              set req.url = querystring.remove(req.url);
-              if (req.url !~ "\.[^/]+$") {
-                set req.url = regsub(req.url, "/?$", "/index.html");
-              }
-              unset req.http.Cookie;
-            }"""
-            ),
-            name="Route OCW courses to S3",
-            priority=200,
-            type="recv",
-        ),
-        vcl_snippet(
-            name="Build cache key from whitelisted query params",
-            content=Template(
-                Path(__file__)
-                .parent.joinpath("snippets/cache_key_query_whitelist.vcl")
-                .read_text()
-            ).substitute(
-                whitelist_expr=(" +\n    querystring.filtersep() +\n    ").join(
-                    f'"{param}"' for param in CACHE_KEY_QUERY_PARAM_WHITELIST
-                )
-            ),
-            type="recv",
-            # After the S3/media routing above, so it sees req.url post
-            # rewrite (e.g. the OCW snippet's querystring.remove), and well
-            # before the cache lookup that always follows vcl_recv.
-            priority=250,
-        ),
-        vcl_snippet(
-            content="unset bereq.http.X-Cache-Key-Url;",
-            name="Strip internal cache-key header before backend fetch on miss",
-            type="miss",
-        ),
-        vcl_snippet(
-            content="unset bereq.http.X-Cache-Key-Url;",
-            name="Strip internal cache-key header before backend fetch on pass",
-            type="pass",
+        *security_txt_snippets(),
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in mit_learn_snippets(
+                frontend_domain=learn_frontend_domain,
+                legacy_frontend_domain=legacy_learn_frontend_domain,
+                image_optimization=fastly_image_optimization_enabled,
+            )
         ),
         vcl_snippet(
             content=mitlearn_s3_backend_auth_vcl,
@@ -1303,66 +1241,6 @@ mitlearn_fastly_service = fastly.ServiceVcl(
             name="Strip auth headers for OCW S3 pass requests",
             type="pass",
         ),
-        vcl_snippet(
-            name="Redirect for to correct domain",
-            content=textwrap.dedent(
-                rf"""
-                # redirect to the correct host/domain
-                if (obj.status == 618 && obj.response == "redirect-host") {{
-                  set obj.status = 302;
-                  set obj.http.Location = "https://" + "{mitlearn_config.require("frontend_domain")}" + req.url.path + if (std.strlen(req.url.qs) > 0, "?" req.url.qs, "");
-                  return (deliver);
-                }}
-                """
-            ),
-            type="error",
-        ),
-        vcl_snippet(
-            name="handle route dictionary redirect",
-            content=Path(__file__)
-            .parent.joinpath("snippets/redirect_recv.vcl")
-            .read_text(),
-            type="recv",
-            priority=10,
-        ),
-        vcl_snippet(
-            name="Disable stale-while-revalidate when acting as a shield",
-            content=Path(__file__)
-            .parent.joinpath("snippets/shield_stale_while_revalidate_guard.vcl")
-            .read_text(),
-            type="recv",
-            # After the priority-10 redirect snippets, which exit via `error` and so
-            # never reach a cache lookup, and before the priority-200 S3 routing,
-            # which this is independent of. 100 is Fastly's default, so this only
-            # makes the existing order explicit.
-            priority=100,
-        ),
-        vcl_snippet(
-            name="deliver route dictionary redirect",
-            content=Path(__file__)
-            .parent.joinpath("snippets/redirect_deliver.vcl")
-            .read_text(),
-            type="error",
-        ),
-        vcl_snippet(
-            name="Set proper Content-Type for media files",
-            content=Path(__file__)
-            .parent.joinpath("snippets/set_media_content_type.vcl")
-            .read_text(),
-            type="fetch",
-        ),
-        vcl_snippet(
-            name="Serve Learn 404 page for OCW requests",
-            content=Path(__file__)
-            .parent.joinpath("snippets/ocw_404_deliver.vcl")
-            .read_text(),
-            type="deliver",
-        ),
-        vcl_snippet(
-            name="Strip noindex header from NextJS backend",
-            content="unset resp.http.X-Robots-Tag;",
-            type="deliver",
-        ),
     ],
     **fastly_logging_args(
         name=f"fastly-mit_learn-{stack_info.env_suffix}",
@@ -1389,10 +1267,7 @@ path_redirects_dict_id = mitlearn_fastly_service.dictionaries.apply(
 mitlearn_redirects_dictionary = fastly.ServiceDictionaryItems(
     "mitlearn-redirects-dictionary",
     dictionary_id=path_redirects_dict_id,
-    items={
-        "/dashboard/organization/mit": "/dashboard/organization/mit-universal-ai",
-        "/universal-learning/ai": "/organizational-learning",
-    },
+    items=PATH_REDIRECTS,
     service_id=mitlearn_fastly_service.id,
     manage_items=True,
     opts=fastly_provider,
@@ -1406,7 +1281,7 @@ prefix_redirects_dict_id = mitlearn_fastly_service.dictionaries.apply(
 mitlearn_prefix_redirects_dictionary = fastly.ServiceDictionaryItems(
     "mitlearn-prefix-redirects-dictionary",
     dictionary_id=prefix_redirects_dict_id,
-    items={},
+    items=PREFIX_REDIRECTS,
     service_id=mitlearn_fastly_service.id,
     manage_items=True,
     opts=fastly_provider,
@@ -1453,12 +1328,8 @@ env_vars = {
     "CANVAS_PDF_TRANSCRIPTION_MODEL": "gpt-4o",
     "CONTENT_FILE_EMBEDDING_CHUNK_OVERLAP": 51,
     "CONTENT_FILE_EMBEDDING_CHUNK_SIZE": 512,
-    "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
     "CSAIL_BASE_URL": "https://cap.csail.mit.edu/",
     "CSRF_COOKIE_DOMAIN": f".{mitlearn_config.get('frontend_domain')}",
-    "EDX_API_ACCESS_TOKEN_URL": "https://api.edx.org/oauth2/v1/access_token",
-    "EDX_API_URL": "https://api.edx.org/catalog/v1/catalogs/10/courses",
-    "EDX_PROGRAMS_API_URL": "https://discovery.edx.org/api/v1/programs/",
     "EMBEDDINGS_EXTERNAL_FETCH_USE_WEBDRIVER": True,
     "EMBEDDING_SCHEDULE_MINUTES": 120,
     "LITELLM_TOKEN_ENCODING_NAME": "cl100k_base",
@@ -1497,7 +1368,7 @@ env_vars = {
     "POSTHOG_TIMEOUT_MS": 1000,
     "POSTHOG_UI_HOST": "https://us.posthog.com",
     "PROLEARN_CATALOG_API_URL": "https://prolearn.mit.edu/graphql",
-    "QDRANT_COLLECTION_NAME": f"mitlearn-{stack_info.env_suffix}",
+    "QDRANT_COLLECTION_NAME": qdrant_collection_base,
     "QDRANT_DENSE_MODEL": "text-embedding-3-large",
     "QDRANT_ENABLE_INDEXING_PLUGIN_HOOKS": True,
     "QDRANT_ENCODER": "vector_search.encoders.litellm.LiteLLMEncoder",
@@ -1513,7 +1384,7 @@ env_vars = {
     "SEE_API_ACCESS_TOKEN_URL": "https://mit-unified-portal-prod-78eeds.43d8q2.usa-e2.cloudhub.io/oauth/token",
     "SEE_API_URL": "https://mit-unified-portal-prod-78eeds.43d8q2.usa-e2.cloudhub.io/api/",
     "SEE_BASE_URL": "https://executive.mit.edu/",
-    "SOCIAL_AUTH_OL_OIDC_KEY": "ol-mitlearn-client",
+    "SOCIAL_AUTH_OL_OIDC_KEY": LearnSession.client_id,
     "USE_X_FORWARDED_HOST": "True",
     "USE_X_FORWARDED_PORT": "True",
     "XPRO_CATALOG_API_URL": "https://xpro.mit.edu/api/programs/",
@@ -1561,27 +1432,10 @@ env_vars.update(**mitlearn_config.get_object("vars"))
 # touched. Nothing here is secret: the managed identity is reached by exchanging the
 # projected ServiceAccount token mounted below, so the client id is an identifier
 # rather than a credential and there is nothing to rotate.
-#
-# A StackReference to a stack that does not exist fails the whole preview, so this is
-# a config switch that gets flipped per environment once infrastructure/azure/openai
-# has been deployed there.
-if mitlearn_config.get_bool("enable_azure_openai"):
-    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
-    env_vars.update(azure_identity_env(azure_openai_stack, "mitlearn"))
-    env_vars.update(
-        azure_openai_env(
-            azure_openai_stack,
-            "mitlearn",
-            api_version=mitlearn_config.get("azure_openai_api_version") or "v1",
-            default_deployment=mitlearn_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
-        )
-    )
-    azure_identity_volumes = [azure_identity_token_volume()]
-    azure_identity_volume_mounts = [azure_identity_token_mount()]
-else:
-    azure_identity_volumes = []
-    azure_identity_volume_mounts = []
+azure_env, azure_identity_volumes, azure_identity_volume_mounts = azure_app_wiring(
+    mitlearn_config, "mitlearn", stack_info.name
+)
+env_vars.update(azure_env)
 
 # Opik tracing of the embedding encoder through ol-llm. mit-learn leaves tracing off
 # unless OPIK_URL_OVERRIDE is set. Every environment traces to the Production Opik
@@ -1598,24 +1452,6 @@ env_vars.update(
         "OPIK_PROJECT_NAME": "mit-learn",
     }
 )
-
-# Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
-# mit-learn exchanges the learner's session token as ol-mitlearn-memory-client,
-# whose id and secret arrive as OL_LLM_MEMORY_EXCHANGE_* from k8s_secrets.py.
-# A config switch rather than always on, because the Hindsight stack and that
-# Keycloak client exist only in some environments, and a StackReference to a
-# missing stack fails the preview.
-memory_enabled = mitlearn_config.get_bool("enable_memory") or False
-if memory_enabled:
-    hindsight_stack = make_stack_reference(projects.HINDSIGHT, stack_info.name)
-    env_vars.update(
-        {
-            "OL_LLM_MEMORY_BACKEND": "hindsight",
-            "OL_LLM_MEMORY_APP": "mit-learn",
-            "OL_LLM_MEMORY_URL": hindsight_stack.require_output("hindsight")["url"],
-            "OL_LLM_MEMORY_TOKEN_URL": interpolated_vars["ACCESS_TOKEN_URL"],
-        }
-    )
 
 # Unconditionally append k8s labels to OTEL_RESOURCE_ATTRIBUTES so all telemetry
 # carries organizational metadata regardless of stack environment.
@@ -1942,6 +1778,21 @@ mitlearn_celery_worker_configs = [
         skip_rollout_await=True,
         resource_requests=celery_embeddings_resource_requests,
         resource_limits=celery_embeddings_resource_limits,
+        # 768Mi. Must be set: without it celery falls back to mit-learn's
+        # CELERY_WORKER_MAX_MEMORY_PER_CHILD (250_000 KiB), which a child on
+        # this queue already exceeds at fork (VmHWM ~246Mi inherited from a
+        # ~322Mi master, observed on applications-production 2026-10-27), so
+        # every task paid ~2s of encoder + Qdrant client set-up in a fresh
+        # child. A child reaches ~470Mi after its first chunk (litellm is
+        # imported lazily, +~145Mi), and Opik tracing will add ~140Mi per
+        # encoder-loading process.
+        #
+        # Sized against the floor-derived limit (1Gi VPA min_allowed x this
+        # queue's 2.5:1 ratio = 2560Mi): ~460Mi master (with Opik) +
+        # 2 x (768Mi + one task's growth) leaves ~270Mi of per-task growth
+        # per child. Coupled to --concurrency=2 and to
+        # _embeddings_worker_vpa_bounds["min_allowed"] -- revisit together.
+        max_memory_per_child_kib=786432,
     ),
 ]
 mitlearn_celery_beat_config = OLApplicationK8sCeleryBeatConfig(
@@ -1992,7 +1843,6 @@ secret_names, optional_secret_names, secret_resources = create_mitlearn_k8s_secr
     redis_cache=redis_cache,
     starrocks_vault_mount_path=starrocks_vault_mount_path,
     restart_targets=env_secret_restart_targets,
-    memory_enabled=memory_enabled,
 )
 
 # Configure and deploy the mitlearn application using OLApplicationK8s
@@ -2141,8 +1991,6 @@ mitlearn_oidc_credentials = OLApisixOIDCVaultCredentials(
     path=LearnSession.vault_path,
     vaultauth=vault_k8s_resources.auth_name,
 )
-# mit-learn exchanges the forwarded X-Access-Token for its memory token
-# (profiles/memory.py), so only a stack with memory enabled receives it.
 mitlearn_k8s_app_oidc_resources_no_prefix = OLApisixOIDCResources(
     f"ol-mitlearn-k8s-olapisixoidcresources-no-prefix-{stack_info.env_suffix}",
     oidc_config=learn_session_oidc_config(
@@ -2152,7 +2000,6 @@ mitlearn_k8s_app_oidc_resources_no_prefix = OLApisixOIDCResources(
         k8s_labels=application_labels,
         k8s_namespace=learn_namespace,
         credentials=mitlearn_oidc_credentials,
-        set_access_token_header=memory_enabled,
     ),
 )
 mitlearn_k8s_app_oidc_resources = OLApisixOIDCResources(
@@ -2164,7 +2011,6 @@ mitlearn_k8s_app_oidc_resources = OLApisixOIDCResources(
         k8s_labels=application_labels,
         k8s_namespace=learn_namespace,
         credentials=mitlearn_oidc_credentials,
-        set_access_token_header=memory_enabled,
     ),
 )
 
@@ -2410,7 +2256,8 @@ for _celery_name in mitlearn_k8s_app.celery_deployment_names:
         target_name=_celery_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-worker",
-        **_vpa_bounds,
+        min_allowed=_vpa_bounds["min_allowed"],
+        max_allowed=_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 if mitlearn_k8s_app.beat_deployment_name:
@@ -2421,7 +2268,8 @@ if mitlearn_k8s_app.beat_deployment_name:
         target_name=mitlearn_k8s_app.beat_deployment_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-beat",
-        **_worker_vpa_bounds,
+        min_allowed=_worker_vpa_bounds["min_allowed"],
+        max_allowed=_worker_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 

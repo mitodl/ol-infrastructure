@@ -639,7 +639,8 @@ Dagster instrumentation package on PyPI — `opentelemetry-instrumentation-dagst
 `dagster-opentelemetry` and `dagster-otel` all 404 — and no first-party OTel support.
 
 The metrics side is also thin. The only database metric the SQLAlchemy instrumentation
-emits is `db.client.connections.usage`, an up-down counter tagged `idle`/`used` driven by
+emits is `db.client.connection.count` (`db.client.connections.usage` before contrib
+0.67b1), an up-down counter tagged `idle`/`used` driven by
 pool checkout/checkin events. Under `NullPool` that oscillates between 0 and 1 and tells
 us nothing about pool sizing. **The value here is in traces, not metrics** — which is
 exactly why this complements rather than replaces the SQL exporter and the PgBouncer

@@ -24,7 +24,7 @@ def stub_url():
     spec = importlib.util.spec_from_file_location("llm_stub_server", SERVER)
     assert spec
     assert spec.loader
-    # Loaded from a path, so mypy knows none of its names.
+    # Loaded from a path, so the type checker knows none of its names.
     server_module: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server_module)
     server_module.WORD_DELAY_SECONDS = 0

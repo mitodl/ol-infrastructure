@@ -64,7 +64,7 @@ def _is_parliament_finding_filtered(
             ]
             action_matches.append(any(matches))
     else:  # noqa: PLW0120
-        action_matches.append("all")  # type: ignore[arg-type]
+        action_matches.append("all")
     return any(action_matches)
 
 

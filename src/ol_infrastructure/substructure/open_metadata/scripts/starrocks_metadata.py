@@ -4,7 +4,7 @@ Ingests the databases of StarRocks' ``default_catalog``: the tables and
 materialized views StarRocks stores itself (e.g. ``b2b_analytics``).  The
 connector reads ``information_schema`` of the catalog it connects to, so the
 Iceberg tables StarRocks reads through its external catalogs are not ingested
-here.  Those are the same tables the Trino and Glue services already hold.
+here.  The Data Lake service already holds those tables.
 
 StarRocks has no database/schema split.  OpenMetadata stores each StarRocks
 database as a schema under one service-level database, named by

@@ -213,6 +213,41 @@ def test_armed_migration_still_targets_the_written_format() -> None:
         )
 
 
+# omnigraph 0.18: writes 20, opens 14 in place, serves a cluster only from 19.
+_V018 = {"image_min_internal_schema": 14, "image_min_cluster_internal_schema": 19}
+
+
+def test_an_image_below_its_cluster_floor_is_refused() -> None:
+    """14 sits inside 0.18's 14-to-20 range, but a fmt14 root is a v2 ledger.
+
+    Without the floor this passes and the pod crashloops on the ledger.
+    """
+    with pytest.raises(ValueError, match="only at storage format 19 or later"):
+        validate_image_internal_schema(20, 14, "", migration_armed=False, **_V018)
+
+
+def test_an_image_at_or_above_its_cluster_floor_passes() -> None:
+    validate_image_internal_schema(20, 20, "", migration_armed=False, **_V018)
+
+
+def test_a_cluster_floor_refuses_a_root_with_no_committed_format() -> None:
+    """Without an fmt<N> prefix the served format is unknown, so it is refused."""
+    with pytest.raises(ValueError, match="format is unknown"):
+        validate_image_internal_schema(20, None, "", migration_armed=False, **_V018)
+
+
+def test_an_image_without_a_cluster_floor_keeps_the_range_check() -> None:
+    """Every image before 0.18 carries no floor and is judged as before."""
+    validate_image_internal_schema(
+        18, 14, "", migration_armed=False, image_min_internal_schema=14
+    )
+
+
+def test_an_armed_migration_to_the_written_format_ignores_the_floor() -> None:
+    """The cutover itself: served fmt14, rebuilding into fmt20 with 0.18."""
+    validate_image_internal_schema(20, 14, "fmt20", migration_armed=True, **_V018)
+
+
 def test_no_committed_schema_leaves_nothing_to_check() -> None:
     """A bucket-root (non-``fmt<N>``) prefix has no number to compare against.
 

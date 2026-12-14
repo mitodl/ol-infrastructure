@@ -6,6 +6,8 @@ import pulumi
 import pulumi_fastly as fastly
 
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
+from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 # Snippet-only. Fastly validates conditions and request settings more loosely and we
 # have live ones (with '/' and ',') that this pattern would reject.
@@ -27,7 +29,7 @@ def validate_vcl_snippet_name(name: str) -> str:
 def vcl_snippet(
     *,
     name: str,
-    content: str,
+    content: pulumi.Input[str],
     type: str,  # noqa: A002
     priority: int | None = None,
 ) -> fastly.ServiceVclSnippetArgs:
@@ -48,9 +50,36 @@ def vcl_snippet(
     )
 
 
+def permanent_redirect_no_store_snippet() -> fastly.ServiceVclSnippetArgs:
+    """Snippet that sends 301s and 308s without Cache-Control as no-store.
+
+    Browsers keep a permanent redirect with no Cache-Control for a long time
+    (Chrome for good), so it could never be changed or removed.
+
+    For services with no falco suite, which is xPRO alone. The rest list
+    :data:`PERMANENT_REDIRECT_NO_STORE` in the ``vcl.py`` their stack already
+    deploys from, so the suite renders exactly what ships.
+    """
+    snippet = PERMANENT_REDIRECT_NO_STORE
+    return vcl_snippet(
+        name=snippet.name,
+        content=snippet.content,
+        type=snippet.type,
+        priority=snippet.priority,
+    )
+
+
 # The SHA256 hash of an empty string -- a fixed, public constant (not a secret),
 # used as the payload hash for unsigned-body GET requests in AWS SigV4 signing.
 _SHA256_EMPTY_STRING = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"  # pragma: allowlist secret
+
+
+def security_txt_snippets() -> list[fastly.ServiceVclSnippetArgs]:
+    """Serve /.well-known/security.txt from Fastly on every domain of a service."""
+    return [
+        vcl_snippet(name=s.name, type=s.type, content=s.content, priority=s.priority)
+        for s in SECURITY_TXT_SNIPPETS
+    ]
 
 
 def fastly_backend_identifier(backend_name: str) -> str:
@@ -187,7 +216,7 @@ def s3_sigv4_signing_vcl(
 # request_user_agent : HTTP useragent as provided by the client
 
 
-__base_fastly_log_format_string = """{
+__base_fastly_log_format_string: str = """{
 "client_ip":"%{json.escape(req.http.Fastly-Client-IP)}V",
 "client_data":{"bot_name":"%{json.escape(client.bot.name)}V",
 "browser_name":"%{json.escape(client.browser.name)}V",
@@ -244,11 +273,35 @@ __base_fastly_log_format_string = """{
 """
 
 
+# What a format with redacted query strings logs instead. No backslashes: the
+# format string keeps them as written.
+_LOGGED_URL = ("json.escape(req.url)", "json.escape(req.url.path)")
+_LOGGED_REFERER = (
+    "json.escape(req.http.referer)",
+    'json.escape(regsub(req.http.referer, "[?].*", ""))',
+)
+
+
 # A fastly logformat string isn't actually json and we can't treat it as such in code
 # but we do need it to *produce* valid and minimized json at the end of the day once
 # it is installed into the fastly log configurations.
-def build_fastly_log_format_string(additional_static_fields: dict[str, str]) -> str:
-    split_format_string = __base_fastly_log_format_string.split("\n")
+def build_fastly_log_format_string(
+    additional_static_fields: dict[str, str],
+    *,
+    redact_query_strings: bool = False,
+) -> str:
+    """Build the log format every Fastly service uses.
+
+    :param additional_static_fields: Fields with a fixed value, added at the start.
+    :param redact_query_strings: Log the request path and the Referer without
+        their query strings, for a service whose URLs carry credentials.
+    :returns: The format string.
+    :rtype: str
+    """
+    format_string = __base_fastly_log_format_string
+    if redact_query_strings:
+        format_string = format_string.replace(*_LOGGED_URL).replace(*_LOGGED_REFERER)
+    split_format_string = format_string.split("\n")
     for key, value in additional_static_fields.items():
         split_format_string.insert(1, f'"{key}":"{value}",')
     return "".join(split_format_string)
@@ -260,7 +313,9 @@ def get_fastly_provider(
     pulumi.Config("fastly")
     fastly_provider = fastly.Provider(
         "fastly-provider",
-        api_key=read_yaml_secrets(Path("fastly.yaml"))["admin_api_key"],
+        api_key=pulumi.Output.secret(
+            read_yaml_secrets(Path("fastly.yaml"))["admin_api_key"]
+        ),
         opts=pulumi.ResourceOptions(
             aliases=[
                 pulumi.Alias(name="default_5_0_0"),

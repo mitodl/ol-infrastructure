@@ -13,14 +13,19 @@ seeded by local-dev/scripts/kc-seed-users.sh, which the root Tiltfile runs
 automatically (the "kc-seed-users" resource) after this realm is applied.
 """
 
+import json
 from http import HTTPStatus
+from typing import NamedTuple
 
-import httpx
+import httpx2
 import pulumi_keycloak as keycloak
 import pulumi_kubernetes as k8s
 from pulumi import InvokeOptions, Output, ResourceOptions
 
 from bridge.lib.constants import oidc_secret_data
+from ol_infrastructure.substructure.keycloak.client_scopes import (
+    create_identity_provider_claim_mapper,
+)
 from ol_infrastructure.substructure.keycloak.org_flows import (
     create_organization_browser_flows,
     create_organization_first_broker_login_flows,
@@ -34,6 +39,15 @@ LOCAL_OIDC_SESSION_SECRET = "local-dev-oidc-session-secret-32chars!"  # noqa: S1
 
 OLAPPS_REALM = "olapps"
 ADMIN_API_TIMEOUT_SECONDS = 30
+
+
+class OlappsRealm(NamedTuple):
+    """The olapps realm and the clients other modules need to reference."""
+
+    realm: keycloak.Realm
+    # scim_sync's client, which keycloak_scim.py authorizes on the realm's
+    # inbound SCIM server.
+    mitxonline_client: keycloak.openid.Client
 
 
 def live_realm_import_id(
@@ -56,10 +70,11 @@ def live_realm_import_id(
     :rtype: str | None
     """
     # verify=False for the same reason as the provider's
-    # tls_insecure_skip_verify: the mkcert CA is not in Python's trust store.
-    with httpx.Client(
+    # tls_insecure_skip_verify: the local-dev root is not in Python's
+    # trust store.
+    with httpx2.Client(
         base_url=keycloak_url,
-        verify=False,  # noqa: S501
+        verify=False,
         timeout=ADMIN_API_TIMEOUT_SECONDS,
     ) as client:
         token = (
@@ -84,7 +99,7 @@ def live_realm_import_id(
     return realm
 
 
-def create_olapps_dev_realm(  # noqa: PLR0913
+def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
     k8s_provider: k8s.Provider,
@@ -99,7 +114,7 @@ def create_olapps_dev_realm(  # noqa: PLR0913
     realm_import_id: str | None,
     verify_email: bool = True,
     enabled_apps: tuple[str, ...] = (),
-) -> None:
+) -> OlappsRealm:
     """
     Create the olapps Keycloak realm for local development.
 
@@ -113,6 +128,10 @@ def create_olapps_dev_realm(  # noqa: PLR0913
 
     ``realm_import_id`` is :func:`live_realm_import_id`'s result; when set, the
     realm resource adopts the live realm instead of creating it.
+
+    :returns: The realm resource, for callers that need to order work after it,
+        and the clients other modules configure access for.
+    :rtype: OlappsRealm
     """
     kc_opts = ResourceOptions(provider=keycloak_provider)
     k8s_opts = ResourceOptions(provider=k8s_provider)
@@ -130,7 +149,12 @@ def create_olapps_dev_realm(  # noqa: PLR0913
         # that mirrored comment first.
         access_code_lifespan="5m",
         access_code_lifespan_user_action="15m",
-        attributes={"business_unit": "operations-local"},
+        attributes={
+            "business_unit": "operations-local",
+            # Mirrors substructure/keycloak/olapps.py: without it, verify-email
+            # links fall back to access_code_lifespan_user_action (15m).
+            "actionTokenGeneratedByUserLifespan.verify-email": str(24 * 60 * 60),
+        },
         display_name="MIT Learn",
         display_name_html="<b>MIT Learn</b>",
         enabled=True,
@@ -317,6 +341,18 @@ def create_olapps_dev_realm(  # noqa: PLR0913
             keycloak.RealmUserProfileAttributeArgs(
                 name="emailOptIn",
                 display_name="${emailOptIn}",
+                # Same validator as the production olapps realm: the SCIM
+                # providers send emailOptIn as an integer, and scim-for-keycloak
+                # validates each PATCH locally, so one non-integer value aborts
+                # the provider's whole retry run.
+                validators=[
+                    keycloak.RealmUserProfileAttributeValidatorArgs(
+                        name="options",
+                        config={
+                            "options": json.dumps(["0", "1"], separators=(",", ":"))
+                        },
+                    ),
+                ],
                 required_for_roles=[],
                 permissions=keycloak.RealmUserProfileAttributePermissionsArgs(
                     views=["admin", "user"], edits=["admin", "user"]
@@ -365,6 +401,11 @@ def create_olapps_dev_realm(  # noqa: PLR0913
         name="fullname-mapper",
         user_attribute="fullName",
         claim_name="name",
+        opts=kc_opts,
+    )
+    create_identity_provider_claim_mapper(
+        realm_id=realm.realm,
+        client_scope_id=ol_profile_scope.id,
         opts=kc_opts,
     )
 
@@ -599,6 +640,23 @@ def create_olapps_dev_realm(  # noqa: PLR0913
         default_scopes=DEFAULT_SCOPES,
         opts=kc_opts,
     )
+    # scim_sync's credentials, under the names the deployed keycloak-scim entry
+    # in applications/mitxonline/vault_secrets.py writes. The deployed stacks
+    # use this same client (substructure/keycloak/olapps.py, MITXONLINE SCIM).
+    k8s.core.v1.Secret(
+        "mitxonline-keycloak-scim",
+        metadata={"name": "mitxonline-keycloak-scim", "namespace": "mitxonline"},
+        string_data=Output.all(
+            client_id=mitxonline_client.client_id,
+            client_secret=mitxonline_client.client_secret,
+        ).apply(
+            lambda args: {
+                "MITOL_SCIM_KEYCLOAK_CLIENT_ID": args["client_id"],
+                "MITOL_SCIM_KEYCLOAK_CLIENT_SECRET": args["client_secret"],
+            }
+        ),
+        opts=k8s_opts,
+    )
 
     # --- ODL Video Service ---
     # OVS does OIDC inside Django (social-auth) rather than at APISIX, so its
@@ -742,10 +800,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913
     # provisioning code paths, and a role missing here surfaces as a 403 that
     # does not reproduce in QA.
     for resource_name, role in [
-        ("b2b-view-realm", "view-realm"),
         ("b2b-view-users", "view-users"),
         ("b2b-query-users", "query-users"),
-        ("b2b-manage-realm", "manage-realm"),
+        ("b2b-manage-organizations", "manage-organizations"),
         ("b2b-manage-users", "manage-users"),
         ("b2b-view-identity-providers", "view-identity-providers"),
         ("b2b-manage-identity-providers", "manage-identity-providers"),
@@ -968,3 +1025,5 @@ def create_olapps_dev_realm(  # noqa: PLR0913
             ),
             opts=ResourceOptions(provider=k8s_provider, parent=ocw_studio_client),
         )
+
+    return OlappsRealm(realm=realm, mitxonline_client=mitxonline_client)

@@ -7,6 +7,7 @@ config:
   dagster:db_password:
     secure: v1:CmsJwtIantGcm5j1:DL2TQs80PEYe2iZIvWKFA/oSy3Lh3uSdzVcYPDR28EmvCYsNGzUxrLpb2k0oZ5NTOu2pniwF
   dagster:domain: pipelines.odl.mit.edu
+  dagster:learn_app_base_url: https://learn.mit.edu
   dagster:enable_azure_openai: true
   dagster:edx_pipeline_gcs_courses_bucket_name: edxorg-production-edxapp-courses
   dagster:edx_pipeline_micromasters_bucket_name: ol-data-lake-mit-open-production
@@ -26,7 +27,7 @@ config:
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   dagster:db_instance_type: db.r7g.2xlarge
-  # Exports OTel metrics (db.client.connections.usage, the client-side
+  # Exports OTel metrics (db.client.connection.count, the client-side
   # QueuePool occupancy) from the control plane and data_loading run workers, the
   # only client-side view of pool saturation -- PgBouncer's exporter measures
   # the server end, so a saturated client pool reads as a healthy PgBouncer.

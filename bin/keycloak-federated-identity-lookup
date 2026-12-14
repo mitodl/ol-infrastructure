@@ -62,7 +62,9 @@ import sys
 from typing import Any
 
 import cyclopts
-import httpx
+import httpx2
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 app = cyclopts.App(help=__doc__)
 
@@ -104,26 +106,31 @@ class KeycloakAdminClient:
         token_url = (
             f"{self.keycloak_url}/realms/{self.realm}/protocol/openid-connect/token"
         )
-        response = httpx.post(
+        response = httpx2.post(
             token_url,
             data={
                 "client_id": self.client_id,
                 "client_secret": self.client_secret,
                 "grant_type": "client_credentials",
             },
+            verify=CERTIFI_SSL_CONTEXT,
         )
         response.raise_for_status()
         return response.json()["access_token"]
 
-    def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    def _request(self, method: str, url: str, **kwargs: Any) -> httpx2.Response:
         if self._token is None:
             self._token = self._get_token()
         headers = {"Authorization": f"Bearer {self._token}"}
-        response = httpx.request(method, url, headers=headers, **kwargs)
+        response = httpx2.request(
+            method, url, headers=headers, **kwargs, verify=CERTIFI_SSL_CONTEXT
+        )
         if response.status_code == HTTP_UNAUTHORIZED:
             self._token = self._get_token()
             headers = {"Authorization": f"Bearer {self._token}"}
-            response = httpx.request(method, url, headers=headers, **kwargs)
+            response = httpx2.request(
+                method, url, headers=headers, **kwargs, verify=CERTIFI_SSL_CONTEXT
+            )
         response.raise_for_status()
         return response
 
@@ -147,7 +154,7 @@ class KeycloakAdminClient:
         idp_url = f"{self.keycloak_url}/admin/realms/{realm}/users/{user_id}/federated-identity"
         try:
             return self._request("GET", idp_url).json()
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == HTTP_NOT_FOUND:
                 return []
             raise
@@ -162,7 +169,7 @@ class KeycloakAdminClient:
         )
         try:
             self._request("DELETE", idp_url)
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code != HTTP_NOT_FOUND:
                 raise
 
@@ -235,7 +242,7 @@ def lookup(
             print(f"No user found with email {email!r} in realm {realm!r}.")
             sys.exit(1)
         all_links = client.get_federated_identities(realm, user["id"])
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         print(f"\nERROR: Keycloak API request failed: {e}")
         sys.exit(1)
     links = all_links
@@ -380,7 +387,7 @@ def relink(
             print(f"No user found with email {email!r} in realm {realm!r}.")
             sys.exit(1)
         links = client.get_federated_identities(realm, user["id"])
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         print(f"\nERROR: Keycloak API request failed: {e}")
         sys.exit(1)
     existing = next(
@@ -417,7 +424,7 @@ def relink(
 
     try:
         client.delete_federated_identity(realm, user["id"], identity_provider)
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         print(
             f"\nERROR: failed to delete the old {identity_provider!r} link ({e}). "
             "Nothing was changed — the old link, if any, is still in place."
@@ -428,7 +435,7 @@ def relink(
         client.add_federated_identity(
             realm, user["id"], identity_provider, new_external_id, new_username
         )
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         # Covers both HTTPStatusError (a 4xx/5xx from Keycloak) and
         # RequestError (a network-level failure, e.g. a timeout) — either
         # way, the delete above already succeeded, so the user now has no
@@ -453,7 +460,7 @@ def relink(
 
     try:
         links_after = client.get_federated_identities(realm, user["id"])
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         print(
             f"\nWarning: the relink calls succeeded, but verifying the result "
             f"failed ({e}). Re-run `lookup` to check current state."

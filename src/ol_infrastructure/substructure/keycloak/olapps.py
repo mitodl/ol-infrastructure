@@ -1,6 +1,7 @@
 """Keycloak realm definition for OL applications."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pulumi_keycloak as keycloak
@@ -8,9 +9,13 @@ import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
 
 from ol_infrastructure.substructure.keycloak.client_policies import (
+    ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
     PKCE_REQUIRED_CLIENT_ARGS,
     create_client_policies,
+)
+from ol_infrastructure.substructure.keycloak.client_scopes import (
+    create_identity_provider_claim_mapper,
 )
 from ol_infrastructure.substructure.keycloak.learner_records import (
     create_learner_records_clients,
@@ -43,6 +48,20 @@ from ol_infrastructure.substructure.keycloak.registration_flow import (
 # copy when a run warns that it differs from the live document.
 SAVED_IDP_METADATA_DIR = Path(__file__).parent.joinpath("files/olapps")
 
+# Default scopes for the service-account clients that call the Admin API, before
+# kc-admin-api is added. ClientDefaultScopes replaces the whole set, and Keycloak
+# rejects a token request naming a scope the client lacks (invalid_scope), so
+# these keep what the apps request (e.g. mitxonline's "openid profile email").
+# service_account is left out: it is not a default scope in this realm.
+SERVICE_ACCOUNT_DEFAULT_SCOPES = [
+    "acr",
+    "basic",
+    "email",
+    "profile",
+    "roles",
+    "web-origins",
+]
+
 
 def _saved_idp_metadata(filename: str) -> str:
     return SAVED_IDP_METADATA_DIR.joinpath(filename).read_text()
@@ -57,7 +76,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mailgun_email_username: str,
     mailgun_email_host: str,
     mit_touchstone_cert: str,
-    session_secret: str,
+    session_secret_for: Callable[[str], str],
     fetch_realm_public_key_partial,
 ):
     """Create the OL Apps realm and all of its resources."""
@@ -91,6 +110,10 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         access_code_lifespan_user_action="15m",
         attributes={
             "business_unit": f"operations-{env_name}",
+            # Verify-email links otherwise fall back to
+            # access_code_lifespan_user_action (15m). Scoped to this token type
+            # so password-reset and email-change links stay short.
+            "actionTokenGeneratedByUserLifespan.verify-email": str(24 * 60 * 60),
             # Where the login theme sends someone who has finished a flow it
             # cannot return them from -- confirming an email change from their
             # inbox arrives with no client session, so Keycloak has no
@@ -228,9 +251,11 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 name="fullName",
                 display_name="${fullName}",
                 validators=[
+                    # SCIM sends fullName to mitxonline's User.name, which
+                    # holds 255 characters; a longer name fails the update.
                     keycloak.RealmUserProfileAttributeValidatorArgs(
                         name="length",
-                        config={"max": "512"},
+                        config={"max": "255"},
                     ),
                     keycloak.RealmUserProfileAttributeValidatorArgs(
                         name="person-name-prohibited-characters", config={}
@@ -348,9 +373,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             #                 control its format. Matches the 255-char
             #                 bound already used for email/username above.
             #   customerName: string, <=512 chars, human-readable (e.g.
-            #                 "Springfield High School"). Matches the
-            #                 512-char bound already used for fullName
-            #                 above.
+            #                 "Springfield High School").
             # Per Apply7 (the current source of both claims): "customer"
             # means one of *their* downstream customers -- a school or
             # institution using Apply7's platform -- not Apply7 itself and
@@ -431,6 +454,10 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         user_attribute="fullName",
         claim_name="name",
     )
+    create_identity_provider_claim_mapper(
+        realm_id=ol_apps_realm.id,
+        client_scope_id=ol_apps_profile_client_scope.id,
+    )
 
     # Learn AI [START]
     olapps_learn_ai_client = keycloak.openid.Client(
@@ -484,10 +511,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=olapps_learn_ai_client.client_id,
             client_secret=olapps_learn_ai_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=olapps_learn_ai_client.realm_id,
             realm_name="olapps",
             realm_public_key=olapps_learn_ai_client.realm_id.apply(
@@ -573,10 +596,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 ),
                 client_id=olapps_ol_analytics_api_client.client_id,
                 client_secret=olapps_ol_analytics_api_client.client_secret,
-                # This is included for the case where we are using traefik-forward-auth.
-                # It requires a random secret value to be present which is independent
-                # of the OAuth credentials.
-                secret=session_secret,
+                secret=session_secret_for("secret-operations/sso/ol-analytics-api"),
                 realm_id=olapps_ol_analytics_api_client.realm_id,
                 realm_name="olapps",
                 realm_public_key=olapps_ol_analytics_api_client.realm_id.apply(
@@ -675,10 +695,9 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 ),
                 client_id=olapps_mitlearn_client.client_id,
                 client_secret=olapps_mitlearn_client.client_secret,
-                # This is included for the case where we are using traefik-forward-auth.
-                # It requires a random secret value to be present which is independent
-                # of the OAuth credentials.
-                secret=session_secret,
+                # Encrypts the shared MIT Learn session (LearnSession.vault_path)
+                # and the other sessions whose gateways use this client.
+                secret=session_secret_for("secret-operations/sso/mitlearn"),
                 realm_id=olapps_mitlearn_client.realm_id,
                 realm_name="olapps",
                 realm_public_key=olapps_mitlearn_client.realm_id.apply(
@@ -707,6 +726,15 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             service_accounts_enabled=True,
             valid_redirect_uris=[],
             opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
+        )
+        # Service account only, so kc-admin-api is a default scope (the Admin
+        # API audience required since Keycloak 26.8.2).
+        keycloak.openid.ClientDefaultScopes(
+            "olapps-mitlearn-admin-client-default-scopes",
+            realm_id=ol_apps_realm.id,
+            client_id=olapps_mitlearn_admin_client.id,
+            default_scopes=[*SERVICE_ACCOUNT_DEFAULT_SCOPES, ADMIN_API_SCOPE_NAME],
+            opts=resource_options,
         )
         mitlearn_realm_management_client = keycloak.openid.get_client(
             realm_id=ol_apps_realm.id,
@@ -776,10 +804,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=olapps_open_discussions_client.client_id,
             client_secret=olapps_open_discussions_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=olapps_open_discussions_client.realm_id,
             realm_name="olapps",
             realm_public_key=olapps_open_discussions_client.realm_id.apply(
@@ -815,10 +839,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ),
             client_id=olapps_mitxonline_client.client_id,
             client_secret=olapps_mitxonline_client.client_secret,
-            # This is included for the case where we are using traefik-forward-auth.
-            # It requires a random secret value to be present which is independent
-            # of the OAuth credentials.
-            secret=session_secret,
             realm_id=olapps_mitxonline_client.realm_id,
             realm_name="olapps",
             realm_public_key=olapps_mitxonline_client.realm_id.apply(
@@ -849,6 +869,17 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
     )
 
+    # Service account only, so kc-admin-api is a default scope (the Admin API
+    # audience required since Keycloak 26.8.2). mitxonline requests "openid
+    # profile email" (KEYCLOAK_ADMIN_CLIENT_SCOPES).
+    keycloak.openid.ClientDefaultScopes(
+        "olapps-mitxonline-b2b-client-default-scopes",
+        realm_id=ol_apps_realm.id,
+        client_id=olapps_mitxonline_b2b_client.id,
+        default_scopes=[*SERVICE_ACCOUNT_DEFAULT_SCOPES, ADMIN_API_SCOPE_NAME],
+        opts=resource_options,
+    )
+
     # Get realm-management client to assign roles
     realm_management_client = keycloak.openid.get_client(
         realm_id=ol_apps_realm.id,
@@ -856,39 +887,30 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=InvokeOptions(provider=keycloak_provider),
     )
 
-    # Assign required service account roles for Keycloak Admin API access
-    # These roles allow the client to list/view realms, users, and organizations
-    # Refactored repetitive role assignments into a loop for maintainability
-    #
-    # manage-realm covers Organizations but NOT identity providers. IdP
-    # create/update/delete, identity-provider/import-config, and org<->IdP linking
-    # all route through requireManageIdentityProviders(), which RealmPermissions
-    # resolves to the manage-identity-providers role alone; manage-realm is a
-    # distinct, non-composite role and does not satisfy it. Reads go through
-    # requireViewIdentityProviders(), which accepts EITHER identity-provider role,
-    # so view-identity-providers is redundant with manage granted -- it is listed
-    # anyway so the account's read scope is visible here rather than inferred,
-    # matching how view-realm is listed alongside manage-realm above.
-    #
-    # manage-users is required for the same reason, on a different endpoint:
-    # OrganizationMemberResource.addMember() requires BOTH
-    # auth.orgs().requireManage(organization) (satisfied by manage-realm) AND
-    # auth.users().requireManage(user), which only accepts the manage-users role
-    # (UserPermissions.canManage() checks AdminRoles.MANAGE_USERS specifically --
-    # manage-realm is not in its role list, unlike OrganizationPermissions.canManage()
-    # which explicitly accepts manage-realm as an alternative to manage-organizations).
-    # Without it, adding a user to an organization 403s even though the client can
-    # already view/manage the organization itself. This realm does not run Fine-Grained
-    # Admin Permissions (no `features` set on the Keycloak CR), so there is no way to
-    # scope this to just organization members; UserPermissions.canManageByGroup() only
-    # applies when FGAP's AuthorizationProvider is wired up, which it is not here --
-    # the grant is realm-wide, matching the existing mitlearn-admin-client precedent
-    # above.
+    # Checked against the Keycloak 26.8.1 admin resources:
+    # - Organization create/read/update/delete and the organization half of the
+    #   member and IdP-link endpoints go through OrganizationPermissions, which
+    #   accepts manage-organizations (manage-realm is not needed).
+    # - IdP create/update/delete, mappers, identity-provider/import-config and
+    #   the IdP half of org<->IdP linking need manage-identity-providers. Reads
+    #   accept either IdP role; view-identity-providers is listed so the read
+    #   scope is visible here. The one exception is setting
+    #   allowAdminRoleMapping on an IdP, which 26.8 restricts to manage-realm;
+    #   MITx Online never sets it.
+    # - Adding or removing an organization member also calls
+    #   auth.users().requireManage(user), which only manage-users satisfies.
+    #   This realm does not enable admin permissions (FGAP), so the grant is
+    #   realm-wide.
+    # - GET /admin/realms (MITx Online's realm check) lists a realm when the
+    #   caller holds any realm-management role; without view-realm the entry
+    #   carries only the realm name, which is all the check reads.
     for resource_name, role in [
-        ("olapps-mitxonline-b2b-client-view-realm-role", "view-realm"),
         ("olapps-mitxonline-b2b-client-view-users-role", "view-users"),
         ("olapps-mitxonline-b2b-client-query-users-role", "query-users"),
-        ("olapps-mitxonline-b2b-client-manage-realm-role", "manage-realm"),
+        (
+            "olapps-mitxonline-b2b-client-manage-organizations-role",
+            "manage-organizations",
+        ),
         ("olapps-mitxonline-b2b-client-manage-users-role", "manage-users"),
         (
             "olapps-mitxonline-b2b-client-view-identity-providers-role",
@@ -941,6 +963,14 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         service_accounts_enabled=True,
         valid_redirect_uris=[],
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
+    )
+    keycloak.openid.ClientDefaultScopes(
+        "olapps-mitxonline-b2b-membership-client-default-scopes",
+        realm_id=ol_apps_realm.id,
+        client_id=olapps_mitxonline_b2b_membership_client.id,
+        # Same KEYCLOAK_ADMIN_CLIENT_SCOPES request as the b2b client above.
+        default_scopes=[*SERVICE_ACCOUNT_DEFAULT_SCOPES, ADMIN_API_SCOPE_NAME],
+        opts=resource_options,
     )
     for role in ("manage-organizations", "manage-users"):
         keycloak.openid.ClientServiceAccountRole(
@@ -1153,6 +1183,13 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # Pulumi state can be rehearsed somewhere other than production partner SSO.
     # Delete once the rehearsal runbook is written up.
     if stack_info.env_suffix == "qa":
+        # Handover step 1: retain the whole cluster (org, IdP, mappers) so that
+        # removing this block later drops it from state and leaves it in the
+        # realm. Must be deployed, and retainOnDelete visible in the stack
+        # export, before the block is removed.
+        rehearsal_resource_options = resource_options.merge(
+            ResourceOptions(retain_on_delete=True)
+        )
         onboard_saml_org(
             SamlIdpConfig(
                 idp_alias="handover-rehearsal",
@@ -1161,7 +1198,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 keycloak_url=keycloak_url,
                 realm_id=ol_apps_realm.id,
                 first_login_flow=ol_first_login_flow,
-                resource_options=resource_options,
+                resource_options=rehearsal_resource_options,
             ),
             org=OrgConfig(
                 org_domains=["handover-rehearsal.mit.edu"],
@@ -1169,7 +1206,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 org_alias="handover-rehearsal",
                 learn_domain=mitlearn_domain,
                 realm_id=ol_apps_realm.id,
-                resource_options=resource_options,
+                resource_options=rehearsal_resource_options,
             ),
         )
 
@@ -2129,6 +2166,45 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             opts=resource_options,
         )
         # ISFT ORG [END]
+        onboard_saml_org(
+            SamlIdpConfig(
+                idp_alias="IGOT",
+                idp_display_name="iGOT Karmayogi Bharat",
+                # IGOT supplied its UAT realm's descriptor; copied 2026-12-07.
+                org_saml_metadata_url="https://portal.uat.karmayogibharat.net/auth/realms/sunbird/protocol/saml/descriptor",
+                org_saml_metadata_xml=_saved_idp_metadata("igot_metadata.xml"),
+                # Every learner's email is <uuid>@karmayogi.com, so it is a
+                # stable identifier.
+                principal_type="ATTRIBUTE",
+                principal_attribute="email",
+                keycloak_url=keycloak_url,
+                realm_id=ol_apps_realm.id,
+                first_login_flow=ol_first_login_flow,
+                resource_options=resource_options,
+                # IGOT keeps no separate first and last name, only fullName.
+                attribute_name_map={
+                    "email": "email",
+                    "fullName": "fullName",
+                },
+                mapper_extra_config={
+                    attr: {"attribute.name.format": "ATTRIBUTE_FORMAT_BASIC"}
+                    for attr in ("email", "fullName")
+                },
+                # The IdP's metadata sets WantAuthnRequestsSigned="true".
+                want_authn_requests_signed=True,
+                # Keycloak IdPs sign only the response by default; IGOT has
+                # to turn on "Sign assertions" on its client for us.
+                want_assertions_signed=True,
+            ),
+            org=OrgConfig(
+                org_domains=["karmayogi.com"],
+                org_name="iGOT Karmayogi Bharat",
+                org_alias="IGOT",
+                learn_domain=mitlearn_domain,
+                realm_id=ol_apps_realm.id,
+                resource_options=resource_options,
+            ),
+        )
 
     # B2B Organizations [END]
 

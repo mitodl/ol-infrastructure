@@ -1,9 +1,7 @@
-# ruff: noqa: E501
 """Learn AI application infrastructure deployment (Pulumi)."""
 
 import json
 import mimetypes
-import textwrap
 from pathlib import Path
 from typing import Literal
 
@@ -30,10 +28,11 @@ from bridge.lib.magic_numbers import (
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.learn_ai import definition
 from ol_infrastructure.applications.learn_ai.vault_secrets import (
-    secret_named,
+    memory_exchange_secret,
     undescribed_static_keys,
     vault_secrets,
 )
+from ol_infrastructure.applications.learn_ai.vcl import learn_ai_snippets
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
@@ -70,12 +69,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
-from ol_infrastructure.lib.azure_workload_identity import (
-    azure_identity_env,
-    azure_identity_token_mount,
-    azure_identity_token_volume,
-    azure_openai_env,
-)
+from ol_infrastructure.lib.azure_workload_identity import azure_app_wiring
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
     s3_sigv4_signing_vcl,
@@ -103,6 +97,7 @@ from ol_infrastructure.lib.pulumi_helper import (
     make_stack_reference,
     parse_stack,
 )
+from ol_infrastructure.lib.secret_env import secret_named
 from ol_infrastructure.lib.stack_defaults import defaults
 from ol_infrastructure.lib.vault import setup_vault_provider
 
@@ -458,29 +453,14 @@ learn_ai_fastly_service = fastly.ServiceVcl(
         ),
     ],
     snippets=[
-        vcl_snippet(
-            name="Add frontend to path",
-            content=Path("files/frontend_path_prefix.vcl").read_text(),
-            type="recv",
-        ),
-        vcl_snippet(
-            name="Return custom 404 page",
-            content=Path("files/custom_404.vcl").read_text(),
-            type="deliver",
-        ),
-        vcl_snippet(
-            name="Redirect for to correct domain",
-            content=textwrap.dedent(
-                rf"""
-                # redirect to the correct host/domain
-                if (obj.status == 618 && obj.response == "redirect-host") {{
-                  set obj.status = 302;
-                  set obj.http.Location = "https://" + "{learn_ai_config.require("frontend_domain")}" + req.url.path + if (std.strlen(req.url.qs) > 0, "?" req.url.qs, "");
-                  return (deliver);
-                }}
-                """
-            ),
-            type="error",
+        *(
+            vcl_snippet(
+                name=snippet.name,
+                type=snippet.type,
+                content=snippet.content,
+                priority=snippet.priority,
+            )
+            for snippet in learn_ai_snippets(learn_ai_frontend_domain)
         ),
         *learn_ai_s3_auth_snippets,
     ],
@@ -837,31 +817,61 @@ opik_keycloak_secret = OLVaultK8SSecret(
 
 env_vars = dict(learn_ai_config.require_object("env_vars") or {})
 
+# Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
+# learn-ai exchanges the learner's forwarded session token as ol-learn-ai-client,
+# whose id and secret (and the olapps token endpoint) arrive as OL_LLM_MEMORY_*
+# from the VSO secret below. A config switch, because the Hindsight stack exists
+# only in some environments and a StackReference to a missing stack fails the
+# preview. The CHAT_MEMORY feature flag still decides per learner. Turn it on only
+# where the keycloak substructure sets keycloak_realm:olapps-ol-memory-enabled:
+# that is what lets ol-learn-ai-client exchange tokens and puts its audience on
+# mit-learn's tokens, so without it every exchange fails and learn-ai runs with
+# no memory.
+memory_enabled = learn_ai_config.get_bool("enable_memory") or False
+memory_secret_names: list[str] = []
+memory_secret_resources: list[OLVaultK8SSecret] = []
+if memory_enabled:
+    hindsight_stack = make_stack_reference(projects.HINDSIGHT, stack_info.name)
+    env_vars.update(
+        {
+            "OL_LLM_MEMORY_BACKEND": "hindsight",
+            "OL_LLM_MEMORY_APP": "learn-ai",
+            "OL_LLM_MEMORY_URL": hindsight_stack.require_output("hindsight")["url"],
+        }
+    )
+    memory_secret = memory_exchange_secret()
+    memory_secret_names.append(memory_secret.name)
+    memory_secret_resources.append(
+        OLVaultK8SSecret(
+            name=f"learn-ai-{stack_info.env_suffix}-memory-exchange-secret",
+            resource_config=OLVaultK8SStaticSecretConfig(
+                name=memory_secret.name,
+                namespace=learn_ai_namespace,
+                labels=k8s_global_labels,
+                dest_secret_name=memory_secret.name,
+                dest_secret_labels=k8s_global_labels,
+                mount=memory_secret.mount,
+                mount_type=memory_secret.static_mount_type,
+                path=memory_secret.path,
+                restart_targets=env_secret_restart_targets,
+                templates=memory_secret.templates,
+                vaultauth=vault_k8s_resources.auth_name,
+            ),
+            opts=ResourceOptions(
+                delete_before_replace=True,
+                parent=vault_k8s_resources,
+            ),
+        )
+    )
+
 # Azure OpenAI, additive alongside the existing OPENAI_API_KEY wiring, which is not
 # touched. Nothing here is secret: the managed identity is reached by exchanging the
 # projected ServiceAccount token mounted below, so the client id is an identifier
 # rather than a credential and there is nothing to rotate.
-#
-# A StackReference to a stack that does not exist fails the whole preview, so this is
-# a config switch that gets flipped per environment once infrastructure/azure/openai
-# has been deployed there.
-if learn_ai_config.get_bool("enable_azure_openai"):
-    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
-    env_vars.update(azure_identity_env(azure_openai_stack, "learn-ai"))
-    env_vars.update(
-        azure_openai_env(
-            azure_openai_stack,
-            "learn-ai",
-            api_version=learn_ai_config.get("azure_openai_api_version") or "v1",
-            default_deployment=learn_ai_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
-        )
-    )
-    azure_identity_volumes = [azure_identity_token_volume()]
-    azure_identity_volume_mounts = [azure_identity_token_mount()]
-else:
-    azure_identity_volumes = []
-    azure_identity_volume_mounts = []
+azure_env, azure_identity_volumes, azure_identity_volume_mounts = azure_app_wiring(
+    learn_ai_config, "learn-ai", stack_info.name
+)
+env_vars.update(azure_env)
 
 # Opik instrumentation (non-secret settings). OPIK_URL_OVERRIDE is the Production
 # Opik's API for every environment; the workspace/project are static for our OSS
@@ -934,10 +944,15 @@ bindings = definition.LearnAiBindings(
     environment_variables=env_vars,
     cors_frontend_origins=learn_ai_config.require_object("cors_frontend_origins"),
     k8s_labels=k8s_global_labels,
+    # The memory exchange secret is required where memory is on: the rest of
+    # the memory settings are plain env, and ol-llm accepts them with no
+    # exchange pair, so a pod that started before VSO's first sync would hand
+    # raw session tokens to Hindsight and get 401 on every call.
     secret_names=[
         db_creds_secret_name,
         redis_creds_secret_name,
         static_secrets_name,
+        *memory_secret_names,
     ],
     # Optional so pods start before the Production keycloak stack writes it.
     optional_secret_names=[opik_keycloak_secret_name],
@@ -972,6 +987,7 @@ learn_ai_app_k8s = OLApplicationK8s(
             redis_creds,
             static_secrets,
             opik_keycloak_secret,
+            *memory_secret_resources,
             vault_k8s_resources,
             learn_ai_application_security_group,
             # The ScaledObject references the trigger authentication by name.

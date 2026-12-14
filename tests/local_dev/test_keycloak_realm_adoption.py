@@ -4,7 +4,7 @@ import asyncio
 import importlib.util
 from pathlib import Path
 
-import httpx
+import httpx2
 import pulumi
 import pulumi_keycloak
 import pulumi_kubernetes
@@ -31,21 +31,21 @@ URL = "https://sso.ol.mit.test"
 def _keycloak(
     monkeypatch: pytest.MonkeyPatch, *, token_status: int, realm_status: int
 ) -> list[str]:
-    """Route the helper's httpx.Client to a fake Keycloak; return requested paths."""
+    """Route the helper's httpx2.Client to a fake Keycloak; return requested paths."""
     seen: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.url.path)
         if request.url.path == "/realms/master/protocol/openid-connect/token":
-            return httpx.Response(token_status, json={"access_token": "t"})
+            return httpx2.Response(token_status, json={"access_token": "t"})
         assert request.headers["Authorization"] == "Bearer t"
-        return httpx.Response(realm_status, json={})
+        return httpx2.Response(realm_status, json={})
 
-    real_client = httpx.Client
+    real_client = httpx2.Client
     monkeypatch.setattr(
-        httpx,
+        httpx2,
         "Client",
-        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: real_client(transport=httpx2.MockTransport(handler), **kwargs),
     )
     return seen
 
@@ -73,7 +73,7 @@ def test_unanswered_lookup_fails_the_run(
     # Treating these as "no realm" would send Pulumi back to the 409 it is
     # meant to avoid, so they surface instead.
     _keycloak(monkeypatch, token_status=token_status, realm_status=realm_status)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         keycloak_module.live_realm_import_id(URL, "olapps", "admin", "admin")
 
 

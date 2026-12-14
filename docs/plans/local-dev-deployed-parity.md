@@ -77,7 +77,7 @@ mit-learn (`/api/v2/courses/` locally, `/api/internal/courses/` in QA and
 Production), `OCW_MASS_BUILD_BATCH_SIZE` in ocw-studio (80 vs 160), and
 `ET_PRESET_IDS` in odl-video-service (one ID vs six).
 
-Workload shape differs in every YAML-applied app (mitxonline and learn-ai are rendered from their definitions, so the points below do not describe them):
+Workload shape differs in every YAML-applied app (mitxonline, learn-ai and ol-analytics-api are rendered from their definitions, so the points below do not describe them):
 
 - Names. The component creates `<app>-app` with container `<app>-app`; local
   uses `<x>-webapp` with container `app`.
@@ -95,8 +95,11 @@ Workload shape differs in every YAML-applied app (mitxonline and learn-ai are re
   `ssl_verify`, cookie name and cookie domain.
 
 mit-learn-nextjs does not use `OLApplicationK8s` when deployed (raw Deployment
-plus `OLEKSGateway` on Traefik, public host served by Fastly). Open edX local
-manifests live in the lehrer repo, not here.
+plus `OLEKSGateway` on Traefik, public host served by Fastly). Its environment
+is built by `applications/mit_learn_nextjs/definition.py` for both the deployed
+program and local-dev's program (`local-dev/apps/mit-learn-nextjs/pulumi`), which
+keeps its own Deployment. Open edX local manifests live in the lehrer repo, not
+here.
 
 ### Composability
 
@@ -309,10 +312,14 @@ In dependency order:
   `GatewayClass`, `Gateway`, the `identity-header-strip` global rule, and
   `pluginAttrs.redirect.https_port`. Install Gateway API CRDs at
   `GATEWAY_API_VERSION`.
-- cert-manager. Add a CA `ClusterIssuer` backed by the mkcert root and let
-  `OLCertManagerCert` take the issuer name. Apps then request certificates
-  the way they do deployed, and the wildcard Secret copied into every
-  namespace goes away.
+- cert-manager. Add a CA `ClusterIssuer` and let `OLCertManagerCert` take the
+  issuer name. Apps then request certificates the way they do deployed, and
+  the wildcard Secret copied into every namespace goes away once the
+  hand-written apps move to programs. The issuer's key sits in the cluster,
+  so it is not mkcert's root (unconstrained, and its `pathlen:0` rules out
+  a constrained intermediate) but a local-dev root that `setup.sh` creates,
+  name constrained to the root domain and `svc.cluster.local` and limited
+  to TLS usages; mkcert trusts it and issues the wildcard from it.
 - Keycloak. Same operator version and CR apiVersion. Parametrize
   `create_olapps_realm` so the local realm is the deployed realm with Mailpit
   SMTP and local hostnames, and retire `local-dev/infra/modules/keycloak.py`.
@@ -473,7 +480,9 @@ program.
 4. Platform parity: APISIX and Gateway, cert-manager issuer, Keycloak and
    realm, data service versions and TLS.
 5. Catalog, per-app stacks, profiles.
-6. Remaining apps: mit-learn, odl-video-service, ocw-studio.
+6. Remaining apps: mit-learn, odl-video-service, ocw-studio. learn-ai and
+   ol-analytics-api followed mitxonline's pattern (definition module, secrets as
+   data, local program).
 7. mit-learn-nextjs and Open edX (see "Decisions" below).
 
 Steps 2 and 4 do not depend on step 3 and can run in parallel with it.

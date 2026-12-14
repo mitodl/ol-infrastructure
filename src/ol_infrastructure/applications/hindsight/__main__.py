@@ -15,13 +15,16 @@ OL extensions in ol_memory_ext/ enforce who may touch which bank:
 - an app acts for a learner only with a token exchanged (RFC 8693) from that
   learner's session, and reaches that learner's bank alone;
 - general memory takes a client-credentials token carrying the general scope;
-- the platform admin client may only run the forget sequence.
+- the platform admin client may only run the forget sequence;
+- every app write is a note of a kind the registry (ol_memory_ext/note_kinds.json)
+  lists for the app, and replaces a note only with a later or equal event.
 
 The service is cluster-internal: there is no route, and callers reach it at
 ``hindsight.hindsight.svc.cluster.local``.
 """
 
 import hashlib
+import json
 from pathlib import Path
 from string import Template
 
@@ -92,12 +95,21 @@ vault_infra_stack = make_stack_reference(
 NAMESPACE = "hindsight"
 API_NAME = "hindsight"
 API_PORT = 8888
+# How long a stopping API pod may drain (uvicorn's shutdown, then the worker's)
+# before the kubelet kills it and its database connections close.
+API_TERMINATION_GRACE_SECONDS = 30
 SERVICE_ACCOUNT_NAME = "hindsight"
 DB_NAME = "hindsight"
 DB_CREDS_SECRET_NAME = "hindsight-db-creds"  # pragma: allowlist secret  # noqa: S105
 EXTENSION_PACKAGE = "ol_memory_ext"
 EXTENSION_ROOT = "/opt/ol_ext"
-EXTENSION_SOURCES = sorted((Path(__file__).parent / EXTENSION_PACKAGE).glob("*.py"))
+# The package's modules and the note kind registry they read (note_kinds.json, a
+# copy of ol-llm's kinds.toml; see ol_memory_ext/__init__.py).
+EXTENSION_SOURCES = sorted(
+    source
+    for pattern in ("*.py", "*.json")
+    for source in (Path(__file__).parent / EXTENSION_PACKAGE).glob(pattern)
+)
 # Multilingual, with a 128K-token input. Hindsight fixes the vector column to
 # the model's dimension (1536) once a bank holds data, so changing the model
 # means re-embedding every bank.
@@ -123,6 +135,7 @@ cluster_stack.require_output("namespaces").apply(
 
 keycloak_issuer = hindsight_config.require("keycloak_issuer")
 alert_tier = AlertTier(hindsight_config.require("alert_tier"))
+forget_alert_tier = AlertTier(hindsight_config.require("forget_alert_tier"))
 embeddings_metering = hindsight_config.require_bool("embeddings_metering")
 
 ################################
@@ -288,7 +301,7 @@ hindsight_db_creds = OLVaultK8SSecret(
             "DB_USERNAME": '{{ get .Secrets "username" }}',
             "DB_PASSWORD": '{{ get .Secrets "password" }}',
         },
-        restart_targets=[OLVaultRestartTarget(kind="Deployment", name=API_NAME)],
+        restart_targets=[OLVaultRestartTarget(kind="StatefulSet", name=API_NAME)],
         vaultauth=hindsight_auth_binding.vault_k8s_resources.auth_name,
     ),
     opts=ResourceOptions(
@@ -302,7 +315,7 @@ hindsight_db_creds = OLVaultK8SSecret(
 ################################
 extension_files = {source.name: source.read_text() for source in EXTENSION_SOURCES}
 # Auto-named, so an edit to the extension yields a new ConfigMap name, which
-# changes the pod template and rolls the Deployment.
+# changes the pod template and rolls the pods.
 extension_config_map = kubernetes.core.v1.ConfigMap(
     f"hindsight-ol-memory-ext-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(namespace=NAMESPACE, labels=k8s_labels),
@@ -327,6 +340,8 @@ hindsight_settings: dict[str, str | Output[str]] = {
     "HOST": "0.0.0.0",  # noqa: S104
     "PORT": str(API_PORT),
     "LOG_FORMAT": "json",
+    # LOG_LEVEL stays at its default (info). At debug, a failed retain logs the
+    # first 100 characters of each note (api/http.py in hindsight-api 1.3.1).
     # Storage and retrieval only. No provider means reflect and mental models
     # cannot run even if the validator let them through, and chunks-mode retain
     # stores the caller's text as given instead of extracting from it.
@@ -352,6 +367,14 @@ hindsight_settings: dict[str, str | Output[str]] = {
     "EMBEDDINGS_PROVIDER": "litellm-sdk",
     "EMBEDDINGS_LITELLM_SDK_MODEL": EMBEDDINGS_MODEL,
     "RERANKER_PROVIDER": "rrf",
+    # Hindsight's default pool (100) would let two pods use up a small RDS
+    # instance's connections. Each pod opens at most this many plus the
+    # validator's 5, and a StatefulSet pod's replacement is created only once
+    # the old pod object is gone, so max_replicas * (this + 5) has to stay under
+    # the instance's max_connections (181 on db.t4g.small) less the forget job
+    # and RDS's own. A forced delete removes the object while the container may
+    # still run, so force-delete a pod only once its node is confirmed gone.
+    "DB_POOL_MAX_SIZE": hindsight_config.require("db_pool_max_size"),
     "EXTENSION_PASSTHROUGH_HEADERS": "x-ol-learner",
     "TENANT_EXTENSION": f"{EXTENSION_PACKAGE}:KeycloakTenantExtension",
     "TENANT_ISSUER": keycloak_issuer,
@@ -376,29 +399,64 @@ api_labels = {
     **api_selector,
 }
 
-api_deployment = kubernetes.apps.v1.Deployment(
-    f"hindsight-api-deployment-{stack_info.env_suffix}",
+# A StatefulSet so each pod's name, and with it the worker id it claims queued
+# operations under, survives the pod being replaced. A worker recovers only the
+# operations held under its own id, on start. A Deployment pod replaced after a
+# lost node or a forced delete gets a new name, so whatever it was processing
+# would stay in processing for good, and ol-llm's forget of that learner would
+# time out waiting on it. Here those operations come back when the pod's
+# replacement starts: after a lost node, only once the Node object is removed
+# (until then the pod stays Terminating and nothing replaces it). Operations a
+# pod held when the HPA removed its ordinal without a graceful stop wait until
+# that ordinal starts again.
+api_statefulset = kubernetes.apps.v1.StatefulSet(
+    f"hindsight-api-statefulset-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
         name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
     ),
-    spec=kubernetes.apps.v1.DeploymentSpecArgs(
-        # Startup migrations take an advisory lock, so replicas can start
-        # together; each pod's worker claims operations under its own id.
-        replicas=hindsight_config.require_int("api_replicas"),
+    spec=kubernetes.apps.v1.StatefulSetSpecArgs(
+        # No replicas: the HorizontalPodAutoscaler below owns the count. Startup
+        # migrations take an advisory lock, so replicas can start together.
         selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=api_selector),
+        # Required by the API. The Service is not headless, so pods get no
+        # per-pod DNS names; nothing addresses a pod by name.
+        service_name=API_NAME,
+        # Scale without waiting on lower ordinals. A rollout replaces ready pods
+        # one at a time but replaces unready ones together, and each replacement
+        # reuses its pod's name, so the pod count never passes max_replicas
+        # (see DB_POOL_MAX_SIZE).
+        pod_management_policy="Parallel",
         template=kubernetes.core.v1.PodTemplateSpecArgs(
             metadata=kubernetes.meta.v1.ObjectMetaArgs(
                 labels=api_labels,
                 annotations={
                     "ol.mit.edu/extension-hash": hashlib.sha256(
-                        "".join(extension_files.values()).encode()
+                        json.dumps(extension_files, sort_keys=True).encode()
                     ).hexdigest()
                 },
             ),
             spec=kubernetes.core.v1.PodSpecArgs(
                 service_account_name=SERVICE_ACCOUNT_NAME,
+                termination_grace_period_seconds=API_TERMINATION_GRACE_SECONDS,
                 security_context=kubernetes.core.v1.PodSecurityContextArgs(
                     run_as_non_root=True, run_as_user=1000, run_as_group=1000
+                ),
+                # Replicas on one node would leave the PDB nothing to protect
+                # when that node is interrupted.
+                affinity=kubernetes.core.v1.AffinityArgs(
+                    pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
+                        preferred_during_scheduling_ignored_during_execution=[
+                            kubernetes.core.v1.WeightedPodAffinityTermArgs(
+                                weight=100,
+                                pod_affinity_term=kubernetes.core.v1.PodAffinityTermArgs(
+                                    label_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                        match_labels=api_selector
+                                    ),
+                                    topology_key="kubernetes.io/hostname",
+                                ),
+                            )
+                        ]
+                    )
                 ),
                 containers=[
                     kubernetes.core.v1.ContainerArgs(
@@ -412,7 +470,7 @@ api_deployment = kubernetes.apps.v1.Deployment(
                             )
                         ],
                         env=[
-                            # Each worker claims queued operations under its id.
+                            # The pod name, stable across restarts (see above).
                             kubernetes.core.v1.EnvVarArgs(
                                 name="HINDSIGHT_API_WORKER_ID",
                                 value_from=kubernetes.core.v1.EnvVarSourceArgs(
@@ -503,6 +561,49 @@ api_deployment = kubernetes.apps.v1.Deployment(
     opts=ResourceOptions(depends_on=[hindsight_db_creds]),
 )
 
+# Each pod runs one API process. In the PoC's local load test that process, not
+# Postgres, capped throughput, so pods scale on CPU. A pool-bound pod waits with
+# its CPU idle, which this does not see.
+kubernetes.autoscaling.v2.HorizontalPodAutoscaler(
+    f"hindsight-api-hpa-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
+    ),
+    spec=kubernetes.autoscaling.v2.HorizontalPodAutoscalerSpecArgs(
+        scale_target_ref=kubernetes.autoscaling.v2.CrossVersionObjectReferenceArgs(
+            api_version="apps/v1", kind="StatefulSet", name=API_NAME
+        ),
+        min_replicas=hindsight_config.require_int("api_min_replicas"),
+        max_replicas=hindsight_config.require_int("api_max_replicas"),
+        metrics=[
+            kubernetes.autoscaling.v2.MetricSpecArgs(
+                type="Resource",
+                resource=kubernetes.autoscaling.v2.ResourceMetricSourceArgs(
+                    name="cpu",
+                    target=kubernetes.autoscaling.v2.MetricTargetArgs(
+                        type="Utilization", average_utilization=60
+                    ),
+                ),
+            )
+        ],
+    ),
+    opts=ResourceOptions(depends_on=[api_statefulset]),
+)
+
+kubernetes.policy.v1.PodDisruptionBudget(
+    f"hindsight-api-pdb-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=API_NAME, namespace=NAMESPACE, labels=k8s_labels
+    ),
+    spec=kubernetes.policy.v1.PodDisruptionBudgetSpecArgs(
+        max_unavailable=1,
+        # /health checks the database, so a database blip makes every pod
+        # unready; without this, drains would wait on it.
+        unhealthy_pod_eviction_policy="AlwaysAllow",
+        selector=kubernetes.meta.v1.LabelSelectorArgs(match_labels=api_selector),
+    ),
+)
+
 api_service = kubernetes.core.v1.Service(
     f"hindsight-api-service-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -542,7 +643,7 @@ create_forget_job(
     stack_info=stack_info,
     namespace=NAMESPACE,
     k8s_app_labels=k8s_app_labels,
-    alert_tier=alert_tier,
+    alert_tier=forget_alert_tier,
     vault_address=Config("vault").require("address"),
     vault_auth_endpoint=cluster_stack.require_output("vault_auth_endpoint"),
     db_mount=hindsight_db_vault_backend.db_mount.path,

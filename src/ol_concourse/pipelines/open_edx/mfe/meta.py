@@ -14,7 +14,10 @@ from ol_concourse.lib.models.pipeline import (
 )
 from ol_concourse.lib.resources import git_repo
 
-from bridge.settings.openedx.types import OpenEdxSupportedRelease
+from bridge.settings.openedx.types import (
+    OpenEdxDeploymentName,
+    OpenEdxSupportedRelease,
+)
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
 from ol_concourse.pipelines.constants import ECR_REGION, dockerhub_ecr_image_uri
 from ol_concourse.pipelines.open_edx.mfe.site_pipeline import SITE_PROJECTS
@@ -22,7 +25,7 @@ from ol_concourse.pipelines.open_edx.mfe.values import deployments
 
 
 def meta_job(
-    open_edx_deployment: OpenLearningOpenEdxDeployment,
+    open_edx_deployment: OpenEdxDeploymentName,
     open_edx_release: OpenEdxSupportedRelease,
 ) -> Job:
     return Job(

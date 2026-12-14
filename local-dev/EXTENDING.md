@@ -14,7 +14,7 @@ How to add a new app to the stack or change the shared in-cluster infrastructure
 
 Pick one:
 
-- **The app has a deployed definition** (`src/ol_infrastructure/applications/<app>/definition.py`): a Pulumi program under `local-dev/apps/<app>/pulumi/` renders it with k3d bindings, and Tilt applies it through `local-dev/scripts/pulumi-app-apply.sh` as a `k8s_custom_deploy`. mitxonline and learn-ai are the examples: their `pulumi/` directories and Tiltfiles are the template. YAML applied beside the program (learn-ai's sandbox) passes `labels={'ol.mit.edu/yaml-by-design': 'true'}` to `k8s_yaml_local`, or the apply's leftover guard stops on it. A developer's env and memory limits for such an app live in its gitignored stack file (`pulumi/Pulumi.Dev.yaml`, beside a tracked `.example`), not in an `app-env.local.yaml`. The env map uses the deployed stacks' key (`mitxonline:vars`, `learn_ai:env_vars`); the memory limits are local keys in the same style, except `mitxonline:web_memory_limit`, which production also sets. Two touchpoints sit outside the app directory: the root `Tiltfile` raises the apply timeout per Pulumi-rendered app, and `teardown.sh` destroys each program's stack by name.
+- **The app has a deployed definition** (`src/ol_infrastructure/applications/<app>/definition.py`): a Pulumi program under `local-dev/apps/<app>/pulumi/` renders it with k3d bindings, and Tilt applies it through `local-dev/scripts/pulumi-app-apply.sh` as a `k8s_custom_deploy`. mitxonline, learn-ai and ol-analytics-api are the examples: their `pulumi/` directories and Tiltfiles are the template (ol-analytics-api's is the smallest: one Deployment, no pre-deploy Job). YAML applied beside the program (learn-ai's sandbox) passes `labels={'ol.mit.edu/yaml-by-design': 'true'}` to `k8s_yaml_local`, or the apply's leftover guard stops on it. A developer's env and memory limits for such an app live in its gitignored stack file (`pulumi/Pulumi.Dev.yaml`, beside a tracked `.example`), not in an `app-env.local.yaml`. The env map uses the deployed stacks' key (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`); the memory limits are local keys in the same style, except `mitxonline:web_memory_limit`, which production also sets. mit-learn-nextjs is the variant for an app whose deployed workload is not `OLApplicationK8s`: its program takes only the environment from the definition and builds its own Deployment, and because it runs in mit-learn's namespace its `pulumi/apply.env` sets `LOCAL_DEV_NAMESPACE` and `LOCAL_DEV_APP_SELECTOR` (a label its objects and their YAML predecessors share) for the apply script. One touchpoint sits outside the app directory: `teardown.sh` destroys each program's stack by name. The root `Tiltfile` already sets the 300 s apply timeout the migrate Job needs, for every selection.
 - **No deployed definition** (local-only services, apps not yet on `OLApplicationK8s`): Kubernetes manifests under `local-dev/apps/<app>/`, as step 1 below describes.
 - **Shared infrastructure several apps use** (a database engine, a cache, an identity provider): a module under `local-dev/infra/modules/`, called from the `core` stack; see [Modifying Shared Infrastructure](#modifying-shared-infrastructure).
 
@@ -46,11 +46,11 @@ In `local-dev/infra/modules/database.py`, add to the `postInitSQL` list:
 
 ### 3. Register the namespace (TLS secret comes with it)
 
-Add `"my-app"` to the `APP_NAMESPACES` tuple in `local-dev/infra/modules/namespaces.py`. `tls.py` reads the same list through `app_namespaces_for()`, so the `local-dev-tls` Secret, the mkcert CA ConfigMap and the `local-dev-ca-bundle` ConfigMap appear in the new namespace automatically.
+Add `"my-app"` to the `APP_NAMESPACES` tuple in `local-dev/infra/modules/namespaces.py`. `tls.py` reads the same list through `app_namespaces_for()`, so the `local-dev-tls` Secret, the local-dev root CA ConfigMap and the `local-dev-ca-bundle` ConfigMap appear in the new namespace automatically.
 
 If the app calls local hostnames over HTTPS, mount `local-dev-ca-bundle` as a directory at `/etc/ssl/local-dev` and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to `/etc/ssl/local-dev/ca-certificates.crt` (or `NODE_EXTRA_CA_CERTS` for Node). In a Pulumi program that is an entry in `extra_volumes` and `extra_volume_mounts`, as in `local-dev/apps/mitxonline/pulumi/__main__.py`. Don't copy the `ca-bundle-merge` init container from the older manifests; see "Trusting local TLS from pods" in [ARCHITECTURE.md](ARCHITECTURE.md#design-decisions).
 
-If the app brings heavyweight infrastructure with it — an object store, a CI system, anything a developer who is not working on that app should not be paying for — or is one most developers will not run (`micromasters`), put its name in `OPTIONAL_APP_NAMESPACES` instead. Namespaces listed there are only created when the app appears in `enabled_apps`, which the Tiltfile forwards to both Pulumi stacks as `LOCAL_DEV_ENABLED_APPS`. Gate the expensive resources on the same value; `ocw-studio` and the RustFS object store are the worked example. `data-platform` (`local-dev/infra/modules/lakehouse.py`) is the example of an `enabled_apps` entry that is infrastructure only, with no namespace or app Tiltfile of its own. An app Tiltfile can read the same variable from `os.environ` to change its own manifests when another app is enabled; `local-dev/apps/mit-learn/Tiltfile` does this for `data-platform`.
+If the app brings heavyweight infrastructure with it — an object store, a CI system, anything a developer who is not working on that app should not be paying for — or is one most developers will not run (`micromasters`), put its name in `OPTIONAL_APP_NAMESPACES` instead. Namespaces listed there are only created when the app appears in `enabled_apps`, which the Tiltfile forwards to both Pulumi stacks as `LOCAL_DEV_ENABLED_APPS`. Gate the expensive resources on the same value; `ocw-studio` and the RustFS object store are the worked example. `data-platform` (`local-dev/infra/modules/lakehouse.py`) is the example of an `enabled_apps` entry that is infrastructure only, with no namespace or app Tiltfile of its own. An app Tiltfile can read the same variable from `os.environ` to change its own manifests when another app is enabled; `local-dev/apps/mit-learn/Tiltfile` does this for `data-platform`. Tilt rebuilds the images of every resource whose definition changes on reload, so read it only for a setting that depends on that other app. The same goes for anything else that follows the selection: a Pulumi-rendered app passes only its own pin (`prebuilt_image_tags_env` in `local-dev/tiltlib.star`), not the whole `LOCAL_DEV_PREBUILT_IMAGE_TAGS` map, and the root Tiltfile's `k8s_upsert_timeout_secs` is fixed because Tilt copies it into every Kubernetes resource.
 
 Two things not to do:
 
@@ -110,7 +110,7 @@ The pattern, and what makes it hold up over time:
    `load_dynamic()` rather than `load()`, because the path depends on
    `MITOL_WORKSPACE_ROOT` and Starlark's `load()` takes a string literal only.
 2. **Say which shared services to reuse.** `manage_infra: False` tells lehrer
-   not to install Valkey/OpenSearch because `local-infra` already has them.
+   not to install Valkey because `local-infra` already has it.
    Anything this cluster genuinely lacks (MariaDB, MongoDB) stays the owning
    repo's to install.
 3. **Layer config deltas; never fork a ConfigMap.** lehrer's manifests read an
@@ -131,8 +131,11 @@ smaller change than maintaining the copy.
 Shared infrastructure is split into two Pulumi stacks in `local-dev/infra/`. The `core` stack provisions operators, databases, Valkey, APISIX, and the Keycloak instance. The `apps_infra` stack provisions the Keycloak realm and all OIDC client registrations. Changes here affect all apps.
 
 ```bash
-# Preview and apply core stack changes
+# Preview and apply core stack changes. A hand-run has to list your
+# enabled_apps itself (empty if you run no optional apps): the stack refuses
+# to guess, since guessing none would delete those apps' resources.
 cd local-dev/infra/core
+export PULUMI_CONFIG_PASSPHRASE='' LOCAL_DEV_ENABLED_APPS="${LOCAL_DEV_ENABLED_APPS:-}"
 pulumi preview --stack local-dev.core.Dev
 pulumi up --stack local-dev.core.Dev
 
@@ -149,5 +152,7 @@ Tilt also runs `pulumi up` automatically when infra files change. You can also t
 **Change a chart, operator or image version:** Versions live in `src/bridge/lib/versions.py`, and Renovate bumps them. Where a version is shared with a deployed stack, local-dev follows it. If local-dev has to lag (e.g. an upgrade that needs a migration), pin the older value in the module that uses it, with a comment saying why, rather than changing the shared constant.
 
 **Add a new shared service:** Add a module under `infra/modules/` and call it from `infra/core/__main__.py`. Use the existing modules (`cache.py`, `search.py`, `ai.py`) as references.
+
+**Use another Pulumi provider in a local-dev program:** The local-dev stacks run with Pulumi's automatic plugin download off, so a Tilt start doesn't fetch the binary of every provider the repository depends on (`scripts/pulumi-plugins.py` explains why). Add the provider's Python package (e.g. `pulumi_random`) to that stack's `pulumi-plugins.py` call: in the root `Tiltfile` for `local-infra-core` and `local-infra-apps`, or in `scripts/pulumi-app-apply.sh` for an app's program (one list, shared by every app). Without it the run fails with `no resource plugin 'pulumi-resource-random' found in the workspace`.
 
 **Modify the Keycloak realm or add a new OIDC client:** Edit `infra/modules/keycloak.py`. On `pulumi up`, pulumi-keycloak will diff the realm state and apply only what changed.

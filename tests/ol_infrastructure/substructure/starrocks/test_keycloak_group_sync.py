@@ -1,19 +1,22 @@
 """The group file must list effective role holders by the principal StarRocks sees.
 
 StarRocks matches the group file against principal_field=starrocks_username, which
-Keycloak fills from the saml_uid attribute. Listing Keycloak usernames, or only
+Keycloak fills from the user id. Listing Keycloak usernames, or only
 users with a direct client-role mapping, leaves the file empty or unmatchable, and
 permitted_groups then refuses every OIDC login.
 """
 
 import json
 import subprocess
+import urllib.parse
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
 import pytest
 
+from ol_infrastructure.lib.data_lake_access import GOVERNANCE_ROLES
 from ol_infrastructure.substructure.starrocks import keycloak_group_sync
 
 User = dict[str, Any]
@@ -22,24 +25,36 @@ ADMIN = "https://sso.example.com/admin/realms/ol-data-platform"
 CLIENT = "client-uuid"
 
 
-def _user(user_id: str, saml_uid: str | None = None, *, enabled: bool = True) -> User:
+# Keycloak ids, deliberately unlike the usernames, so a sync that wrote a name
+# derived from the username could not pass.
+ID = {
+    name: str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
+    for name in ("alice", "bob", "carol", "dave", "erin")
+}
+# An imported user keeps the id it was imported with, which need not be a UUID.
+ID["frank"] = "frank,ol_platform_admin"
+NAME_BY_ID = {user_id: name for name, user_id in ID.items()}
+
+
+def _user(name: str, saml_uid: str | None = None, *, enabled: bool = True) -> User:
     attributes = {} if saml_uid is None else {"saml_uid": [saml_uid]}
     return {
-        "id": user_id,
-        "username": f"{user_id}@mit.edu",
+        "id": ID[name],
+        "username": f"{name}@mit.edu",
         "enabled": enabled,
         "attributes": attributes,
     }
 
 
 USERS = [
+    # A leftover saml_uid attribute from a Touchstone login is not a principal.
     _user("alice", "alice"),
-    _user("bob", "bob"),
+    _user("bob", "bob,ol_platform_admin"),
+    # Signs in with a passkey only, so has no saml_uid.
     _user("carol"),
     _user("dave", "dave"),
     _user("erin", "erin", enabled=False),
-    _user("frank", "frank,ol_platform_admin"),
-    {**_user("gina"), "attributes": {"saml_uid": []}},
+    _user("frank", "frank"),
 ]
 # Effective client roles, as /users/{id}/role-mappings/clients/{c}/composite
 # returns them after expanding composite realm roles and groups.
@@ -50,7 +65,6 @@ EFFECTIVE_ROLES = {
     "dave": [],
     "erin": ["ol_platform_admin"],
     "frank": ["ol_data_analyst"],
-    "gina": ["ol_data_analyst"],
 }
 
 
@@ -62,13 +76,13 @@ def serve_users(
 
     def serve(users: list[User]) -> None:
         def api_get_all(url: str, _headers: dict[str, str]) -> list[Any]:
-            assert url == f"{ADMIN}/users?briefRepresentation=false"
+            assert url == f"{ADMIN}/users"
             return users
 
         def api_get(url: str, _headers: dict[str, str]) -> list[Any]:
             user_id = url.removeprefix(f"{ADMIN}/users/").split("/")[0]
             assert url.endswith(f"/role-mappings/clients/{CLIENT}/composite")
-            return [{"name": name} for name in EFFECTIVE_ROLES[user_id]]
+            return [{"name": name} for name in EFFECTIVE_ROLES[NAME_BY_ID[user_id]]]
 
         monkeypatch.setattr(keycloak_group_sync, "_api_get_all", api_get_all)
         monkeypatch.setattr(keycloak_group_sync, "_api_get", api_get)
@@ -76,17 +90,22 @@ def serve_users(
     return serve
 
 
-def test_members_are_saml_uids_of_effective_holders(
+def test_members_are_user_ids_of_effective_holders(
     serve_users: Callable[[list[User]], None],
 ) -> None:
-    """Roles held only through a composite are listed, keyed by saml_uid."""
+    """Composite-held roles are listed by user id only, passkey-only users included."""
     serve_users(USERS)
     members = keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
 
-    assert members["ol_data_analyst"] == {"alice"}
-    assert members["ol_researcher"] == {"alice"}
-    assert members["ol_data_engineer"] == {"bob"}
+    assert members["ol_data_analyst"] == {ID["alice"], ID["carol"]}
+    assert members["ol_researcher"] == {ID["alice"]}
+    assert members["ol_data_engineer"] == {ID["bob"]}
     assert set(members) == set(keycloak_group_sync._GOVERNANCE_ROLES)
+
+
+def test_group_roles_are_the_governance_roles() -> None:
+    """The script runs from a ConfigMap, so it keeps its own copy of the roles."""
+    assert set(keycloak_group_sync._GOVERNANCE_ROLES) == set(GOVERNANCE_ROLES)
 
 
 def test_disabled_users_are_left_out(
@@ -99,30 +118,17 @@ def test_disabled_users_are_left_out(
     assert members["ol_platform_admin"] == set()
 
 
-def test_unusable_saml_uid_is_skipped_not_written(
+def test_format_breaking_id_is_skipped_not_written(
     serve_users: Callable[[list[User]], None],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A holder with a missing or format-breaking saml_uid is skipped."""
+    """An id that would split a groups.txt line is skipped and named."""
     serve_users(USERS)
     members = keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
 
     written = {uid for uids in members.values() for uid in uids}
-    assert written == {"alice", "bob"}
-    err = capsys.readouterr().err
-    assert "carol@mit.edu" in err
-    assert "frank@mit.edu" in err
-    assert "gina@mit.edu" in err
-
-
-def test_all_holders_missing_saml_uid_fails_instead_of_writing_empty(
-    serve_users: Callable[[list[User]], None],
-) -> None:
-    """An admin API that hides saml_uid must not produce a silently empty file."""
-    serve_users([_user("alice"), _user("bob")])
-
-    with pytest.raises(SystemExit, match="none has a usable saml_uid"):
-        keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
+    assert written == {ID["alice"], ID["bob"], ID["carol"]}
+    assert "frank@mit.edu" in capsys.readouterr().err
 
 
 def test_counts_are_reported_so_an_empty_file_can_be_explained(
@@ -136,10 +142,10 @@ def test_counts_are_reported_so_an_empty_file_can_be_explained(
     keycloak_group_sync.effective_role_members(ADMIN, CLIENT, {})
 
     out = capsys.readouterr().out
-    assert "Scanned 7 users (6 enabled)" in out
-    assert "6 hold an ol-starrocks-client role" in out
-    assert "5 hold a governance role (3 skipped)" in out
-    assert "ol_data_analyst=1" in out
+    assert "Scanned 6 users (5 enabled)" in out
+    assert "5 hold an ol-starrocks-client role" in out
+    assert "4 hold a governance role (1 skipped)" in out
+    assert "ol_data_analyst=2" in out
     assert "ol_platform_admin=0" in out
 
 
@@ -147,7 +153,7 @@ def test_counts_are_reported_so_an_empty_file_can_be_explained(
     ("users", "expected"),
     [
         ([], "Scanned 0 users (0 enabled): 0 hold"),
-        ([_user("dave", "dave")], "Scanned 1 users (1 enabled): 0 hold"),
+        ([_user("dave")], "Scanned 1 users (1 enabled): 0 hold"),
     ],
 )
 def test_counts_are_reported_when_the_file_would_be_empty(
@@ -412,3 +418,25 @@ def test_bootstrap_writes_a_populated_file_without_reading_first(
     assert fake.calls == ["apply"]
     assert fake.configmap is not None
     assert fake.configmap["data"] == {"groups.txt": "ol_data_analyst:alice"}
+
+
+def test_admin_token_request_asks_for_kc_admin_api_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keycloak 26.8.2 returns 401 on the admin API without the kc-admin-api scope."""
+    sent: list[Any] = []
+
+    def urlopen(request: Any) -> _TokenResponse:
+        sent.append(request)
+        return _TokenResponse()
+
+    monkeypatch.setattr(keycloak_group_sync.urllib.request, "urlopen", urlopen)
+
+    token = keycloak_group_sync._fetch_admin_token(
+        "https://sso.example.com/realms/r", "ol-starrocks-client", "secret"
+    )
+
+    form = urllib.parse.parse_qs(sent[0].data.decode())
+    assert token == "token"  # noqa: S105
+    assert form["grant_type"] == ["client_credentials"]
+    assert form["scope"] == ["kc-admin-api"]

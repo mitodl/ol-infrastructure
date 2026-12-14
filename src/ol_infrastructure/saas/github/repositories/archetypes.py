@@ -12,6 +12,8 @@ from typing import Any
 
 import yaml
 
+from ol_infrastructure.saas.github.tiers import SECURITY_PILOT_REPO_NAMES, TIER_ONE
+
 DATA_DIR = Path(__file__).parent / "data"
 REPOS_DIR = DATA_DIR / "repos"
 
@@ -249,6 +251,79 @@ def _check_required_status_checks(fleet: list[dict[str, Any]]) -> None:
         raise ValueError(message)
 
 
+#: Per-repo opt-in for "require branches to be up to date before merging" on the
+#: required-status-checks ruleset. See `build()` in rulesets.py.
+STRICT_REQUIRED_CHECKS_KEY = "required_status_checks_strict"
+
+#: The key a repo declares Copilot code review under, and the only parameters it may
+#: carry. See `build_copilot_review()` in rulesets.py.
+COPILOT_REVIEW_KEY = "copilot_code_review"
+COPILOT_REVIEW_PARAMETERS = frozenset({"review_draft_pull_requests", "review_on_push"})
+
+
+def _strict_problems(repo: dict[str, Any]) -> list[str]:
+    if STRICT_REQUIRED_CHECKS_KEY not in repo:
+        return []
+    name = repo["name"]
+    strict = repo[STRICT_REQUIRED_CHECKS_KEY]
+    if not isinstance(strict, bool):
+        return [f"{name}: {STRICT_REQUIRED_CHECKS_KEY} must be a bool"]
+    if strict and not repo.get("required_status_checks"):
+        return [
+            f"{name}: {STRICT_REQUIRED_CHECKS_KEY} needs required_status_checks "
+            "to apply to"
+        ]
+    return []
+
+
+def _copilot_review_problems(repo: dict[str, Any]) -> list[str]:
+    if COPILOT_REVIEW_KEY not in repo:
+        return []
+    name = repo["name"]
+    parameters = repo[COPILOT_REVIEW_KEY]
+    if repo.get("archived"):
+        return [f"{name}: archived repos cannot carry rulesets"]
+    if not isinstance(parameters, dict) or not parameters:
+        return [
+            f"{name}: {COPILOT_REVIEW_KEY} must be a non-empty mapping of "
+            f"{sorted(COPILOT_REVIEW_PARAMETERS)} to bools"
+        ]
+    problems: list[str] = []
+    unknown = sorted(set(parameters) - COPILOT_REVIEW_PARAMETERS)
+    if unknown:
+        problems.append(f"{name}: {COPILOT_REVIEW_KEY} has unknown keys {unknown}")
+    not_bool = sorted(k for k, v in parameters.items() if not isinstance(v, bool))
+    if not_bool:
+        problems.append(
+            f"{name}: {COPILOT_REVIEW_KEY} values must be bools: {not_bool}"
+        )
+    return problems
+
+
+def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
+    """Fail on `required_status_checks_strict` or `copilot_code_review` data that lies.
+
+    Both are read with `bool()` in rulesets.py, so a typo there does not crash. It
+    gives the wrong answer quietly instead. `review_on_pusj: true` would be dropped
+    and `review_on_push` would default to false, and `required_status_checks_strict:
+    "false"` is a non-empty string that `bool()` turns into true. Checking here makes
+    both fail loudly.
+
+    The strict flag also needs `required_status_checks`, because it is a setting on
+    that ruleset. Without the checks there is no ruleset to apply it to, and it would
+    be silently ignored.
+    """
+    problems: list[str] = []
+    for repo in fleet:
+        problems.extend(_strict_problems(repo))
+        problems.extend(_copilot_review_problems(repo))
+    if problems:
+        message = "fleet data carries invalid ruleset options:\n  " + "\n  ".join(
+            problems
+        )
+        raise ValueError(message)
+
+
 def _check_protected_release_branches(fleet: list[dict[str, Any]]) -> None:
     """Fail on `protected_release_branches` data GitHub would reject or that lies.
 
@@ -314,12 +389,74 @@ def _check_team_references(fleet: list[dict[str, Any]]) -> None:
         raise ValueError(message)
 
 
+def _check_security_pilot_tiers(fleet: list[dict[str, Any]]) -> None:
+    """Fail if any Secure SDLC pilot repo is missing, archived, or below `tier-1`.
+
+    Lowering a tier is a one-line archetype or YAML edit whose effect, which org
+    rulesets stop applying, is invisible in preview: the property diff reads the same
+    for any repo. A pilot repo with no recent pushes looks like a routine archive
+    candidate, so this check stops that change before it reaches a preview. Archiving
+    counts as lowering, because archived repos resolve to `unmanaged`.
+
+    A pilot repo absent from the fleet also fails. It is either a typo in
+    SECURITY_PILOT_REPOS or a repo the crawl has not picked up yet, and either way it
+    carries GitHub's `standard` default rather than `tier-1`.
+    """
+    by_name = {repo["name"]: repo for repo in fleet}
+    problems: list[str] = []
+    for name in sorted(SECURITY_PILOT_REPO_NAMES):
+        repo = by_name.get(name)
+        if repo is None:
+            problems.append(
+                f"{name}: no data/repos/{name}.yaml; run "
+                "`bin/github-org-inventory crawl`, or fix the name"
+            )
+        elif repo.get("archived"):
+            problems.append(f"{name}: archived (archetype {repo.get('archetype')!r})")
+        elif repo.get("tier") != TIER_ONE:
+            problems.append(
+                f"{name}: tier {repo.get('tier')!r} "
+                f"(archetype {repo.get('archetype')!r}), expected {TIER_ONE!r}"
+            )
+    if problems:
+        message = (
+            "Secure SDLC pilot repos must stay tier-1 and unarchived, however long "
+            "they go without a push (SECURITY_PILOT_REPOS in "
+            "bridge/settings/security_fix_owners.py):\n  " + "\n  ".join(problems)
+        )
+        raise ValueError(message)
+
+
+def apply_batch(fleet: list[dict[str, Any]], batch: str) -> list[dict[str, Any]]:
+    """Narrow the fleet to the comma-separated repo names in the `batch` config.
+
+    Refuses a batch that leaves out a Secure SDLC pilot repo. A repo missing from the
+    program is deleted from the stack, and `mitodl-repo-tier-<repo>` has no
+    `retain_on_delete`, so the delete clears its value and GitHub falls back to the
+    `standard` default. That is the same downgrade `_check_security_pilot_tiers`
+    blocks, reached by a different route.
+    """
+    wanted = {name.strip() for name in batch.split(",") if name.strip()}
+    unknown = sorted(wanted - {repo["name"] for repo in fleet})
+    if unknown:
+        message = f"batch names not present in the fleet: {unknown}"
+        raise ValueError(message)
+    omitted_pilot = sorted(SECURITY_PILOT_REPO_NAMES - wanted)
+    if omitted_pilot:
+        message = (
+            "batch leaves out Secure SDLC pilot repos, which would delete their "
+            f"tier and drop them to the `standard` default: {omitted_pilot}"
+        )
+        raise ValueError(message)
+    return [repo for repo in fleet if repo["name"] in wanted]
+
+
 def load_fleet() -> list[dict[str, Any]]:
     """Return one merged dict per repo: archetype defaults under its own values.
 
     MUST use pathlib rather than glob.glob or a shell glob. The org's `.github`
     repo lands at `repos/.github.yaml`, a dotfile, which `glob.glob("*.yaml")`
-    silently skips -- 315 instead of 316. A repo missing from the fleet looks
+    silently skips -- 314 instead of 315. A repo missing from the fleet looks
     exactly like one nobody has gotten to yet. See data/README.md.
     """
     raw = yaml.safe_load((DATA_DIR / "archetypes.yaml").read_text())
@@ -336,12 +473,16 @@ def load_fleet() -> list[dict[str, Any]]:
         merged = {**effective[archetype], **declared}
         fleet.append(merged)
 
+    # First, so archiving a pilot repo reports why it is refused rather than a
+    # side effect such as its required checks no longer being allowed.
+    _check_security_pilot_tiers(fleet)
     _check_team_references(fleet)
     _check_permission_values(fleet)
     _check_public_repo_teams(fleet)
     _check_dependabot_requires_alerts(fleet)
     _check_required_status_checks(fleet)
     _check_protected_release_branches(fleet)
+    _check_ruleset_options(fleet)
 
     # The dotfile trap is silent by construction, so assert rather than trust.
     assignments = yaml.safe_load((DATA_DIR / "archetypes-proposed.yaml").read_text())

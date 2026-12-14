@@ -81,6 +81,8 @@ def _record_trigger(calls: list[tuple[str, str, str]]):
 def _no_running_release_build(monkeypatch):
     """Default to an idle release job; a running build changes /doof release."""
     monkeypatch.setattr(bot.concourse, "active_build_url", AsyncMock(return_value=None))
+    # A job that never ran, so a failed trigger created no build.
+    monkeypatch.setattr(bot.concourse, "newest_build_id", AsyncMock(return_value=0))
 
 
 # The real one, before the release_build_watch fixture replaces it for every test.
@@ -93,6 +95,22 @@ def release_build_watch(monkeypatch):
     watch = MagicMock()
     monkeypatch.setattr(bot, "_start_release_build_watch", watch)
     return watch
+
+
+@pytest.fixture(autouse=True)
+def abandon_request(monkeypatch):
+    """Record abandon requests instead of pushing tags to GitHub."""
+    request = AsyncMock()
+    monkeypatch.setattr(bot.github, "request_abandon", request)
+    return request
+
+
+@pytest.fixture(autouse=True)
+def abandon_withdraw(monkeypatch):
+    """Record withdrawn abandon requests instead of deleting tags on GitHub."""
+    withdraw = AsyncMock()
+    monkeypatch.setattr(bot.github, "withdraw_abandon_request", withdraw)
+    return withdraw
 
 
 @pytest.fixture(autouse=True)
@@ -584,6 +602,243 @@ async def test_release_status_reports_checklist_progress(repos, slack, monkeypat
     )
 
 
+_INFRA_GATE = {
+    "number": 7,
+    "title": "Release my-app infrastructure @ 2026.11.16.1",
+    "url": "https://github.com/mitodl/my-app/issues/7",
+    "body": "## Infrastructure changes (Production preview)\n",
+    "labels": ["ops:release"],
+}
+
+
+def _cut_today(version: str) -> dict[str, Any]:
+    return _in_flight(version, timedelta(0))
+
+
+async def test_release_status_explains_a_cut_release_waiting_for_its_issue(
+    repos, slack, monkeypatch
+):
+    """Between the cut and QA opening its issue, the old gate is still open.
+
+    Shown side by side as two unrelated versions, that read as a mismatch
+    (2026.11.16.1's infrastructure gate next to 2026.11.18.2 in flight).
+    """
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_INFRA_GATE])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    monkeypatch.setattr(
+        bot.github, "release_issue_for_version", AsyncMock(return_value=None)
+    )
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    said = slack.said
+    assert "2026.11.18.2>" in said
+    assert said.endswith(
+        "no release issue found for it (QA opens one after deploying a release)"
+        " · open: <https://github.com/mitodl/my-app/issues/7|"
+        "Release my-app infrastructure @ 2026.11.16.1>"
+    )
+    assert "🟡" not in said
+    assert "checked" not in said
+
+
+async def test_release_status_keeps_the_superseded_issue_s_progress_and_state(
+    repos, slack, monkeypatch
+):
+    old = {
+        "number": 6,
+        "title": "Release my-app 2026.11.16.1",
+        "url": "https://github.com/mitodl/my-app/issues/6",
+        "body": (
+            "## Release 2026.11.16.1\n- [x] **A** (#1) by a@x\n"
+            "- [ ] **B** (#2) by b@x\n"
+        ),
+        "labels": ["ops:release", "ops:consumed", "ops:refused"],
+    }
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[old])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    monkeypatch.setattr(
+        bot.github, "release_issue_for_version", AsyncMock(return_value=None)
+    )
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    assert slack.said.endswith(
+        "open: <https://github.com/mitodl/my-app/issues/6|"
+        "Release my-app 2026.11.16.1> (1/2 checked) · ⛔ refused by Production"
+    )
+
+
+async def test_release_status_links_the_in_flight_release_s_closed_issue(
+    repos, slack, monkeypatch
+):
+    """A promoted release that never finished still has an issue to link."""
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_INFRA_GATE])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "release_issue_for_version",
+        AsyncMock(
+            return_value={
+                "url": "https://github.com/mitodl/my-app/issues/9",
+                "labels": ["ops:release", "ops:consumed"],
+            }
+        ),
+    )
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    said = slack.said
+    assert "🟡 <https://github.com/mitodl/my-app/issues/7|" in said
+    # Named and bracketed, so its state cannot read as the open issue's.
+    assert said.endswith(
+        "<https://github.com/mitodl/my-app/issues/9|its release issue>"
+        " (taken by Production)"
+    )
+    assert "no release issue found" not in said
+
+
+async def test_release_status_does_not_take_a_same_version_infra_gate_for_the_release(
+    repos, slack, monkeypatch
+):
+    """A release stuck after Production, re-gated by an infrastructure merge.
+
+    The infra gate's title names the in-flight version, but it is not the
+    release's own issue, so that issue is still looked up and linked.
+    """
+    gate = {**_INFRA_GATE, "title": "Release my-app infrastructure @ 2026.11.18.2"}
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[gate])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    lookup = AsyncMock(
+        return_value={
+            "url": "https://github.com/mitodl/my-app/issues/9",
+            "labels": ["ops:release", "ops:consumed"],
+        }
+    )
+    monkeypatch.setattr(bot.github, "release_issue_for_version", lookup)
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    lookup.assert_awaited_once()
+    assert slack.said.endswith(
+        "<https://github.com/mitodl/my-app/issues/9|its release issue>"
+        " (taken by Production)"
+    )
+
+
+@pytest.mark.parametrize("issues", [[], [_INFRA_GATE]])
+async def test_release_status_flags_a_failed_in_flight_check(
+    repos, slack, monkeypatch, issues
+):
+    """A failed branch lookup must not read as nothing in flight."""
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=issues)
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(side_effect=RuntimeError("GitHub is down")),
+    )
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    assert slack.said.endswith(" · ⚠️ could not check for an in-flight release")
+
+
+async def test_release_status_falls_back_when_the_issue_lookup_fails(
+    repos, slack, monkeypatch
+):
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_INFRA_GATE])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "release_issue_for_version",
+        AsyncMock(side_effect=RuntimeError("GitHub is down")),
+    )
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    said = slack.said
+    assert "🟡 <https://github.com/mitodl/my-app/issues/7|" in said
+    assert "no release issue found" not in said
+    assert "🚧 in flight: " in said
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Release my-app 2026.11.18.2", "Release my-app"],
+)
+async def test_release_status_does_not_look_up_the_issue_it_already_shows(
+    repos, slack, monkeypatch, title
+):
+    issue = {
+        "number": 8,
+        "title": title,
+        "url": "https://github.com/mitodl/my-app/issues/8",
+        "body": "## Release 2026.11.18.2\n- [ ] **A** (#1) by a@x\n",
+        "labels": ["ops:release"],
+    }
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[issue])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_cut_today("2026.11.18.2")),
+    )
+    lookup = AsyncMock()
+    monkeypatch.setattr(bot.github, "release_issue_for_version", lookup)
+
+    await bot._cmd_release_status(
+        repos, slack.ack, slack.respond, _command("my-app"), {}
+    )
+
+    lookup.assert_not_awaited()
+    assert "(0/1 checked) · 🚧 in flight: " in slack.said
+
+
 # ---------------------------------------------------------------------------
 # /doof wait-for-checkboxes
 # ---------------------------------------------------------------------------
@@ -1069,6 +1324,36 @@ async def test_ready_to_promote_skips_either_ready_label_name(
     app.client.chat_postMessage.assert_not_awaited()
 
 
+async def test_ready_to_promote_skips_a_checked_infrastructure_only_issue(
+    repos, monkeypatch, caplog
+):
+    """Its checklist is its ol-infrastructure PRs; it has no version to promote."""
+    issue = {
+        "number": 2,
+        "title": "Release my-app infrastructure @ 2026.9.1.1",
+        "url": "https://github.com/mitodl/my-app/issues/2",
+        "body": (
+            "## Infrastructure changes (Production preview)\n\n"
+            "- [x] **Infra** ([ol-infrastructure#7]"
+            "(https://github.com/mitodl/ol-infrastructure/pull/7)) by carol@example.com"
+        ),
+        "labels": ["ops:release"],
+    }
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[issue])
+    )
+    add = AsyncMock()
+    monkeypatch.setattr(bot.github, "add_issue_label", add)
+    app = MagicMock()
+    app.client.chat_postMessage = AsyncMock()
+
+    assert await bot._notify_ready_to_promote(app, repos) is True
+
+    app.client.chat_postMessage.assert_not_awaited()
+    add.assert_not_awaited()
+    assert "no version header" not in caplog.text
+
+
 async def test_ready_to_promote_writes_the_ops_label(repos, monkeypatch):
     monkeypatch.setattr(
         bot.github, "open_release_issues", AsyncMock(return_value=[_ready_issue()])
@@ -1294,6 +1579,37 @@ async def test_rc_announcement_survives_a_failure_rendering_the_authors(
     assert "2026.9.2.1" in text
     assert _RC_ISSUE_URL in text
     assert "Still waiting on" not in text
+
+
+@pytest.mark.parametrize("label", ["ops:abandoned", "abandoned"])
+async def test_rc_announcement_of_an_abandoned_release_chases_nobody(
+    repos, slack_app, monkeypatch, label
+):
+    """The QA deploy can finish just after the abandon closed its issue.
+
+    Live on ol-analytics-api 2026-11-23: 2026.11.23.3 reached RC a minute
+    before its abandon, and the announcement asked its author to verify it.
+    """
+    issue = {**_issue(_MIXED_CHECKLIST), "labels": ["ops:release", label]}
+
+    text = await _announce_rc(repos, slack_app, monkeypatch, issue)
+
+    assert "2026.9.2.1 is deployed to RC, but the release was abandoned" in text
+    assert _RC_ISSUE_URL in text
+    assert "Still waiting on" not in text
+    assert "Check off" not in text
+    assert "<@" not in text
+
+
+async def test_rc_announcement_of_a_consumed_release_still_chases_authors(
+    repos, slack_app, monkeypatch
+):
+    """Only an abandoned label changes the announcement."""
+    issue = {**_issue(_MIXED_CHECKLIST), "labels": ["ops:release", "ops:consumed"]}
+
+    text = await _announce_rc(repos, slack_app, monkeypatch, issue)
+
+    assert "Still waiting on: <@UALICE>, <@UBOB>" in text
 
 
 async def test_production_announcement_does_not_chase_authors(
@@ -2459,6 +2775,48 @@ async def test_abandon_with_nothing_in_flight_only_cancels_requests(
     assert "nothing to abandon" in slack.said
 
 
+async def test_abandon_watches_its_build_for_the_requester(
+    repos, slack, monkeypatch, release_build_watch
+):
+    """A refused abandon leaves the release in flight; the watch says so."""
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=_record_trigger([]))
+    )
+
+    await bot._cmd_abandon(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "UDANA"}
+    )
+
+    release_build_watch.assert_called_once_with(
+        "my-app",
+        repos["my-app"],
+        "http://build/1",
+        requester="UDANA",
+        abandon_version="2026.9.9.1",
+    )
+
+
+async def test_abandon_with_nothing_in_flight_watches_nothing(
+    repos, slack, monkeypatch, release_build_watch
+):
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(bot.github, "in_flight_release", AsyncMock(return_value=None))
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    release_build_watch.assert_not_called()
+
+
 async def test_abandon_triggers_the_job_for_an_in_flight_release(
     repos, slack, monkeypatch
 ):
@@ -2479,12 +2837,308 @@ async def test_abandon_triggers_the_job_for_an_in_flight_release(
 
     assert calls == [("trigger", "my-app-pipeline", "abandon-my-app-release")]
     said = slack.said
-    # Not "Abandoning <version>": the job deletes whatever version the
-    # release resource's last `check` recorded, which can diverge from what
-    # in_flight_release reads fresh from GitHub branches.
+    # Not "Abandoning <version>": the job abandons what its own check finds
+    # in flight, read later than in_flight_release here.
     assert "abandon triggered" in said
     assert "last seen in flight" in said
     assert "2026.9.9.1" in said
+
+
+async def test_abandon_requests_the_release_it_saw_before_triggering(
+    repos, slack, monkeypatch, abandon_request
+):
+    """The job re-reads what is in flight; the request pins it to this release.
+
+    Without it, a supersede cut between this command and the build's check
+    is the release the build cancels.
+    """
+    calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+    abandon_request.side_effect = lambda repo, version: calls.append(
+        ("request", repo, version)
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=_record_trigger(calls))
+    )
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    assert calls == [
+        ("request", repos["my-app"].repo, "2026.9.9.1"),
+        ("trigger", "my-app-pipeline", "abandon-my-app-release"),
+    ]
+
+
+async def test_abandon_triggers_nothing_when_the_request_fails(
+    repos, slack, monkeypatch, abandon_request, release_build_watch
+):
+    """Without a request the job would refuse; say so here instead."""
+    trigger = AsyncMock()
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[_SHA])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+    abandon_request.side_effect = RuntimeError("branch gone")
+    monkeypatch.setattr(bot.concourse, "trigger_job", trigger)
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    trigger.assert_not_called()
+    release_build_watch.assert_not_called()
+    said = slack.said
+    assert "Could not request the abandon of `my-app` 2026.9.9.1" in said
+    assert "nothing abandoned" in said
+    # The hotfix requests are gone already; the reply must not hide that.
+    assert "Cancelled the pending hotfix of `aaaaaaa`" in said
+
+
+async def test_abandon_withdraws_its_request_when_the_trigger_fails(
+    repos, slack, monkeypatch, abandon_withdraw
+):
+    """Otherwise a later manual run of the job would cancel the release."""
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    abandon_withdraw.assert_awaited_once_with(repos["my-app"].repo, "2026.9.9.1")
+    assert "still pending" not in slack.said
+
+
+async def test_abandon_says_so_when_its_request_cannot_be_withdrawn(
+    repos, slack, monkeypatch, abandon_withdraw
+):
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    abandon_withdraw.side_effect = RuntimeError("github down")
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    said = slack.said
+    assert "Failed to trigger release abandon" in said
+    assert "abandon request for 2026.9.9.1 may still be pending" in said
+
+
+def _abandon_in_flight(monkeypatch, cancel=None):
+    """Put 2026.9.9.1 in flight for `my-app`, with no hotfix requests."""
+    monkeypatch.setattr(
+        bot.github, "cancel_hotfix_requests", cancel or AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "in_flight_release",
+        AsyncMock(return_value=_in_flight("2026.9.9.1", timedelta(days=1))),
+    )
+
+
+async def test_abandon_withdraws_a_request_that_failed_part_way(
+    repos, slack, monkeypatch, abandon_request, abandon_withdraw
+):
+    """GitHub can create the tag and then fail the response."""
+    _abandon_in_flight(monkeypatch)
+    abandon_request.side_effect = TimeoutError("read timed out")
+    monkeypatch.setattr(bot.concourse, "trigger_job", AsyncMock())
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    abandon_withdraw.assert_awaited_once_with(repos["my-app"].repo, "2026.9.9.1")
+    assert "may still be pending" not in slack.said
+
+
+async def test_abandon_says_a_failed_request_may_be_pending_if_not_withdrawn(
+    repos, slack, monkeypatch, abandon_request, abandon_withdraw
+):
+    _abandon_in_flight(monkeypatch)
+    abandon_request.side_effect = TimeoutError("read timed out")
+    abandon_withdraw.side_effect = RuntimeError("github down")
+    monkeypatch.setattr(bot.concourse, "trigger_job", AsyncMock())
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    said = slack.said
+    assert "nothing abandoned" in said
+    assert "abandon request for 2026.9.9.1 may still be pending" in said
+
+
+async def test_abandon_refuses_while_an_abandon_build_is_running(
+    repos, slack, monkeypatch, abandon_request, abandon_withdraw
+):
+    """That build needs its request; a second command could withdraw it."""
+    cancel = AsyncMock(return_value=[])
+    _abandon_in_flight(monkeypatch, cancel)
+    running = AsyncMock(return_value="http://ci/builds/7")
+    monkeypatch.setattr(bot.concourse, "active_build_url", running)
+    trigger = AsyncMock()
+    monkeypatch.setattr(bot.concourse, "trigger_job", trigger)
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    running.assert_awaited_once_with("my-app-pipeline", "abandon-my-app-release")
+    assert "already running: http://ci/builds/7" in slack.said
+    cancel.assert_not_awaited()
+    abandon_request.assert_not_awaited()
+    abandon_withdraw.assert_not_awaited()
+    trigger.assert_not_awaited()
+
+
+async def test_abandon_refuses_when_the_running_build_lookup_fails(
+    repos, slack, monkeypatch, abandon_request
+):
+    cancel = AsyncMock(return_value=[])
+    _abandon_in_flight(monkeypatch, cancel)
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    trigger = AsyncMock()
+    monkeypatch.setattr(bot.concourse, "trigger_job", trigger)
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    assert "Could not check whether an abandon build" in slack.said
+    cancel.assert_not_awaited()
+    abandon_request.assert_not_awaited()
+    trigger.assert_not_awaited()
+
+
+async def test_abandon_keeps_the_request_of_a_build_its_failed_trigger_created(
+    repos, slack, monkeypatch, abandon_withdraw, release_build_watch
+):
+    """A trigger can time out after Concourse created the build."""
+    _abandon_in_flight(monkeypatch)
+    newest = AsyncMock(side_effect=[8, 9])
+    monkeypatch.setattr(bot.concourse, "newest_build_id", newest)
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=TimeoutError("slow"))
+    )
+
+    await bot._cmd_abandon(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "UDANA"}
+    )
+
+    created = bot.concourse.build_url(9)
+    abandon_withdraw.assert_not_awaited()
+    assert "Release abandon triggered for `my-app`" in slack.said
+    assert f"Build: {created}" in slack.said
+    newest.assert_awaited_with("my-app-pipeline", "abandon-my-app-release")
+    release_build_watch.assert_called_once_with(
+        "my-app",
+        repos["my-app"],
+        created,
+        requester="UDANA",
+        abandon_version="2026.9.9.1",
+    )
+
+
+async def test_abandon_watches_a_build_its_failed_trigger_created_that_finished(
+    repos, slack, monkeypatch, abandon_withdraw, release_build_watch
+):
+    """It can delete the release and fail to retire its issue before the error.
+
+    The job is idle again by then, so only a build newer than the one seen
+    before the trigger shows it ran. The watch reports its failure.
+    """
+    _abandon_in_flight(monkeypatch)
+    monkeypatch.setattr(bot.concourse, "newest_build_id", AsyncMock(side_effect=[8, 9]))
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=TimeoutError("slow"))
+    )
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    bot.concourse.active_build_url.assert_awaited_once()
+    abandon_withdraw.assert_not_awaited()
+    assert "Failed to trigger" not in slack.said
+    release_build_watch.assert_called_once()
+    assert release_build_watch.call_args.args[2] == bot.concourse.build_url(9)
+
+
+async def test_abandon_withdraws_when_its_failed_trigger_created_no_build(
+    repos, slack, monkeypatch, abandon_withdraw, release_build_watch
+):
+    """An older build, however recent, is not one this trigger created."""
+    _abandon_in_flight(monkeypatch)
+    monkeypatch.setattr(bot.concourse, "newest_build_id", AsyncMock(side_effect=[8, 8]))
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=TimeoutError("slow"))
+    )
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    abandon_withdraw.assert_awaited_once_with(repos["my-app"].repo, "2026.9.9.1")
+    release_build_watch.assert_not_called()
+    assert "Failed to trigger release abandon" in slack.said
+
+
+async def test_abandon_refuses_when_it_cannot_read_the_newest_abandon_build(
+    repos, slack, monkeypatch, abandon_request
+):
+    """Without it, a failed trigger could not tell whether it created a build."""
+    cancel = AsyncMock(return_value=[])
+    _abandon_in_flight(monkeypatch, cancel)
+    monkeypatch.setattr(
+        bot.concourse, "newest_build_id", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    trigger = AsyncMock()
+    monkeypatch.setattr(bot.concourse, "trigger_job", trigger)
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    assert "Could not read `my-app`'s abandon builds" in slack.said
+    cancel.assert_not_awaited()
+    abandon_request.assert_not_awaited()
+    trigger.assert_not_awaited()
+
+
+async def test_abandon_keeps_the_request_when_it_cannot_tell_a_build_started(
+    repos, slack, monkeypatch, abandon_withdraw, release_build_watch
+):
+    _abandon_in_flight(monkeypatch)
+    monkeypatch.setattr(
+        bot.concourse,
+        "newest_build_id",
+        AsyncMock(side_effect=[8, RuntimeError("concourse down")]),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=TimeoutError("slow"))
+    )
+
+    await bot._cmd_abandon(repos, slack.ack, slack.respond, _command("my-app"), {})
+
+    abandon_withdraw.assert_not_awaited()
+    release_build_watch.assert_not_called()
+    said = slack.said
+    assert "Failed to trigger release abandon" in said
+    assert "request for 2026.9.9.1 is still pending" in said
+    assert "/jobs/abandon-my-app-release" in said
 
 
 async def test_abandon_reports_cancelled_hotfixes_when_the_trigger_fails(
@@ -3018,6 +3672,154 @@ async def test_a_second_click_cannot_promote_the_same_release_twice(repos, promo
     )
 
 
+async def _wait_on_held_app_lock(promotion, lookup) -> None:
+    """Run *promotion* while `my-app`'s lock is held; it must wait for it."""
+    lock = bot._app_lock("my-app")
+    await lock.acquire()
+    task = asyncio.create_task(promotion)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    lookup.assert_not_awaited()
+    lock.release()
+    await task
+    lookup.assert_awaited()
+
+
+async def test_promote_button_waits_for_another_release_command(repos, promote_api):
+    """An abandon in between could retire the issue the click is closing."""
+    await _wait_on_held_app_lock(
+        bot._handle_promote_button(
+            repos, AsyncMock(), _promote_body(), AsyncMock(), AsyncMock()
+        ),
+        promote_api.open_release_issues,
+    )
+    promote_api.close_release_issue.assert_awaited_once()
+
+
+async def test_promote_command_waits_for_another_release_command(
+    repos, slack, promote_api
+):
+    _titled(promote_api)
+    await _wait_on_held_app_lock(
+        bot._cmd_promote(
+            repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+        ),
+        promote_api.open_release_issues,
+    )
+    promote_api.close_release_issue.assert_awaited_once()
+
+
+def _titled(promote_api):
+    """Give the stub issue the title the command path reports."""
+    issue = {**promote_api.open_release_issues.return_value[0], "title": "Release"}
+    promote_api.open_release_issues.return_value = [issue]
+
+
+async def test_promote_command_refuses_while_an_abandon_build_runs(
+    repos, slack, promote_api, monkeypatch
+):
+    """The abandon releases the lock once queued; its build retires the issue."""
+    running = AsyncMock(return_value="http://ci/builds/7")
+    monkeypatch.setattr(bot.concourse, "active_build_url", running)
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    running.assert_awaited_once_with("my-app-pipeline", "abandon-my-app-release")
+    assert "an abandon build is running: http://ci/builds/7" in slack.said
+    promote_api.open_release_issues.assert_not_awaited()
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+async def test_promote_command_refuses_when_the_abandon_check_fails(
+    repos, slack, promote_api, monkeypatch
+):
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(side_effect=RuntimeError("down"))
+    )
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    assert "could not check whether an abandon build is running" in slack.said
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+async def test_promote_button_refuses_while_an_abandon_build_runs(
+    repos, promote_api, monkeypatch
+):
+    """Not terminal, so the button stays for once the abandon build is done."""
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(return_value="http://ci/builds/7")
+    )
+    client = AsyncMock()
+    say = AsyncMock()
+
+    await bot._handle_promote_button(repos, AsyncMock(), _promote_body(), say, client)
+
+    assert "an abandon build is running" in str(say.call_args.args[0])
+    promote_api.close_release_issue.assert_not_awaited()
+    client.chat_update.assert_not_awaited()
+
+
+async def test_promote_button_refuses_when_the_abandon_check_fails(
+    repos, promote_api, monkeypatch
+):
+    monkeypatch.setattr(
+        bot.concourse, "active_build_url", AsyncMock(side_effect=RuntimeError("down"))
+    )
+    say = AsyncMock()
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(), say, AsyncMock()
+    )
+
+    assert "could not check whether an abandon build" in str(say.call_args.args[0])
+    promote_api.close_release_issue.assert_not_awaited()
+
+
+def _record_lock_at_nudge(monkeypatch) -> list[bool]:
+    """Record whether `my-app`'s lock is held when the gate is nudged."""
+    held: list[bool] = []
+
+    async def nudge(_app_name, _cfg):
+        held.append(bot._app_lock("my-app").locked())
+        return "Deploying."
+
+    monkeypatch.setattr(bot, "_nudge_release_gate", nudge)
+    return held
+
+
+async def test_promote_command_releases_the_lock_before_the_nudge(
+    repos, slack, promote_api, monkeypatch
+):
+    """The nudge can take its full timeout; the next command need not wait."""
+    _titled(promote_api)
+    held = _record_lock_at_nudge(monkeypatch)
+
+    await bot._cmd_promote(
+        repos, slack.ack, slack.respond, _command("my-app"), {"user_id": "U1"}
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    assert held == [False]
+
+
+async def test_promote_button_releases_the_lock_before_the_nudge(
+    repos, promote_api, monkeypatch
+):
+    held = _record_lock_at_nudge(monkeypatch)
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(), AsyncMock(), AsyncMock()
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    assert held == [False]
+
+
 async def test_a_broken_message_edit_does_not_stop_the_promotion(repos, promote_api):
     """Slack refusing the edit is cosmetic; the deploy must still go out."""
     client = AsyncMock()
@@ -3225,8 +4027,11 @@ async def test_promote_never_claims_a_deploy_started(
     assert "approved" in said
     assert "triggered" not in said
     assert "deploy started" not in said
-    assert "within 5m" in said
+    assert ("(within 5m)" in said) is check_fails
     assert ("could not confirm that Concourse checked" in said) is check_fails
+    assert (
+        "Promotion to production will start automatically within 5 minutes." in said
+    ) is not check_fails
 
 
 async def test_promote_button_reports_success_when_the_gate_check_fails(
@@ -4558,7 +5363,7 @@ def _build_statuses(monkeypatch, *statuses):
     monkeypatch.setattr(bot.asyncio, "sleep", AsyncMock())
 
 
-async def _watch(repos, hotfix_shas=None):
+async def _watch(repos, hotfix_shas=None, *, abandon_version=None):
     app = MagicMock()
     app.client.chat_postMessage = AsyncMock()
     await bot._watch_release_build(
@@ -4569,8 +5374,210 @@ async def _watch(repos, hotfix_shas=None):
         "C123",
         requester="UDANA",
         hotfix_shas=hotfix_shas,
+        abandon_version=abandon_version,
     )
     return app.client.chat_postMessage
+
+
+_ABANDONED_ISSUE_URL = "https://github.com/mitodl/my-app/issues/170"
+
+
+def _abandon_issue(state: str, labels: list[str]) -> dict[str, object]:
+    return {
+        "number": 170,
+        "url": _ABANDONED_ISSUE_URL,
+        "title": "Release my-app 2026.8.3.1",
+        "body": "## Release 2026.8.3.1",
+        "labels": labels,
+        "state": state,
+    }
+
+
+_NEWER_IN_FLIGHT = {
+    "version": "2026.8.4.1",
+    "branch": "releases/2026.8.4.1",
+    "url": "https://github.com/mitodl/my-app/tree/releases/2026.8.4.1",
+}
+
+
+async def _watch_failed_abandon(
+    repos, monkeypatch, *, in_flight, issue=None, target_in_flight=None
+):
+    """Fail an abandon build of 2026.8.3.1 and return the posted text.
+
+    *target_in_flight* defaults to whether *in_flight* is that release.
+    """
+    if target_in_flight is None:
+        target_in_flight = bool(in_flight) and in_flight["version"] == "2026.8.3.1"
+    _build_statuses(monkeypatch, "started", "failed")
+    monkeypatch.setattr(
+        bot.github, "in_flight_release", AsyncMock(return_value=in_flight)
+    )
+    monkeypatch.setattr(
+        bot.github, "release_branch_exists", AsyncMock(return_value=target_in_flight)
+    )
+    lookup = AsyncMock(return_value=issue)
+    monkeypatch.setattr(bot.github, "release_issue_for_version", lookup)
+    post = await _watch(repos, abandon_version="2026.8.3.1")
+    return post.call_args.kwargs["text"], lookup
+
+
+async def test_a_failed_abandon_build_says_the_release_is_still_in_flight(
+    repos, monkeypatch
+):
+    text, lookup = await _watch_failed_abandon(repos, monkeypatch, in_flight=_IN_FLIGHT)
+
+    assert text.splitlines()[0] == (
+        f"❌ <@UDANA> `my-app` abandon build of 2026.8.3.1 failed: {_BUILD_URL}"
+    )
+    assert "still in flight, so nothing was abandoned" in text
+    assert "To try again: `/doof abandon my-app`" in text
+    assert "supersede" not in text
+    lookup.assert_not_called()
+
+
+async def test_a_failed_abandon_never_suggests_cancelling_a_newer_release(
+    repos, monkeypatch
+):
+    """`/doof abandon` cancels the newest release, which is not the target."""
+    text, _ = await _watch_failed_abandon(
+        repos, monkeypatch, in_flight=_NEWER_IN_FLIGHT, target_in_flight=True
+    )
+
+    assert "2026.8.3.1 is still in flight, so nothing was abandoned" in text
+    assert "would cancel that one, not 2026.8.3.1" in text
+    assert "To try again" not in text
+
+
+async def test_a_newer_release_does_not_hide_the_targets_open_issue(repos, monkeypatch):
+    """The build deleted the target, its issue put failed, then B was cut."""
+    text, lookup = await _watch_failed_abandon(
+        repos,
+        monkeypatch,
+        in_flight=_NEWER_IN_FLIGHT,
+        issue=_abandon_issue("open", ["ops:release"]),
+    )
+
+    lookup.assert_awaited_once_with("mitodl/my-app", "2026.8.3.1")
+    assert f"<{_ABANDONED_ISSUE_URL}|#170> is still open" in text
+    assert "label it `ops:abandoned` and close it" in text
+    assert "2026.8.4.1" in text
+    assert "did not touch it" in text
+    assert "/doof abandon" not in text
+
+
+async def test_an_abandoned_issue_left_open_is_reported_as_open(repos, monkeypatch):
+    """Labelled but not closed: nothing ships, but nobody closes it either."""
+    text, _ = await _watch_failed_abandon(
+        repos,
+        monkeypatch,
+        in_flight=None,
+        issue=_abandon_issue("open", ["ops:release", "ops:abandoned"]),
+    )
+
+    assert "labelled `ops:abandoned` but still open: close it" in text
+    assert "nothing left to do" not in text
+
+
+async def test_an_abandon_that_failed_after_deleting_names_the_open_issue(
+    repos, monkeypatch
+):
+    """The release put succeeded and the issue put did not.
+
+    The branch and tag are gone, the issue is open and unlabelled, and closing
+    it would start a Production deploy of a release that no longer exists.
+    """
+    text, lookup = await _watch_failed_abandon(
+        repos,
+        monkeypatch,
+        in_flight=None,
+        issue=_abandon_issue("open", ["ops:release"]),
+    )
+
+    lookup.assert_awaited_once_with("mitodl/my-app", "2026.8.3.1")
+    assert f"<{_ABANDONED_ISSUE_URL}|#170> is still open" in text
+    assert "label it `ops:abandoned` and close it" in text
+    assert "finished or abandoned another way" not in text
+
+
+async def test_an_abandon_that_failed_after_retiring_the_issue_needs_nothing(
+    repos, monkeypatch
+):
+    text, _ = await _watch_failed_abandon(
+        repos,
+        monkeypatch,
+        in_flight=None,
+        issue=_abandon_issue("closed", ["ops:release", "ops:abandoned"]),
+    )
+
+    assert "nothing left to do" in text
+    assert "label it" not in text
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [None, _abandon_issue("closed", ["ops:release", "ops:consumed"])],
+    ids=["no issue", "consumed"],
+)
+async def test_a_failed_abandon_of_a_release_gone_another_way_says_so(
+    repos, monkeypatch, issue
+):
+    text, _ = await _watch_failed_abandon(
+        repos, monkeypatch, in_flight=None, issue=issue
+    )
+
+    assert "finished or abandoned another way" in text
+    assert "label it" not in text
+    assert "/doof release" not in text
+
+
+async def test_a_failed_abandon_that_cannot_check_in_flight_never_suggests_a_retry(
+    repos, monkeypatch
+):
+    """`/doof abandon` cancels the newest release, which may not be the target."""
+    _build_statuses(monkeypatch, "failed")
+    monkeypatch.setattr(
+        bot.github,
+        "release_branch_exists",
+        AsyncMock(side_effect=RuntimeError("api down")),
+    )
+    monkeypatch.setattr(bot.github, "in_flight_release", AsyncMock(return_value=None))
+
+    post = await _watch(repos, abandon_version="2026.8.3.1")
+    text = post.call_args.kwargs["text"]
+
+    assert "abandon build of 2026.8.3.1 failed" in text
+    assert "`/doof release-status my-app`" in text
+    assert "`/doof abandon my-app`" not in text
+    assert "label it `ops:abandoned` and close it" in text
+
+
+async def test_a_failed_abandon_whose_issue_cannot_be_read_says_to_check_it(
+    repos, monkeypatch
+):
+    _build_statuses(monkeypatch, "errored")
+    monkeypatch.setattr(bot.github, "in_flight_release", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        bot.github, "release_branch_exists", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "release_issue_for_version",
+        AsyncMock(side_effect=RuntimeError("api down")),
+    )
+
+    post = await _watch(repos, abandon_version="2026.8.3.1")
+    text = post.call_args.kwargs["text"]
+
+    assert "abandon build of 2026.8.3.1 errored" in text
+    assert "could not be checked" in text
+    assert "label it `ops:abandoned` and close it" in text
+
+
+async def test_a_successful_abandon_build_posts_nothing(repos, monkeypatch):
+    _build_statuses(monkeypatch, "pending", "succeeded")
+
+    (await _watch(repos, abandon_version="2026.8.3.1")).assert_not_awaited()
 
 
 async def test_a_failed_release_build_says_how_to_supersede_what_it_cut(
@@ -4680,3 +5687,232 @@ async def test_a_failure_report_survives_not_knowing_what_is_in_flight(
 
     assert "release build failed" in text
     assert "To try again: `/doof release my-app`, which says if" in text
+
+
+# ---------------------------------------------------------------------------
+# promote refuses an unchecked checklist, unless overridden
+# ---------------------------------------------------------------------------
+
+_UNCHECKED_BODY = (
+    "## Release 2026.9.5.1\n\n"
+    "- [x] **A** (#1) by alice@example.com\n"
+    "- [ ] **B** (#2) by bob@example.com\n"
+)
+
+
+@pytest.fixture
+def checklist_api(monkeypatch):
+    """Stub the calls behind `/doof promote`, with one box left unchecked."""
+    api = MagicMock()
+    api.open_release_issues = AsyncMock(
+        return_value=[
+            {
+                "number": 7,
+                "title": "Release my-app",
+                "url": "http://issue/7",
+                "body": _UNCHECKED_BODY,
+                "labels": ["ops:release"],
+            }
+        ]
+    )
+    api.close_release_issue = AsyncMock()
+    api.override_and_close = AsyncMock()
+    for name in ("open_release_issues", "close_release_issue", "override_and_close"):
+        monkeypatch.setattr(bot.github, name, getattr(api, name))
+    monkeypatch.setattr(bot.concourse, "check_resource", AsyncMock())
+    monkeypatch.setattr(
+        slack_users, "format_authors", AsyncMock(return_value="<@UBOB>")
+    )
+    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C123"))
+    app = MagicMock()
+    app.client = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", app)
+    api.slack_client = app.client
+    return api
+
+
+async def test_promote_refuses_unchecked_boxes_and_names_who(
+    repos, slack, checklist_api
+):
+    """Production would refuse the close, so the bot refuses it first."""
+    await bot._cmd_promote(repos, slack.ack, slack.respond, _command("my-app"), _ctx())
+
+    checklist_api.close_release_issue.assert_not_awaited()
+    checklist_api.override_and_close.assert_not_awaited()
+    assert "1 box(es)" in slack.said
+    assert "waiting on <@UBOB>" in slack.said
+    assert "/doof promote my-app override <reason>" in slack.said
+
+
+async def test_promote_override_closes_with_the_label_and_records_why(
+    repos, slack, checklist_api
+):
+    """The override closes through the path that labels first, never a bare close."""
+    command = dict(
+        _command("my-app override prod is down @mitodl/everyone"),
+        channel_id="CELSEWHERE",
+    )
+
+    await bot._cmd_promote(repos, slack.ack, slack.respond, command, _ctx())
+
+    checklist_api.close_release_issue.assert_not_awaited()
+    repo, number, comment = checklist_api.override_and_close.call_args.args
+    assert (repo, number) == ("mitodl/my-app", 7)
+    assert "<@U1>" in comment
+    # In an indented code block, so the @mention notifies nobody on GitHub.
+    assert "\n\n    prod is down @mitodl/everyone\n" in comment
+    assert "- [ ] **B** (#2) by bob@example.com" in comment
+    assert "skipping the checklist" in slack.said
+    # Run from another channel, so the app's channel hears about it too.
+    post = checklist_api.slack_client.chat_postMessage.call_args.kwargs
+    assert post["channel"] == "C123"
+    assert "prod is down" in post["text"]
+
+
+async def test_promote_override_that_fails_announces_nothing(
+    repos, slack, checklist_api
+):
+    """A label that did not stick must not read as a release on its way."""
+    checklist_api.override_and_close.side_effect = RuntimeError("did not stick")
+    command = dict(_command("my-app override hotfix"), channel_id="CELSEWHERE")
+
+    await bot._cmd_promote(repos, slack.ack, slack.respond, command, _ctx())
+
+    assert "Failed to promote" in slack.said
+    assert "skipping the checklist" not in slack.said
+    checklist_api.slack_client.chat_postMessage.assert_not_awaited()
+
+
+async def test_promote_override_is_not_posted_twice_in_the_apps_channel(
+    repos, slack, checklist_api
+):
+    command = dict(_command("my-app override hotfix"), channel_id="C123")
+
+    await bot._cmd_promote(repos, slack.ack, slack.respond, command, _ctx())
+
+    checklist_api.override_and_close.assert_awaited_once()
+    checklist_api.slack_client.chat_postMessage.assert_not_awaited()
+
+
+@pytest.mark.parametrize("text", ["my-app override", "my-app now", "my-app overide x"])
+async def test_promote_refuses_a_malformed_override(repos, slack, checklist_api, text):
+    """An override needs the word and a reason; anything else is a typo."""
+    await bot._cmd_promote(repos, slack.ack, slack.respond, _command(text), _ctx())
+
+    checklist_api.close_release_issue.assert_not_awaited()
+    assert "Usage: `/doof promote <app> [override <reason>]`" in slack.said
+
+
+async def test_promote_passes_an_issue_with_no_checklist(repos, slack, checklist_api):
+    """An infrastructure-only release has no boxes to check."""
+    checklist_api.open_release_issues.return_value[0]["body"] = "## Release x\n"
+
+    await bot._cmd_promote(repos, slack.ack, slack.respond, _command("my-app"), _ctx())
+
+    checklist_api.close_release_issue.assert_awaited_once()
+    checklist_api.override_and_close.assert_not_awaited()
+
+
+async def test_promote_button_rechecks_the_checklist_on_click(repos, checklist_api):
+    """A box unchecked after the button was posted makes the click a refusal."""
+    say = AsyncMock()
+    client = AsyncMock()
+
+    await bot._handle_promote_button(repos, AsyncMock(), _promote_body(), say, client)
+
+    checklist_api.close_release_issue.assert_not_awaited()
+    # Left clickable: checking the box and clicking again is the retry.
+    client.chat_update.assert_not_awaited()
+    assert "1 box(es)" in str(say.call_args.args[0])
+
+
+def _ctx():
+    return {"user_id": "U1"}
+
+
+def _stuck_result():
+    pr = bot.security_fix_owners.FixPR("mitodl/repo", 4, "fix", "https://x/4", ("al",))
+    return bot.security_fix_owners.RepoResult(
+        "mitodl/repo",
+        follow_ups=[
+            bot.security_fix_owners.FollowUp(pr, datetime.now(tz=UTC) - timedelta(9))
+        ],
+    )
+
+
+async def test_security_follow_ups_are_only_logged_in_a_dry_run(monkeypatch, caplog):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    settings = bot.security_fix_owners.Settings()
+
+    with caplog.at_level("INFO"):
+        ok = await bot._post_security_follow_ups([_stuck_result()], settings)
+
+    assert ok is True
+    client.chat_postMessage.assert_not_awaited()
+    assert "repo#4" in caplog.text
+
+
+async def test_security_follow_ups_post_once_with_mentions(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    monkeypatch.setattr(bot.slack_users, "mention", AsyncMock(return_value="<@U1>"))
+    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._post_security_follow_ups([_stuck_result()], settings) is True
+
+    (call,) = client.chat_postMessage.await_args_list
+    assert call.kwargs["channel"] == "C9"
+    assert "owners <@U1>, first assigned 9 days ago" in call.kwargs["text"]
+    bot.slack_channels.resolve.assert_awaited_once_with(client, "devops-warnings")
+
+
+async def test_security_follow_ups_post_nothing_when_nothing_is_stuck(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    settings = bot.security_fix_owners.Settings(post=True)
+    results = [bot.security_fix_owners.RepoResult("mitodl/repo")]
+
+    assert await bot._post_security_follow_ups(results, settings) is True
+    client.chat_postMessage.assert_not_awaited()
+
+
+async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock(side_effect=RuntimeError("channel_not_found"))
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    monkeypatch.setattr(bot.slack_users, "mention", AsyncMock(return_value="<@U1>"))
+    monkeypatch.setattr(bot.slack_channels, "resolve", AsyncMock(return_value="C9"))
+    monkeypatch.setattr(
+        bot.security_fix_owners, "run_sync", lambda *_: [_stuck_result()]
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatch):
+    result = bot.security_fix_owners.RepoResult(
+        "mitodl/repo", follow_up_error="alerts: 403"
+    )
+    monkeypatch.setattr(bot.security_fix_owners, "run_sync", lambda *_: [result])
+    settings = bot.security_fix_owners.Settings()
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+async def test_security_follow_ups_report_a_failed_mention_lookup(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    monkeypatch.setattr(
+        bot.slack_users, "mention", AsyncMock(side_effect=RuntimeError("ratelimited"))
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._post_security_follow_ups([_stuck_result()], settings) is False
+    client.chat_postMessage.assert_not_awaited()

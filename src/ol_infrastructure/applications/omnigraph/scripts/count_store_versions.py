@@ -8,12 +8,23 @@ else in the stack reports them. The Loki rules in
 ``infrastructure/grafana_alerting/log_rules/omnigraph_versions.py`` read the
 lines this prints.
 
-One line per graph, for example::
+One line per graph root, for example::
 
     event=omnigraph_versions graph=council manifest_versions=4680
     table_versions=4645 versions=9325
 
 (wrapped here; it is one line).
+
+``graph`` is the graph ID on both root layouts. A format-14 (v2 ledger) root
+keeps a graph at ``graphs/<id>.omni``. A 0.18 (v5 ledger) root keeps it at
+``graphs/<id>.<ULID>.omni``, with a new ULID each time the graph is created, so
+a cutover to a new root or a remove-and-redeclare changes it. The ULID goes in
+its own ``incarnation`` field, after ``graph``, and is absent on a v2 root.
+Each root is counted on its own line rather than summed into one per graph,
+because cleanup of the live graph never touches a removed creation's files:
+removal deletes the old root, but late writes from the removed graph can still
+land there (omnigraph v0.18.0 release notes). The rules fold incarnations with
+``max by (cluster, graph)``, so the alert labels do not change with it.
 
 ``manifest_versions`` is ``__manifest/_versions/`` plus every
 ``__manifest/tree/<branch>/_versions/``: cleanup reads all of them and removes
@@ -38,19 +49,27 @@ from collections.abc import Iterable
 EVENT = "omnigraph_versions"
 
 # `aws s3 ls --recursive` prints "<date> <time> <size> <key>", with the key
-# relative to the bucket.
+# relative to the bucket. The incarnation is a canonical ULID (26 Crockford
+# base32 characters, uppercase, the first at most 7), the form omnigraph 0.18
+# itself requires when it parses a root's name back into a graph ID
+# (omnigraph-cluster graph_id.rs, managed_graph_id). Anchoring on that shape
+# leaves any other dotted name whole.
 _VERSION_KEY = re.compile(
-    r"(?:^|/)graphs/(?P<graph>[^/]+)\.omni/(?P<dataset>.+)/_versions/[^/]+$"
+    r"(?:^|/)graphs/(?P<graph>[^/]+?)"
+    r"(?:\.(?P<incarnation>[0-7][0-9A-HJKMNP-TV-Z]{25}))?"
+    r"\.omni/(?P<dataset>.+)/_versions/[^/]+$"
 )
 
 
-def count_versions(listing: Iterable[str]) -> dict[str, Counter[str]]:
-    """Tally ``manifest`` and ``table`` version objects per graph id.
+def count_versions(listing: Iterable[str]) -> dict[tuple[str, str], Counter[str]]:
+    """Tally ``manifest`` and ``table`` version objects per graph root.
 
     :param listing: lines of ``aws s3 ls --recursive`` output.
-    :returns: graph id -> counter keyed ``manifest`` and ``table``.
+    :returns: (graph id, incarnation) -> counter keyed ``manifest`` and
+        ``table``. The incarnation is ``""`` for a v2 root's
+        ``graphs/<id>.omni``.
     """
-    counts: dict[str, Counter[str]] = {}
+    counts: dict[tuple[str, str], Counter[str]] = {}
     for line in listing:
         fields = line.split(None, 3)
         if len(fields) != 4:  # noqa: PLR2004
@@ -59,18 +78,20 @@ def count_versions(listing: Iterable[str]) -> dict[str, Counter[str]]:
         if match is None:
             continue
         kind = "manifest" if match["dataset"].startswith("__manifest") else "table"
-        counts.setdefault(match["graph"], Counter())[kind] += 1
+        root = (match["graph"], match["incarnation"] or "")
+        counts.setdefault(root, Counter())[kind] += 1
     return counts
 
 
-def render(counts: dict[str, Counter[str]]) -> list[str]:
-    """One logfmt line per graph, sorted by graph id."""
+def render(counts: dict[tuple[str, str], Counter[str]]) -> list[str]:
+    """One logfmt line per graph root, sorted by graph id then incarnation."""
     return [
         f"event={EVENT} graph={graph}"
-        f" manifest_versions={tally['manifest']}"
+        + (f" incarnation={incarnation}" if incarnation else "")
+        + f" manifest_versions={tally['manifest']}"
         f" table_versions={tally['table']}"
         f" versions={tally['manifest'] + tally['table']}"
-        for graph, tally in sorted(counts.items())
+        for (graph, incarnation), tally in sorted(counts.items())
     ]
 
 

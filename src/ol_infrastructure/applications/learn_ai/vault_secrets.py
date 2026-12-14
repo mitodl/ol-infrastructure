@@ -17,7 +17,12 @@ from ol_infrastructure.lib.opik import (
     OPIK_SDK_VAULT_MOUNT,
     opik_sdk_vault_path,
 )
-from ol_infrastructure.lib.secret_env import Template, VaultSecret, env_names
+from ol_infrastructure.lib.secret_env import (
+    Template,
+    VaultSecret,
+    env_names,
+    secret_named,
+)
 
 
 def vault_secrets(
@@ -88,16 +93,34 @@ def vault_secrets(
     ]
 
 
-def secret_named(secrets: Iterable[VaultSecret], name: str) -> VaultSecret:
-    """Return the secret called ``name``.
+def memory_exchange_secret() -> VaultSecret:
+    """Describe learn-ai's learner-memory exchange client, read where memory is on.
 
-    :raises KeyError: If there is none. A bare ``StopIteration`` would surface
-        from inside a Pulumi ``apply`` as a ``RuntimeError`` that names nothing.
+    ol-learn-ai-client (``secret-operations/sso/learn-ai``, which the keycloak
+    substructure's olapps.py writes) exchanges a learner's forwarded session
+    token for one the memory service accepts (``ol_llm.memory``). It is not in
+    ``vault_secrets``, so environments without the memory service and local dev
+    don't get it.
     """
-    secret = next((secret for secret in secrets if secret.name == name), None)
-    if secret is None:
-        raise KeyError(name)
-    return secret
+    return VaultSecret(
+        name="learn-ai-memory-exchange",
+        kind="static",
+        mount="secret-operations",
+        mount_type="kv-v1",
+        path="sso/learn-ai",
+        env={
+            "OL_LLM_MEMORY_EXCHANGE_CLIENT_ID": Template(
+                '{{ get .Secrets "client_id" }}'
+            ),
+            "OL_LLM_MEMORY_EXCHANGE_CLIENT_SECRET": Template(
+                '{{ get .Secrets "client_secret" }}'
+            ),
+            # The secret's url is the olapps realm's.
+            "OL_LLM_MEMORY_TOKEN_URL": Template(
+                '{{ get .Secrets "url" }}/protocol/openid-connect/token'
+            ),
+        },
+    )
 
 
 def undescribed_static_keys(keys: Iterable[str]) -> list[str]:

@@ -185,24 +185,7 @@ prune_orphan_repos() {
     return 0
 }
 
-# ---------------------------------------------------------------------------
-# Registry backend check. Apart from the orphan sweep above, this janitor
-# leaves the registry to zot — so a machine still on the pre-2026-07
-# registry:2 container has NO registry retention at all and will regrow
-# unbounded. setup.sh prints migration instructions, but plenty of setups
-# never re-run it; this warning runs where everyone actually is (tilt up).
-# ---------------------------------------------------------------------------
-warn_if_not_zot() {
-    local image
-    image="$(docker inspect k3d-registry.localhost --format '{{.Config.Image}}' 2>/dev/null)" || return 0
-    case "$image" in *zot*) return 0 ;; esac
-    log "WARNING: registry is '$image', not zot — it has no retention and will grow unbounded."
-    log "WARNING: migrate (registry contents are disposable; Tilt re-pushes on next build):"
-    log "WARNING:   k3d registry delete k3d-registry.localhost && ./local-dev/scripts/setup.sh"
-}
-
 run_cycle() {
-    warn_if_not_zot
     prune_local_tags
     prune_build_cache
     prune_orphan_repos

@@ -179,12 +179,14 @@ class _AccessControlProvider(dynamic.ResourceProvider):
             return client.get(path)
         return client.get(path, fields=self.fields)
 
+    # The hooks below are positional-only so overrides may name an unused
+    # parameter with a leading underscore.
     def _create_body(
-        self, client: OpenMetadataClient, props: dict[str, Any]
+        self, client: OpenMetadataClient, props: dict[str, Any], /
     ) -> dict[str, Any]:
         raise NotImplementedError
 
-    def _held(self, entity: dict[str, Any], prop: str) -> Any:
+    def _held(self, entity: dict[str, Any], prop: str, /) -> Any:
         """Return what the server holds for a managed property, in the form its
         declared value is compared in.
         """
@@ -194,7 +196,7 @@ class _AccessControlProvider(dynamic.ResourceProvider):
         return props[prop]
 
     def _value(
-        self, _client: OpenMetadataClient, props: dict[str, Any], prop: str
+        self, _client: OpenMetadataClient, props: dict[str, Any], prop: str, /
     ) -> Any:
         """Return the value a PATCH sets for a managed property."""
         return props[prop]
@@ -445,7 +447,7 @@ class OpenMetadataOrganizationPoliciesProvider(_AccessControlProvider):
             )
             raise ValueError(msg)
 
-    def delete(self, _id: str, props: dict[str, Any]) -> None:
+    def delete(self, id_: str, props: dict[str, Any]) -> None:  # noqa: ARG002
         # Leave the policies as they are: dropping this resource stops managing
         # them, and removing OrganizationPolicy would take every user's
         # owner-based edit rights with it.

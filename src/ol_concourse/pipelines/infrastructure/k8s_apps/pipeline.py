@@ -1,6 +1,7 @@
 # ruff: noqa: PLR0913, E501
 """Generate Concourse pipeline definitions for building and deploying dockerized applications to Kubernetes via Pulumi."""
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -1055,7 +1056,7 @@ ABANDONED_LABELS = [ABANDONED_LABEL, "abandoned"]
 # old input versions, which may no longer exist). The release bot reports an
 # approved issue that Production has not taken.
 RELEASE_RESOURCE_TYPE_TAGS = {
-    "release": "326785450cb268077186cd220ea3b2d92b1ca918",  # pragma: allowlist secret
+    "release": "37aaf9b68740762962f504e4e71b1624ee3c1ad4",  # pragma: allowlist secret
     "github-issues": "9ab0f9739aa61b39071be0022dcaec1bc8f0688c",  # pragma: allowlist secret
     "github-deployments": "efb28bc297f104f4bc8d63e33d07b114f710e2b3",  # pragma: allowlist secret
 }
@@ -1362,6 +1363,36 @@ def _checkout_release_task(main_repo: Resource, output: Identifier) -> TaskStep:
     )
 
 
+# Inlined like the scripts below; see its header for why it exists.
+_PREPARE_HOTFIX_SOURCE_SCRIPT = (
+    Path(__file__).parent / "scripts" / "prepare_hotfix_source.sh"
+).read_text()
+PREPARE_HOTFIX_SOURCE_TASK_NAME = "prepare-hotfix-source"
+
+
+def _prepare_hotfix_source_task(release_res: Resource, main_repo: Resource) -> TaskStep:
+    """Put a hotfix's tree in *main_repo* so bump-version bumps what is cut.
+
+    A no-op for a normal release. Goes right before bump_version_task in a
+    cut job; see prepare_hotfix_source.sh.
+    """
+    return TaskStep(
+        task=Identifier(PREPARE_HOTFIX_SOURCE_TASK_NAME),
+        config=TaskConfig(
+            platform=Platform.linux,
+            image_resource=TASK_IMAGE,
+            inputs=[Input(name=release_res.name), Input(name=main_repo.name)],
+            outputs=[Output(name=main_repo.name)],
+            params={
+                "REPO": str(main_repo.name),
+                "RELEASE": str(release_res.name),
+                "BRANCH": main_repo.source["branch"],
+            },
+            run=Command(path="sh", args=["-euc", _PREPARE_HOTFIX_SOURCE_SCRIPT]),
+        ),
+    )
+
+
 # Inlined into the Production job's check task, so the generated pipeline
 # carries the script itself rather than fetching it at run time. See the
 # script's docstring for why the check exists.
@@ -1474,6 +1505,10 @@ _CLASSIFY_SCRIPT = (
 ).read_text()
 CLASSIFY_TASK_NAME = "classify-promotion"
 PROMOTION_DIR = "promotion"
+# Written next to the preview summary by ol-concourse's Pulumi resource
+# (DEPLOYED_REVISION_SUFFIX in resources/pulumi/concourse.py): the commit
+# Production was last deployed from. Absent when the resource cannot tell.
+PREVIEW_DEPLOYED_REVISION_FILE = f"{PREVIEW_SUMMARY_FILENAME}.deployed-revision"
 CACHE_BUST_TASK_NAME = "cache-bust"
 CACHE_BUST_DIR = "cache-bust"
 
@@ -1628,8 +1663,10 @@ def _classify_promotion_task(
     """Compose the release issue's title and body from the Production preview.
 
     *pulumi_code* is the ol-infrastructure checkout the preview ran from; its
-    commit goes into the body for the Production job to check. Both are None
-    for a tag-only release, which has no preview: the body is the checklist.
+    commit goes into the body for the Production job to check, and its history
+    since Production's last deploy, under the paths it watches, becomes the
+    body's ol-infrastructure checklist. Both are None for a tag-only release,
+    which has no preview: the body is the checklist.
     """
     preview_inputs: list[Input] = []
     preview_params: dict[str, str] = {}
@@ -1647,6 +1684,14 @@ def _classify_promotion_task(
             ),
             "INFRA_REF_FILE": f"{pulumi_code.name}/.git/ref",
             "INFRA_REPO_URL": pulumi_code.source["uri"],
+            "INFRA_REPO_DIR": str(pulumi_code.name),
+            # git_repo may hold the paths as Path objects.
+            "INFRA_PATHS": json.dumps(
+                [str(path) for path in pulumi_code.source.get("paths") or []]
+            ),
+            "DEPLOYED_REVISION_FILE": (
+                f"{pulumi_resource.name}/{PREVIEW_DEPLOYED_REVISION_FILE}"
+            ),
         }
     return TaskStep(
         task=Identifier(CLASSIFY_TASK_NAME),
@@ -1844,6 +1889,7 @@ def _build_release_image_job(
             file=f"{release_res.name}/hotfix",
             reveal=True,
         ),
+        _prepare_hotfix_source_task(release_res, main_repo),
         bump_version_task(
             version_file=f"{release_res.name}/version",
             repository=str(main_repo.name),
@@ -1918,9 +1964,28 @@ def _build_abandon_release_job(
     only after the release put succeeds, so a refused abandon (a version that
     is not in flight) leaves its issue alone.
 
+    The release to cancel is read from the ``in_flight`` file, not
+    ``version``. A manually triggered build checks its inputs first, and once
+    the tracked branch has commits past the release in flight, that check's
+    newest version is the *next* release, with ``in_flight`` naming the real
+    one. Abandoning ``version`` then found nothing to delete and succeeded,
+    and the release and its gate issue survived (ol-analytics-api,
+    2026-11-23). An empty ``in_flight`` means nothing is in flight, and the
+    ``assert-release-in-flight`` task fails the build before either put runs.
+
+    ``in_flight`` is read when the build runs, not when it was triggered, and
+    the job takes no parameters. A release cut in between, e.g. by `/doof
+    release <app> supersede`, would be the one cancelled. So the put sets
+    ``require_request``: the release resource refuses a version that no
+    ``abandon-request/<version>`` tag names, before it deletes anything, and
+    `/doof abandon` pushes that tag for the release it saw before it
+    triggers the job. A manual trigger from the Concourse UI with no request
+    is refused the same way.
+
     *serial_groups* puts the job in the release's serial group, as the
     tag-only pipeline does; see _build_tag_release_pipeline.
     """
+    in_flight_file = f"{release_res.name}/in_flight"
     return Job(
         name=Identifier(f"abandon-{app_name}-release"),
         build_log_retention={"builds": 10},
@@ -1928,9 +1993,30 @@ def _build_abandon_release_job(
         plan=[
             GetStep(get=release_res.name, trigger=False),
             GetStep(get=main_repo.name, trigger=False),
+            TaskStep(
+                task=Identifier("assert-release-in-flight"),
+                config=TaskConfig(
+                    platform=Platform.linux,
+                    image_resource=TASK_IMAGE,
+                    inputs=[Input(name=release_res.name)],
+                    params={"IN_FLIGHT_FILE": in_flight_file},
+                    run=Command(
+                        path="sh",
+                        args=[
+                            "-euc",
+                            'if [ -z "$(cat "$IN_FLIGHT_FILE")" ]; then\n'
+                            "    echo 'No release is in flight, so there is "
+                            "nothing to abandon.' >&2\n"
+                            "    exit 1\n"
+                            "fi\n"
+                            'echo "Abandoning $(cat "$IN_FLIGHT_FILE")"',
+                        ],
+                    ),
+                ),
+            ),
             LoadVarStep(
                 load_var="abandoned_version",
-                file=f"{release_res.name}/version",
+                file=in_flight_file,
                 reveal=True,
             ),
             PutStep(
@@ -1938,7 +2024,8 @@ def _build_abandon_release_job(
                 params={
                     "action": "abandon",
                     "repo_dir": str(main_repo.name),
-                    "version_file": f"{release_res.name}/version",
+                    "version_file": in_flight_file,
+                    "require_request": True,
                 },
                 no_get=True,
             ),
@@ -2190,6 +2277,7 @@ def _build_release_resource_app_pipeline(
         ),
     ]
     release_marker_slack = _release_marker_slack(app_name)
+    production_tag_slack = _production_tag_slack(app_name)
     prod_post_steps: list[GetStep | PutStep | TaskStep | TryStep] = [
         _release_marker_task(app_name, ol_infra_repo, release_marker_slack),
         # Mark the Production GitHub Deployment as successful, and say so on the
@@ -2243,6 +2331,21 @@ def _build_release_resource_app_pipeline(
         additional_post_steps[1].append(
             PutStep(put=fastly_prod.name, params=purge_params, no_get=True)
         )
+    # Last in Production, once the release is live, recorded as live, finished
+    # and its cache purged: tag the release `production/<version>`, as a
+    # tag-only release's Production job does. Consumers that want only what
+    # Production runs follow these tags; the app's API-client pipeline
+    # publishes a stable client from them (libraries/configuration.py). A
+    # re-run of an infrastructure-only promotion finds the tag in place and
+    # changes nothing. A re-run of an old build that rolls Production back
+    # gets no tag, because a newer version already has one, so no client is
+    # published for it; ALLOW_OLDER keeps that from failing a deploy that
+    # succeeded (and from the job's Slack alert calling it a failed deploy).
+    # Any other failure is a Slack alert rather than a red job, for the same
+    # reason; see _production_tag_task.
+    additional_post_steps[1].append(
+        _production_tag_task(app_name, github_repo, release_res, production_tag_slack)
+    )
     # Last in QA, after the RC deployment is marked and the cache purged, so
     # a GitHub failure here leaves the job red without misreporting either.
     additional_post_steps[0].append(
@@ -2380,6 +2483,7 @@ def _build_release_resource_app_pipeline(
         ol_infra_repo,
         pulumi_resource,
         release_marker_slack,
+        production_tag_slack,
         app_ci_image,  # Needed for CI deployment trigger
         app_rc_image,  # Needed for QA/Prod deployment trigger
         docker_ci_image,
@@ -2440,19 +2544,30 @@ def _build_release_resource_app_pipeline(
 
 _PROMOTE_TAG_SCRIPT = (Path(__file__).parent / "scripts" / "promote_tag.py").read_text()
 PROMOTE_TAG_TASK_NAME = "promote-tag"
+# How long the RC job's deployment `start` waits for the release tag's checks.
+# A tag-only RC job starts as soon as the cut pushes the tag, so it waits out
+# the tag's whole CI run; ocw-hugo-themes' test-e2e alone takes 25-40 minutes,
+# past the resource's 1800s default (2026.11.23.1 timed out at 30 minutes).
+TAG_RC_CHECKS_TIMEOUT = 3600
 CHECK_PROMOTE_TAG_TASK_NAME = "check-promote-tag"
 
 
 def _promote_tag_task(
-    github_repo: str, release_res: Resource, *, check_only: bool = False
+    github_repo: str,
+    release_res: Resource,
+    *,
+    check_only: bool = False,
+    allow_older: bool = False,
 ) -> TaskStep:
     """Create the release's ``production/<version>`` tag at its release tag.
 
     Retried: re-running finds the tag already at the commit and changes
     nothing. With *check_only* the task runs the script's checks (the release
     tag is there, no newer version has a Production tag, and this version's
-    tag is absent or already at the commit) and creates nothing. See the
-    script's docstring.
+    tag is absent or already at the commit) and creates nothing. With
+    *allow_older* a version older than the newest Production tag (a k8s
+    rollback) is left untagged instead of failing the task. See the script's
+    docstring.
     """
     params = {
         "VERSION_FILE": f"{release_res.name}/version",
@@ -2464,6 +2579,8 @@ def _promote_tag_task(
     }
     if check_only:
         params["CHECK_ONLY"] = "true"
+    if allow_older:
+        params["ALLOW_OLDER"] = "true"
     return TaskStep(
         task=Identifier(
             CHECK_PROMOTE_TAG_TASK_NAME if check_only else PROMOTE_TAG_TASK_NAME
@@ -2477,6 +2594,57 @@ def _promote_tag_task(
             run=Command(path="python3", args=["-c", _PROMOTE_TAG_SCRIPT]),
         ),
     )
+
+
+def _production_tag_slack(app_name: str) -> Resource:
+    """Return the Slack resource the Production tag step alerts on failure."""
+    return slack_notification(
+        name=Identifier(f"slack-alert-{app_name}-production-tag"),
+        url="((eks.slack_url))",
+    )
+
+
+def _production_tag_task(
+    app_name: str, github_repo: str, release_res: Resource, slack_resource: Resource
+) -> TryStep:
+    """Tag a k8s release that reached Production, alerting instead of failing.
+
+    Wrapped in a ``try`` for the same reason as ``_release_marker_task``: the
+    release is live, finished and purged by the time this runs, so a red
+    Production job would read as a failed deploy. It would also withhold the
+    deployment from any job that takes it ``passed:`` this one, such as
+    learn-ai's Production frontend (static_frontend.py). The task's own hooks
+    say what was lost instead: no tag means no API client for this release.
+    Concourse runs them once, after the last attempt.
+    """
+    alert_body = (
+        f"{app_name} ((.:image_tag)) is live in Production and its release"
+        f" finished; the deploy needs nothing. The {PROMOTE_TAG_TASK_NAME} step"
+        f" did not create {PRODUCTION_TAG_PREFIX}<version>, so no API client is"
+        " published for this release. If a newer release has reached Production"
+        " since, do nothing: its tag and client include this one's changes."
+        " Otherwise create the tag by hand at the release tag's commit (the"
+        " release tag is annotated, so use its object's commit sha, not the tag"
+        " sha). Re-running the Production build also works, but it redeploys and"
+        " comments on the release issue again. If the log says the tag already"
+        " names another commit, someone created it by hand: tags are never moved."
+    )
+
+    def alert(outcome: str) -> PutStep:
+        step = notification(
+            resource=slack_resource,
+            title=f"{app_name} deployed to Production; Production tag step {outcome}",
+            body=alert_body,
+            alert_type=outcome,
+        )
+        # As in _release_marker_task: nothing reads the put's implicit get.
+        step.no_get = True
+        return step
+
+    task = _promote_tag_task(github_repo, release_res, allow_older=True)
+    task.on_failure = alert("failed")
+    task.on_error = alert("errored")
+    return TryStep(try_=task)
 
 
 def _build_tag_release_pipeline(app_name: str) -> Pipeline:
@@ -2554,6 +2722,7 @@ def _build_tag_release_pipeline(app_name: str) -> Pipeline:
             LoadVarStep(
                 load_var="hotfix", file=f"{release_res.name}/hotfix", reveal=True
             ),
+            _prepare_hotfix_source_task(release_res, main_repo),
             bump_version_task(
                 version_file=f"{release_res.name}/version",
                 repository=str(main_repo.name),
@@ -2580,7 +2749,11 @@ def _build_tag_release_pipeline(app_name: str) -> Pipeline:
             # to the finish put; see _build_release_resource_app_pipeline.
             PutStep(
                 put=deployment_rc.name,
-                params={"action": "start", "ref": "((.:version))"},
+                params={
+                    "action": "start",
+                    "ref": "((.:version))",
+                    "checks_timeout": TAG_RC_CHECKS_TIMEOUT,
+                },
             ),
             # What Production runs has to be current; see _cache_bust_task and
             # the release_current get in _build_release_resource_app_pipeline.

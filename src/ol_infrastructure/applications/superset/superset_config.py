@@ -12,6 +12,7 @@ import threading
 import time
 from http.client import HTTPException
 from ssl import CERT_OPTIONAL
+from typing import TYPE_CHECKING
 
 from celery.schedules import crontab
 from flask import Flask, g
@@ -22,6 +23,9 @@ from jwt import InvalidTokenError, PyJWKClient, PyJWTError
 from sqlalchemy.engine import URL
 from superset.security import SupersetSecurityManager
 from superset.utils.encrypt import SQLAlchemyUtilsAdapter
+
+if TYPE_CHECKING:
+    from flask_appbuilder.security.sqla.models import User
 
 # Kubernetes: secrets are provided via env by Vault Secrets Operator
 SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -53,6 +57,16 @@ SUPERSET_WEBSERVER_PROTOCOL = os.environ.get("SUPERSET_WEBSERVER_PROTOCOL", "htt
 SUPERSET_WEBSERVER_ADDRESS = os.environ.get("SUPERSET_WEBSERVER_ADDRESS", "0.0.0.0")  # noqa: S104
 SUPERSET_WEBSERVER_PORT = os.environ.get("SUPERSET_WEBSERVER_PORT", "8088")
 ENABLE_PROXY_FIX = os.environ.get("ENABLE_PROXY_FIX", "True").lower() == "true"
+# Celery workers fetch a report's CSV from the web app over HTTP. Superset
+# 6.1.0 defaults this to http://0.0.0.0:8080/, where nothing listens in the
+# worker pod, so every report failed with "Connection refused". The web
+# Service's URL comes from __main__.py, which names the Service.
+# Screenshots (PNG/PDF reports, and CSV reports on a chart with no saved
+# query_context) also need a browser, which the image does not ship.
+WEBDRIVER_BASEURL = os.environ["SUPERSET_INTERNAL_URL"]
+# Links in report emails and Slack messages, which would otherwise point at
+# the in-cluster Service.
+WEBDRIVER_BASEURL_USER_FRIENDLY = os.environ["SUPERSET_PUBLIC_URL"]
 # -------------------------------
 # White Labeling Configurations #
 # --------------------------------
@@ -118,6 +132,8 @@ AUTH_ROLES_MAPPING = {
     "ol_researcher": ["ol_researcher"],
     "ol_instructor": ["ol_instructor"],
     "ol_business_analyst": ["ol_business_analyst"],
+    "ol_commerce_operations": ["ol_commerce_operations"],
+    "ol_learner_support": ["ol_learner_support"],
 }
 
 # if we should replace ALL the user's roles each login, or only on registration
@@ -313,7 +329,7 @@ class CustomSsoSecurityManager(SupersetSecurityManager):
 
         return roles
 
-    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> object | None:
+    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> "User | None":
         """Create new Superset user from JWT claims (dynamic provisioning).
 
         This method is called when a valid JWT is received but the user does not
@@ -503,9 +519,12 @@ FEATURE_FLAGS: dict[str, bool] = {
     "ALLOW_FULL_CSV_EXPORT": False,
     "ALLOW_ADHOC_SUBQUERY": False,
     "USE_ANALAGOUS_COLORS": False,
-    # Apply RLS rules to SQL Lab queries. This requires parsing and manipulating the
-    # query, and might break queries and/or allow users to bypass RLS. Use with care!
-    "RLS_IN_SQLLAB": False,
+    # Apply RLS rules to SQL Lab queries, so a role whose datasets carry row-level
+    # filters can be given SQL Lab without seeing past them. SQL Lab replaces each
+    # table whose dataset has a filter for the user's roles with a filtered subquery.
+    # A table with no dataset gets no filter, so a role with database_access reads
+    # those tables unfiltered.
+    "RLS_IN_SQLLAB": True,
     # Enable caching per impersonation key (e.g username) in a datasource where user
     # impersonation is enabled
     "CACHE_IMPERSONATION": False,
@@ -615,6 +634,14 @@ ENABLE_CORS = True
 HTTP_HEADERS = {"X-Frame-Options": "ALLOWALL"}
 
 
+LOG_RETENTION_DAYS = 180
+# Rows deleted per hourly run. Production logged about 6,800 rows a day in the 180
+# days to 2026-12-11, so this keeps up and clears a backlog in batches the
+# database absorbs. logs has no index on dttm, so each run scans the table for
+# rows past retention, which is why it runs hourly and not every minute.
+LOG_PRUNE_MAX_ROWS_PER_RUN = 50_000
+
+
 class CeleryConfig:  # pylint: disable=too-few-public-methods
     # Build redis URLs from env (REDIS_HOST/PORT provided by chart, REDIS_TOKEN from
     # env)
@@ -640,6 +667,17 @@ class CeleryConfig:  # pylint: disable=too-few-public-methods
         "reports.prune_log": {
             "task": "reports.prune_log",
             "schedule": crontab(minute=0, hour=0),
+        },
+        # The logs table keeps filter values, including learner emails typed into
+        # lookups. ol-data-platform loads it into the warehouse append-only, with
+        # that text cut out, so Superset itself needs only recent rows.
+        "prune_logs": {
+            "task": "prune_logs",
+            "schedule": crontab(minute=30, hour="*"),
+            "kwargs": {
+                "retention_period_days": LOG_RETENTION_DAYS,
+                "max_rows_per_run": LOG_PRUNE_MAX_ROWS_PER_RUN,
+            },
         },
     }
 
@@ -670,29 +708,6 @@ SMTP_MAIL_FROM = "ol-data@mit.edu"
 # default system root CA certificates.
 SMTP_SSL_SERVER_AUTH = False
 ENABLE_CHUNK_ENCODING = False
-
-
-#######################
-# Custom Jinja Macros #
-#######################
-# Temporarily add a current_user_email() macro until Superset releases that feature
-# Macro function that returns the current user's email
-def current_user_email() -> str | None:
-    """
-    Get the email (if defined) associated with the current user.
-
-    :returns: The email
-    """
-
-    try:
-        return g.user.email
-    except Exception:  # noqa: BLE001
-        logging.debug("Could not get email for : %s", g.user)
-        return None
-
-
-# Adding macros to enable usage in the jinja_context for Superset
-JINJA_CONTEXT_ADDONS = {"current_user_email": current_user_email}
 
 # ---------------------------------------------------
 # NL Explorer Plugin Configuration

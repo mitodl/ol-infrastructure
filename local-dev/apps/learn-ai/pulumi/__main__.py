@@ -34,8 +34,13 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.local_dev_program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
@@ -47,6 +52,7 @@ from ol_infrastructure.lib.local_dev_program import (
     manifest,
     merged_env,
     secrets_hash,
+    start_after_live_update,
     warn_leftover_app_env_local,
 )
 from ol_infrastructure.lib.ol_types import BusinessUnit, K8sGlobalLabels, Services
@@ -142,7 +148,7 @@ LOCAL_ENV_DEFAULTS = {
     "MITOL_USE_S3": "False",
     "USE_X_FORWARDED_HOST": "True",
     "USE_X_FORWARDED_PORT": "True",
-    # The ca_bundle_mount() below: public roots plus the mkcert root, so
+    # The ca_bundle_mount() below: public roots plus the local-dev root, so
     # inter-pod HTTPS to the local TLS endpoints verifies.
     **ca_bundle_env(),
     # Keycloak/OIDC
@@ -168,6 +174,9 @@ LOCAL_ENV_DEFAULTS = {
     # MAILGUN_KEY is in secrets.yaml.
     "MAILGUN_SENDER_DOMAIN": f"ol.{root_domain}",
     "MAILGUN_FROM_EMAIL": f"MIT Learn AI <noreply@ol.{root_domain}>",
+    # The support agent files a stub ticket instead of calling Zendesk, whose
+    # OAuth client is unset in secrets.yaml.
+    "AI_ZENDESK_STUB_MODE": "True",
     "MITOL_COOKIE_NAME": "learn-ai-auth",
     "MITOL_COOKIE_DOMAIN": f".{root_domain}",
     # learn-ai is also served at api.learn.<root>/ai/*, the host where mit-learn
@@ -402,7 +411,8 @@ OLApplicationK8s(
         transforms=[
             partial(
                 await_policy, job_annotations={"ol.mit.edu/config-hash": config_hash}
-            )
+            ),
+            partial(start_after_live_update, environ=os.environ),
         ],
     ),
 )
@@ -417,6 +427,25 @@ direct_oidc = OLApisixOIDCResources(
 prefixed_oidc = OLApisixOIDCResources(
     f"learn-ai-mit-learn-{ENV_SUFFIX}-oidc-resources",
     oidc_config=definition.prefixed_oidc_config(bindings),
+    opts=opts,
+)
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. api.learn, which also serves learn-ai's /ai/* routes, gets its
+# ApisixTls from mit-learn's apisix-routes.yaml, and the sandbox host from
+# sandbox.yaml.
+OLCertManagerCert(
+    f"learn-ai-{ENV_SUFFIX}-https-cert",
+    cert_config=OLCertManagerCertConfig(
+        application_name="learn-ai",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        apisixtls_ingress_class="apache-apisix",
+        dest_secret_name="learn-ai-https-cert",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[bindings.hostnames.api],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
     opts=opts,
 )
 shared_plugins = OLApisixSharedPlugins(

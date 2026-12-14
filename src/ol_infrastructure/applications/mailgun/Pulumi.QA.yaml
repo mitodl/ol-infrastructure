@@ -21,14 +21,17 @@ config:
       secure: v1:PNApFNERDlrcY62z:Y7nmUle9SFptA7JUhQv5C8pEy5Sv1k0IMRsy8jigc0LtXxLA1fvYfSsZD9/6dX7zhFhhBKRs08DwDH37ECD7wc8E
   - name: mitxonline-rc-mail.mitxonline.mit.edu
     managed: true
+    dkim_selector: pic
     smtp_password:
       secure: v1:7q7W22Nsa6BVl0hm:YmQivypFVjQoWmcgF6uZy0IDIlPGX6SyPLz7/tOKt+ArBmAT8rPmxADzu/Ia3UthsuJLwJgQYc923bKIjnT/CS6h
   - name: ocw-rc.mail.odl.mit.edu
     managed: true
+    dkim_selector: k1
     smtp_password:
       secure: v1:CJXn2BLZzTfnQGl8:/xj3p3qc+Ee3XwjlENoCtRXoAC7KIvlOtZSTRomD3va9FlrGll8NCDK3A7N/xIRZgnZDGyyiKQccX5uuP3y+o+zr
   - name: xpro-rc-mail.odl.mit.edu
     managed: true
+    dkim_selector: pic
     smtp_password:
       secure: v1:6Qvk+agobXflynwK:oRKuKANzTwEs7PwRR4l/kr+XBuHlDWSIUJ5pt0G4z8zXf4tO5odLs2p1AHmDRfl1qX+nL73PqmXRCg9fyI6qOdO9
 secretsprovider: awskms://alias/infrastructure-secrets-qa

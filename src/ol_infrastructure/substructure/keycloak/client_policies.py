@@ -56,6 +56,34 @@ PKCE_REQUIRED_CLIENT_ARGS: dict[str, Any] = {
     },
 }
 
+# Configuration of the ``secure-redirect-uris-enforcer`` executor in the
+# ``ol-redirects`` profile. Keycloak runs it on client update (not create, see
+# ``_marker_condition``), where it rejects a client with the standard flow on and no
+# redirect URIs, and a redirect or
+# post-logout redirect URI that is a bare ``*``, has a scheme other than http(s), or
+# has a path starting with ``/*`` and a second ``*``. It also runs on every
+# authorization request, against the ``redirect_uri`` parameter as sent.
+#
+# - http is needed for the loopback callbacks of the CLIs and Vault. The flag cannot be
+#   limited to loopback, so a non-loopback http URI also passes.
+# - ``localhost`` is matched by resolving it in the Keycloak pod, which may give the
+#   IPv6 address, so both loopback flags are on. ``oauth-2-1-compliant`` would reject
+#   ``localhost`` by name and every registered port.
+# - In 26.8.2 an authorization request without ``redirect_uri`` fails with a 500
+#   (NullPointerException), and so would a PAR or request-object authorization request,
+#   because the check reads only the query parameter. Without the profile, an OIDC
+#   request without ``redirect_uri`` gets a 400, but a plain OAuth request from a
+#   client with a single redirect URI succeeds.
+#
+# The provider's configuration map is string-typed. Keycloak honors "true" and returns
+# the values as sent.
+SECURE_REDIRECT_URIS_CONFIG: dict[str, str] = {
+    "allow-wildcard-context-path": "true",
+    "allow-ipv4-loopback-address": "true",
+    "allow-ipv6-loopback-address": "true",
+    "allow-http-scheme": "true",
+}
+
 
 def _marker_condition(
     attribute: str, value: str
@@ -135,6 +163,8 @@ def create_managed_client_policy(
     realm_id: str | pulumi.Output[str],
     name_prefix: str,
     opts: pulumi.ResourceOptions | None = None,
+    *,
+    enforce_redirect_uris: bool,
 ) -> keycloak.RealmClientPolicyProfilePolicy:
     """Reject the implicit and password grants for clients with the managed marker.
 
@@ -150,13 +180,18 @@ def create_managed_client_policy(
 
     ``auto-configure`` is off, for the same reason as the PKCE profile.
 
+    With ``enforce_redirect_uris``, the policy also applies the ``ol-redirects``
+    profile. See ``SECURE_REDIRECT_URIS_CONFIG`` for what it checks.
+
     :param realm_id: The realm the policy belongs to.
     :param name_prefix: Prefix for the Pulumi resource names, e.g. ``ol-data-platform``.
-    :param opts: Resource options applied to the profile and the policy.
-    :returns: The policy that applies the grants profile to marked clients.
+    :param opts: Resource options applied to the profiles and the policy.
+    :param enforce_redirect_uris: Whether to apply the ``ol-redirects`` profile.
+    :returns: The policy that applies the grants (and redirects) profiles to marked
+        clients.
     :rtype: keycloak.RealmClientPolicyProfilePolicy
     """
-    profile = keycloak.RealmClientPolicyProfile(
+    grants_profile = keycloak.RealmClientPolicyProfile(
         f"{name_prefix}-grants-client-profile",
         realm_id=realm_id,
         name="ol-grants",
@@ -170,6 +205,26 @@ def create_managed_client_policy(
         ],
         opts=opts,
     )
+    profile_names = [grants_profile.name]
+    if enforce_redirect_uris:
+        # Waits for the grants profile because both writes GET, modify and PUT the
+        # realm's whole profile list.
+        redirects_profile = keycloak.RealmClientPolicyProfile(
+            f"{name_prefix}-redirects-client-profile",
+            realm_id=realm_id,
+            name="ol-redirects",
+            description="Reject redirect URIs that are not http(s) or loopback.",
+            executors=[
+                keycloak.RealmClientPolicyProfileExecutorArgs(
+                    name="secure-redirect-uris-enforcer",
+                    configuration=SECURE_REDIRECT_URIS_CONFIG,
+                )
+            ],
+            opts=(opts or pulumi.ResourceOptions()).merge(
+                pulumi.ResourceOptions(depends_on=[grants_profile])
+            ),
+        )
+        profile_names.append(redirects_profile.name)
     return keycloak.RealmClientPolicyProfilePolicy(
         f"{name_prefix}-managed-client-policy",
         realm_id=realm_id,
@@ -179,9 +234,15 @@ def create_managed_client_policy(
             "attribute."
         ),
         enabled=True,
-        profiles=[profile.name],
+        profiles=profile_names,
         conditions=[_marker_condition(MANAGED_MARKER_ATTRIBUTE, MANAGED_MARKER_VALUE)],
-        opts=opts,
+        # The provider replaces the policy when its profiles change. Created first,
+        # the replacement would be a second policy of the same name, which Keycloak
+        # rejects, and the delete that follows removes every policy of that name.
+        # Deleting first leaves the realm without the policy for a few seconds.
+        opts=(opts or pulumi.ResourceOptions()).merge(
+            pulumi.ResourceOptions(delete_before_replace=True)
+        ),
     )
 
 
@@ -189,6 +250,8 @@ def create_client_policies(
     realm_id: str | pulumi.Output[str],
     name_prefix: str,
     opts: pulumi.ResourceOptions | None = None,
+    *,
+    enforce_redirect_uris: bool | None = None,
 ) -> None:
     """Create the PKCE and managed-client policies for a realm.
 
@@ -201,7 +264,15 @@ def create_client_policies(
     :param realm_id: The realm the policies belong to.
     :param name_prefix: Prefix for the Pulumi resource names, e.g. ``ol-data-platform``.
     :param opts: Resource options applied to every profile and policy.
+    :param enforce_redirect_uris: Whether the managed policy applies the
+        ``ol-redirects`` profile. Defaults to the stack's
+        ``keycloak_realm:enforce_secure_redirect_uris``, which every stack must set,
+        so the rollout state of each environment is in its stack file.
     """
+    if enforce_redirect_uris is None:
+        enforce_redirect_uris = pulumi.Config("keycloak_realm").require_bool(
+            "enforce_secure_redirect_uris"
+        )
     pkce_policy = create_pkce_client_policy(realm_id, name_prefix, opts)
     create_managed_client_policy(
         realm_id,
@@ -209,4 +280,5 @@ def create_client_policies(
         (opts or pulumi.ResourceOptions()).merge(
             pulumi.ResourceOptions(depends_on=[pkce_policy])
         ),
+        enforce_redirect_uris=enforce_redirect_uris,
     )

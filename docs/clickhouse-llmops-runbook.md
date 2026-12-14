@@ -148,6 +148,112 @@ Same process but for `clickhouse:admin_password`. The admin password change take
 effect when ClickHouse reloads the users.xml (happens automatically within ~60s
 of VSO syncing the new secret).
 
+### Vault's ClickHouse mount (`vault_admin`)
+
+`clickhouse:vault_database_enabled` adds the `database-clickhouse` mount and the
+`vault_admin` user it logs in as. Each replica reads `vault_admin`'s hash from
+an environment variable (`secretKeyRef` on the `vault_admin_double_sha1` key of
+the `clickhouse-users` Secret), so a replica sees a new hash only when it
+restarts, and a replica that restarts before VSO has written the key fails
+with `CreateContainerConfigError`. Pulumi can't wait for VSO, so each change
+below is staged by hand.
+
+Turning it on:
+
+1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`
+   (alphanumeric: it sits in a Go MySQL DSN) and
+   `pulumi config set clickhouse:vault_database_enabled true`.
+2. Apply only the KV write and the `clickhouse-users-config` VaultStaticSecret
+   under `clickhouse-users-secret-<env>`, with a `pulumi up --target` for each
+   (`pulumi stack --show-urns` lists them; the KV write is
+   `clickhouse-vault-kv-secrets-<env>`).
+3. Confirm the key landed:
+   `kubectl -n clickhouse get secret clickhouse-users -o jsonpath='{.data.vault_admin_double_sha1}'`
+   prints a non-empty value.
+4. `pulumi up`. The operator restarts every replica once.
+5. `vault write -f database-clickhouse/reset/clickhouse`, then issue and revoke
+   a test credential (step 7 of [Before the window](#before-the-window)).
+
+Rotating `vault_admin`'s password, outside a cutover window, since Vault can
+neither issue nor revoke between steps 2 and 4:
+
+1. `pulumi config set --secret clickhouse:vault_admin_password "$(openssl rand -hex 32)"`.
+2. `pulumi up`. This writes the new hash to KV and the new password to Vault's
+   connection config, but the pod template does not change, so no replica
+   restarts.
+3. Force a VSO sync (the `kubectl annotate` under
+   [Rotate a per-tool password](#rotate-a-per-tool-password)) and confirm
+   `vault_admin_double_sha1` in `clickhouse-users` changed.
+4. Delete each `chi-clickhouse-default-0-<n>-0` pod in turn, waiting for it to
+   be Ready before the next.
+5. `vault write -f database-clickhouse/reset/clickhouse` and issue and revoke a
+   test credential.
+
+Don't use `vault write -f database-clickhouse/rotate-root/clickhouse`: ALTER
+USER can't change a users.xml user.
+
+Turning it off: setting `vault_database_enabled` to false deletes the mount's
+connection config before the mount, so Vault can't drop the users its
+outstanding leases created. Revoke them first:
+
+```bash
+vault lease revoke -prefix database-clickhouse/creds/
+```
+
+then confirm no issued user is left on any replica (issued names start with
+`v-`) before applying:
+
+```sql
+SELECT hostName(), name FROM clusterAllReplicas('default', system.users)
+WHERE name LIKE 'v-%';
+```
+
+The apply removes `vault_admin` and its environment variable, which restarts
+every replica once.
+
+### The `default` cluster secret
+
+`clickhouse:cluster_secret_enabled` gives the `default` cluster a shared secret,
+so `cluster()` and `clusterAllReplicas()` run on the other replicas as the user
+who started the query instead of as the passwordless `default` user. The value,
+`clickhouse:cluster_secret`, reaches each replica as
+`CLICKHOUSE_INTERNODE_CLUSTER_SECRET` from the `cluster_secret` key of the
+`clickhouse-interserver-credentials` Secret. As with `vault_admin`, a replica
+reads it only when it restarts, and one that restarts before VSO has written the
+key fails with `CreateContainerConfigError`. A peer accepts any user once the
+secret checks out, so treat the value like the admin password.
+
+Turning it on:
+
+1. `pulumi config set --secret clickhouse:cluster_secret` with 48 random
+   alphanumerics on stdin, and `pulumi config set clickhouse:cluster_secret_enabled true`.
+2. Apply only the KV write (`clickhouse-vault-kv-secrets-<env>`) and the
+   `clickhouse-interserver-credentials` VaultStaticSecret, with a
+   `pulumi up --target` for each (`pulumi stack --show-urns` lists them).
+3. Confirm the key landed:
+   `kubectl -n clickhouse get secret clickhouse-interserver-credentials -o jsonpath='{.data.cluster_secret}'`
+   prints a non-empty value.
+4. `pulumi up`. The operator restarts every replica once. Until the last one
+   is back, a cluster query started on a restarted replica fails on a peer
+   that hasn't restarted (Code 516, "Interserver authentication failed (no
+   salt/cluster secret)"), so don't run this during a cutover backfill.
+5. `chi-clickhouse-common-configd` shows `<secret from_env=...>` under
+   `remote_servers/default`, and a `clusterAllReplicas` query run as a
+   non-admin user shows that user, not `default`, in the peer's
+   `system.query_log`.
+
+Rotating it: set a new `clickhouse:cluster_secret`, `pulumi up` (no replica
+restarts, since the pod template doesn't change), force a VSO sync (the
+`kubectl annotate` under [Rotate a per-tool password](#rotate-a-per-tool-password)),
+then delete each `chi-clickhouse-default-0-<n>-0` pod in turn, waiting for it
+to be Ready before the next. Cluster queries between replicas holding
+different values fail in both directions until the last one restarts.
+
+Turning it off: set `cluster_secret_enabled` to false and apply the
+ClickHouseInstallation alone first (`--target` its URN), so the Secret keeps
+the key while the operator rolls every replica. Then `pulumi up` to drop the
+key from KV and the VaultStaticSecret.
+
 ---
 
 ## Tiered Storage and the Opik v2 Cutover
@@ -177,7 +283,8 @@ The upstream policy attachment is the chart's `clickhouse-tiered-storage-ttl`
 Job (`clickhouse.tieredStorage.ttl.enabled`), not a Liquibase migration. It and
 the chart's cold-tier migration Job render only when `clickhouse.enabled` is
 true, i.e. when the chart runs ClickHouse itself. Our opik stack sets it false,
-so we run the equivalent statements ourselves (step 7).
+so we run the equivalent statements ourselves (step 7 of
+[The cutover, QA first](#the-cutover-qa-first)).
 
 ### Before the window
 
@@ -195,19 +302,74 @@ so we run the equivalent statements ourselves (step 7).
    maps it onto our deployment. Install a `clickhouse-client` matching the
    server major and port-forward `svc/clickhouse` 9000 in namespace
    `clickhouse`.
-4. Set these in `component.backend.env` in `applications/opik/__main__.py`,
-   apply the opik stack, then `kubectl -n opik rollout restart
-   deployment/opik-backend` (the chart does not roll pods on a ConfigMap
-   change) and confirm with `kubectl -n opik rollout status`:
-   - `ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED=true`
-   - `ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED=true`
-5. Provision the least-privilege cutover user described under "Required
-   privileges" upstream (column-scoped `ALTER UPDATE(_row_exists)`, the
-   four-privilege `RENAME`/`EXCHANGE` rule). Then run `delta_replay.sh` once
-   anchored at the current instant as the privilege smoke test.
-6. Freeze Opik chart upgrades (Renovate) from the backfill until `finalize.sh`.
+4. Every backend flag the cutover flips goes in the opik stack's
+   `opik:backend_flags` (env var name to `true`/`false`), e.g.
+   ```yaml
+   opik:backend_flags:
+     UUID_VALIDATION_ENABLED: true
+   ```
+   Applying a change rolls only `opik-backend`: the flags also land in a
+   ConfigMap named `opik-backend-flags-<hash of the flags>` in the backend's
+   `envFrom`, so a new set changes the pod template, and the apply waits for
+   the rollout. Confirm it finished and that every pod belongs to the new
+   ReplicaSet:
+   ```bash
+   kubectl -n opik rollout status deployment/opik-backend
+   kubectl -n opik get pods -l component=opik-backend \
+     -o custom-columns=NAME:.metadata.name,HASH:.metadata.labels.pod-template-hash,START:.status.startTime
+   ```
+   The flags still need upstream's positive per-pod checks; the rollout only
+   shows the value reached the pods. The span weeks flags
+   (`ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_*`) have their own ordering in the
+   spans README: the span weeks backfill finishes before the spans cutover,
+   and `SPAN_WEEKS_READ_ENABLED` goes on only after the spans `EXCHANGE`, not
+   with the non-nullable flag.
+5. Turn on `UUID_VALIDATION_ENABLED` at least 24 hours before the backfill
+   (upstream prereq 1), so no new future-dated ids open partitions
+   mid-cutover. With the chart's 24h `uuidV7ValidationWindow` the backend then
+   rejects writes whose UUIDv7 id is more than 24 hours from now, in either
+   direction, with HTTP 400. `UUID_VALIDATION_AUDIT_ONLY: true` counts and
+   logs those writes instead (metric `opik.ingestion.uuid_v7.rejected`); run
+   it that way first where clients might send old ids, then turn it off and
+   wait 24 hours.
+6. Right before each backfill, turn on
+   `ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED` (traces) or
+   `ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED` (spans).
+   Keep it on through the soak, since a rollback's reverse replay reads the
+   deletion bridge, and remove it after that table's `finalize.sh`. Trace
+   capture should be off again before the spans cutover starts.
+7. Issue the cutover user from Vault. The `opik-cutover` role on the
+   `database-clickhouse` mount holds the forward path of upstream's "Required
+   privileges" (all four privileges on every `RENAME`/`EXCHANGE` name,
+   `ALTER DELETE` plus column-scoped `ALTER UPDATE(_row_exists)` for the
+   lightweight deletes, no `TRUNCATE`); the statements are in
+   `applications/clickhouse/vault_database_roles.py`. The mount exists only
+   where `clickhouse:vault_database_enabled` is true.
+   ```bash
+   cutover_creds=$(vault read -format=json database-clickhouse/creds/opik-cutover)
+   export CLICKHOUSE_USER=$(printf '%s' "$cutover_creds" | jq -er .data.username)
+   export CLICKHOUSE_PASSWORD=$(printf '%s' "$cutover_creds" | jq -er .data.password)
+   export CUTOVER_LEASE=$(printf '%s' "$cutover_creds" | jq -er .lease_id)
+   unset cutover_creds
+   ```
+   This keeps the password off disk. A here-string (`<<<`) would not, since
+   zsh backs one with a temporary file.
+   Pass the password through `CLICKHOUSE_PASSWORD`, as the drivers do, not
+   `--password <value>`: Vault's passwords can start with `-`. The user may
+   log in from loopback (the port-forward) and the data cluster's pod
+   subnets. The lease lasts 8 hours; `vault lease renew "$CUTOVER_LEASE"`
+   extends it, up to 7 days, and a lapsed lease drops the user mid-backfill.
+   `vault lease revoke "$CUTOVER_LEASE"` when the window closes. Issue it
+   only with every replica up: each statement runs `ON CLUSTER`, so a down
+   replica fails the request part way and leaves a user with no lease (drop
+   it with `DROP USER ... ON CLUSTER '{cluster}'`). A replica rebuilt from an
+   empty volume during the window does not get the user back; issue a new
+   one. Then run
+   `delta_replay.sh` once anchored at the current instant as the privilege
+   smoke test.
+8. Freeze Opik chart upgrades (Renovate) from the backfill until `finalize.sh`.
    A Liquibase change to `traces` or `spans` mid-window races the swap.
-7. Take an on-demand SQL backup and don't start until it has finished:
+9. Take an on-demand SQL backup and don't start until it has finished:
    ```bash
    kubectl -n clickhouse create job --from=cronjob/clickhouse-backup clickhouse-backup-precutover
    kubectl -n clickhouse wait --for=condition=complete --timeout=1h job/clickhouse-backup-precutover
@@ -228,8 +390,9 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    `backfill_start` it prints.
 2. `delta_replay.sh --backfill-start '<backfill_start> UTC'`, then a full
    `verify.sh` (no sampling).
-3. Set `ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE=true` (or the
-   `SPAN_` one), roll the backend as in step 4 above, and check it positively:
+3. Set `ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE` (or the `SPAN_`
+   one) in `opik:backend_flags`, apply and confirm the roll as in step 4 of
+   "Before the window", and check it positively:
    an in-progress trace written through the API stores the epoch/NaN sentinel.
 4. Final `delta_replay.sh` (record `delta_start`), then immediately
    `exchange_and_wrap.sh --backfill-start '<backfill_start> UTC'
@@ -249,7 +412,8 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    reasoning applies. Work the upstream "When the cutover is done" checklist.
    Keep `traces_pre_cutover_backup` parked through the soak.
 6. After the soak, `finalize.sh` drops the parked backup. That is the point of
-   no return.
+   no return. Then remove that table's deletion capture flag from
+   `opik:backend_flags`.
 7. Tier both tables, only after `finalize.sh`. Upstream freezes DDL on these
    tables until then (prereq 11, "Point of no return"). If one is tiered
    mid-soak and then rolled back (stage B) and finalized, the recycled empty
@@ -283,8 +447,8 @@ shard, so the `Distributed` wrap buys nothing and adds a maintenance window.
    FROM system.parts WHERE database = 'opik_db' AND table IN ('traces', 'spans') AND active
    GROUP BY table, disk_name;
    ```
-   Then set `ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED=true` on the
-   backend. That check only counts rows in `system.disks` named `cold_s3`, so
+   Then set `ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED` in
+   `opik:backend_flags`. That check only counts rows in `system.disks` named `cold_s3`, so
    it fails readiness when the disk is missing from the server's config, not
    when S3 is unreachable. Reachability shows up as failed moves and reads in
    the ClickHouse logs and `system.part_log`.
@@ -368,8 +532,9 @@ There are two recovery layers. Neither covers the other's case.
 | AWS Backup | EBS snapshot of every CH and Keeper PVC (`<cluster>-eks-backup-plan`, `infrastructure/aws/eks/aws_backup.py`) | Daily 05:00 UTC, 14 days | A lost or corrupted PVC. Crash-consistent and per volume, not coordinated across replicas. |
 | SQL `BACKUP` | `clickhouse-backup` CronJob: every database except `system` / `INFORMATION_SCHEMA`, to `s3://ol-data-clickhouse-backup-<env>/backups/<UTC timestamp>/` | Daily 03:30 UTC, 14 days (`clickhouse:backup_retention_days`); overwritten or deleted objects kept 7 more days as noncurrent versions | Restoring tables or whole databases, into this cluster or another one at the same or a newer server version. |
 
-The SQL backup runs on replica 0 (`chi-clickhouse-default-0-0`) because Opik's
-Liquibase ledger (`default.DATABASECHANGELOG*`) exists only there. The target is
+The SQL backup runs on replica 0 (`chi-clickhouse-default-0-0`), where Opik's
+migrations run, and `system.backups` only shows runs on the server that ran
+them. The target is
 the `backups` disk (`s3_plain`), the only disk `backups.allowed_disk` permits.
 The cold-tier bucket is not a backup: once tiering is active it holds live
 parts.
@@ -409,12 +574,15 @@ FROM Disk('backups', '<UTC timestamp>')
 SETTINGS allow_different_table_def = 1;
 ```
 
-`allow_different_table_def` is needed whenever the backup was taken on an older
+Set `allow_different_table_def` whenever the backup was taken on an older
 server version than the target. RESTORE compares the table it creates against
-the definition stored in the backup, and a newer server renders some DDL
+the definition stored in the backup, and a newer server can render some DDL
 differently: 25.8 writes `CODEC(Gorilla(8), ...)` where a 24.8 backup holds
 `CODEC(Gorilla, ...)`, so a restore without it fails with `CANNOT_RESTORE_TABLE`
-on `opik_db.experiment_aggregates`.
+on `opik_db.experiment_aggregates`. A 25.8 backup restored into 26.3 without
+it (2026-11-23), so not every hop needs it. It is harmless on a scratch
+restore, but it skips the definition check entirely, so it also hides a real
+schema mismatch.
 
 To recover individual rows into the live cluster, restore into the scratch
 cluster first, then copy across with `INSERT INTO opik_db.<table> SELECT ...
@@ -446,6 +614,8 @@ SELECT status, error, dateDiff('second', start_time, end_time) FROM system.backu
 ```
 
 On 2026-10-21 the 33.43 GiB production backup restored into 25.8.28 in 287 s.
+On 2026-11-23 the 53.92 GiB production backup `20261123T033007Z` (taken on
+25.8.33.10003) restored into 26.3.60.10002 in 480 s, all 40 tables.
 
 Compare `system.tables.total_rows` against replica 0. For the ReplacingMergeTree
 tables (`traces`, `spans`, `trace_threads`), compare counts with
@@ -500,7 +670,7 @@ upgrade goes to QA first.
      CHK reach `Completed`.
    - Keeper: `CLICKHOUSE_KEEPER_VERSION` in `bridge/lib/versions.py`, applied
      with the `applications/clickhouse` QA stack. It is a floating tag
-     (`26.8-alpine`) shared by every environment and bumped by Renovate, so a
+     (e.g. `26.9-alpine`) shared by every environment and bumped by Renovate, so a
      patch release reaches any Keeper pod that pulls the image without passing
      through QA. Pin it to a full version or digest before relying on the
      canary for Keeper.
@@ -513,11 +683,7 @@ upgrade goes to QA first.
      total_replicas < 2 OR absolute_delay > 0 OR queue_size > 0`.
      Also compare `SELECT count() FROM system.replicas` across both replicas: a
      replica that failed to create its tables has an empty `system.replicas`,
-     so a delay check alone passes on it. In Production use `< 3` and add
-     `AND database != 'default'`: the Liquibase ledger tables
-     (`default.DATABASECHANGELOG*`) are replicated only on replica 0 there, and
-     replicas 1 and 2 hold plain `MergeTree` copies, so they always report
-     `total_replicas = 1`.
+     so a delay check alone passes on it. In Production use `< 3`.
    - Keeper quorum: `echo mntr | nc localhost 2181` on each Keeper pod. One
      reports `zk_server_state leader` with `zk_synced_followers 2`, the others
      `follower`.
@@ -600,6 +766,34 @@ kubectl -n clickhouse get sts chi-clickhouse-default-0-<n> \
   -o jsonpath='{.spec.volumeClaimTemplates[*].spec.storageClassName}'
 ```
 
+The rest of this section rebuilds the replica from a healthy peer, so it only
+applies to QA and Production. CI runs one replica (`clickhouse:replicas: '1'`
+in `Pulumi.CI.yaml`) and has no EBS snapshots (`eks:backup: false` in the data
+CI EKS stack), so a lost CI volume is the total-loss case in
+[Backup and Restore](#backup-and-restore): rebuild the cluster with its own
+Keeper and restore the SQL backup. That has not been done in CI.
+
+If the replica is replica 0, stop opik-backend before deleting anything. Its
+`backend-migrations` init container runs Liquibase against replica 0's per-host
+Service (`CLICKHOUSE_MIGRATIONS_HOST` in `applications/opik`), which selects
+the pod whether or not it carries the ready label and publishes it before it is
+Ready. An opik-backend pod that starts while replica 0 is empty (an eviction, a
+node replacement, an opik apply, or an init container already crash-looping
+because replica 0 was unreachable) finds no ledger there, creates a local one,
+and replays every changeset against the empty replica. Pods already running
+don't rerun migrations, but nothing prevents a new one. Opik is down until the
+ledger check at the end of this section passes, and an opik stack apply
+restores the chart's `replicaCount`, so hold opik applies too. `kubectl scale`
+returns before the old pods terminate, so wait until every opik-backend pod,
+Terminating ones included, is gone before deleting the PVC or pod:
+
+```bash
+kubectl -n opik get deployment opik-backend -o jsonpath='{.spec.replicas}'   # note it
+kubectl -n opik scale deployment/opik-backend --replicas=0
+kubectl -n opik wait --for=delete pod -l app.kubernetes.io/instance=opik,component=opik-backend --timeout=5m
+kubectl -n opik get pods -l app.kubernetes.io/instance=opik,component=opik-backend   # must list nothing
+```
+
 Then delete the Pending PVC and pod, and the StatefulSet recreates both from the
 template. Only do this for a PVC with no volume bound (`kubectl get pvc` shows
 `Pending` and an empty `VOLUME`); a bound PVC holds that replica's data.
@@ -609,31 +803,196 @@ kubectl -n clickhouse delete pvc clickhouse-data-chi-clickhouse-default-0-<n>-0 
 kubectl -n clickhouse delete pod chi-clickhouse-default-0-<n>-0
 ```
 
-The pod comes back with an empty data volume. The operator does not create the
-schema on it, because it already counted that host as part of the CHI (on QA on
-2026-10-20 the recreated replica started with only the `default` database and
-an empty `system.replicas`). Compare the two counts from step 3 of the
-[Upgrade Canary](#upgrade-canary-qa) on both replicas. If the new one is short,
-copy each replicated table's DDL from replica 0. The engine arguments use the
-`{shard}`/`{replica}` macros, so the same statement registers the new replica in
-Keeper and it fetches the parts:
+The pod comes back with an empty data volume, and it starts taking Opik
+queries as soon as it is Ready. Operator 0.27.4 writes the
+`clickhouse.altinity.com/ready=yes` label, which the `clickhouse` Service
+selects on, into the StatefulSet's pod template, so a pod the StatefulSet
+recreates has it from the start. Every query routed there fails with
+`Database opik_db does not exist` (QA, 2026-11-23). Take it out of the Service
+as soon as the pod exists; queries routed to it between Ready and the label
+removal still fail:
 
 ```bash
-K="kubectl -n clickhouse exec"
-SRC=chi-clickhouse-default-0-0-0; DST=chi-clickhouse-default-0-<n>-0
-$K "$DST" -- clickhouse-client -q "CREATE DATABASE IF NOT EXISTS opik_db ENGINE = Atomic"
-for t in $($K "$SRC" -- clickhouse-client -q "SELECT database || '.' || name FROM system.tables
-    WHERE database IN ('opik_db', 'default') AND engine LIKE 'Replicated%'"); do
-  $K "$SRC" -- clickhouse-client -q "SHOW CREATE TABLE $t FORMAT TSVRaw" \
-    | sed 's/^CREATE TABLE/CREATE TABLE IF NOT EXISTS/' \
-    | $K -i "$DST" -- clickhouse-client --multiquery
+kubectl -n clickhouse label pod chi-clickhouse-default-0-<n>-0 clickhouse.altinity.com/ready-
+```
+
+The removal lasts only as long as that pod and until the operator's next
+reconcile of the CHI. If the pod is recreated again (eviction, node replacement)
+before the copy below finishes, it comes back with the label, so remove it
+again. Hold clickhouse stack applies until the copy is done, since a reconcile
+puts the label back; if one can't wait, scale `kube-system/clickhouse-operator`
+to 0 for the duration (the abort procedure in the comment above
+`keeper_tls_enabled` in `applications/clickhouse/__main__.py` does the same).
+
+The operator does not create the schema on that replica either. In 0.27.4,
+`shouldMigrateTables` (`pkg/controller/chi/worker-migrator.go`) skips a host the
+CHI status already lists as having its tables. Don't force a reconcile to fix
+it: on QA a new `spec.taskID` completed in 30 s, created no tables, and put the
+label back. Compare the two counts from step 3 of the
+[Upgrade Canary](#upgrade-canary-qa) on both replicas. If the new one is short,
+copy the DDL from a healthy replica. The engine arguments use the
+`{shard}`/`{replica}` macros, so the same statement registers the new replica in
+Keeper and it fetches the parts.
+
+Copy `opik_db` and `default`. `default` holds Opik's Liquibase ledger
+(`default.DATABASECHANGELOG*`), which is `ReplicatedMergeTree` on every replica
+in every environment. Production replicas 1 and 2 held plain `MergeTree` copies
+until 2026-11-25; see [Opik's Liquibase ledger](#opiks-liquibase-ledger). The
+source is replica 0 unless replica 0 is the one being rebuilt; then use replica
+1.
+
+When rebuilding replica 0, check that Liquibase didn't get there first (see the
+opik-backend scale-down above). Before the copy, the rebuilt replica holds no
+tables in either database, so this must return nothing:
+
+```bash
+k() { kubectl -n clickhouse exec "$@"; }
+k chi-clickhouse-default-0-0-0 -- clickhouse-client -q "SELECT database, name, engine
+    FROM system.tables WHERE database IN ('opik_db', 'default')"
+```
+
+If it lists anything, an opik-backend pod ran migrations against the empty
+replica. Stop and compare replica 0's tables with replica 1's
+before copying anything. That path has not been worked through.
+
+Check that `opik_db` and `default` on the source hold nothing but `Replicated*`
+tables and materialized views (on 2026-11-25: 38 tables and one view in
+`opik_db`, the two ledger tables in `default`), since the copy below copies
+nothing else. The commands are for bash; set `SRC` and `DST`:
+
+```bash
+k() { kubectl -n clickhouse exec "$@"; }
+SRC=chi-clickhouse-default-0-<0, or 1 when rebuilding replica 0>-0
+DST=chi-clickhouse-default-0-<n>-0
+DBS="'opik_db', 'default'"
+k "$SRC" -- clickhouse-client -q "SELECT database, engine, count() FROM system.tables
+    WHERE database IN ($DBS) GROUP BY ALL"
+```
+
+If the replica existed before (its volume was lost or replaced, rather than
+never created), Keeper still holds its old registration and `CREATE TABLE`
+fails with `REPLICA_ALREADY_EXISTS`. Drop it from the source replica first (a
+replica cannot drop its own registration), for each database in `DBS`. If the
+pod was recreated within the last half minute or so, the drop fails with
+`Can't drop replica ... because it's active` (Code 305): the old server's
+Keeper session and its `is_active` node outlive it until the session times out.
+Wait and run it again.
+
+```bash
+for db in ${DBS//[\',]/}; do
+  k "$SRC" -- clickhouse-client -q \
+    "SYSTEM DROP REPLICA '${DST%-0}' FROM DATABASE $db"
 done
 ```
 
-Check first that `opik_db` holds only `Replicated*` tables (no views or
-dictionaries), since this loop copies nothing else. The replica is caught up
-when its `system.replicas` lists the same number of tables as replica 0 with
-`absolute_delay = 0` and `queue_size = 0`.
+Then copy the replicated tables, and the materialized views after them. Opik's
+one view (`span_weeks_mv`) writes to a table named with `TO`; a view with an
+inner `.inner_id.*` table would need its own handling, so the first query skips
+those:
+
+```bash
+k "$DST" -- clickhouse-client -q "CREATE DATABASE IF NOT EXISTS opik_db ENGINE = Atomic"
+for t in $(k "$SRC" -- clickhouse-client -q "SELECT database || '.' || name FROM system.tables
+    WHERE database IN ($DBS) AND engine LIKE 'Replicated%' AND name NOT LIKE '.inner%'") \
+    $(k "$SRC" -- clickhouse-client -q "SELECT database || '.' || name FROM system.tables
+    WHERE database = 'opik_db' AND engine = 'MaterializedView'"); do
+  k "$SRC" -- clickhouse-client -q "SHOW CREATE TABLE $t FORMAT TSVRaw" \
+    | sed -E 's/^CREATE (TABLE|MATERIALIZED VIEW)/CREATE \1 IF NOT EXISTS/' \
+    | k -i "$DST" -- clickhouse-client --multiquery
+done
+```
+
+The replica is caught up when its `system.replicas` lists the same number of
+tables as `SRC`, with `absolute_delay = 0` and `queue_size = 0`, and `opik_db`
+and `default` each have the same table count as on `SRC`.
+`ClickHouseReplicaMissingTables` clears once its non-system table count matches
+its peers. Then put it back in the Service:
+
+```bash
+kubectl -n clickhouse label --overwrite pod chi-clickhouse-default-0-<n>-0 clickhouse.altinity.com/ready=yes
+```
+
+When `DST` is replica 0, check the ledger before scaling opik-backend back up.
+The changelog row count must match `SRC`, and `LOCKED` must be 0 on both: a lock
+taken by a migration that was running when replica 0 died replicates with the
+rest, and the next migration run waits on it. Clear a stale one with
+`ALTER TABLE default.DATABASECHANGELOGLOCK UPDATE LOCKED = 0, LOCKGRANTED = NULL,
+LOCKEDBY = NULL WHERE ID = 1 SETTINGS mutations_sync = 2` (it waits for every
+replica), and only when no opik-backend pod is running.
+
+```bash
+for p in "$DST" "$SRC"; do
+  k "$p" -- clickhouse-client -q "SELECT hostName(),
+    (SELECT count() FROM default.DATABASECHANGELOG) AS changesets,
+    (SELECT groupArray(LOCKED) FROM default.DATABASECHANGELOGLOCK) AS locked"
+done
+```
+
+Don't scale opik-backend up unless both queries succeeded, `changesets` is the
+same on both, and `locked` is `[0]` on both. Then:
+
+```bash
+kubectl -n opik scale deployment/opik-backend --replicas=<the count before>
+```
+
+### Opik's Liquibase ledger
+
+opik-backend's `backend-migrations` init container runs Liquibase on every
+restart, against replica 0 only (`CLICKHOUSE_MIGRATIONS_HOST`). Liquibase keeps
+its ledger in `default.DATABASECHANGELOG` and `default.DATABASECHANGELOGLOCK`,
+not in `opik_db`. A replica without them would look like a fresh install and
+replay every changeset.
+
+Both tables are `ReplicatedMergeTree` at
+`/clickhouse/tables/{shard}/default/DATABASECHANGELOG*` on every replica, so in
+QA and Production losing any one replica's volume, replica 0 included, is
+recovered from a peer by
+[Replica pod Pending on its data volume](#replica-pod-pending-on-its-data-volume).
+That path (old registration dropped from a peer, DDL copied, rows fetched) was
+exercised for replica 0 on a local two-replica 26.3 cluster on 2026-11-25.
+
+Until 2026-11-25 Production replicas 1 and 2 held plain `MergeTree` copies
+(an empty changelog and a stale `LOCKED = 1` row from August), so only replica
+0 had the ledger. On each of them the copies were renamed aside, recreated from
+replica 0's `SHOW CREATE TABLE`, and dropped once `count()` and
+`sum(cityHash64(toString(tuple(*))))` matched replica 0 (180 rows and the lock
+row). Check a replica:
+
+```sql
+SELECT hostName(), table, total_replicas, active_replicas, queue_size
+FROM clusterAllReplicas('default', system.replicas)
+WHERE database = 'default';
+```
+
+Every row should show `total_replicas` and `active_replicas` equal to the
+replica count.
+
+### Opik failing over TLS (moving Opik back to 8123)
+
+With `clickhouse:tls_listeners_enabled` on, Opik reads that stack output and
+connects on 8443. The plaintext 8123 listener stays open, so the first move
+when Opik's TLS connection breaks (handshake or certificate errors in
+opik-backend, failed `backend-migrations`) is to put Opik back on 8123 without
+touching ClickHouse:
+
+1. Set `opik:clickhouse_force_http: "true"` in that environment's
+   `applications/opik/Pulumi.<Stack>.yaml` and apply the opik stack. No
+   ClickHouse replica restarts.
+2. Check that opik-backend's pods restarted with `ANALYTICS_DB_PROTOCOL=HTTP`,
+   and that the `opik` user's queries now arrive in plaintext:
+   ```sql
+   SELECT is_secure, count() FROM system.query_log
+   WHERE user = 'opik' AND event_time > now() - INTERVAL 5 MINUTE
+   GROUP BY is_secure
+   ```
+3. Only if the listeners themselves have to go, set
+   `clickhouse:tls_listeners_enabled: "false"` and apply the clickhouse stack,
+   which restarts every replica. Don't do this first: it closes 8443 while
+   Opik still points at it, and Opik has no database until its next apply. To
+   stop a listener roll in progress, follow the abort procedure in the
+   comment above `keeper_tls_enabled` in `applications/clickhouse/__main__.py`.
+
+Remove `opik:clickhouse_force_http` and apply opik again to move back to TLS.
 
 ### VSO not syncing users.xml
 

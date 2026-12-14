@@ -11,6 +11,7 @@ config:
     secure: v1:+2lwPPgixsEOH7Jm:YdY9hefdk89jlxKxSZ0zRDLR9KBur8s1b/RRtWLomgvlGuBQoE4KpVh/s+fl5lshzM+EN+VceaM=
   keycloak_realm:captcha_site_key:
     secure: v1:qDXb5a4r5u14p5+0:tQYSp96mFiMQU4+20B7g2w9mBlq21WaIPI1A9XSIHSM7cNCoGmyujm9OFnu+CWoOcSiGI8LCVr4=
+  keycloak_realm:enforce_secure_redirect_uris: "true"
   keycloak_realm:clients:
     dagster: https://pipelines.odl.mit.edu
   keycloak_realm:mailgun_email_host:
@@ -78,6 +79,8 @@ config:
   - "ol_researcher"
   - "ol_instructor"
   - "ol_business_analyst"
+  - "ol_commerce_operations"
+  - "ol_learner_support"
   keycloak_realm:ol-data-platform-openmetadata-redirect-uris: ["https://data.ol.mit.edu/*"]
   keycloak_realm:ol-data-platform-starrocks-redirect-uris:
   - "https://lakehouse.starrocks.ol.mit.edu/*"
@@ -89,6 +92,8 @@ config:
   - "ol_researcher"
   - "ol_instructor"
   - "ol_business_analyst"
+  - "ol_commerce_operations"
+  - "ol_learner_support"
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   keycloak_realm:olapps_email_theme: ol-learn
@@ -114,7 +119,7 @@ config:
   keycloak_realm:ol-data-platform-openmetadata-client-secret:
     secure: v1:U19XJ1SgglbFMWWn:HXqzyUdQhqOPDWROVnnB21BkPoNO4ac+xkRhEVpD4zTqb8hzwYckjgH1UbXtAIww
   keycloak_realm:session_secret:
-    secure: v1:iTCu9uKpnLGZe88a:Eq7sfBEJas2LCl3zY0+gDxhyo0VehCPHQmBe7ZykP4TNUge2QbPpqwZ9VeSQ97klu3jSw9ReNjdAVH4=
+    secure: v1:Gyf5suvwVVo+pswE:etOS7fapkIGXB3hQ5U+Pl/forRuxpKz2Po19AGfuoQo2yNUtIzlJwSawn8S3CB2R0sNtLJPPexsb3LN1J02sQSPhj6zMqrRSeSs8wpQHspg=
   keycloak_realm:dynideas_client_secret:
     secure: v1:MiHrklsdHBBmM+x/:AKedvrwKVQYvoPpZat06SQ12Bzem8a7EGwPh0411HuW2PCMaU+yfDWebdmQ4msGLJPua
   keycloak_realm:ubsu-client-secret:
@@ -146,6 +151,23 @@ config:
     enabled: true
     replay_on_failure: true
     retry_interval_in_seconds: 3600
+    filter_supported: true
+    filter_max_results: 50
+    sort_supported: true
+    patch_supported: true
+    bulk_supported: true
+    bulk_max_operations: 100
+    bulk_max_payload_size: 1048576
+    etag_supported: false
+    change_password_supported: false
+    # Custom User-schema mappings as read from the live provider (2026-11-23).
+    user_attributes:
+    - name: fullName
+      type: string
+      custom_attribute_name: fullName
+    - name: emailOptIn
+      type: integer
+      custom_attribute_name: emailOptIn
     authentication_list:
     - authentication_type: BEARER
       authentication_token:
@@ -155,7 +177,26 @@ config:
     base_url: https://api.mitxonline.mit.edu/scim/v2
     enabled: true
     replay_on_failure: true
-    retry_interval_in_seconds: 300
+    retry_interval_in_seconds: 3600
+    # The live provider (read 2026-11-24) had bulk off from hand configuration;
+    # it was meant to be on. mitxonline's /scim/v2/Bulk is the same mitol.scim
+    # view Learn's provider uses, advertising 1000 operations and 1048576 bytes. Bulk takes Learn's
+    # values. Sort stays off, as live: mitol.scim advertises it unsupported.
+    # The live provider had no custom mappings (read 2026-11-23); fullName is
+    # added on apply, because mitxonline sets its users' names from it.
+    filter_supported: true
+    filter_max_results: 50
+    sort_supported: false
+    patch_supported: true
+    bulk_supported: true
+    bulk_max_operations: 100
+    bulk_max_payload_size: 1048576
+    etag_supported: false
+    change_password_supported: false
+    user_attributes:
+    - name: fullName
+      type: string
+      custom_attribute_name: fullName
     authentication_list:
     - authentication_type: BEARER
       authentication_token:

@@ -17,7 +17,7 @@ spec:
         app: micromasters-webapp
     spec:
       initContainers:
-        # Merge the image's system CA bundle with the mkcert root so pods trust
+        # Merge the image's system CA bundle with the local-dev root so pods trust
         # both public HTTPS endpoints and local-dev TLS.
       - name: ca-bundle-merge
         image: mitodl/micromasters-app:latest

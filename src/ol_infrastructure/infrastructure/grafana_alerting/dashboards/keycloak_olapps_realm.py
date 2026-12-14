@@ -28,6 +28,12 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
 )
 
 _REALM_SELECTOR = 'namespace="keycloak", realm="olapps"'
+# Logs select on labels Cloud and the archive both index, so the panels render
+# on either source (see datasources.with_source_selector).
+_LOG_SELECTOR = (
+    'service_namespace="keycloak", container=~"keycloak|", '
+    'k8s_container_name=~"keycloak|"'
+)
 
 
 def _idp_login_count_expr(*, level: str, event_types: str, window: str) -> str:
@@ -42,7 +48,7 @@ def _idp_login_count_expr(*, level: str, event_types: str, window: str) -> str:
     above instead).
     """
     selector = (
-        '{namespace="keycloak", container="keycloak"} '
+        f"{{{_LOG_SELECTOR}}} "
         f'|= "{level}  [org.keycloak.events]" '
         '|= `realmId="olapps"` '
         f'|~ `type="({event_types})"` '
@@ -91,7 +97,7 @@ def _dashboard_json(
                     "name": "cluster",
                     "type": "query",
                     "datasource": LOKI_DATASOURCE_REF,
-                    "query": 'label_values({namespace="keycloak"},cluster)',
+                    "query": 'label_values({service_namespace="keycloak"},k8s_cluster_name)',
                     "multi": True,
                     "includeAll": True,
                     "current": {"text": "All", "value": "$__all"},
@@ -235,7 +241,7 @@ def _dashboard_json(
             logs_panel(
                 title="olapps Auth Event Failures",
                 expr=(
-                    '{namespace="keycloak", container="keycloak", cluster=~"$cluster"} '
+                    f'{{{_LOG_SELECTOR}, k8s_cluster_name=~"$cluster"}} '
                     '|= `realmId="olapps"` '
                     '|~ `type="(LOGIN_ERROR|REGISTER_ERROR|'
                     'IDENTITY_PROVIDER_LOGIN_ERROR)"`'

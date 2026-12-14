@@ -26,6 +26,8 @@ import re
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pulumi
 
@@ -50,9 +52,11 @@ import pytest  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from bridge.lib.constants import (  # noqa: E402
+    GATEWAY_IDENTITY_HEADER_ALIASES,
     GATEWAY_IDENTITY_HEADERS,
     LearnSession,
     apisix_oidc_session_cookie_name,
+    gateway_session_secret,
     mit_learn_session_cookie_name,
     oidc_secret_data,
 )
@@ -67,6 +71,7 @@ from ol_infrastructure.components.services.apisix import (  # noqa: E402
     OLApisixOIDCRouteGroup,
     OLApisixOIDCSecretCredentials,
     OLApisixOIDCVaultCredentials,
+    OLApisixPluginConfig,
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
     OLApisixSharedPluginsVariant,
@@ -249,7 +254,7 @@ LOCAL_SECRET_NAME = "local-oidc"  # noqa: S105  # pragma: allowlist secret
 
 def oidc_config(**overrides) -> OLApisixOIDCConfig:
     """Build an OIDC config with the fields every deployed caller supplies."""
-    settings = {
+    settings: dict[str, Any] = {
         "application_name": "myapp",
         "k8s_namespace": "myapp-ns",
         "credentials": OLApisixOIDCVaultCredentials(
@@ -344,11 +349,13 @@ def test_oidc_config_requires_a_credential_source():
     ``credentials`` field, so no call site can be left behind silently.
     """
     with pytest.raises(ValidationError, match="credentials"):
-        OLApisixOIDCConfig(
-            application_name="myapp",
-            k8s_namespace="myapp-ns",
-            vault_path="sso/myapp",
-            vaultauth="myapp-vaultauth",
+        OLApisixOIDCConfig.model_validate(
+            {
+                "application_name": "myapp",
+                "k8s_namespace": "myapp-ns",
+                "vault_path": "sso/myapp",
+                "vaultauth": "myapp-vaultauth",
+            }
         )
 
 
@@ -357,10 +364,12 @@ def test_a_credential_variant_rejects_the_other_variants_fields():
     ``secret_name`` is an error, not a silently dropped field.
     """
     with pytest.raises(ValidationError, match="secret_name"):
-        OLApisixOIDCVaultCredentials(
-            path="sso/myapp",
-            vaultauth="myapp-vaultauth",
-            secret_name=LOCAL_SECRET_NAME,
+        OLApisixOIDCVaultCredentials.model_validate(
+            {
+                "path": "sso/myapp",
+                "vaultauth": "myapp-vaultauth",
+                "secret_name": LOCAL_SECRET_NAME,
+            }
         )
 
 
@@ -379,6 +388,34 @@ def test_oidc_secret_data_derives_the_plugin_keys_from_vault_fields():
         "realm": "olapps",
         "discovery": "https://sso.example/realms/olapps/.well-known/openid-configuration",
     }
+
+
+def test_gateway_session_secrets_differ_per_vault_path():
+    """A namespace that reads one client's path must not hold the key that
+    encrypts another gateway's session cookie, and neither key is the master.
+    """
+    master = "master-session-secret"  # pragma: allowlist secret
+    learn = gateway_session_secret(master, "secret-operations/sso/mitlearn")
+    opik = gateway_session_secret(master, "secret-operations/sso/opik")
+
+    assert learn != opik
+    assert master not in (learn, opik)
+    # Long enough for the openid-connect schema's session.secret minLength 16.
+    assert len(learn) == 64
+
+
+def test_gateway_session_secret_is_stable_and_follows_the_master():
+    """Re-running the stack must not rotate anything; changing the master
+    must rotate every path.
+    """
+    path = "secret-operations/sso/mitlearn"
+
+    assert gateway_session_secret("a-master", path) == gateway_session_secret(
+        "a-master", path
+    )
+    assert gateway_session_secret("a-master", path) != gateway_session_secret(
+        "b-master", path
+    )
 
 
 def test_session_cookie_name_is_emitted_flat():
@@ -832,11 +869,12 @@ def stack_env(env_suffix: str):
     the only way to exercise the per-environment gate.
     """
     original = apisix_module.parse_stack
-    apisix_module.parse_stack = lambda: replace(original(), env_suffix=env_suffix)
-    try:
+    with patch.object(
+        apisix_module,
+        "parse_stack",
+        lambda: replace(original(), env_suffix=env_suffix),
+    ):
         yield
-    finally:
-        apisix_module.parse_stack = original
 
 
 @pulumi.runtime.test
@@ -1251,6 +1289,27 @@ def test_identity_strip_plugin_leaves_the_tika_shared_secret_alone():
     assert "Authorization" not in headers
 
 
+def test_identity_strip_plugin_clears_the_access_token_aliases_by_default():
+    """openid-connect clears only the dash spelling of a client's
+    X-Access-Token, so ``X_Access_Token`` reaches an app that reads the
+    gateway's access token unless this clears it.  The dash spelling stays for
+    Tika, which is why it is an alias entry and not a ``headers`` one.
+    """
+    conf = gateway_global_pre_function_plugin().config["identity_header_strip"]
+
+    assert conf["alias_headers"] == list(GATEWAY_IDENTITY_HEADER_ALIASES)
+    assert conf["alias_headers"] == ["X-Access-Token"]
+
+
+def test_identity_strip_plugin_honours_a_custom_alias_list():
+    conf = gateway_global_pre_function_plugin(
+        alias_header_names=["X-Custom-Token"],
+    ).config["identity_header_strip"]
+
+    assert conf["alias_headers"] == ["X-Custom-Token"]
+    assert conf["headers"] == list(GATEWAY_IDENTITY_HEADERS)
+
+
 def test_identity_strip_plugin_honours_a_custom_header_list():
     headers = gateway_global_pre_function_plugin(
         header_names=["X-Custom-Identity"],
@@ -1370,11 +1429,12 @@ def test_rate_limit_rejected_code_rejects_out_of_range():
     ],
 )
 def test_rate_limit_positive_fields_reject_non_positive(field):
+    overrides: dict[str, Any] = {field: 0}
     with pytest.raises(ValidationError):
         OLApisixSharedPluginsConfig(
             application_name="myapp",
             k8s_namespace="myapp-ns",
-            **{field: 0},
+            **overrides,
         )
 
 
@@ -1386,11 +1446,12 @@ def test_rate_limit_positive_fields_reject_non_positive(field):
     ],
 )
 def test_rate_limit_burst_fields_reject_negative(field):
+    overrides: dict[str, Any] = {field: -1}
     with pytest.raises(ValidationError):
         OLApisixSharedPluginsConfig(
             application_name="myapp",
             k8s_namespace="myapp-ns",
-            **{field: -1},
+            **overrides,
         )
 
 
@@ -1535,13 +1596,14 @@ def test_variants_reject_per_variant_fields_on_the_shared_config(field):
     limiting from every route on the host with nothing to show for it.
     """
     values = {"enable_rate_limiting": True, "resource_suffix": "ol-shared-plugins"}
+    overrides: dict[str, Any] = {field: values[field]}
     with pytest.raises(ValueError, match="belong to a variant"):
         ol_apisix_shared_plugins_variants(
             plugin_config=OLApisixSharedPluginsConfig(
                 application_name="myapp",
                 k8s_namespace="myapp-ns",
                 cors_allow_origins=["https://myapp.mit.edu"],
-                **{field: values[field]},
+                **overrides,
             ),
             variants=[
                 OLApisixSharedPluginsVariant(
@@ -1557,10 +1619,12 @@ def test_variant_cannot_carry_its_own_plugin_list():
     per-variant ``plugins`` is an error rather than a silently ignored field.
     """
     with pytest.raises(ValidationError):
-        OLApisixSharedPluginsVariant(
-            name="test-variant-own-plugins",
-            resource_suffix="ol-shared-plugins",
-            plugins=[oidc_gateway_pre_function_plugin()],
+        OLApisixSharedPluginsVariant.model_validate(
+            {
+                "name": "test-variant-own-plugins",
+                "resource_suffix": "ol-shared-plugins",
+                "plugins": [oidc_gateway_pre_function_plugin()],
+            }
         )
 
 
@@ -1834,7 +1898,8 @@ def test_browser_traffic_match_exprs_requires_an_explicit_ua_regex():
     client and silently exempt every stock-axios caller of its own.
     """
     with pytest.raises(TypeError):
-        browser_traffic_match_exprs(r"^https://learn\.mit\.edu$")
+        # The missing argument is the point of the test.
+        browser_traffic_match_exprs(r"^https://learn\.mit\.edu$")  # ty: ignore[missing-argument]
 
 
 # ─── CORS origins ──────────────────────────────────────────────────────────────
@@ -2057,7 +2122,11 @@ def test_prefixed_logout_redirect_feeds_its_own_plugin():
         rewrite_plugins=[{"name": "proxy-rewrite", "config": {}}],
     )
 
-    [redirect] = [p for p in logout_redirect.plugins if p.name == "redirect"]
+    [redirect] = [
+        p
+        for p in logout_redirect.plugins
+        if isinstance(p, OLApisixPluginConfig) and p.name == "redirect"
+    ]
     assert redirect.config == {"uri": oidc.base_oidc_config["logout_path"]}
     assert redirect.config == {"uri": "/learn/logout/oidc"}
     assert logout_redirect.paths == ["/learn/logout/", "/learn/logout/oidc/*"]
@@ -2109,7 +2178,7 @@ def test_learn_session_participants_choose_their_own_token_headers():
     participant's upstream is that participant's choice alone.
     """
     session = LearnSession.for_host("production", "api.learn.mit.edu")
-    common = {
+    common: dict[str, Any] = {
         "k8s_namespace": "mitlearn",
         "k8s_labels": {},
         "credentials": OLApisixOIDCSecretCredentials(secret_name=LOCAL_SECRET_NAME),

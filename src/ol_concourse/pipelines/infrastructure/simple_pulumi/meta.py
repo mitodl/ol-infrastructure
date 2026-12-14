@@ -227,6 +227,7 @@ if __name__ == "__main__":
         "starrocks-substructure",
         "starburst",
         "tika",
+        "tika-platform",
         "toolhive-apps",
         "toolhive-data",
         "toolhive-operator",

@@ -14,7 +14,11 @@ import pulumi_kubernetes as kubernetes
 from pulumi import Input, Output
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from bridge.lib.constants import LearnSession, apisix_oidc_session_cookie_name
+from bridge.lib.constants import (
+    LEARN_API_LEARN_AI_PATH_PREFIX,
+    LearnSession,
+    apisix_oidc_session_cookie_name,
+)
 from bridge.lib.magic_numbers import STATIC_ASSET_MAX_AGE_SECONDS
 from ol_infrastructure.components.services.apisix import (
     FORWARDED_ACCESS_TOKEN_EXPIRES_LEEWAY_SECONDS,
@@ -87,7 +91,7 @@ _WEBAPP_BACKEND: dict[str, Any] = {
     "backend_resolve_granularity": "endpoint",
 }
 # The MIT Learn API host serves this application under /ai/*.
-API_PATH_PREFIX = "ai"
+API_PATH_PREFIX = LEARN_API_LEARN_AI_PATH_PREFIX
 CANVAS_AGENT_CONSUMER_NAME = "canvas-agent"
 
 # Values local-dev wants as much as the deployed stacks do. A value only the
@@ -430,11 +434,19 @@ def shared_plugins(
 
 
 def proxy_rewrite_plugin() -> OLApisixPluginConfig:
-    """Return the plugin that strips the /ai prefix before the upstream."""
+    """Return the plugin that strips the /ai prefix before the upstream.
+
+    It also tells learn-ai the prefix, so the Django admin builds its links and
+    redirects under /ai instead of landing on mit-learn's admin. "set" replaces
+    any value the client sent.
+    """
     return OLApisixPluginConfig(
         name="proxy-rewrite",
         enable=True,
-        config={"regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"]},
+        config={
+            "regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"],
+            "headers": {"set": {"X-Forwarded-Prefix": f"/{API_PATH_PREFIX}"}},
+        },
     )
 
 

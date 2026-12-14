@@ -13,6 +13,9 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
     LOKI_DATASOURCE_REF,
 )
+from tests.ol_infrastructure.infrastructure.grafana_alerting.panel_layout import (
+    assert_panels_do_not_overlap,
+)
 
 
 def _panels() -> list[dict[str, Any]]:
@@ -33,7 +36,10 @@ def test_every_query_reads_the_witan_container_in_loki() -> None:
         assert panel["datasource"] == LOKI_DATASOURCE_REF
         for target in panel["targets"]:
             assert target["datasource"] == LOKI_DATASOURCE_REF
-            assert '{namespace="witan", container="mcp"}' in target["expr"]
+            assert (
+                '{service_namespace="witan", container=~"mcp|", '
+                'k8s_container_name=~"mcp|"}'
+            ) in target["expr"]
 
 
 def test_the_claim_share_counts_only_first_claims_on_both_sides() -> None:
@@ -82,10 +88,4 @@ def test_trailing_windows_do_not_sum_their_legend() -> None:
 
 def test_panels_do_not_overlap() -> None:
     """Grafana repacks overlapping panels on load rather than rejecting them."""
-    cells: set[tuple[int, int]] = set()
-    for panel in _panels():
-        grid = panel["gridPos"]
-        for x in range(grid["x"], grid["x"] + grid["w"]):
-            for y in range(grid["y"], grid["y"] + grid["h"]):
-                assert (x, y) not in cells, panel["title"]
-                cells.add((x, y))
+    assert_panels_do_not_overlap(_panels())

@@ -8,11 +8,15 @@ from typing import Any
 
 import pulumi
 
+from bridge.lib.versions import APISIX_CHART_VERSION
 from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     gateway_class_spec,
     gateway_spec,
     identity_header_strip_rule_spec,
 )
+from ol_infrastructure.lib.local_dev_ca import LocalCA
+from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
+from tests.local_dev.infra_mocks import RecordingMocks
 
 # Python 3.14+ compatibility, as test_mitxonline_program.py does.
 try:
@@ -21,18 +25,6 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 INFRA_DIR = Path(__file__).parents[2] / "local-dev/infra"
-
-
-class RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self):
-        self.resources: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources[(args.typ, args.name)] = args.inputs
-        return [f"{args.name}-id", args.inputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):  # noqa: ARG002
-        return {}
 
 
 def _render(
@@ -69,9 +61,10 @@ def _render(
             apisix_admin_key=pulumi.Output.secret("admin"),
             apisix_viewer_key=pulumi.Output.secret("viewer"),
             cert_manager_version="v1.0.0",
-            apisix_version="2.18.2",
+            apisix_version=APISIX_CHART_VERSION,
             trusted_ca_secret=trusted_ca,
             trusted_ca_checksum="abc",
+            local_ca=LocalCA(cert_pem="cert", key_pem="key"),
         )
         return pulumi.Output.from_input(None)
 
@@ -150,3 +143,24 @@ def test_gateway_and_global_rule_match_deployed(monkeypatch):
     assert gateway["metadata"] == {"name": "apisix", "namespace": "operations"}
     assert rule["spec"] == identity_header_strip_rule_spec()
     assert rule["metadata"]["name"] == "identity-header-strip"
+
+
+def test_the_local_ca_issuer_signs_with_the_root_in_cert_managers_namespace(
+    monkeypatch,
+):
+    resources = _render(monkeypatch)
+
+    issuer = resources[
+        ("kubernetes:cert-manager.io/v1:ClusterIssuer", "local-dev-ca-cluster-issuer")
+    ]
+    secret = resources[("kubernetes:core/v1:Secret", "local-dev-ca")]
+    cert_manager = resources[("kubernetes:helm.sh/v3:Release", "cert-manager")]
+    assert issuer["metadata"]["name"] == LOCAL_CA_ISSUER
+    # cert-manager reads a ClusterIssuer's Secret from the namespace it runs in.
+    assert secret["metadata"] == {
+        "name": issuer["spec"]["ca"]["secretName"],
+        "namespace": cert_manager["namespace"],
+    }
+    assert secret["type"] == "kubernetes.io/tls"
+    # The key reaches the state file only encrypted.
+    assert secret["stringData"][pulumi.runtime.rpc._special_sig_key]

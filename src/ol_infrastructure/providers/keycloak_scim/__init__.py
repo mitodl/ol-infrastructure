@@ -5,6 +5,12 @@ from .remote_provider import (
     ScimRemoteProvider,
     ScimRemoteProviderProvider,
     ScimRemoteProviderSpec,
+    ScimUserAttribute,
+)
+from .service_provider import (
+    ScimServiceProviderConfig,
+    ScimServiceProviderConfigProvider,
+    ScimServiceProviderSpec,
 )
 
 __all__ = [
@@ -12,4 +18,8 @@ __all__ = [
     "ScimRemoteProvider",
     "ScimRemoteProviderProvider",
     "ScimRemoteProviderSpec",
+    "ScimServiceProviderConfig",
+    "ScimServiceProviderConfigProvider",
+    "ScimServiceProviderSpec",
+    "ScimUserAttribute",
 ]

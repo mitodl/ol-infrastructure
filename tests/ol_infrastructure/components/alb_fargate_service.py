@@ -86,6 +86,9 @@ class TestClassBaseAlbFargateArguments:
             service_name=base_name,
             vpc_id=pulumi.Output.from_input(vpc_id),
             load_balancer_name=f"{base_name}-lb",
+            domain_name=None,
+            listener_port=None,
+            subnets=None,
             security_groups=[security_group],
             assign_public_ip=True,
             health_check_grace_period_seconds=60,
@@ -98,7 +101,6 @@ class TestClassBaseAlbFargateArguments:
                         attach_to_load_balancer=True,
                     )
                 ],
-                tags=aws_config.tags,
             ),
             tags=aws_config.tags,
         )

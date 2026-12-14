@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
+import security_fix_owners
 import slack_channels
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
@@ -97,7 +98,10 @@ _SYNTAX: dict[str, tuple[str, str]] = {
         "<app>",
         "watch a release checklist and report progress",
     ),
-    "promote": ("<app>", "promote to production"),
+    "promote": (
+        "<app> [override <reason>]",
+        "promote to production (override skips unchecked boxes, for urgent releases)",
+    ),
     "publish": (
         "<library> [package]",
         "publish a library to PyPI or npm (no argument lists them)",
@@ -512,26 +516,93 @@ async def _cmd_release_notes(repos, ack, respond, command, _context):
     await respond(f"*Release notes for `{app_name}`*\n" + "\n".join(lines))
 
 
-async def _in_flight_status(name, cfg, *, has_open_issue: bool) -> str:
-    """Render the in-flight release suffix of a release-status line, or ""."""
+async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
+    """Render one app's release-status line from its open gate issues."""
     # A release branch outliving its production deploy means the finish
     # step never completed. That used to be invisible -- and it froze the
     # release version until someone noticed -- so report it here.
+    in_flight_failed = False
     try:
         in_flight = await github.in_flight_release(cfg.repo)
     except Exception:
         log.exception("Failed to fetch in-flight release for %s", name)
-        return ""
+        in_flight = None
+        in_flight_failed = True
+    issue = issues[0] if issues else None
+    issue_text = ""
+    if issue is None:
+        status = "✅ no open release"
+    else:
+        issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
+        checked, total = github.checklist_status(issue["body"])
+        # A gate with no checklist items (an infrastructure-only gate whose
+        # changes list no pull requests) would read "0/0 checked": noise.
+        if total:
+            issue_text += f" ({checked}/{total} checked)"
+        issue_text += _release_state_suffix(issue)
+        status = f"🟡 {issue_text}"
+    if in_flight_failed:
+        # Not "nothing in flight": a stuck release would be hidden.
+        return f"{status} · ⚠️ could not check for an in-flight release"
     if not in_flight:
-        return ""
-    status = f" · 🚧 in flight: {_describe_in_flight(in_flight)}"
-    # Promotion closes the issue, so a release stuck after production has no
-    # open one linked earlier in the line.
-    if not has_open_issue and (
-        issue := await _find_release_issue(name, cfg, in_flight["version"])
-    ):
-        status += f" <{issue['url']}|Release issue>{_release_state_suffix(issue)}"
-    return status
+        return status
+    in_flight_text = f"🚧 in flight: {_describe_in_flight(in_flight)}"
+    version = in_flight["version"]
+    # Match on the checklist header, not the title. Versioned and legacy bare
+    # `Release <app>` issues both carry `## Release <version>`. An
+    # infrastructure-only gate has no version header, but its title can name the
+    # in-flight version: a release stuck after Production, re-gated by an
+    # infra merge. That gate is not the release's own issue.
+    if issue is not None and github.extract_version(issue["body"]) == version:
+        return f"{status} · {in_flight_text}"
+    return await _unmatched_in_flight_status(
+        name, cfg, version, status, in_flight_text, issue_text
+    )
+
+
+async def _unmatched_in_flight_status(  # noqa: PLR0913
+    name, cfg, version: str, status: str, in_flight_text: str, issue_text: str
+) -> str:
+    """Render a release-status line whose open issue is not the in-flight one.
+
+    *issue_text* is the open issue's rendering, or "" if none is open.
+    """
+    # Usually either promotion closed the in-flight release's issue (a
+    # release stuck after production), or the release was cut and QA has not
+    # opened its issue yet. QA opens it only after deploying the release, and
+    # then supersedes every older open gate issue, so until then the old one
+    # (often an infrastructure-only gate for the live version) is still the
+    # open issue. Shown side by side without saying so, the two read as a
+    # mismatch.
+    try:
+        release_issue = await github.release_issue_for_version(cfg.repo, version)
+    except Exception:
+        log.exception("Failed to find the release issue for %s %s", name, version)
+        return f"{status} · {in_flight_text}"
+    if release_issue and not issue_text:
+        return (
+            f"{status} · {in_flight_text} <{release_issue['url']}|Release issue>"
+            f"{_release_state_suffix(release_issue)}"
+        )
+    if release_issue:
+        # Tie the link to the in-flight release and bracket its state, so
+        # neither reads as describing the open issue at the start of the line.
+        state = _release_state_suffix(release_issue).removeprefix(" · ")
+        return (
+            f"{status} · {in_flight_text}, "
+            f"<{release_issue['url']}|its release issue>"
+            + (f" ({state})" if state else "")
+        )
+    # A miss is not proof that QA has yet to open it: the lookup scans only
+    # the newest issues, so a long-stuck release's issue can fall outside it.
+    # Say what was found, and the usual reason, without asserting it.
+    pending = (
+        f"{in_flight_text} · no release issue found for it"
+        " (QA opens one after deploying a release)"
+    )
+    if not issue_text:
+        return pending
+    return f"{pending} · open: {issue_text}"
 
 
 # How release-status describes each label-derived state of a release issue.
@@ -578,15 +649,7 @@ async def _cmd_release_status(repos, ack, respond, command, _context):
             log.exception("Failed to fetch release status for %s", name)
             lines.append(f"• *{name}*: ⚠️ error fetching status")
             continue
-        if issues:
-            checked, total = github.checklist_status(issues[0]["body"])
-            title = _slack_escape(issues[0]["title"])
-            status = f"🟡 <{issues[0]['url']}|{title}> ({checked}/{total} checked)"
-            status += _release_state_suffix(issues[0])
-        else:
-            status = "✅ no open release"
-        status += await _in_flight_status(name, cfg, has_open_issue=bool(issues))
-        lines.append(f"• *{name}*: {status}")
+        lines.append(f"• *{name}*: {await _release_status_line(name, cfg, issues)}")
     if legacy and not app_filter:
         # Naming them keeps a silently short list from reading as "everything
         # is quiet" during the rollout, when most apps are still on Doof.
@@ -598,34 +661,164 @@ async def _cmd_release_status(repos, ack, respond, command, _context):
 
 async def _cmd_promote(repos, ack, respond, command, context):
     await ack()
-    app_name = command["text"].strip()
+    app_name, *rest = command["text"].split(None, 2) or [""]
+    override = bool(rest)
+    if override and (rest[0] != "override" or len(rest) < 2):  # noqa: PLR2004
+        await _refuse(respond, f"Usage: `{_syntax('promote')}`")
+        return
+    reason = rest[1].strip() if override else ""
     cfg, error = _resolve_app(repos, app_name, "promote")
     if cfg is None:
         await _refuse(respond, error)
         return
+    await _promote(respond, app_name, cfg, command, context, reason=reason)
+
+
+async def _abandon_blocks_promotion(app_name, cfg) -> str | None:
+    """Return why a promotion must wait for the abandon job, or None if idle.
+
+    `/doof abandon` releases the app lock once its build is queued, not once
+    that build has retired the release issue. Closing the issue meanwhile
+    would open the Production gate for the release being cancelled, so a
+    promotion refuses while an abandon build is pending or running, and when
+    that cannot be checked.
+    """
+    job = config.job_name(app_name, cfg, "abandon_job")
+    try:
+        running = await concourse.active_build_url(cfg.pipeline, job)
+    except Exception:
+        log.exception(
+            "Failed to check for an abandon build before promoting %s", app_name
+        )
+        return (
+            f"❌ Not promoting `{app_name}`: could not check whether an abandon "
+            "build is running. Nothing promoted; try again shortly."
+        )
+    if running:
+        return (
+            f"🚧 Not promoting `{app_name}`: an abandon build is running: "
+            f"{running}. Nothing promoted. Check `/doof release-status "
+            f"{app_name}` once it finishes."
+        )
+    return None
+
+
+async def _promote(  # noqa: PLR0913
+    respond, app_name, cfg, command, context, *, reason: str
+):
+    """Close *app_name*'s release issue, waiving its checklist if *reason*.
+
+    Only the close is serialized with the other release-state commands; the
+    gate nudge and the replies come after the lock is released, so they don't
+    hold up the next command for the nudge's timeout.
+    """
+    override = bool(reason)
+    async with _app_lock(app_name):
+        closed = await _close_for_promote(
+            respond, app_name, cfg, context, reason=reason
+        )
+    if closed is None:
+        return
+    issue, unchecked = closed
+    user = context["user_id"]
+    deploy = await _nudge_release_gate(app_name, cfg)
+    _release_requesters.pop(app_name, None)
+    if override:
+        text = (
+            f"⚠️ <@{user}> promoted `{app_name}` {issue['title']} with "
+            f"{len(unchecked)} unchecked box(es), skipping the checklist: "
+            f"{_slack_escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
+        )
+        await respond(text)
+        await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
+        return
+    await respond(f"✅ `{app_name}` {issue['title']} approved. {deploy}")
+
+
+async def _close_for_promote(
+    respond, app_name, cfg, context, *, reason: str
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Close the release issue for `/doof promote`, under the app lock.
+
+    Returns the closed issue and its unchecked boxes, or None once it has
+    replied with why nothing was closed.
+    """
+    override = bool(reason)
+    blocked = await _abandon_blocks_promotion(app_name, cfg)
+    if blocked:
+        await _refuse(respond, blocked)
+        return None
     try:
         issues = await github.open_release_issues(cfg.repo)
     except Exception:
         log.exception("Failed to fetch release issues for %s", app_name)
         await respond(f"❌ Failed to fetch release issues for `{app_name}`.")
-        return
+        return None
     if not issues:
         await respond(f"No open release issue found for `{app_name}`.")
-        return
-    user = context["user_id"]
-    try:
-        await github.close_release_issue(
-            cfg.repo,
-            issues[0]["number"],
-            comment=f"Promoted to Production by <@{user}> via `/doof promote`.",
+        return None
+    issue = issues[0]
+    unchecked = github.unchecked_items(issue["body"])
+    if unchecked and not override:
+        client = _slack_app.client if _slack_app else None
+        await _refuse(
+            respond, await _unchecked_refusal(client, app_name, issue, unchecked)
         )
+        return None
+    user = context["user_id"]
+    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    if override:
+        comment = _override_comment(user, reason, unchecked)
+    try:
+        if override:
+            await github.override_and_close(cfg.repo, issue["number"], comment)
+        else:
+            await github.close_release_issue(cfg.repo, issue["number"], comment=comment)
     except Exception:
         log.exception("Failed to promote %s", app_name)
         await respond(f"❌ Failed to promote `{app_name}`.")
+        return None
+    return issue, unchecked
+
+
+async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str]) -> str:
+    """Say why a promotion was refused, naming who still has boxes to check."""
+    waiting = await _outstanding_mentions(client, issue) if client else ""
+    return (
+        f"❌ Not promoting `{app_name}`: {len(unchecked)} box(es) on the "
+        f"<{issue['url']}|release issue> are unchecked"
+        + (f", waiting on {waiting}" if waiting else "")
+        + ". Production refuses a release issue closed with unchecked boxes. "
+        f"For an urgent release, `/doof promote {app_name} override <reason>`."
+    )
+
+
+def _override_comment(user: str, reason: str, unchecked: list[str]) -> str:
+    """Record on the issue who skipped its checklist, why, and what was skipped."""
+    # An indented code block: an @mention typed in Slack must not notify
+    # anyone on GitHub, and no line of it can end the block early.
+    quoted = "\n".join(f"    {line}" for line in reason.splitlines())
+    skipped = "\n".join(unchecked) or "(none)"
+    return (
+        f"Promoted to Production by <@{user}> via `/doof promote ... override`, "
+        f"skipping the checklist (`{github.CHECKLIST_OVERRIDE_LABEL}`).\n\n"
+        f"Reason:\n\n{quoted}\n\nUnchecked when promoted:\n{skipped}"
+    )
+
+
+async def _post_to_app_channel(cfg, text: str, skip: str | None = None) -> None:
+    """Post *text* to the app's own channel, best-effort.
+
+    *skip* is the channel the command ran in, which the reply already reached.
+    """
+    if not cfg.channel or _slack_app is None:
         return
-    deploy = await _nudge_release_gate(app_name, cfg)
-    _release_requesters.pop(app_name, None)
-    await respond(f"✅ `{app_name}` {issues[0]['title']} approved. {deploy}")
+    try:
+        channel = await slack_channels.resolve(_slack_app.client, cfg.channel)
+        if channel != skip:
+            await _slack_app.client.chat_postMessage(channel=channel, text=text)
+    except Exception:
+        log.exception("Failed to post to %s's channel", cfg.repo)
 
 
 # How long the promote reply waits for the release-gate check it asks for. The
@@ -647,9 +840,15 @@ async def _nudge_release_gate(app_name: str, cfg) -> str:
     gate records the close, and the gate checks every five minutes on its
     own. Asking for a check now usually saves that wait, but a check that
     succeeds can still miss a close made a second earlier (mitxonline #4204 on
-    2026-10-29), so the reply never says a deploy started. Whether one did is
-    on the release issue (`ops:consumed`, or `ops:refused` if Production
-    refused it) and in the channel when the deploy lands.
+    2026-10-29), so the reply never says a deploy started.
+
+    The success reply's "within 5 minutes" is the normal case, not a
+    guarantee. Production shares a serial group with QA, so it waits behind a
+    running QA job, and Production refuses the release if an
+    ol-infrastructure merge reaches QA before a check records the close.
+    Whether a deploy started is on the release issue
+    (`ops:consumed`, or `ops:refused` if Production refused it) and in the
+    channel when the deploy lands.
     """
     url = _production_job_url(app_name, cfg)
     try:
@@ -665,8 +864,8 @@ async def _nudge_release_gate(app_name: str, cfg) -> str:
             f"sooner: {url}"
         )
     return (
-        "Concourse was asked to check the release gate; Production starts when "
-        f"a check records the close (within 5m): {url}"
+        "Promotion to production will start automatically within 5 minutes. "
+        f"Production job: {url}"
     )
 
 
@@ -793,7 +992,7 @@ async def _cmd_publish(repos, ack, respond, command, _context):
     )
 
 
-async def _cmd_abandon(repos, ack, respond, command, _context):
+async def _cmd_abandon(repos, ack, respond, command, context):
     await ack()
     app_name = command["text"].strip()
     cfg, error = _resolve_app(repos, app_name, "abandon")
@@ -801,10 +1000,115 @@ async def _cmd_abandon(repos, ack, respond, command, _context):
         await _refuse(respond, error)
         return
     async with _app_lock(app_name):
-        await _abandon(respond, app_name, cfg)
+        await _abandon(respond, app_name, cfg, (context or {}).get("user_id"))
 
 
-async def _abandon(respond, app_name, cfg):
+async def _abandon_build_running(respond, app_name, cfg, job: str) -> bool:
+    """Refuse, and return True, unless the abandon job is idle.
+
+    A build already pending or running needs the request its command made.
+    A second command would reuse that request and, if its own trigger
+    failed, withdraw it, so the first build would refuse. A queued build also
+    reads what is in flight only when it starts, so a request for a release
+    cut since would let it cancel that release instead. `_app_lock`
+    serializes the commands, and the first one's build exists (pending)
+    before the lock is released, so the second one sees it.
+    """
+    try:
+        running = await concourse.active_build_url(cfg.pipeline, job)
+    except Exception:
+        log.exception("Failed to check for a running abandon build: %s", app_name)
+        await _refuse(
+            respond,
+            f"❌ Could not check whether an abandon build for `{app_name}` is "
+            "already running. Nothing abandoned or cancelled.",
+        )
+        return True
+    if running:
+        await _refuse(
+            respond,
+            f"🚧 An abandon build for `{app_name}` is already running: "
+            f"{running}. Nothing abandoned or cancelled. Check "
+            f"`/doof release-status {app_name}` once it finishes.",
+        )
+        return True
+    return False
+
+
+async def _idle_abandon_job_newest_build(
+    respond, app_name, cfg, job: str
+) -> int | None:
+    """Return the idle abandon job's newest build id, or refuse and return None.
+
+    Read before anything changes, so a trigger that fails can still tell
+    whether it created a build: any build newer than this one is that build,
+    including one that already finished by the time the error came back.
+    """
+    if await _abandon_build_running(respond, app_name, cfg, job):
+        return None
+    try:
+        return await concourse.newest_build_id(cfg.pipeline, job)
+    except Exception:
+        log.exception("Failed to read the newest abandon build: %s", app_name)
+        await _refuse(
+            respond,
+            f"❌ Could not read `{app_name}`'s abandon builds. Nothing "
+            "abandoned or cancelled.",
+        )
+        return None
+
+
+async def _withdraw_abandon_request(app_name, cfg, version: str) -> list[str]:
+    """Withdraw the abandon request for *version*, for an abandon not triggered.
+
+    Left behind, the request would let a later manual run of the abandon job
+    cancel *version* with nobody in Slack asking for it. Returns the line to
+    add to the reply when the withdrawal fails.
+    """
+    try:
+        await github.withdraw_abandon_request(cfg.repo, version)
+    except Exception:
+        log.exception("Failed to withdraw abandon request for %s", app_name)
+        return [
+            f"The abandon request for {version} may still be pending, so a "
+            "manual run of the abandon job would cancel it."
+        ]
+    return []
+
+
+async def _reconcile_failed_abandon_trigger(
+    app_name, cfg, job: str, version: str, before: int
+) -> tuple[str | None, list[str]]:
+    """Return the build a failed trigger created anyway, or why there is none.
+
+    The trigger can fail after Concourse created the build, for example when
+    the response times out. Withdrawing the request would make that build
+    refuse, so the request is withdrawn only once no build newer than
+    *before* exists. That build can have finished already, e.g. deleted the
+    release and then failed to retire its issue, so its status does not
+    matter: the watch reports a build that did not succeed.
+    """
+    failed = f"❌ Failed to trigger release abandon for `{app_name}`."
+    try:
+        newest = await concourse.newest_build_id(cfg.pipeline, job)
+    except Exception:
+        log.exception("Failed to check for an abandon build: %s", app_name)
+        return None, [
+            failed,
+            "Could not check whether the build started anyway, so the abandon "
+            f"request for {version} is still pending: a build that did start "
+            "needs it. Check "
+            f"{concourse.job_url(cfg.pipeline, job)}. With no build there, a "
+            f"manual run of the job would cancel {version}.",
+        ]
+    if newest > before:
+        created = concourse.build_url(newest)
+        log.warning("Abandon trigger for %s failed but created %s", app_name, created)
+        return created, []
+    return None, [failed, *await _withdraw_abandon_request(app_name, cfg, version)]
+
+
+async def _abandon(respond, app_name, cfg, requester: str | None = None):
     # Read before mutating: a lookup that failed after the cancel would report
     # "nothing abandoned" with the requests already deleted.
     try:
@@ -816,6 +1120,13 @@ async def _abandon(respond, app_name, cfg):
             "or cancelled."
         )
         return
+    job = config.job_name(app_name, cfg, "abandon_job")
+    before = 0
+    if in_flight:
+        newest = await _idle_abandon_job_newest_build(respond, app_name, cfg, job)
+        if newest is None:
+            return
+        before = newest
     try:
         cancelled = await github.cancel_hotfix_requests(cfg.repo)
     except Exception:
@@ -827,32 +1138,57 @@ async def _abandon(respond, app_name, cfg):
         return
     lines = [f"Cancelled the pending hotfix of `{sha[:7]}`." for sha in cancelled]
     if not in_flight:
-        # The abandon job deletes the branch and tag of whatever version the
-        # release resource last reported. With nothing in flight and no new
-        # commits, that is the release production is running, and its tag is
-        # the only record of what it runs.
+        # The abandon job would only fail: it refuses an empty in_flight.
+        # Answering here says so without a red build in the channel.
         lines.append(f"No release is in flight for `{app_name}`; nothing to abandon.")
         await respond("\n".join(lines))
         return
+    # The job takes no parameters and reads what is in flight when it runs.
+    # The request names the release seen here, and the release resource
+    # refuses any other, such as one a supersede cut in the meantime.
+    version = in_flight["version"]
     try:
-        build_url = await concourse.trigger_job(
-            cfg.pipeline, config.job_name(app_name, cfg, "abandon_job")
-        )
+        await github.request_abandon(cfg.repo, version)
     except Exception:
-        log.exception("Failed to trigger abandon for %s", app_name)
-        # Any cancelled-hotfix lines already collected are a real state
-        # change that happened before this failure; dropping them would tell
-        # the user nothing was abandoned when their hotfix requests are
-        # already gone.
-        lines.append(f"❌ Failed to trigger release abandon for `{app_name}`.")
+        log.exception("Failed to request abandon of %s", app_name)
+        lines.append(
+            f"❌ Could not request the abandon of `{app_name}` {version}; "
+            f"nothing abandoned. Check `/doof release-status {app_name}` "
+            "before trying again."
+        )
+        # GitHub can create the tag and then fail the response. Nothing was
+        # triggered and no abandon build is running, so withdrawing it is safe.
+        lines.extend(await _withdraw_abandon_request(app_name, cfg, version))
         await respond("\n".join(lines))
         return
+    try:
+        build_url = await concourse.trigger_job(cfg.pipeline, job)
+    except Exception:
+        log.exception("Failed to trigger abandon for %s", app_name)
+        created, failure = await _reconcile_failed_abandon_trigger(
+            app_name, cfg, job, version, before
+        )
+        if created is None:
+            # Any cancelled-hotfix lines already collected are a real state
+            # change that happened before this failure; dropping them would
+            # tell the user nothing was abandoned when their hotfix requests
+            # are already gone.
+            lines.extend(failure)
+            await respond("\n".join(lines))
+            return
+        build_url = created
     _release_requesters.pop(app_name, None)
-    # The job deletes whatever version the release resource's last `check`
-    # recorded, which can diverge from `in_flight` (read fresh from GitHub
-    # branches here) if a `check` ran without a cut in between. Report the
-    # trigger, not a specific deletion, and let the build's own output say
-    # what it removed.
+    # Report the trigger rather than a deletion: the build can still refuse,
+    # e.g. when a release cut since is what its own check finds in flight. A
+    # build that does not succeed left the release in flight, which the watch
+    # reports in the channel.
+    _start_release_build_watch(
+        app_name,
+        cfg,
+        build_url,
+        requester=requester,
+        abandon_version=in_flight["version"],
+    )
     lines.insert(
         0,
         f"🗑️ Release abandon triggered for `{app_name}` (last seen in flight: "
@@ -929,12 +1265,42 @@ async def _promote_from_button(repos, body, say, client):
         await say(f"⚠️ {error}")
         return
     user_id = body["user"]["id"]
+    # Only the close is serialized with the other release-state commands, as
+    # for /doof promote; the nudge and the messages come after.
+    async with _app_lock(app_name):
+        closed = await _close_from_button(
+            app_name, version, cfg, body, say, client, user_id
+        )
+    if not closed:
+        return
+    deploy = await _nudge_release_gate(app_name, cfg)
+    _release_requesters.pop(app_name, None)
+    await _update_promote_message(
+        client,
+        body,
+        f"🚀 <@{user_id}> approved this for Production. {deploy}",
+    )
+    # The edit above fires no notification; this channel post is what does.
+    await say(
+        f"🚀 <@{user_id}> approved `{app_name}` `{version}` for Production. {deploy}"
+    )
+
+
+async def _close_from_button(  # noqa: PLR0913
+    app_name, version: str, cfg, body, say, client, user_id: str
+) -> bool:
+    """Close the button's release issue, under the app lock; True if closed."""
+    blocked = await _abandon_blocks_promotion(app_name, cfg)
+    if blocked:
+        # Not terminal: the button stays for once the abandon build is done.
+        await say(blocked)
+        return False
     try:
         issues = await github.open_release_issues(cfg.repo)
     except Exception:
         log.exception("Failed to fetch issues for promote button: %s", app_name)
         await say(f"⚠️ Failed to fetch release issues for `{app_name}`.")
-        return
+        return False
     # The issue title is always just "Release {app_name}" -- the version only
     # ever appears in the body's "## Release <version>" header.
     matching = [i for i in issues if github.extract_version(i["body"]) == version]
@@ -955,7 +1321,13 @@ async def _promote_from_button(repos, body, say, client):
             f"ℹ️ `{app_name}` `{version}` has no open release issue: "  # noqa: RUF001
             "already promoted or closed."
         )
-        return
+        return False
+    # The button was posted once every box was checked, but a box can be
+    # unchecked since, and Production refuses an issue closed that way.
+    unchecked = github.unchecked_items(matching[0]["body"])
+    if unchecked:
+        await say(await _unchecked_refusal(client, app_name, matching[0], unchecked))
+        return False
     try:
         await github.close_release_issue(
             cfg.repo,
@@ -965,18 +1337,8 @@ async def _promote_from_button(repos, body, say, client):
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
         await say(f"⚠️ Failed to promote `{app_name}` `{version}`.")
-        return
-    deploy = await _nudge_release_gate(app_name, cfg)
-    _release_requesters.pop(app_name, None)
-    await _update_promote_message(
-        client,
-        body,
-        f"🚀 <@{user_id}> approved this for Production. {deploy}",
-    )
-    # The edit above fires no notification; this channel post is what does.
-    await say(
-        f"🚀 <@{user_id}> approved `{app_name}` `{version}` for Production. {deploy}"
-    )
+        return False
+    return True
 
 
 _CHECKBOX_POLL_SECONDS = 60
@@ -1386,15 +1748,20 @@ _BUILD_STATUS_PHRASES = {
 }
 
 
-def _start_release_build_watch(
+def _start_release_build_watch(  # noqa: PLR0913
     app_name,
     cfg,
     build_url,
     *,
     requester: str | None,
     hotfix_shas: list[str] | None = None,
+    abandon_version: str | None = None,
 ) -> None:
-    """Report in the app's channel if the build at *build_url* does not succeed."""
+    """Report in the app's channel if the build at *build_url* does not succeed.
+
+    *abandon_version* marks the build as the abandon job's rather than a
+    release cut, and names the release it was asked to cancel.
+    """
     channel = _announce_channel(cfg)
     if _slack_app is None or not channel:
         log.warning(
@@ -1412,6 +1779,7 @@ def _start_release_build_watch(
             channel,
             requester=requester,
             hotfix_shas=hotfix_shas,
+            abandon_version=abandon_version,
         )
     )
 
@@ -1425,6 +1793,7 @@ async def _watch_release_build(  # noqa: PLR0913
     *,
     requester: str | None,
     hotfix_shas: list[str] | None = None,
+    abandon_version: str | None = None,
 ) -> None:
     """Poll a release build and post the way forward if it does not succeed.
 
@@ -1446,9 +1815,14 @@ async def _watch_release_build(  # noqa: PLR0913
             continue
         if status == "succeeded":
             return
-        text = await _build_failure_text(
-            app_name, cfg, build_url, status, requester, hotfix_shas
-        )
+        if abandon_version:
+            text = await _abandon_failure_text(
+                app_name, cfg, build_url, status, requester, abandon_version
+            )
+        else:
+            text = await _build_failure_text(
+                app_name, cfg, build_url, status, requester, hotfix_shas
+            )
         try:
             await app.client.chat_postMessage(
                 channel=await slack_channels.resolve(app.client, channel), text=text
@@ -1462,6 +1836,116 @@ async def _watch_release_build(  # noqa: PLR0913
             continue
         return
     log.warning("Stopped watching %s for %s: still not finished", build_url, app_name)
+
+
+async def _abandon_failure_text(  # noqa: PLR0913
+    app_name, cfg, build_url, status: str, requester: str | None, version: str
+) -> str:
+    """Say an abandon build did not succeed, and what is left to clean up.
+
+    The job refuses rather than guesses (nothing in flight, a version that
+    was never cut, a tag that could not be deleted), and a refused abandon
+    leaves the release in flight. It can also fail *after* deleting the
+    release, when retiring the issue fails or the build is aborted between
+    the two puts. The release is then gone but its issue is open and
+    unlabelled, and closing it starts a Production deploy of a release that
+    no longer exists, so that case names the issue and the fix. Without this,
+    the only trace in Slack was "abandon triggered".
+
+    Everything is judged against *version*, the release the build was asked
+    to cancel, not whatever is newest in flight by the time the build ends:
+    a release cut in between is a different release, and `/doof abandon`
+    would cancel that one, so it is never suggested for it.
+
+    *version* is what `/doof abandon` saw before triggering, and the job
+    re-reads what is in flight when it runs. The abandon request
+    `/doof abandon` pushes names *version*, and with `require_request` set on
+    the job the release resource refuses any other, so a release cut in the
+    seconds between is refused, not cancelled, and this text names the
+    release the build was bound to.
+    """
+    mention = f"<@{requester}> " if requester else ""
+    lines = [
+        f"❌ {mention}`{app_name}` abandon build of {version} "
+        f"{_BUILD_STATUS_PHRASES[status]}: {build_url}"
+    ]
+    retire = (
+        f"label it `{github.ABANDONED_LABELS[0]}` and close it. Closed without "
+        "that label, it starts a Production deploy of a release that no longer "
+        "exists."
+    )
+    try:
+        target_in_flight = await github.release_branch_exists(cfg.repo, version)
+        in_flight = await github.in_flight_release(cfg.repo)
+    except Exception:
+        log.exception("Failed to check in-flight release for %s", app_name)
+        # `/doof abandon` cancels the newest release in flight, and with the
+        # lookup down nothing says that is still *version*, so no retry here.
+        lines.append(
+            f"Could not verify that {version} is the newest release in "
+            f"flight. Check `/doof release-status {app_name}`, and do not "
+            f"retry unless {version} is the newest. If {version} is gone and "
+            f"its release issue is still open, {retire}"
+        )
+        return "\n".join(lines)
+    other = in_flight if in_flight and in_flight["version"] != version else None
+    if target_in_flight:
+        lines.append(
+            f"{version} is still in flight, so nothing was abandoned. Its "
+            "release issue, if it has one, is untouched, and closing it would "
+            "ship the release."
+        )
+        if other:
+            # `/doof abandon` cancels the newest release in flight.
+            lines.append(
+                f"Release {_describe_in_flight(other)} is in flight too, so "
+                f"`/doof abandon {app_name}` would cancel that one, not "
+                f"{version}. Ask platform engineering to abandon {version}."
+            )
+        else:
+            lines.append(f"To try again: `/doof abandon {app_name}`")
+        return "\n".join(lines)
+    if other:
+        lines.append(
+            f"Release {_describe_in_flight(other)} was cut since; it is a "
+            "different release and this build did not touch it."
+        )
+    try:
+        issue = await github.release_issue_for_version(cfg.repo, version)
+    except Exception:
+        log.exception("Failed to find the release issue for %s %s", app_name, version)
+        lines.append(
+            f"{version} is no longer in flight, but its release issue could "
+            f"not be checked. If it is still open, {retire}"
+        )
+        return "\n".join(lines)
+    abandoned = bool(issue) and (
+        github.release_state(issue.get("labels") or []) == "abandoned"
+    )
+    is_open = bool(issue) and issue.get("state") == "open"
+    if issue and is_open and not abandoned:
+        lines.append(
+            f"{version} is no longer in flight, but its release issue "
+            f"<{issue['url']}|#{issue['number']}> is still open: {retire}"
+        )
+    elif issue and is_open:
+        # Labelled, so Production skips it, but nobody will close it.
+        lines.append(
+            f"{version} was abandoned and its release issue "
+            f"<{issue['url']}|#{issue['number']}> is labelled "
+            f"`{github.ABANDONED_LABELS[0]}` but still open: close it."
+        )
+    elif abandoned:
+        lines.append(
+            f"{version} was abandoned and its release issue retired, so there "
+            "is nothing left to do."
+        )
+    else:
+        lines.append(
+            f"{version} is no longer in flight, so it was finished or "
+            "abandoned another way. The build log says what happened."
+        )
+    return "\n".join(lines)
 
 
 async def _build_failure_text(  # noqa: PLR0913
@@ -1913,7 +2397,12 @@ async def _notify_ready_to_promote(app, repos) -> bool:
         for issue in issues:
             if set(issue["labels"]).intersection(github.PROMOTE_READY_LABELS):
                 continue
-            if not github.is_fully_checked(issue["body"]):
+            # An infrastructure-only issue's checklist is its ol-infrastructure
+            # pull requests. It names no version for the promote button, and
+            # it is promoted by closing it.
+            if not github.is_fully_checked(issue["body"]) or _is_infrastructure_gate(
+                app_name, issue["title"]
+            ):
                 continue
             version = github.extract_version(issue["body"])
             if not version:
@@ -2126,6 +2615,14 @@ async def _milestone_text(app_name, cfg, environment, deployment, client) -> str
     link = f" <{issue['url']}|Release issue>" if issue else ""
     if environment == github.PRODUCTION_ENVIRONMENT:
         return f"🎉 `{app_name}` {version} is live in production.{link}"
+    if issue and github.release_state(issue.get("labels") or []) == "abandoned":
+        # The deploy finished after the release was abandoned (the QA job and
+        # the abandon job race), so RC runs it, but nobody should verify it.
+        return (
+            f"🚢 `{app_name}` {version} is deployed to RC, but the release was "
+            f"abandoned.{link} Nothing to verify; RC runs it until the next "
+            "release."
+        )
     text = (
         f"🚢 `{app_name}` {version} is deployed to RC.{link}"
         " Check off your items once you have verified them."
@@ -2323,6 +2820,20 @@ _REFUSAL_LOOKBACK = timedelta(days=1)
 _REFUSAL_STARTUP_GRACE = timedelta(minutes=15)
 
 
+def _infrastructure_gate_shape(app_name: str) -> str:
+    """Return the regex for *app_name*'s infrastructure-only gate title.
+
+    Kept in step with ``classify`` in classify_promotion.py, which writes the
+    title, and ``is_gate_title`` in supersede_gate_issues.py, which matches it.
+    """
+    return rf"Release {re.escape(app_name)} infrastructure @ \S+"
+
+
+def _is_infrastructure_gate(app_name: str, title: str) -> bool:
+    """Return whether *title* is *app_name*'s infrastructure-only gate title."""
+    return bool(re.fullmatch(_infrastructure_gate_shape(app_name), title.strip()))
+
+
 def _is_gate_title(app_name: str, title: str) -> bool:
     """Return whether *title* is one of *app_name*'s release gate titles.
 
@@ -2332,7 +2843,7 @@ def _is_gate_title(app_name: str, title: str) -> bool:
     """
     # The bare title names no version, and Production refuses it.
     shapes = (
-        rf"Release {re.escape(app_name)} infrastructure @ \S+",
+        _infrastructure_gate_shape(app_name),
         rf"Release {re.escape(app_name)} \S+",
         rf"Release {re.escape(app_name)}",
     )
@@ -2576,6 +3087,79 @@ _POLLERS = {
     _RELEASE_PROGRESS_POLLER: _RELEASE_PROGRESS_POLL_SECONDS,
 }
 
+# Security fix owners (security_fix_owners.py, hq#14414). Added to _POLLERS
+# only when its own GitHub App is configured, so `/doof uptime` doesn't report
+# a job that was never started as overdue. The poll only checks whether the
+# day's pass is due; the pass itself runs once a weekday.
+_SECURITY_FIX_OWNERS_POLLER = "security-fix-owners"
+_SECURITY_FIX_OWNERS_POLL_SECONDS = 300
+
+
+async def _run_security_fix_owners(repos: list[str], settings) -> bool:
+    """Make sure every pilot repo's open fixes have owners; log what happened."""
+    results = await asyncio.to_thread(security_fix_owners.run_sync, repos, settings)
+    for line in security_fix_owners.summarize(results, assign=settings.assign):
+        log.info("Security fix owners: %s", line)
+    posted = await _post_security_follow_ups(results, settings)
+    return posted and not any(
+        result.error
+        or result.assign_failures
+        or result.comment_failures
+        or result.follow_up_error
+        for result in results
+    )
+
+
+async def _post_security_follow_ups(results, settings) -> bool:
+    """Post stuck fixes and unfixed alerts to the follow-up channel.
+
+    One post per pass, and none when nothing is stuck. A dry run logs the
+    post instead. Returns False when posting failed.
+    """
+    now = datetime.now(tz=UTC)
+    if not settings.post or _slack_app is None:
+        text = security_fix_owners.follow_up_text(results, {}, now)
+        for line in (text or "").splitlines():
+            log.info("Security fix follow-ups (not posted): %s", line)
+        return True
+    if security_fix_owners.follow_up_text(results, {}, now) is None:
+        return True
+    logins = {login for r in results for f in r.follow_ups for login in f.pr.assignees}
+    try:
+        mentions = {
+            login: await slack_users.mention(_slack_app.client, login)
+            for login in sorted(logins)
+        }
+        text = security_fix_owners.follow_up_text(results, mentions, now) or ""
+        channel = await slack_channels.resolve(_slack_app.client, settings.channel)
+        await _slack_app.client.chat_postMessage(channel=channel, text=text)
+    except Exception:
+        log.exception("Failed to post security fix follow-ups to %s", settings.channel)
+        return False
+    return True
+
+
+async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
+    last_run: date | None = None
+    # The heartbeat reports the last real pass, not the idle polls around it,
+    # so a failed morning pass stays visible in `/doof uptime` all day.
+    last_ok = True
+    while True:
+        now = _now()
+        if security_fix_owners.is_due(now, last_run, settings):
+            # One attempt a day: a failed repo or PR is logged, and the next
+            # weekday's pass picks it up again.
+            last_run = now.astimezone(settings.timezone).date()
+            # Beat before the pass too, so a long pass doesn't read as overdue.
+            _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (_now(), last_ok)
+            try:
+                last_ok = await _run_security_fix_owners(repos, settings)
+            except Exception:
+                log.exception("Security fix owners pass failed")
+                last_ok = False
+        _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (datetime.now(tz=UTC), last_ok)
+        await asyncio.sleep(_SECURITY_FIX_OWNERS_POLL_SECONDS)
+
 
 async def _report_unreachable_channels(app, repos) -> None:
     """Log configured channels the bot cannot post to, at boot.
@@ -2631,6 +3215,30 @@ async def _report_unusable_user_overrides(app) -> None:
         )
 
 
+def _start_security_fix_owners() -> None:
+    """Start the security fix owners poller if its own GitHub App is configured."""
+    if not security_fix_owners.is_configured():
+        log.info(
+            "Security fix owners job is off: SECURITY_FIXES_GITHUB_APP_* is not set"
+        )
+        return
+    repos = config.load_security_fixes_repos()
+    settings = security_fix_owners.load_settings()
+    log.info(
+        "Security fix owners job on for %s repo(s), weekdays at %s %s, "
+        "committers from the last %s days (%s); follow-ups to %s (%s)",
+        len(repos),
+        settings.run_at.strftime("%H:%M"),
+        settings.timezone.key,
+        settings.committer_days,
+        "assigning" if settings.assign else "dry run",
+        settings.channel,
+        "posting" if settings.post else "logged only",
+    )
+    _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
+    asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006
+
+
 async def main():
     app, repos = create_app()
     # Channel reachability is checked across every registered app, including
@@ -2647,6 +3255,7 @@ async def main():
     )
     asyncio.create_task(_poll_ready_to_promote_loop(app, watched))  # noqa: RUF006
     asyncio.create_task(_poll_release_progress_loop(app, watched))  # noqa: RUF006
+    _start_security_fix_owners()
     handler = AsyncSocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     await handler.start_async()
 

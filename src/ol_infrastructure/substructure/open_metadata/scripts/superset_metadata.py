@@ -13,6 +13,7 @@ connector, so all downstream OM logic (dashboard/chart/dataset extraction and
 lineage) runs unchanged.
 """
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -95,7 +96,17 @@ config = {
                 },
             }
         },
-        "sourceConfig": {"config": {"type": "DashboardMetadata"}},
+        "sourceConfig": {
+            "config": {
+                "type": "DashboardMetadata",
+                # The database services a dataset's table is looked up in.
+                "lineageInformation": {
+                    "dbServicePrefixes": json.loads(
+                        os.environ["OM_DB_SERVICE_PREFIXES"]
+                    )
+                },
+            }
+        },
     },
     "sink": {"type": "metadata-rest", "config": {}},
     "workflowConfig": {

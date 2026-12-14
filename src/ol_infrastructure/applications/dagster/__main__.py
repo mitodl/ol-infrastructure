@@ -13,8 +13,9 @@ This deployment uses:
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -145,6 +146,7 @@ DATA_LOADING_DB_SOURCES = (
     ("LEARN_AI_APP_DB_HOST", projects.LEARN_AI, "learn_ai"),
     ("OCW_STUDIO_APP_DB_HOST", projects.OCW_STUDIO, "ocw_studio"),
     ("MICROMASTERS_APP_DB_HOST", projects.MICROMASTERS, "micromasters"),
+    ("OVS_APP_DB_HOST", projects.ODL_VIDEO_SERVICE, "odl_video_service"),
 )
 data_loading_db_stacks = (
     [
@@ -173,6 +175,15 @@ data_loading_edxapp_stacks = (
     ]
     if stack_info.env_suffix in ("ci", "qa", "production")
     else []
+)
+# Superset's metadata database, which the superset_app dlt source reads for usage
+# monitoring. It has no read replica in any environment (#6129), so the source
+# reads the primary, incrementally and off-peak. The stack exports the host as
+# superset["db_host"].
+data_loading_superset_stack = (
+    make_stack_reference(projects.SUPERSET, stack_info.name)
+    if stack_info.env_suffix in ("ci", "qa", "production")
+    else None
 )
 
 
@@ -226,9 +237,11 @@ azure_openai_stack = (
     if dagster_config.get_bool("enable_azure_openai")
     else None
 )
-# The ml code location calls Gemini through Vertex AI in mitol01, authenticating
-# by Workload Identity Federation from the data cluster (see the GCP stack's
-# README). The GCP stack only federates the CI/QA/Production data clusters.
+# The ml code location calls Gemini through Vertex AI in mitol01, and
+# data_loading reads the GA4 and Search Console exports there, both
+# authenticating by Workload Identity Federation from the data cluster (see the
+# GCP stack's README and GCP_CODE_LOCATION_ACCOUNTS below). The GCP stack only
+# federates the CI/QA/Production data clusters.
 gcp_stack = (
     make_stack_reference(projects.GCP, "Production")
     if stack_info.env_suffix in ("ci", "qa", "production")
@@ -344,6 +357,12 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            # Every statement that grants PutObject grants this too.
+            # ol-orchestrate's FileObjectIOManager writes through an fsspec
+            # transaction, so s3fs uses a multipart upload for every file and
+            # aborts it when a copy fails, and when it commits an empty file
+            # (mitodl/ol-data-platform#3736).
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": [
@@ -357,6 +376,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": ["arn:aws:s3:::mitx-etl*", "arn:aws:s3:::mitx-etl*/*"],
@@ -367,6 +387,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
             # Lets Dagster (and operational scripts running as this role) restore
             # objects that have aged into S3 Intelligent-Tiering's archive access
@@ -386,6 +407,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::ol-warehouse-results-{stack_info.env_suffix}",
@@ -399,6 +421,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject",
         ],
         "Resource": [
@@ -413,6 +436,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject*",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::{bucket_name}" for bucket_name in dagster_pipeline_buckets
@@ -1015,6 +1039,9 @@ dagster_auth_binding = OLEKSAuthBinding(
     )
 )
 
+if dagster_auth_binding.iam_policy is None:
+    msg = "Dagster's auth binding must create an IAM policy for the Vault AWS role"
+    raise ValueError(msg)
 dagster_vault_iam_role = vault.aws.SecretBackendRole(
     f"ol-mitopen-iam-permissions-vault-policy-{stack_info.env_suffix}",
     name="dagster",
@@ -1113,17 +1140,37 @@ if stack_info.env_suffix == "production":
 # other stacks don't get it. Copied out of the mitlearn SOPS file rather than
 # granting this policy MIT Learn's own mount, so the two share one key (and its
 # daily quota) without dagster being able to read the rest of Learn's secrets.
+#
+# Production also gets the credentials the source reads caption tracks with:
+# the OAuth client made by hand in mitol01 and a refresh token per channel, a
+# mapping of a label to a token (see the gcp stack's README, "YouTube captions
+# for the data platform"). Production only, because the captions quota is the
+# client's project's for the day and a QA run would spend it too. Without them
+# the source loads no transcripts.
 if stack_info.env_suffix in ("qa", "production"):
+    youtube_secrets = {
+        "developer_key": read_yaml_secrets(
+            Path(f"mitlearn/secrets.{stack_info.env_suffix}.yaml")
+        )["youtube_developer_key"]
+    }
+    if stack_info.env_suffix == "production":
+        youtube_captions = read_yaml_secrets(
+            Path("ol_data/youtube_captions.production.yaml")
+        )
+        youtube_secrets.update(
+            {
+                key: youtube_captions[key]
+                for key in (
+                    "captions_client_id",
+                    "captions_client_secret",
+                    "captions_refresh_tokens",
+                )
+            }
+        )
     vault.generic.Secret(
         f"dagster-youtube-{stack_info.env_suffix}",
         path="secret-data/pipelines/youtube",
-        data_json=json.dumps(
-            {
-                "developer_key": read_yaml_secrets(
-                    Path(f"mitlearn/secrets.{stack_info.env_suffix}.yaml")
-                )["youtube_developer_key"]
-            }
-        ),
+        data_json=json.dumps(youtube_secrets),
         opts=ResourceOptions(delete_before_replace=True),
     )
 
@@ -1149,6 +1196,47 @@ if stack_info.env_suffix == "production":
                     "google_developer_token",
                     "google_manager_account",
                 )
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# A private app token per HubSpot portal, for the data_loading HubSpot
+# dlt source (ol_dlt.sources.hubspot reads <deployment>_private_app_token).
+# Production only: both portals are the production CRMs, and their inventory
+# units omit QA, so a QA load would copy real contacts into the QA lake.
+if stack_info.env_suffix == "production":
+    hubspot_secrets = read_yaml_secrets(Path("ol_data/hubspot.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-hubspot-{stack_info.env_suffix}",
+        path="secret-data/pipelines/hubspot",
+        data_json=json.dumps(
+            {
+                f"{deployment}_private_app_token": hubspot_secrets[
+                    f"{deployment}_private_app_token"
+                ]
+                for deployment in ("mitxonline", "xpro")
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# The Zendesk OAuth client (client_credentials grant) for the data_loading
+# Zendesk dlt source, which reads id, secret and token_url from this path in its
+# qa and production profiles. Production only: the token acts as the Zendesk
+# admin who created the client and reads every ticket, comment and user, and QA
+# Vault is readable by every QA code location and by QA Concourse. The unit is
+# `qa: mirror`, so QA has no load that needs it.
+if stack_info.env_suffix == "production":
+    zendesk_oauth_client = read_yaml_secrets(Path("ol_data/zendesk.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-zendesk-{stack_info.env_suffix}",
+        path="secret-data/pipelines/zendesk",
+        data_json=json.dumps(
+            {
+                "id": zendesk_oauth_client["client_id"],
+                "secret": zendesk_oauth_client["client_secret"],
+                "token_url": zendesk_oauth_client["token_url"],
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -2400,8 +2488,7 @@ sql_exporter_deployment = kubernetes.apps.v1.Deployment(
                             ),
                             # $(VAR) is expanded by Kubernetes from the two secret
                             # vars declared above it, so the credential never lands
-                            # in the ConfigMap or in this repo. Same mechanism as
-                            # GCLOUD_FM_COLLECTOR_ID in substructure/aws/eks/grafana.
+                            # in the ConfigMap or in this repo.
                             #
                             # This is a URL, so the password has to be URL-safe.
                             # Vault's default database password generator emits
@@ -2608,36 +2695,58 @@ aws_profile_configmap = kubernetes.core.v1.ConfigMap(
     },
 )
 
-# Workload Identity Federation for the ml code location. The pod projects a
-# Kubernetes token for the eks-workloads pool provider of this tier's data
-# cluster and exchanges it for a token as dagster-ml-<tier>@mitol01, so no
-# Google key material exists anywhere. The credential document below is not a
-# secret: it only says where the token file is and which account to become.
-VERTEX_PROJECT = "mitol01"
+# Workload Identity Federation for the code locations that call Google APIs in
+# mitol01. The pod projects a Kubernetes token for the eks-workloads pool
+# provider of this tier's data cluster and exchanges it for a token as
+# <account>-<tier>@mitol01, so no Google key material exists anywhere. The
+# credential document below is not a secret: it only says where the token file
+# is and which account to become.
+GCP_PROJECT = "mitol01"
 GCP_TOKEN_DIR = "/var/run/secrets/gcp"  # noqa: S105 -- a mount path, not a secret
 GCP_CREDENTIALS_DIR = "/etc/gcp"
-ml_gcp_env: list[dict[str, Any]] = []
-ml_gcp_volumes: list[dict[str, Any]] = []
-ml_gcp_volume_mounts: list[dict[str, Any]] = []
-ml_gcp_configmaps: list[kubernetes.core.v1.ConfigMap] = []
-if gcp_stack is not None:
-    wif_provider_name = gcp_stack.require_output("workload_identity_providers")[
-        VERTEX_PROJECT
-    ][f"eks-workloads/data-{stack_info.env_suffix}"]
-    ml_gcp_service_account = gcp_stack.require_output("service_account_emails")[
-        VERTEX_PROJECT
-    ][f"dagster-ml-{stack_info.env_suffix}"]
-    ml_gcp_credentials = kubernetes.core.v1.ConfigMap(
-        f"dagster-ml-gcp-credentials-{stack_info.env_suffix}",
+# Code location -> the mitol01 account it federates to (less the tier suffix) and
+# the tiers the GCP stack declares that account for. ml calls Gemini through
+# Vertex AI. data_loading reads the GA4 and Search Console exports in BigQuery
+# and the Search Analytics API; the GCP stack declares no CI account for it.
+GCP_CODE_LOCATION_ACCOUNTS: dict[str, tuple[str, frozenset[str]]] = {
+    "ml": ("dagster-ml", frozenset({"ci", "qa", "production"})),
+    "data_loading": ("dagster-loading", frozenset({"qa", "production"})),
+}
+
+
+@dataclass
+class GCPWorkloadCredential:
+    """What a code location's deployment mounts to call Google as its account."""
+
+    configmap: kubernetes.core.v1.ConfigMap
+    env: list[dict[str, Any]]
+    volumes: list[dict[str, Any]]
+    volume_mounts: list[dict[str, Any]]
+
+
+def gcp_workload_credential(
+    location: str, wif_provider_name: Output[str], service_account: Output[str]
+) -> GCPWorkloadCredential:
+    """Build the federated credential a code location exchanges for a Google token.
+
+    :param location: The code location name, e.g. ``data_loading``.
+    :param wif_provider_name: This tier's eks-workloads pool provider resource name.
+    :param service_account: The email of the mitol01 account to impersonate.
+
+    :returns: The ConfigMap holding the credential document, and the env,
+        volumes and mounts that point Google's client libraries at it.
+    :rtype: GCPWorkloadCredential
+    """
+    configmap_name = f"dagster-{location.replace('_', '-')}-gcp-credentials"
+    configmap = kubernetes.core.v1.ConfigMap(
+        f"{configmap_name}-{stack_info.env_suffix}",
         metadata=kubernetes.meta.v1.ObjectMetaArgs(
-            name="dagster-ml-gcp-credentials",
+            name=configmap_name,
             namespace=dagster_namespace,
             labels=k8s_global_labels.model_dump(),
         ),
         data={
-            "credentials.json": Output.all(
-                wif_provider_name, ml_gcp_service_account
-            ).apply(
+            "credentials.json": Output.all(wif_provider_name, service_account).apply(
                 lambda args: json.dumps(
                     {
                         "type": "external_account",
@@ -2654,45 +2763,63 @@ if gcp_stack is not None:
             ),
         },
     )
-    ml_gcp_configmaps.append(ml_gcp_credentials)
-    ml_gcp_volumes = [
-        {
-            "name": "gcp-wif-token",
-            "projected": {
-                "sources": [
-                    {
-                        "serviceAccountToken": {
-                            # The pool provider's default accepted audience.
-                            "audience": wif_provider_name.apply(
-                                lambda name: f"https://iam.googleapis.com/{name}"
-                            ),
-                            "expirationSeconds": 3600,
-                            "path": "token",
-                        }
-                    }
-                ]
+    return GCPWorkloadCredential(
+        configmap=configmap,
+        env=[
+            {
+                "name": "GOOGLE_APPLICATION_CREDENTIALS",
+                "value": f"{GCP_CREDENTIALS_DIR}/credentials.json",
             },
-        },
-        {
-            "name": "gcp-credentials",
-            "configMap": {"name": "dagster-ml-gcp-credentials"},
-        },
+        ],
+        volumes=[
+            {
+                "name": "gcp-wif-token",
+                "projected": {
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                # The pool provider's default accepted audience.
+                                "audience": wif_provider_name.apply(
+                                    lambda name: f"https://iam.googleapis.com/{name}"
+                                ),
+                                "expirationSeconds": 3600,
+                                "path": "token",
+                            }
+                        }
+                    ]
+                },
+            },
+            {
+                "name": "gcp-credentials",
+                "configMap": {"name": configmap_name},
+            },
+        ],
+        volume_mounts=[
+            {"name": "gcp-wif-token", "mountPath": GCP_TOKEN_DIR, "readOnly": True},
+            {
+                "name": "gcp-credentials",
+                "mountPath": GCP_CREDENTIALS_DIR,
+                "readOnly": True,
+            },
+        ],
+    )
+
+
+gcp_credentials: dict[str, GCPWorkloadCredential] = {}
+if gcp_stack is not None:
+    wif_provider_name = gcp_stack.require_output("workload_identity_providers")[
+        GCP_PROJECT
+    ][f"eks-workloads/data-{stack_info.env_suffix}"]
+    gcp_service_accounts = gcp_stack.require_output("service_account_emails")[
+        GCP_PROJECT
     ]
-    ml_gcp_volume_mounts = [
-        {"name": "gcp-wif-token", "mountPath": GCP_TOKEN_DIR, "readOnly": True},
-        {"name": "gcp-credentials", "mountPath": GCP_CREDENTIALS_DIR, "readOnly": True},
-    ]
-    # google-genai reads the last three to construct a Vertex AI client from a
-    # bare genai.Client(), with application default credentials.
-    ml_gcp_env = [
-        {
-            "name": "GOOGLE_APPLICATION_CREDENTIALS",
-            "value": f"{GCP_CREDENTIALS_DIR}/credentials.json",
-        },
-        {"name": "GOOGLE_GENAI_USE_VERTEXAI", "value": "true"},
-        {"name": "GOOGLE_CLOUD_PROJECT", "value": VERTEX_PROJECT},
-        {"name": "GOOGLE_CLOUD_LOCATION", "value": "global"},
-    ]
+    for gcp_location, (gcp_account, gcp_tiers) in GCP_CODE_LOCATION_ACCOUNTS.items():
+        if stack_info.env_suffix in gcp_tiers:
+            gcp_credentials[gcp_location] = gcp_workload_credential(
+                gcp_location,
+                wif_provider_name,
+                gcp_service_accounts[f"{gcp_account}-{stack_info.env_suffix}"],
+            )
 
 # Create Vault secret for edxorg GCP credentials used by legacy_openedx pipelines
 edxorg_gcp_secret = OLVaultK8SSecret(
@@ -2770,7 +2897,7 @@ edxorg_gcp_secret = OLVaultK8SSecret(
 # enable direction rather than the disable one. Read it before widening the set.
 OTEL_AGENT_PYTHONPATH = "/opt/otel/auto_instrumentation"
 
-# Metrics export, for db.client.connections.usage: the sqlalchemy
+# Metrics export, for db.client.connection.count: the sqlalchemy
 # instrumentation's count of each QueuePool's connections by state (idle/used).
 # PgBouncer's exporter measures the server end of every connection, so a
 # saturated client pool (the "QueuePool limit of size N overflow M reached"
@@ -2948,9 +3075,17 @@ def grpc_health_check_command(port: int) -> list[str]:
     ]
 
 
+class CodeLocation(TypedDict):
+    """A Dagster user code location and the gRPC port it serves."""
+
+    name: str
+    module: str
+    port: int
+
+
 # Define the user code deployments before the main helm chart so they can be referenced
 # Define all code locations based on ol-data-platform structure
-code_locations: list[dict[str, str | int]] = [
+code_locations: list[CodeLocation] = [
     {"name": "data_loading", "module": "data_loading.definitions", "port": 4000},
     {"name": "edxorg", "module": "edxorg.definitions", "port": 4002},
     {"name": "lakehouse", "module": "lakehouse.definitions", "port": 4003},
@@ -2975,9 +3110,9 @@ multi_replica_locations = {"legacy_openedx", "lakehouse", "data_loading", "ml"}
 
 deployments = []
 for location in code_locations:
-    name: str = location["name"]  # type: ignore[assignment]
-    module: str = location["module"]  # type: ignore[assignment]
-    port: int = location["port"]  # type: ignore[assignment]
+    name = location["name"]
+    module = location["module"]
+    port = location["port"]
 
     # Get image tag from environment variable set by Concourse pipeline
     # The pipeline tags each image with the git short-ref of the commit
@@ -2992,7 +3127,7 @@ for location in code_locations:
         # Fallback to tag-based reference
         image_tag_or_digest = dagster_config.get("docker_image_tag") or "latest"
 
-    deployment = {
+    deployment: dict[str, Any] = {
         "name": name.replace("_", "-"),
         "image": {
             "repository": ecr_image_uri(f"mitodl/dagster-{name}"),
@@ -3113,6 +3248,15 @@ for location in code_locations:
             {"name": env_var, "value": data_loading_edxapp_db_host(edxapp_stack)}
             for env_var, edxapp_stack in data_loading_edxapp_stacks
         )
+        if data_loading_superset_stack is not None:
+            deployment["env"].append(
+                {
+                    "name": "SUPERSET_APP_DB_HOST",
+                    "value": data_loading_superset_stack.require_output("superset")[
+                        "db_host"
+                    ],
+                }
+            )
 
     # ml's Opik tracing and Prompt Library. Only the non-secret settings live
     # here: the code reads the Keycloak client-credentials from Vault itself, at
@@ -3120,14 +3264,24 @@ for location in code_locations:
     # No OPIK_API_KEY -- the Keycloak auth hook owns the
     # Authorization header (see the opik stack's OPIK_SDK_KEYCLOAK_AUTH.md).
     # The chart copies a code location's env, volumes and volumeMounts into the
-    # run pods it launches (includeConfigInLaunchedRuns), so ml's run workers
-    # get the same federated credential as its code server.
-    if name == "ml" and gcp_stack is not None:
-        deployment["env"].extend(ml_gcp_env)
+    # run pods it launches (includeConfigInLaunchedRuns), so a location's run
+    # workers get the same federated credential as its code server.
+    if gcp_credential := gcp_credentials.get(name):
+        deployment["env"].extend(gcp_credential.env)
         # Appended, not assigned: the Azure OpenAI block below mounts its own
         # token into the same ml deployment.
-        deployment.setdefault("volumes", []).extend(ml_gcp_volumes)
-        deployment.setdefault("volumeMounts", []).extend(ml_gcp_volume_mounts)
+        deployment.setdefault("volumes", []).extend(gcp_credential.volumes)
+        deployment.setdefault("volumeMounts", []).extend(gcp_credential.volume_mounts)
+    # google-genai reads these to construct a Vertex AI client from a bare
+    # genai.Client(), with application default credentials.
+    if name == "ml" and "ml" in gcp_credentials:
+        deployment["env"].extend(
+            [
+                {"name": "GOOGLE_GENAI_USE_VERTEXAI", "value": "true"},
+                {"name": "GOOGLE_CLOUD_PROJECT", "value": GCP_PROJECT},
+                {"name": "GOOGLE_CLOUD_LOCATION", "value": "global"},
+            ]
+        )
 
     if name == "ml" and opik_enabled:
         deployment["env"].extend(
@@ -3147,9 +3301,10 @@ for location in code_locations:
         )
 
     # The chart copies volumes, volumeMounts, and env into the container context
-    # K8sRunLauncher applies to run workers, so ml's runs get the token as well as its
-    # code server. No other code location mounts it, which is what keeps this identity
-    # to ml while every location shares the dagster-user-code ServiceAccount.
+    # K8sRunLauncher applies to run workers, so ml's runs get the Azure token as well as
+    # its code server. No other code location mounts the Azure token, which is what
+    # keeps this identity to ml while every location shares the dagster-user-code
+    # ServiceAccount.
     #
     # LLM_AZURE_ENDPOINT is the name ml's definitions.py reads. Its azure_openai client
     # authenticates with an Entra token from DefaultAzureCredential, and only when
@@ -3187,12 +3342,20 @@ for location in code_locations:
     # stack writes to secret-data/pipelines/qdrant. Same expression as mit_learn's
     # QDRANT_COLLECTION_NAME: Learn's QA collections are mitlearn-qa, not the -rc
     # suffix of mitlearn_env_suffix above, which only Learn's bucket names use.
+    # LEARN_APP_BASE_URL is Learn's frontend URL (mit_learn's MITOL_APP_BASE_URL),
+    # which the content-file projection builds an offeror's channel URL from.
     if name == "ml":
-        deployment["env"].append(
-            {
-                "name": "LEARN_QDRANT_COLLECTION_BASE",
-                "value": f"mitlearn-{stack_info.env_suffix}",
-            }
+        deployment["env"].extend(
+            [
+                {
+                    "name": "LEARN_QDRANT_COLLECTION_BASE",
+                    "value": f"mitlearn-{stack_info.env_suffix}",
+                },
+                {
+                    "name": "LEARN_APP_BASE_URL",
+                    "value": dagster_config.require("learn_app_base_url"),
+                },
+            ]
         )
 
     # Add higher resources for lakehouse deployment (runs dbt)
@@ -3270,6 +3433,15 @@ for location in code_locations:
                 "memory": "32Gi",
             },
         }
+
+    # openedx run workers peak at 2.8Gi p95 and 4.4Gi max (data-qa, 7d to
+    # 2026-12-11). At the default 1Gi request the scheduler packed 14 of them onto
+    # one fresh 32Gi node when a course_structure/course_xml fan-out started; the
+    # host ran out of memory faster than kubelet eviction reacts, froze, and sat
+    # Ready=Unknown for up to an hour until its EC2 status check failed. Requesting
+    # near p95 makes the scheduler spread them.
+    if name == "openedx":
+        deployment["resources"]["requests"]["memory"] = "3Gi"
 
     # Add AWS profile configuration for edxorg deployment to handle cross-account access
     if name == "edxorg":
@@ -3620,6 +3792,23 @@ dagster_helm_values = {
                 "value": "120",
             },
             {
+                # Without this, an asset backfill evaluated while its code
+                # location is unloadable fails and cancels its queued and running
+                # runs. With it, the daemon skips that tick, logs a warning, and
+                # resumes once the location loads again (dagster
+                # _core/execution/asset_backfill.py,
+                # _check_validity_of_asset_backfill_data_and_should_process_backfill).
+                # The gate is "any location unloadable", not the backfill's own,
+                # so a real definition change only fails the backfill once every
+                # location loads, and a location that never loads leaves the
+                # backfill waiting. A deploy restarts the daemon and the
+                # locations together, which multi_replica_locations doesn't
+                # cover: the 3,298 queued runs of a Learn embeddings backfill
+                # were canceled that way on 2026-11-19.
+                "name": "DAGSTER_BACKFILL_RETRY_DEFINITION_CHANGED_ERROR",
+                "value": "true",
+            },
+            {
                 # A run status sensor processes at most this many runs per tick,
                 # and run_failure_notification_sensor sets
                 # monitor_all_code_locations=True, which pins its *fetch* limit
@@ -3846,7 +4035,7 @@ dagster_user_code_release = kubernetes.helm.v3.Release(
             dagster_helm_release,
             aws_profile_configmap,
             edxorg_gcp_secret,
-            *ml_gcp_configmaps,
+            *(credential.configmap for credential in gcp_credentials.values()),
         ]
     ),
 )
@@ -3902,6 +4091,43 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
     ),
     opts=ResourceOptions(depends_on=[dagster_helm_release, dagster_user_code_release]),
 )
+
+# The second replica of a multi-replica code server only helps if both are
+# never evicted together. Without a budget, a drain (Karpenter consolidation or
+# drift, an ASG instance refresh through NTH) can take both down, and while the
+# location is gone its sensors and schedules stop and every backfill waits.
+# maxUnavailable 1 lets drains proceed one replica at a time. When the second
+# replica is already gone (same spot node, or unready elsewhere), an
+# interruption still loses the location: the eviction is refused and the pod
+# dies with the node, the same outcome as with no budget. AlwaysAllow keeps a
+# location whose replicas are both unready from blocking drains for
+# Karpenter's 48h termination grace. The selector is the chart's Deployment
+# selector, which run and step workers don't carry.
+dagster_code_server_pdbs = [
+    kubernetes.policy.v1.PodDisruptionBudget(
+        f"dagster-code-server-pdb-{deployment_name}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"dagster-code-server-{deployment_name}",
+            namespace=dagster_namespace,
+            labels=k8s_global_labels.model_dump(),
+        ),
+        spec=kubernetes.policy.v1.PodDisruptionBudgetSpecArgs(
+            max_unavailable=1,
+            unhealthy_pod_eviction_policy="AlwaysAllow",
+            selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={
+                    "app.kubernetes.io/instance": "dagster-user-code",
+                    "component": "user-deployments",
+                    "deployment": deployment_name,
+                },
+            ),
+        ),
+        opts=ResourceOptions(depends_on=[dagster_user_code_release]),
+    )
+    for deployment_name in sorted(
+        location.replace("_", "-") for location in multi_replica_locations
+    )
+]
 
 # APISix route configuration
 dagster_tls_secret_name = "dagster-tls-pair"  # pragma: allowlist secret # noqa: S105

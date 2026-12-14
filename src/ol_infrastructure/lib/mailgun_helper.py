@@ -1,5 +1,7 @@
-import httpx
+import httpx2
 import pulumi
+
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 MAILGUN_API_BASE_US = "https://api.mailgun.net"
 MAILGUN_API_BASE_EU = "https://api.eu.mailgun.net"
@@ -59,15 +61,16 @@ def mailgun_domain_opts(
         return pulumi.ResourceOptions(ignore_changes=_DOMAIN_IGNORE_CHANGES)
 
     try:
-        resp = httpx.get(
+        resp = httpx2.get(
             f"{_api_base(region)}/v4/domains/{domain_name}",
             auth=("api", api_key),
             timeout=_REQUEST_TIMEOUT,
+            verify=CERTIFI_SSL_CONTEXT,
         )
-    except httpx.TimeoutException as exc:
+    except httpx2.TimeoutException as exc:
         msg = f"Timed out querying Mailgun API for domain {domain_name!r}"
         raise RuntimeError(msg) from exc
-    except httpx.RequestError as exc:
+    except httpx2.RequestError as exc:
         msg = f"Error contacting Mailgun API for domain {domain_name!r}: {exc}"
         raise RuntimeError(msg) from exc
 
@@ -117,15 +120,16 @@ def mailgun_credential_opts(
         return pulumi.ResourceOptions(ignore_changes=["password"])
 
     try:
-        resp = httpx.get(
+        resp = httpx2.get(
             f"{_api_base(region)}/v3/{domain_name}/credentials",
             auth=("api", api_key),
             timeout=_REQUEST_TIMEOUT,
+            verify=CERTIFI_SSL_CONTEXT,
         )
-    except httpx.TimeoutException as exc:
+    except httpx2.TimeoutException as exc:
         msg = f"Timed out querying Mailgun credentials API for domain {domain_name!r}"
         raise RuntimeError(msg) from exc
-    except httpx.RequestError as exc:
+    except httpx2.RequestError as exc:
         msg = (
             f"Error contacting Mailgun credentials API for domain "
             f"{domain_name!r}: {exc}"

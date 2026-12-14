@@ -15,14 +15,17 @@ config:
   - "https://courses-rc.xpro.mit.edu"   # xPRO LMS: ol-openedx-chat
   learn_ai:db_password:
     secure: v1:moKYAbHsHOnTUrEk:4OgRBNFXT0WKrz1KaKZDhQxT09dA36jN4+q/SO0IIAemTSiwGqrXbXn+r5dFlGrr24S+VGtiyNXSVKts+j/TgKS33FTo86OX2saBDrL4dFo=
+  learn_ai:enable_azure_decision: true
   learn_ai:enable_azure_openai: true
+  learn_ai:enable_memory: true
   learn_ai:env_vars:
     AI_CITED_PROMPTS: '["syllabus", "syllabus_canvas"]'
     AI_DEBUG: "true"
-    AI_DEFAULT_RECOMMENDATION_MODEL: "openai/gpt-4o-mini"
-    AI_DEFAULT_SYLLABUS_MODEL: "openai/gpt-4o-mini"
-    AI_DEFAULT_TUTOR_MODEL: "openai/gpt-4o"
-    AI_DEFAULT_VIDEO_GPT_MODEL: "openai/gpt-4o-mini"
+    AI_DEFAULT_RECOMMENDATION_MODEL: "azure/gpt-6-luna"
+    AI_DEFAULT_SUPPORT_MODEL: "azure/gpt-6-luna"
+    AI_DEFAULT_SYLLABUS_MODEL: "azure/gpt-6-luna"
+    AI_DEFAULT_TUTOR_MODEL: "azure/gpt-6-sol"
+    AI_DEFAULT_VIDEO_GPT_MODEL: "azure/gpt-6-luna"
     AI_MIT_CONTENTFILE_URL: "https://api.rc.learn.mit.edu/api/v1/contentfiles/"
     AI_MIT_LEARNING_RESOURCES_URL: "https://api.rc.learn.mit.edu/api/v1/learning_resources/"
     AI_MIT_SEARCH_DETAIL_URL: "https://rc.learn.mit.edu/?resource="
@@ -30,11 +33,21 @@ config:
     AI_MIT_SYLLABUS_URL: "https://api.rc.learn.mit.edu/api/v0/vector_content_files_search/"
     AI_MIT_VIDEO_TRANSCRIPT_URL: "https://api.rc.learn.mit.edu/api/v0/vector_content_files_search/"
     AI_PROMPT_CACHE_FUNCTION: "ai_chatbots.utils.get_django_cache"
+    # Reads support replies the phrase lists miss (learn-ai#209). QA only until
+    # an off-list reply is checked in Opik here.
+    AI_SUPPORT_DECISION_MODEL: "azure-decision:Decision-1.1"
+    # Support ticket routing (learn-ai#218). On unless the
+    # support_ticket_routing_enabled PostHog flag says off: MITOL_FEATURES_DEFAULT
+    # is true, so a missing flag or a PostHog outage leaves routing on.
+    AI_TICKET_CLASSIFIER: "azure-decision:Decision-1.1"
     # Contact us support intake (hq#13712). The odl1791467332 sandbox. Field ids
     # and the OAuth credentials in SOPS are a matched pair -- both must come
-    # from this instance, since an unrecognised id rejects the whole ticket.
+    # from this instance. Zendesk silently drops an id it does not recognise.
     AI_ZENDESK_API_URL: "https://odl1791467332.zendesk.com"
+    AI_ZENDESK_BRAND_ID: "56938782029595"
     AI_ZENDESK_NAME_FIELD_ID: "57089968511131"
+    AI_ZENDESK_TICKET_FORM_ID: "56938881603611"
+    AI_ZENDESK_TYPE_FIELD_ID: "56938849002651"
     AI_ZENDESK_URL_FIELD_ID: "57089642026779"
     AI_ZENDESK_USERNAME_FIELD_ID: "57089989500187"
     CSRF_COOKIE_NAME: learn_ai_qa_csrftoken
@@ -57,6 +70,7 @@ config:
     MITOL_COOKIE_DOMAIN: "ol.mit.edu"
     MITOL_COOKIE_NAME: "mitol"
     MITOL_ENVIRONMENT: "rc"
+    MITOL_SUPPORT_EMAIL: "mitlearn-support@mit.edu"
     NODE_ENV: "development"
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://grafana-k8s-monitoring-alloy-receiver.grafana.svc.cluster.local:4318"
     OPENTELEMETRY_SERVICE_NAME: "learn-ai-webapp"

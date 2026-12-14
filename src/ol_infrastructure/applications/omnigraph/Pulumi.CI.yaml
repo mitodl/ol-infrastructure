@@ -47,8 +47,8 @@ config:
     # packages that mit-learn, learn-ai and ocw-hugo-themes already import;
     # ocw-hugo-projects is the repo anchor ocw_studio declares (the deploy
     # edge needs agent-kit #639); micromasters is deployed from
-    # applications/micromasters. The other six add graphs but no bridge edges
-    # yet: ol-keycloak and keycloak-scim are Java, which witan-code does not
+    # applications/micromasters. The other five add graphs but no bridge edges
+    # yet: ol-keycloak is Java, which witan-code does not
     # parse; ol-keycloakify's package is not @mitodl; and
     # open-learning-ai-tutor, mitx-grading-library and django-aqueduct import
     # outside the mitol.* namespace the package extractor reads. edx-platform
@@ -63,7 +63,6 @@ config:
   - https://github.com/mitodl/django-aqueduct
   - https://github.com/mitodl/ol-keycloak
   - https://github.com/mitodl/ol-keycloakify
-  - https://github.com/mitodl/keycloak-scim
   # Setting this is what turns actor-token sync on: the bootstrap Job and the
   # hourly CronJob take ownership of secret-operations/witan/actor-tokens,
   # which Pulumi otherwise writes directly. Safe to set only because the
@@ -79,17 +78,19 @@ config:
   aws:region: us-east-1
   vault:address: https://vault-ci.odl.mit.edu
   vault_server:env_namespace: operations.ci
-  # The storage-format generation this cluster serves. CI was migrated from
-  # format 9 to format 14 (omnigraph 0.13.0) on 2026-10-14; the rebuilt graphs
-  # live under `<bucket>/fmt14` and the format-9 graphs remain at
-  # `<bucket>/fmt9` as the rollback.
+  # The storage-format generation this cluster serves. CI was rebuilt from
+  # fmt14 to fmt20 (omnigraph 0.18.0, a fresh v5 cluster ledger) on
+  # 2026-12-08 by the automated migration Job
+  # (docs/omnigraph-storage-format-upgrade-runbook.md, "The automated path");
+  # the fmt14 graphs remain at `<bucket>/fmt14` as the rollback, served only
+  # by the 0.17.1 image.
   #
   # This MUST be committed, not just `pulumi config set` locally. A cutover
   # that exists only in a working copy is reverted by the next pipeline
   # deploy, which repoints the cluster at the old root while the server image
   # can only read the new format — every graph then fails to open and the
   # server crashloops. That is exactly what happened here for ~12h.
-  omnigraph:storage_prefix: fmt14
+  omnigraph:storage_prefix: fmt20
   # Cross-checked against storage_prefix at preview time
   # (validate_internal_schema_version, storage.py) — the two must agree, and
   # __main__.py fails the preview loudly if either is missing or they
@@ -97,7 +98,7 @@ config:
   # second, independently-set value precisely so a slip in one without the
   # other is caught here instead of reaching the cluster as a crash-looping
   # server, same incident this comment already describes above.
-  omnigraph:internal_schema_version: 14
+  omnigraph:internal_schema_version: 20
   # The nightly cleanup keeps each branch's head commit (`--keep 1`) instead of
   # 2 days of commits, so its plan reads the head instead of every older
   # commit manifest. CI goes first; QA and Production stay on the age until a

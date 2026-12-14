@@ -13,8 +13,9 @@ import xml.etree.ElementTree as ET
 from http.client import BadStatusLine
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlparse
 
-import httpx
+import httpx2
 import pulumi
 import pulumi_keycloak as keycloak
 import pytest
@@ -25,7 +26,8 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
-from ol_infrastructure.substructure.keycloak import oidc_helpers, olapps, saml_helpers
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
+from ol_infrastructure.substructure.keycloak import ol_mit, olapps, saml_helpers
 from ol_infrastructure.substructure.keycloak.oidc_helpers import (
     OidcDiscoveryError,
     load_oidc_discovery,
@@ -71,11 +73,11 @@ SAVED_DISCOVERY = {
 }
 
 
-# Both helper modules bind their fetch function at import time
-# (`from urllib.request import urlopen`, `import httpx` then `httpx.get`), so
-# every patch here targets the helper module's own attribute. Patching
+# saml_helpers binds urlopen at import time (`from urllib.request import
+# urlopen`), so its patches target saml_helpers.urlopen. Patching
 # urllib.request.urlopen instead leaves saml_helpers.urlopen pointing at the
-# original and the test makes a real network call.
+# original and the test makes a real network call. oidc_helpers looks up
+# httpx2.get on each call, so patching httpx2.get reaches it.
 @pytest.fixture
 def unreachable_saml_endpoint(monkeypatch):
     """Make every SAML metadata fetch fail the way an offline partner IdP does."""
@@ -91,9 +93,10 @@ def unreachable_oidc_endpoint(monkeypatch):
     """Make every OIDC discovery fetch fail the way an offline partner IdP does."""
 
     def _raise(*args, **kwargs):  # noqa: ARG001
-        raise httpx.ConnectError(REFUSED)
+        assert kwargs["verify"] is CERTIFI_SSL_CONTEXT
+        raise httpx2.ConnectError(REFUSED)
 
-    monkeypatch.setattr(oidc_helpers.httpx, "get", _raise)
+    monkeypatch.setattr(httpx2, "get", _raise)
 
 
 @pytest.fixture
@@ -119,11 +122,12 @@ def _patch_discovery_response(monkeypatch, status, body):
     """
 
     def _respond(*args, **kwargs):  # noqa: ARG001
-        return httpx.Response(
-            status, json=body, request=httpx.Request("GET", DISCOVERY_URL)
+        assert kwargs["verify"] is CERTIFI_SSL_CONTEXT
+        return httpx2.Response(
+            status, json=body, request=httpx2.Request("GET", DISCOVERY_URL)
         )
 
-    monkeypatch.setattr(oidc_helpers.httpx, "get", _respond)
+    monkeypatch.setattr(httpx2, "get", _respond)
 
 
 @pytest.mark.usefixtures("unreachable_saml_endpoint")
@@ -400,14 +404,34 @@ CLIENT_SECRET_DISCOVERY_COPIES = {"google", "ubsu"}
 
 @pytest.mark.parametrize(
     "path",
-    sorted(olapps.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml")),
-    ids=lambda path: path.name,
+    sorted(
+        [
+            *olapps.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml"),
+            *ol_mit.SAVED_IDP_METADATA_DIR.glob("*_metadata.xml"),
+        ]
+    ),
+    ids=lambda path: f"{path.parent.name}/{path.name}",
 )
 def test_saved_saml_copy_builds_an_idp(path: Path):
     """A copy is only used during an outage, so check it can be used now."""
     fields = extract_saml_metadata(load_saml_metadata(None, path.read_text()))
     assert fields["entity_id"]
     assert fields["single_sign_on_service_url"]
+
+
+@pytest.mark.parametrize(
+    ("url", "filename"),
+    ol_mit.TOUCHSTONE_OKTA_METADATA.values(),
+    ids=ol_mit.TOUCHSTONE_OKTA_METADATA.keys(),
+)
+def test_touchstone_saved_copy_is_from_the_okta_app_it_backs(url: str, filename: str):
+    """A swapped pairing would deploy the other environment's app during an outage."""
+    # Okta metadata URLs are https://okta.mit.edu/app/<app id>/sso/saml/metadata
+    # and the app's entityID is http://www.okta.com/<app id>.
+    app_id = urlparse(url).path.split("/")[2]
+    saved = ol_mit.SAVED_IDP_METADATA_DIR.joinpath(filename).read_text()
+    fields = extract_saml_metadata(load_saml_metadata(None, saved))
+    assert fields["entity_id"] == f"http://www.okta.com/{app_id}"
 
 
 @pytest.mark.parametrize(

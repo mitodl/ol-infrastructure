@@ -41,6 +41,7 @@ PROJECT_VERSIONS: dict[str, list[str]] = {
         "CLICKHOUSE_KEEPER_VERSION",
         "CLICKHOUSE_OPERATOR_VERSION",
         "CLICKHOUSE_SERVER_VERSION",
+        "VAULT_PLUGIN_STARROCKS_SHA256",
     ],
     "applications/codejail/": [],
     "applications/concourse/": [],
@@ -79,7 +80,10 @@ PROJECT_VERSIONS: dict[str, list[str]] = {
     "applications/label_studio/": ["LABEL_STUDIO_CHART_VERSION"],
     "applications/learn_ai/": ["NGINX_VERSION"],
     "applications/mailgun/": [],
-    "applications/marimo_data/": [],
+    "applications/marimo_data/": [
+        "MARIMO_RUNTIME_VERSION",
+        "NOTEBOOK_PUBLISHER_VERSION",
+    ],
     "applications/micromasters/": ["NGINX_VERSION"],
     "applications/mit_learn/": ["NGINX_VERSION"],
     "applications/mit_learn_nextjs/": [],
@@ -107,6 +111,7 @@ PROJECT_VERSIONS: dict[str, list[str]] = {
     "applications/release_bot/": [],
     "applications/starburst/": [],
     "applications/starrocks/": [
+        "NGINX_VERSION",
         "STARROCKS_CHART_VERSION",
         "STARROCKS_VERSION",
     ],

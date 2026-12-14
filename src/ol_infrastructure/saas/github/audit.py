@@ -24,7 +24,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from ol_infrastructure.saas.github.tiers import TIER_ONE, TIER_PROPERTY_NAME
+from ol_infrastructure.saas.github.tiers import (
+    SECURITY_PILOT_REPO_NAMES,
+    TIER_ONE,
+    TIER_PROPERTY_NAME,
+)
 
 Axis = Literal["security", "consistency", "developer-experience"]
 Scope = Literal["active", "archived", "fleet", "tier-1"]
@@ -537,6 +541,10 @@ RULES: tuple[Rule, ...] = (
         # a real question worth surfacing, not noise. What differs is the remediation:
         # a fork is not ours to archive on staleness alone, so the wording says "check
         # upstream" rather than "archive it".
+        #
+        # Secure SDLC pilot repos are exempt: they stay tier-1 and unarchived however
+        # quiet they get, and load_fleet refuses to archive one. Reporting them
+        # would invite exactly the change that check exists to block.
         lambda r: (
             (
                 f"last push {r.get('_pushed_at', '?')[:10]}",
@@ -545,7 +553,7 @@ RULES: tuple[Rule, ...] = (
                 if r.get("archetype") == "fork"
                 else "archive it",
             )
-            if _is_stale(r)
+            if _is_stale(r) and r.get("name") not in SECURITY_PILOT_REPO_NAMES
             else None
         ),
     ),
@@ -615,18 +623,19 @@ def fetch_rosters() -> tuple[
     changed between audit and action turns a `redundant` grant into `no-access`, and
     acting on the stale classification silently revokes someone's only path in).
     """
-    import httpx  # noqa: PLC0415 -- only roster-fetching callers need the API
+    import httpx2  # noqa: PLC0415 -- only roster-fetching callers need the API
 
     from ol_infrastructure.lib.github_helper import (  # noqa: PLC0415
         API_HEADERS,
         GITHUB_API,
         get_installation_token,
     )
+    from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT  # noqa: PLC0415
 
     org = "mitodl"
     token = get_installation_token()
 
-    def paginate(client: httpx.Client, path: str) -> list[dict[str, Any]]:
+    def paginate(client: httpx2.Client, path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         url: str | None = f"{path}{'&' if '?' in path else '?'}per_page=100"
         while url:
@@ -636,11 +645,12 @@ def fetch_rosters() -> tuple[
             url = response.links.get("next", {}).get("url")
         return out
 
-    with httpx.Client(
+    with httpx2.Client(
         base_url=GITHUB_API,
         headers={**API_HEADERS, "Authorization": f"Bearer {token}"},
         timeout=60,
         follow_redirects=True,
+        verify=CERTIFI_SSL_CONTEXT,
     ) as client:
         members = {m["login"] for m in paginate(client, f"/orgs/{org}/members")}
         # Org OWNERS hold implicit admin on every repo -- a third access path beside

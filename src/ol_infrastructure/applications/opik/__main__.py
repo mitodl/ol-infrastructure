@@ -9,8 +9,10 @@ user ``opik``).
 Backing services:
 - ClickHouse  — EXTERNAL. The bundled ClickHouse, the Altinity operator, and
   ZooKeeper that the chart would otherwise deploy are disabled; the chart's
-  backend talks to ``clickhouse.clickhouse.svc.cluster.local`` over HTTPS
-  instead, trusting the CA the ClickHouse stack exports.
+  backend talks to ``clickhouse.clickhouse.svc.cluster.local`` instead, over
+  HTTPS once that stack's TLS listeners are on (unless
+  opik:clickhouse_force_http is set), trusting the CA the ClickHouse stack
+  exports.
 - MySQL (state DB), Redis, and MinIO (object storage) — kept as the chart's
   bundled, namespace-local instances. These are internal-only (ClusterIP) and
   use the chart's default credentials, which is acceptable for the CI stack.
@@ -23,6 +25,8 @@ the main backend container (the chart only wires its ``secretRefs`` into the mai
 container, not the migration init container) and never lands in a ConfigMap.
 """
 
+import hashlib
+import json
 from pathlib import Path
 
 import pulumi_kubernetes as kubernetes
@@ -127,24 +131,39 @@ CLICKHOUSE_HTTPS_PORT = 8443
 # The clickhouse stack serves 8443 only once its clickhouse:tls_listeners_enabled
 # rollout step is done; until then 8443 refuses connections and Opik stays on
 # plaintext 8123.
-clickhouse_tls = require_stack_output_value(clickhouse_stack, "tls_listeners_enabled")
+#
+# opik:clickhouse_force_http keeps Opik on 8123 while the listeners are on, which
+# stays open. It is the first step of a TLS rollback: set it and apply this stack
+# before turning tls_listeners_enabled off, or Opik keeps pointing at 8443 from
+# the clickhouse apply until this stack's next apply. It can only move Opik off
+# TLS, never onto a listener that isn't there.
+clickhouse_tls = require_stack_output_value(
+    clickhouse_stack, "tls_listeners_enabled"
+) and not opik_config.get_bool("clickhouse_force_http")
 clickhouse_port = CLICKHOUSE_HTTPS_PORT if clickhouse_tls else CLICKHOUSE_HTTP_PORT
 CLICKHOUSE_DATABASE = "opik_db"
 CLICKHOUSE_USER = "opik"
 
 # Liquibase migrations MUST target a single, stable ClickHouse replica rather
-# than the load-balanced ``clickhouse`` service. The changelog bookkeeping
-# tables (DATABASECHANGELOG / DATABASECHANGELOGLOCK) are node-local — the
-# liquibase-clickhouse extension only makes them replicated when a
-# ``liquibaseClickhouse.conf`` declares cluster mode, which the opik chart gives
-# us no way to mount. Round-robining the JDBC pool across the three replicas
-# therefore splits migration state three ways: each node believes a different
-# subset of changesets has run, while the ReplicatedMergeTree metadata they all
-# write lives in shared Keeper. That is how 000017_change_tables_to_replicated
-# ends up replaying its 12-column ``experiments`` DDL against a ZooKeeper path
-# that a further-along replica already advanced to 20 columns, failing with
-# "Missing columns: 'optimization_id'" (comet-ml/opik#2464). The Altinity
-# operator gives every replica a stable headless service, so pin to replica 0.
+# than the load-balanced ``clickhouse`` service. The liquibase-clickhouse
+# extension creates its changelog bookkeeping tables (DATABASECHANGELOG /
+# DATABASECHANGELOGLOCK) node-local unless a ``liquibaseClickhouse.conf``
+# declares cluster mode, which the opik chart gives us no way to mount.
+# Round-robining the JDBC pool across the three replicas therefore splits
+# migration state three ways: each node believes a different subset of
+# changesets has run, while the ReplicatedMergeTree metadata they all write
+# lives in shared Keeper. That is how 000017_change_tables_to_replicated ends
+# up replaying its 12-column ``experiments`` DDL against a ZooKeeper path that a
+# further-along replica already advanced to 20 columns, failing with "Missing
+# columns: 'optimization_id'" (comet-ml/opik#2464). The Altinity operator gives
+# every replica a stable headless service, so pin to replica 0.
+#
+# The ledger tables are now ReplicatedMergeTree on every replica in every
+# environment (Production's replicas 1 and 2 since 2026-11-25; see "Opik's
+# Liquibase ledger" in docs/clickhouse-llmops-runbook.md), so any replica holds
+# the full ledger. The pin stays: a replica rebuilt from an empty volume has
+# no ledger until it is copied back, and Liquibase run there first would create
+# a local one.
 CLICKHOUSE_MIGRATIONS_HOST = "chi-clickhouse-default-0-0.clickhouse.svc.cluster.local"
 
 # Vault KV-v2 mount + path holding the ClickHouse credentials. The ``opik`` key
@@ -275,6 +294,72 @@ opik_backend_version_configmap = kubernetes.core.v1.ConfigMap(
     data={"OPIK_VERSION": OPIK_BACKEND_VERSION},
 )
 
+############################################################
+# Backend flags for the traces/spans v2 cutover
+#
+# The upstream cutover runbooks (apps/opik-backend/data-migrations/
+# {traces,spans}-local-v2-cutover/README.md) flip these one at a time, and
+# each must be live on every backend pod before the next step: deletion
+# capture before the backfill, the non-nullable columns flag before the
+# EXCHANGE. The chart renders them into the shared opik-backend ConfigMap,
+# which a running pod never rereads, and its only pod-annotation knob is
+# global, so it would roll the frontend and python-backend too.
+#
+# opik:backend_flags (env var name -> bool) sets them in component.backend.env
+# so the opik-backend ConfigMap shows the live value, and also in a ConfigMap
+# named for a hash of the set, listed in envFrom. Changing a flag renames that
+# ConfigMap, which changes the backend pod template, so the apply rolls the
+# backend and Helm waits for the rollout. With no flags set there is no
+# ConfigMap and the pod template is unchanged.
+############################################################
+OPIK_BACKEND_FLAG_NAMES = frozenset(
+    {
+        "UUID_VALIDATION_ENABLED",
+        "UUID_VALIDATION_AUDIT_ONLY",
+        "ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_COLUMNS_NON_NULLABLE",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_BACKFILL_ENABLED",
+        "ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_READ_ENABLED",
+        "ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED",
+    }
+)
+
+
+def _backend_flags(configured: dict[str, object]) -> dict[str, str]:
+    unknown = sorted(set(configured) - OPIK_BACKEND_FLAG_NAMES)
+    if unknown:
+        msg = f"opik:backend_flags has unknown keys {unknown}"
+        raise ValueError(msg)
+    not_bool = sorted(
+        name for name, value in configured.items() if not isinstance(value, bool)
+    )
+    if not_bool:
+        msg = f"opik:backend_flags values must be true or false: {not_bool}"
+        raise ValueError(msg)
+    return {name: str(value).lower() for name, value in sorted(configured.items())}
+
+
+opik_backend_flags = _backend_flags(opik_config.get_object("backend_flags") or {})
+opik_backend_flags_envfrom = []
+if opik_backend_flags:
+    flags_digest = hashlib.sha256(
+        json.dumps(opik_backend_flags, sort_keys=True).encode()
+    ).hexdigest()[:10]
+    opik_backend_flags_configmap = kubernetes.core.v1.ConfigMap(
+        f"opik-backend-flags-{flags_digest}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"opik-backend-flags-{flags_digest}",
+            namespace=OPIK_NAMESPACE,
+            labels=k8s_global_labels,
+        ),
+        data=opik_backend_flags,
+    )
+    opik_backend_flags_envfrom.append(
+        {"configMapRef": {"name": opik_backend_flags_configmap.metadata.name}}
+    )
+
 ###################################
 #   Opik Helm Release (K8S)       #
 ###################################
@@ -299,9 +384,10 @@ opik_helm_release = kubernetes.helm.v3.Release(
             # Bitnami-based subcharts.
             "chartMigration": {"enabled": False},
             "caCerts": {"existingAdditionalCACertsRef": CLICKHOUSE_CA_CONFIGMAP_NAME},
-            # Polls system.parts (the opik user is granted SELECT on it in
-            # ol-application-clickhouse) every 5m for per-partition part counts
-            # and lightweight-delete masks on traces/spans; a distributed lock
+            # Polls system.parts and system.disks (the opik user is granted
+            # SELECT on both in ol-application-clickhouse) every 5m for
+            # per-partition part counts and lightweight-delete masks on
+            # traces/spans; a distributed lock
             # keeps it to one backend instance.
             #
             # clickhouse.sharding.enabled (which would also turn on the
@@ -361,10 +447,11 @@ opik_helm_release = kubernetes.helm.v3.Release(
                     # Liveness deliberately probes `type=ready`, not the chart's
                     # `type=alive`. The ClickHouse checks are all `type=ready`, and
                     # the backend's client-v2 connection pool can leak every one of
-                    # its 10 slots (opik never calls setMaxConnections /
-                    # setConnectionTTL, so connection_ttl=-1 and nothing evicts a
-                    # leaked lease). A pod in that state is unrecoverable without a
-                    # restart -- config.yml says so outright -- yet stays Running
+                    # its 10 slots (ANALYTICS_DB_CLIENT_MAX_OPEN_CONNECTIONS; opik
+                    # never calls setConnectionTTL, so connection_ttl=-1 and
+                    # nothing evicts a leaked lease). A pod in that state is
+                    # unrecoverable without a restart -- config.yml says so
+                    # outright -- yet stays Running
                     # forever at 0 restarts, which is how opik-backend sat out of
                     # rotation for ~12h on 2026-09-23.
                     #
@@ -442,24 +529,21 @@ opik_helm_release = kubernetes.helm.v3.Release(
                         "ANALYTICS_DB_DATABASE_NAME": CLICKHOUSE_DATABASE,
                         "ANALYTICS_DB_USERNAME": CLICKHOUSE_USER,
                         "ANALYTICS_DB_MIGRATIONS_USER": CLICKHOUSE_USER,
-                        # Pinned to opik's own application default rather than
-                        # the chart's. This is the SSRF guard on the token URL
-                        # of an admin-configured custom LLM provider: "strict"
-                        # requires https and refuses loopback, link-local
-                        # (including 169.254.169.254), RFC 1918, IPv6
-                        # unique-local and multicast destinations, while
-                        # "relaxed" is a no-op. The backend defaults to strict
-                        # (config.yml destinationGuard), which is what we run
-                        # today because chart 2.2.35 sets nothing -- but 2.2.43
-                        # starts shipping "relaxed" in component.backend.env, and that
-                        # ConfigMap reaches us through the envFrom below. Upstream
-                        # relaxes it because a self-hosted auth service may sit on
-                        # a private range. Setting it here keeps the chart bump
-                        # from silently weakening a guard we already run with; if
-                        # a custom provider ever does need an internal token URL,
-                        # this is the knob, and flipping it is then a deliberate
-                        # decision rather than a side effect of a version bump.
+                        # The SSRF guard on the token URL of an admin-configured
+                        # custom LLM provider: "strict" requires https and
+                        # refuses loopback, link-local (including
+                        # 169.254.169.254), RFC 1918, IPv6 unique-local and
+                        # multicast destinations, while "relaxed" is a no-op.
+                        # Charts 2.2.43 through 2.3.x shipped "relaxed" in
+                        # component.backend.env, which reaches us through the
+                        # envFrom below; 2.4.0 ships all four destination
+                        # guards "strict" (comet-ml/opik#9891), so this pin
+                        # matches the chart today. It stays so a later chart
+                        # can't relax a guard we run with as a side effect of a
+                        # version bump. If a custom provider ever needs an
+                        # internal token URL, this is the knob.
                         "LLM_PROVIDER_TOKEN_AUTH_DESTINATION_GUARD": "strict",
+                        **opik_backend_flags,
                     },
                     # Layer the VSO-synced credentials Secret on top of the
                     # ConfigMap. Listing the Secret last lets it override the
@@ -474,6 +558,7 @@ opik_helm_release = kubernetes.helm.v3.Release(
                                 "name": opik_backend_version_configmap.metadata.name
                             }
                         },
+                        *opik_backend_flags_envfrom,
                         {"secretRef": {"name": clickhouse_credentials_secret_name}},
                     ],
                 },

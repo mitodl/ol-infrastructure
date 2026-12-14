@@ -49,29 +49,30 @@ _DATA_ASSET_RESOURCES: list[str] = [
 ]
 
 POLICIES: list[OpenMetadataPolicySpec] = [
-    # A Slack destination's webhook URL is stored and returned unmasked
-    # (EventSubscriptionRepository only masks it on /testDestination), and the
-    # default policies give everyone ViewAll on every resource, so anyone who
-    # can log in could read the URL and post to the alert channel.  A deny rule
-    # wins over every allow and admins skip policy evaluation, so denying All
-    # leaves only admins able to read, edit or create alerts through
-    # /v1/events/subscriptions.  It also blocks the description edit the
-    # default DataConsumerPolicy allows, whose PATCH response carries the URL.
+    # The default policies give everyone ViewAll on every resource, and an
+    # alert's Slack webhook URL lets anyone who has it post to the alert
+    # channel.  A deny rule wins over every allow and admins skip policy
+    # evaluation, so denying All leaves only admins able to read, edit or
+    # create alerts through /v1/events/subscriptions.  It also blocks the
+    # description edit the default DataConsumerPolicy allows.
     #
-    # Two reads no policy can close, so this keeps the URL from casual reads,
-    # not from a determined user:
-    # - A PATCH is authorized only for the operations its patch touches
-    #   (JsonPatchUtils.getMetadataOperations), so an empty patch passes for any
-    #   user and returns the whole alert.
-    # - The change-event feed (GET /v1/events) is not permission-checked and
-    #   keeps each alert's create and update, URL included, for the
-    #   change-event retention period.
+    # Through 2.0.x the URL was returned unmasked (EventSubscriptionRepository
+    # only masked it on /testDestination), and two reads no policy can close
+    # exposed it: an empty PATCH, which is authorized only for the operations it
+    # touches (JsonPatchUtils.getMetadataOperations) and so passes for any user,
+    # returned the whole alert; and the change-event feed (GET /v1/events),
+    # which is not permission-checked, keeps each alert's create and update.
+    # 2.1 masks the URL in the subscription API's GET, create, update and PATCH
+    # responses (DestinationSecrets.mask), which closes the PATCH read.
+    # Whether it also masks the change-event feed is unverified, so the deny
+    # stays.
     OpenMetadataPolicySpec(
         name="HideAlertDestinationsPolicy",
         display_name="Hide Alert Destinations Policy",
         description=(
-            "Keeps alerts and notifications, whose Slack webhook URLs are "
-            "returned unmasked, out of the alerts API for every user but admins."
+            "Keeps alerts and notifications, whose Slack webhook URLs let "
+            "anyone post to the alert channel, out of the alerts API for every "
+            "user but admins."
         ),
         rules=[
             OpenMetadataPolicyRule(
@@ -270,6 +271,61 @@ POLICIES: list[OpenMetadataPolicySpec] = [
             ),
         ],
     ),
+    # What ol-data-platform's `ol-dbt articles sync` needs: read the team that
+    # owns each article, POST a missing Context Center page (Create), and PATCH
+    # an existing one's description and relatedEntities (EditAll covers
+    # both).  It patches rather than
+    # PUTs because a bot's PUT keeps a stored description
+    # (EntityUpdater.keepsStoredDescription).  The page's relatedEntities are
+    # stored as a relationship from each table to the page, which the server
+    # does not authorize against the table (KnowledgePageRepository), so the
+    # bot needs nothing on tables beyond DefaultBotRole's ViewAll for the
+    # lookups.
+    OpenMetadataPolicySpec(
+        name="ArticlesSyncBotPolicy",
+        display_name="Articles Sync Bot Policy",
+        description=(
+            "Lets ol-dbt articles sync publish ol-data-platform's articles/ as "
+            "Context Center articles."
+        ),
+        rules=[
+            OpenMetadataPolicyRule(
+                name="ArticlesSyncBotRule-Pages",
+                description="Read, create and rewrite Context Center pages.",
+                effect="allow",
+                resources=["page"],
+                operations=["Create", "EditAll", "ViewBasic"],
+            ),
+            OpenMetadataPolicyRule(
+                name="ArticlesSyncBotRule-Teams",
+                description="Read the teams that own the articles.",
+                effect="allow",
+                resources=["team"],
+                operations=["ViewBasic"],
+            ),
+        ],
+    ),
+    # What ol-data-platform's `ol-dbt pii sync` needs: PATCH a table's
+    # /columns/<n>/tags to set or replace its PII label.  A patch of tags maps
+    # to EditTags (JsonPatchUtils.getMetadataOperation), and the table reads
+    # are covered by DefaultBotRole's ViewAll.
+    OpenMetadataPolicySpec(
+        name="PiiSyncBotPolicy",
+        display_name="PII Sync Bot Policy",
+        description=(
+            "Lets ol-dbt pii sync write the PII tags declared in ol-data-platform "
+            "and carried through dbt lineage onto table columns."
+        ),
+        rules=[
+            OpenMetadataPolicyRule(
+                name="PiiSyncBotRule-Tables",
+                description="Edit the tags of tables and their columns.",
+                effect="allow",
+                resources=["table"],
+                operations=["EditTags"],
+            ),
+        ],
+    ),
 ]
 
 # These names are the values Keycloak sends in the `roles` claim, so renaming
@@ -314,6 +370,18 @@ ROLES: list[OpenMetadataRoleSpec] = [
         display_name="Glossary Sync Bot Role",
         description="Role of glossary-sync-bot.",
         policies=["GlossarySyncBotPolicy", "HideAlertDestinationsPolicy"],
+    ),
+    OpenMetadataRoleSpec(
+        name="ArticlesSyncBotRole",
+        display_name="Articles Sync Bot Role",
+        description="Role of articles-sync-bot.",
+        policies=["ArticlesSyncBotPolicy", "HideAlertDestinationsPolicy"],
+    ),
+    OpenMetadataRoleSpec(
+        name="PiiSyncBotRole",
+        display_name="PII Sync Bot Role",
+        description="Role of pii-sync-bot.",
+        policies=["HideAlertDestinationsPolicy", "PiiSyncBotPolicy"],
     ),
 ]
 

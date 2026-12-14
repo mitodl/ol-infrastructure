@@ -1,6 +1,6 @@
 # Lifted from https://github.com/johnfmorton/docker-heroku-cli/blob/main/Dockerfile
 
-ARG TAG=26-alpine@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216
+ARG TAG=26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
 FROM node:$TAG
 
 # Fail the build if the Heroku installer download fails, not just the shell.

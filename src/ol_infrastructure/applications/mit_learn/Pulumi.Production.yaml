@@ -9,6 +9,8 @@ config:
   mitlearn:db_password:
     secure: v1:siGmu4+ZCOqekx7l:4Pdgv4fKZIjWJPAcZDBdpvZ0mUW10SUcX/9ZatsnZbR/euYoklo8dTTFu4i/5kTnJHHYot1QK3xS+gk++lHZfneBoC9qBR+l2qzlvvNBoN8=
   mitlearn:db_use_blue_green: true
+  mitlearn:enable_azure_decision: true
+  mitlearn:enable_azure_openai: true
   mitlearn:fastly_domain: "d.sni.global.fastly.net"
   mitlearn:frontend_domain: "learn.mit.edu"
   mitlearn:interpolation_vars:
@@ -28,6 +30,7 @@ config:
     - "https://mitopen.odl.mit.edu"   # legacy
     - "https://draft.ocw.mit.edu"
     - "https://ocw.mit.edu"
+    - "https://learn-ai.ol.mit.edu"   # learn-ai sandbox: SyllabusGPT resource lookup
     csrf_domains:
     - "https://api.learn.mit.edu"
     - "https://learn.mit.edu"
@@ -41,6 +44,7 @@ config:
   mitlearn:k8s_deploy: "true"
   mitlearn:k8s_cutover: "true"
   mitlearn:enable_fastly_shielding: true
+  mitlearn:enable_fastly_image_optimization: true
   mitlearn:learn_ai_recommendation_endpoint: "https://api.learn.mit.edu/ai/http/recommendation_agent/"
   mitlearn:learn_ai_syllabus_endpoint: "https://api.learn.mit.edu/ai/http/syllabus_agent/"
   mitlearn:legacy_api_domain: "api.mitopen.odl.mit.edu"

@@ -72,18 +72,11 @@ def fetched(monkeypatch):
     """Serve the index and archive offline, recording the URLs requested."""
     requested = []
 
-    class _Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            self.close()
-
     def _urlopen(url, timeout=None):  # noqa: ARG001
         requested.append(url)
         if url.endswith("index.yaml"):
-            return _Response(INDEX.encode())
-        return _Response(_archive(CHART_FILES))
+            return io.BytesIO(INDEX.encode())
+        return io.BytesIO(_archive(CHART_FILES))
 
     monkeypatch.setattr(k8s_crds.urllib.request, "urlopen", _urlopen)
     return requested
@@ -201,22 +194,22 @@ CRD_OBJ = {
 
 
 @pulumi.runtime.test
-def test_scoped_provider_sets_upsert_existing_objects():
+def test_scoped_provider_sets_upsert_existing_objects(monkeypatch):
     """Without it, adopting an already-Helm-created CRD fails "already exists"."""
     mocks = _Mocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
-    original = k8s_crds.fetch_helm_chart_crds
-    k8s_crds.fetch_helm_chart_crds = lambda *a, **kw: [CRD_OBJ]  # noqa: ARG005
-    try:
-        config_group = k8s_crds.adopt_helm_chart_crds(
-            "demo-crds",
-            kubeconfig="fake-kubeconfig",
-            repo="https://charts.example.com",
-            chart="demo",
-            version="1.0.0",
-        )
-    finally:
-        k8s_crds.fetch_helm_chart_crds = original
+    monkeypatch.setattr(
+        k8s_crds,
+        "fetch_helm_chart_crds",
+        lambda *a, **kw: [CRD_OBJ],  # noqa: ARG005
+    )
+    config_group = k8s_crds.adopt_helm_chart_crds(
+        "demo-crds",
+        kubeconfig="fake-kubeconfig",
+        repo="https://charts.example.com",
+        chart="demo",
+        version="1.0.0",
+    )
 
     def check(_):
         provider = mocks.resources["demo-crds-provider"]
@@ -277,16 +270,9 @@ def test_keycloak_operator_crds_come_from_the_kustomization(monkeypatch):
     )
     requested = []
 
-    class _Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            self.close()
-
     def _urlopen(url, timeout=None):  # noqa: ARG001
         requested.append(url)
-        return _Response(kustomization.encode())
+        return io.BytesIO(kustomization.encode())
 
     monkeypatch.setattr(k8s_crds.urllib.request, "urlopen", _urlopen)
 

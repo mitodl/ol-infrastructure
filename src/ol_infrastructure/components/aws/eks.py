@@ -19,8 +19,10 @@ class OLEKSGatewayRouteConfig(BaseModel):
     backend_service_name: str | None
     backend_service_namespace: str | None
     backend_service_port: int | None
-    filters: list[dict[str, Any]] | None = []
-    matches: list[dict[str, Any]] | None = None
+    filters: list[dict[str, Any]] = []
+    # The API server stores an omitted or null `matches` as this default, so
+    # sending null made every deploy plan an update back to null.
+    matches: list[dict[str, Any]] = [{"path": {"type": "PathPrefix", "value": "/"}}]
     listener_name: str
     hostnames: list[str]
     name: str
@@ -45,12 +47,12 @@ class OLEKSGatewayListenerConfig(BaseModel):
     @model_validator(mode="after")
     def check_tls_config(self):
         if self.protocol == "HTTPS" and (
-            not self.certificate_secret_name
-            or not self.tls_mode
-            or not self.certificate_secret_namespace
+            not self.certificate_secret_name or not self.certificate_secret_namespace
         ):
-            msg = "If protocol is HTTPS then certificate_secret_name, "
-            "certificate_secret_namespace, and tls_mode must be supplied."
+            msg = (
+                "If protocol is HTTPS then certificate_secret_name and "
+                "certificate_secret_namespace must be supplied."
+            )
             raise ValueError(msg)
         return self
 

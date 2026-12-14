@@ -79,6 +79,17 @@ class VaultSecret(BaseModel):
         return self
 
     @property
+    def static_mount_type(self) -> Literal["kv-v1", "kv-v2"]:
+        """Return the KV engine version of a static secret.
+
+        :raises ValueError: If the secret is dynamic, which has none.
+        """
+        if self.mount_type is None:
+            msg = f"{self.name}: a dynamic secret has no mount_type"
+            raise ValueError(msg)
+        return self.mount_type
+
+    @property
     def secret_name(self) -> str:
         return f"{self.name}-{self.kind}-secret"
 
@@ -99,6 +110,18 @@ def env_names(secrets: Iterable[VaultSecret]) -> list[str]:
         msg = f"Written by more than one secret: {', '.join(duplicates)}"
         raise ValueError(msg)
     return names
+
+
+def secret_named(secrets: Iterable[VaultSecret], name: str) -> VaultSecret:
+    """Return the secret called ``name``.
+
+    :raises KeyError: If there is none. A bare ``StopIteration`` would surface
+        from inside a Pulumi ``apply`` as a ``RuntimeError`` that names nothing.
+    """
+    secret = next((secret for secret in secrets if secret.name == name), None)
+    if secret is None:
+        raise KeyError(name)
+    return secret
 
 
 def vault_k8s_secrets(  # noqa: PLR0913

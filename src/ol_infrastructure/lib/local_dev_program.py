@@ -3,7 +3,7 @@
 Tilt runs each of those programs through ``local-dev/scripts/pulumi-app-apply.sh``
 to render an application's deployed definition for the k3d cluster. Nothing
 deployed imports this module. It lives in ``src/`` so the programs can import it
-without a ``sys.path`` insert and ``mypy src/`` type-checks it.
+without a ``sys.path`` insert and ty resolves the import.
 """
 
 import hashlib
@@ -24,10 +24,14 @@ ROOT_DOMAIN_DEFAULT = "mit.test"
 # Deployment's immutable selector, so changing it replaces every Deployment on
 # every developer's cluster.
 MANAGED_BY_LABEL = {"ol.mit.edu/managed-by": "local-dev-pulumi"}
-# Public roots plus the mkcert root, so pods trust both public endpoints and
+# Public roots plus the local-dev root, so pods trust both public endpoints and
 # local TLS. The core stack writes this ConfigMap into every app namespace
 # (CA_BUNDLE_CONFIGMAP in local-dev/infra/modules/tls.py).
 CA_BUNDLE_CONFIGMAP = "local-dev-ca-bundle"
+# The cert-manager ClusterIssuer the core stack creates in place of the deployed
+# clusters' Let's Encrypt ones (local-dev/infra/modules/ingress.py). Pass it to
+# OLCertManagerCertConfig as issuer_name, with issuer_kind="ClusterIssuer".
+LOCAL_CA_ISSUER = "local-dev-ca"
 CA_BUNDLE_DIR = "/etc/ssl/local-dev"
 CA_BUNDLE_FILE = f"{CA_BUNDLE_DIR}/ca-certificates.crt"
 # Pulumi waits for a Deployment's pods and a Service's endpoints, which is pod
@@ -35,9 +39,8 @@ CA_BUNDLE_FILE = f"{CA_BUNDLE_DIR}/ca-certificates.crt"
 # command out, so that wait only delays the YAML Tilt needs. The pre-deploy
 # Job is not here on purpose: every Deployment depends on it, so
 # migrations finish before any of them rolls.
-SKIP_AWAIT_TYPES = frozenset(
-    {"kubernetes:apps/v1:Deployment", "kubernetes:core/v1:Service"}
-)
+DEPLOYMENT_TYPE = "kubernetes:apps/v1:Deployment"
+SKIP_AWAIT_TYPES = frozenset({DEPLOYMENT_TYPE, "kubernetes:core/v1:Service"})
 JOB_TYPE = "kubernetes:batch/v1:Job"
 # Pulumi awaits the Job until it succeeds or fails. Its awaiter honours the
 # `pulumi.com/timeoutSeconds` annotation and the engine's CustomTimeouts as a
@@ -152,6 +155,38 @@ def await_policy(
         props=_with_annotations(args.props, {"pulumi.com/skipAwait": "true"}),
         opts=args.opts,
     )
+
+
+def start_after_live_update(
+    args: ResourceTransformArgs, environ: Mapping[str, str]
+) -> ResourceTransformResult | None:
+    """Start a Deployment's Tilt-built containers after Tilt's copy of the checkout.
+
+    A container starts on its image's files, and Tilt copies the checkout in
+    while the process is already importing. A process that reads some modules
+    before the copy and others after fails on the mix; the restarted container
+    is back on the image's files, so it fails the same way again. So each
+    container running ``TILT_IMAGE_0`` gets ``LOCAL_DEV_LIVE_UPDATE_WAIT`` (the
+    app Tiltfile's apply_env; tiltlib.star's live_update_wait) in front of its
+    command. Init containers keep theirs: Tilt copies nothing into them, so they
+    would wait out the limit. So does the pre-deploy Job.
+    """
+    image = environ.get("TILT_IMAGE_0")
+    wait = json.loads(environ.get("LOCAL_DEV_LIVE_UPDATE_WAIT") or "[]")
+    if args.type_ != DEPLOYMENT_TYPE or not image or not wait:
+        return None
+    spec = dict(cast("dict[str, Any]", args.props["spec"]))
+    template = dict(spec["template"])
+    pod = dict(template["spec"])
+    pod["containers"] = [
+        {**container, "command": [*wait, *container["command"]]}
+        if container.get("image") == image and container.get("command")
+        else container
+        for container in pod["containers"]
+    ]
+    template["spec"] = pod
+    spec["template"] = template
+    return ResourceTransformResult(props={**args.props, "spec": spec}, opts=args.opts)
 
 
 def k3d_provider() -> k8s.Provider:

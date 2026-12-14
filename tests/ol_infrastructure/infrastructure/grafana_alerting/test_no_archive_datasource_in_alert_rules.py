@@ -1,10 +1,12 @@
-"""The telemetry archive is never a datasource for an alert rule or a dashboard.
+"""The telemetry archive is never hard-wired into an alert rule or a dashboard.
 
 ADR-0014 makes the archive best effort: writers drop its copy rather than wait,
 and it has no on-call. A rule reading it would page on the archive's gaps, and a
-dashboard panel on it would show those gaps as outages. Plan D13 fixes the
+dashboard panel fixed to it would show those gaps as outages. Plan D13 fixes the
 datasource UIDs so this test can refuse them by name across every module that
-builds rules or dashboards.
+builds rules or dashboards. A dashboard may still offer the archive through
+`datasources.with_source_selector`, a dropdown that defaults to Cloud, so a
+reader reaches the archive only by choosing it.
 
 This covers rules and dashboards declared in this repo. Grafana offers no
 datasource setting that hides a datasource from Grafana-managed alert rules

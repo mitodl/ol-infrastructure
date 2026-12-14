@@ -14,7 +14,7 @@ from enum import StrEnum
 from string import Template
 from typing import Any, Literal
 
-import httpx
+import httpx2
 import pulumi_kubernetes as kubernetes
 from pulumi import ComponentResource, Output, ResourceOptions
 from pulumi_aws.acmpca import Certificate, CertificateValidityArgs
@@ -27,6 +27,7 @@ from bridge.lib.magic_numbers import (
     DEFAULT_POSTGRES_PORT,
     ONE_MONTH_SECONDS,
 )
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 from ol_infrastructure.lib.vault import (
     VaultPKIKeyTypeBits,
     mongodb_role_statements,
@@ -138,13 +139,16 @@ class OLVaultDatabaseBackend(ComponentResource):
 
         db_option_dict = {}
         ssl_dict = {
-            "tls_ca": httpx.get(
-                "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+            "tls_ca": httpx2.get(
+                "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem",
+                verify=CERTIFI_SSL_CONTEXT,
             ).text
         }
         credentials_dict = {
             "username": db_config.db_admin_username,
-            "password": db_config.db_admin_password,
+            # The connection's `data` is not marked sensitive by the provider, so
+            # an unwrapped password is stored in plaintext in the stack state.
+            "password": Output.secret(db_config.db_admin_password),
         }
 
         if hasattr(db_config, "db_connection"):
@@ -159,8 +163,15 @@ class OLVaultDatabaseBackend(ComponentResource):
         db_option_dict.update(db_config.connection_options or {})
         self.db_connection = database.SecretBackendConnection(
             f"{db_config.db_name}-database-connection",
+            # additional_secret_outputs re-encrypts a password already stored in
+            # plaintext in `data` outputs, which the wrapped input alone does not
+            # do while the connection is unchanged.
             opts=resource_opts.merge(
-                ResourceOptions(parent=self.db_mount, depends_on=self.db_mount)
+                ResourceOptions(
+                    parent=self.db_mount,
+                    depends_on=self.db_mount,
+                    additional_secret_outputs=["data"],
+                )
             ),
             backend=self.db_mount.path,
             verify_connection=db_config.verify_connection,
@@ -712,7 +723,7 @@ class OLVaultK8SSecretConfig(BaseModel):
 class OLVaultK8SStaticSecretConfig(OLVaultK8SSecretConfig):
     kind: str = "VaultStaticSecret"
     refresh_after: str | None = "1h"
-    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v2"
+    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v2"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
     contents: dict[str, Any] | None = None
 
     @field_validator("kind")

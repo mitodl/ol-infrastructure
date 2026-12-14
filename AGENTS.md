@@ -16,7 +16,7 @@ pulumi login s3://mitol-pulumi-state
 # Validate your changes
 uv run ruff format src/        # Auto-format code
 uv run ruff check src/         # Check code quality
-uv run mypy src/               # Type check (75s runtime)
+uv run prek run ty --all-files # Type check
 uv run pytest tests/           # Run tests
 ```
 
@@ -131,7 +131,7 @@ Before submitting changes:
 uv sync
 uv run ruff format src/
 uv run ruff check src/
-uv run mypy src/                          # budget 75+ seconds
+uv run prek run ty --all-files            # type check
 packer fmt -recursive src/bilder/         # if bilder files changed
 pulumi preview                            # from inside the project dir
 uv run pytest tests/
@@ -231,7 +231,7 @@ see [`src/ol_infrastructure/AGENTS.md`](src/ol_infrastructure/AGENTS.md).
 ## Critical Notes
 
 1. **Use `uv`, NOT Poetry** — Repository has migrated to uv despite README mentioning Poetry
-2. **Expect existing errors** — ~1316 mypy errors and ~809 ruff errors exist; only fix NEW errors
+2. **Expect existing ruff errors** — ~809 ruff errors exist; only fix NEW errors. The `ty` hook passes clean, so every ty diagnostic is new
 3. **Type hints required** — All functions must have type annotations
 4. **Test reusable components** — Always write tests for components in `src/ol_infrastructure/components/`
 5. **Create ADRs for major decisions** — Document architectural changes in ADRs

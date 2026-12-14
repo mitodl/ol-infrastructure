@@ -11,14 +11,14 @@ import subprocess
 import sys
 import urllib.parse
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import boto3
 import cyclopts
@@ -145,7 +145,8 @@ class OidcCallbackHandler(BaseHTTPRequestHandler):
         """Handle the OIDC callback."""
         parsed = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(parsed.query)
-        self.server.token = params["code"][0]  # type: ignore[attr-defined]
+        # Only OidcHttpServer ever constructs this handler.
+        cast("OidcHttpServer", self.server).token = params["code"][0]
         self.send_response(200)
         self.end_headers()
         self.wfile.write(SELF_CLOSING_PAGE.encode())
@@ -180,7 +181,7 @@ def dump_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 @contextmanager
-def cache_lock(name: str) -> Iterator[None]:
+def cache_lock(name: str) -> Generator[None]:
     """Serialize refreshes for a cache key across concurrent processes."""
     lock_path = CACHE_DIR / f"{name}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)

@@ -19,9 +19,13 @@ from ol_concourse.lib.models.pipeline import (
 from ol_concourse.lib.resources import git_repo, registry_image
 
 from bridge.settings.openedx.accessors import filter_deployments_by_release
-from bridge.settings.openedx.types import DeploymentEnvRelease, OpenEdxSupportedRelease
+from bridge.settings.openedx.types import OpenEdxSupportedRelease
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
-from ol_concourse.pipelines.constants import PULUMI_CODE_PATH, PULUMI_WATCHED_PATHS
+from ol_concourse.pipelines.constants import (
+    OPENEDX_GH_ISSUES_REPOSITORY,
+    PULUMI_CODE_PATH,
+    PULUMI_WATCHED_PATHS,
+)
 from ol_concourse.pipelines.jobs import pulumi_jobs_chain
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 from ol_concourse.pipelines.secrets_map import project_secrets_paths
@@ -30,7 +34,7 @@ from ol_concourse.pipelines.versions_map import project_version_paths
 
 def build_codejail_pipeline(
     release_name: str,
-    edx_deployments: list[DeploymentEnvRelease],  # noqa: ARG001
+    edx_deployments: type[OpenLearningOpenEdxDeployment],  # noqa: ARG001
 ):
     openedx_release = OpenEdxSupportedRelease[release_name]
     codejail_repo = git_repo(
@@ -125,9 +129,12 @@ def build_codejail_pipeline(
             topology="preview-gated",
             record_deployments=False,
             auto_deploy_stages=["CI"],
+            github_issue_repository=OPENEDX_GH_ISSUES_REPOSITORY[
+                deployment.deployment_name
+            ],
             stack_names=[
                 f"{deployment.deployment_name}.{stage}"
-                for stage in deployment.envs_by_release(release_name)
+                for stage in deployment.envs_by_release(openedx_release)
             ],
             project_name="ol-infrastructure-codejail-server",
             project_source_path=PULUMI_CODE_PATH.joinpath("applications/codejail/"),

@@ -10,6 +10,7 @@ defaults still produces everything the deployed stacks rely on.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pulumi
 
@@ -59,14 +60,14 @@ _REDIS_PASSWORD = "not-a-real-password"  # pragma: allowlist secret  # noqa: S10
 
 
 def _worker(**overrides) -> OLApplicationK8sCeleryWorkerConfig:
-    defaults = {"queue_name": "default"}
+    defaults: dict[str, Any] = {"queue_name": "default"}
     defaults.update(overrides)
     return OLApplicationK8sCeleryWorkerConfig(**defaults)
 
 
 def _deployed_config(**overrides) -> OLApplicationK8sConfig:
     """Return a config shaped like the ones the deployed stacks pass."""
-    defaults = {
+    defaults: dict[str, Any] = {
         "application_name": "myapp",
         "application_namespace": "myapp-ns",
         "application_image_repository": "mitodl/myapp",
@@ -92,7 +93,7 @@ def _deployed_config(**overrides) -> OLApplicationK8sConfig:
 
 def _local_config(**overrides) -> OLApplicationK8sConfig:
     """Return a config with every EKS-only dependency turned off."""
-    defaults = {
+    defaults: dict[str, Any] = {
         "application_name": "myapp",
         "application_namespace": "myapp-ns",
         "application_image_repository": LOCAL_IMAGE_REPOSITORY,

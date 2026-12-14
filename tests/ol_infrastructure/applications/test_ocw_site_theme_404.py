@@ -1,22 +1,27 @@
 """Guard how the OCW site picks the ocw-hugo-themes 404 template."""
 
-import httpx
+import httpx2
 import pytest
 
 from ol_infrastructure.applications.ocw_site.theme_404 import (
     latest_production_tag,
     themes_404_url,
 )
+from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 
 RAW = "https://raw.githubusercontent.com/mitodl/ocw-hugo-themes"
 
 
-def _client(refs: list[str], status: int = 200) -> httpx.Client:
-    def handler(request: httpx.Request) -> httpx.Response:
+def _transport(refs: list[str], status: int = 200) -> httpx2.MockTransport:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path.endswith("/git/matching-refs/tags/production/")
-        return httpx.Response(status, json=[{"ref": f"refs/tags/{r}"} for r in refs])
+        return httpx2.Response(status, json=[{"ref": f"refs/tags/{r}"} for r in refs])
 
-    return httpx.Client(transport=httpx.MockTransport(handler))
+    return httpx2.MockTransport(handler)
+
+
+def _client(refs: list[str], status: int = 200) -> httpx2.Client:
+    return httpx2.Client(transport=_transport(refs, status))
 
 
 def test_versions_compare_as_numbers_not_text():
@@ -53,7 +58,21 @@ def test_it_falls_back_to_the_release_branch_before_the_first_production_tag():
     assert themes_404_url(_client([])) == f"{RAW}/release/www/layouts/404.html"
 
 
+def test_the_default_client_verifies_against_certifi(monkeypatch):
+    """Without a client passed in, the lookup must not fall back to the OS store."""
+    real_client = httpx2.Client
+    verify_args = []
+
+    def _client_factory(**kwargs):
+        verify_args.append(kwargs.get("verify"))
+        return real_client(transport=_transport(["production/2026.11.6.1"]), **kwargs)
+
+    monkeypatch.setattr(httpx2, "Client", _client_factory)
+    assert themes_404_url().endswith("/production/2026.11.6.1/www/layouts/404.html")
+    assert verify_args == [CERTIFI_SSL_CONTEXT]
+
+
 def test_a_failed_lookup_stops_the_deploy_instead_of_serving_a_stale_template():
     """A GitHub error must not fall back to the frozen branch silently."""
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         themes_404_url(_client([], status=403))

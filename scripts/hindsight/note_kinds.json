@@ -1,0 +1,162 @@
+{
+  "kinds": {
+    "bot-instruction": {
+      "apps": [
+        "learn-ai"
+      ],
+      "course": false,
+      "max_chars": 2000,
+      "meaning": "How the learner asked a bot to behave, e.g. keep answers short. The subject names the bot when the instruction is for one bot only.",
+      "model_check": true,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": [
+        "recommendation",
+        "syllabus",
+        "tutor",
+        "video-gpt"
+      ]
+    },
+    "conformance-fact": {
+      "apps": [
+        "learn-ai"
+      ],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "A fact that belongs to no learner.",
+      "model_check": false,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "general",
+      "source": "observed",
+      "subjects": []
+    },
+    "conformance-observation": {
+      "apps": [
+        "learn-ai",
+        "mit-learn"
+      ],
+      "course": true,
+      "max_chars": 500,
+      "meaning": "What an app saw in graded work.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "conformance-preference": {
+      "apps": [
+        "learn-ai",
+        "mit-learn"
+      ],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "A preference the learner stated.",
+      "model_check": false,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": []
+    },
+    "episode": {
+      "apps": [],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "Something the learner did with an app, e.g. worked through the recursion problem set with the tutor.",
+      "model_check": true,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "harness-fact": {
+      "apps": [
+        "learn-ai",
+        "catalog-indexer"
+      ],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "A general note the harness's tests write.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "general",
+      "source": "observed",
+      "subjects": []
+    },
+    "harness-note": {
+      "apps": [
+        "learn-ai",
+        "mit-learn"
+      ],
+      "course": false,
+      "max_chars": 500,
+      "meaning": "A note the harness's tests write.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": []
+    },
+    "harness-observation": {
+      "apps": [
+        "learn-ai",
+        "mit-learn"
+      ],
+      "course": true,
+      "max_chars": 500,
+      "meaning": "A course note the harness's tests write.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "knowledge-state": {
+      "apps": [],
+      "course": true,
+      "max_chars": 1000,
+      "meaning": "What the learner is comfortable with or unsure of, concluded from many observations, e.g. comfortable with loops, unsure of recursion.",
+      "model_check": true,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "inferred",
+      "subjects": []
+    },
+    "performance-observation": {
+      "apps": [],
+      "course": true,
+      "max_chars": 500,
+      "meaning": "What an app saw in the learner's graded work, e.g. misses base cases on recursion problems in unit 3. Never the problem, the answer, a hint or a solution.",
+      "model_check": false,
+      "open_subjects": true,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "observed",
+      "subjects": []
+    },
+    "stated-preference": {
+      "apps": [
+        "learn-ai"
+      ],
+      "course": false,
+      "max_chars": 2000,
+      "meaning": "A goal or preference the learner stated in an interaction, e.g. wants examples in Python, or is preparing for a data science job.",
+      "model_check": true,
+      "open_subjects": false,
+      "retention_days": null,
+      "scope": "learner",
+      "source": "stated",
+      "subjects": []
+    }
+  }
+}

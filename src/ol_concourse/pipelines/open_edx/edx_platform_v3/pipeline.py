@@ -1,5 +1,7 @@
 # ruff: noqa: E501
+import os
 import sys
+from pathlib import Path
 
 from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import (
@@ -29,14 +31,45 @@ from bridge.settings.openedx.types import (
     OpenEdxApplication,
     OpenEdxSupportedRelease,
 )
-from ol_concourse.pipelines.constants import PULUMI_CODE_PATH, PULUMI_WATCHED_PATHS
+from ol_concourse.pipelines.constants import (
+    OPENEDX_GH_ISSUES_REPOSITORY,
+    PULUMI_CODE_PATH,
+    PULUMI_WATCHED_PATHS,
+)
 from ol_concourse.pipelines.jobs import pulumi_jobs_chain
+from ol_concourse.pipelines.open_edx.edx_platform_v3.build_manifest import (
+    LEHRER_BUILD_MANIFEST_PATH,
+    check_build_manifest,
+)
+from ol_concourse.pipelines.open_edx.edx_platform_v3.e2e import (
+    e2e_fragment,
+    e2e_target,
+    stage_deploy_job,
+)
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 from ol_concourse.pipelines.secrets_map import project_secrets_paths
 from ol_concourse.pipelines.versions_map import project_version_paths
 
 
-def build_edx_pipeline(release_names: list[str]) -> Pipeline:
+def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeline:
+    """Build the edxapp image and deploy pipeline for ``release_names``.
+
+    :param release_names: Open edX releases to build.
+    :param build_manifest: lehrer's ``build_manifest.yaml``, checked before
+        anything is built so a schema or cell mismatch fails here, at
+        set-pipeline time, rather than in a build job.
+    :returns: The pipeline.
+    :rtype: Pipeline
+    :raises BuildManifestMismatchError: when the manifest can't serve it.
+    """
+    check_build_manifest(
+        build_manifest,
+        [
+            (release_name, deployment.deployment_name)
+            for release_name in release_names
+            for deployment in filter_deployments_by_release(release_name)
+        ],
+    )
     # This resource will be shared by all releases/deployment combinations
     lehrer_git_resource = git_repo(
         name=Identifier("lehrer"),
@@ -47,9 +80,11 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
 
     container_fragments = []
     pulumi_fragments = []
+    e2e_fragments = []
     group_configs = []
 
     for release_name in release_names:
+        openedx_release = OpenEdxSupportedRelease[release_name]
         job_names = []
         for deployment in filter_deployments_by_release(release_name):
             deployment_name = deployment.deployment_name
@@ -58,8 +93,11 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
             theme_git_resources = []
             theme_get_steps = []
             theme = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.theme
+                openedx_release, deployment_name, OpenEdxApplication.theme
             )
+            if theme is None:
+                msg = f"No theme version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
             theme_git_resource = git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-theme"),
                 uri=theme.git_origin,
@@ -73,8 +111,11 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
             edx_platform_git_resources = []
             edx_platform_get_steps = []
             edx_platform = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.edxapp
+                openedx_release, deployment_name, OpenEdxApplication.edxapp
             )
+            if edx_platform is None:
+                msg = f"No edx-platform version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
             edx_platform_git_resource = git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-edx-platform"),
                 uri=edx_platform.git_origin,
@@ -184,7 +225,7 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
                                     THEME_DIR="../{theme_git_resource.name}"
                                     PYTHON_VERSION="{edx_platform.runtime_version}"
                                     NODE_VERSION="((.:node_version))"
-                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./deployments/mit-ol/build_manifest.yaml --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION export --path ../artifacts/image.tar;""",
+                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION export --path ../artifacts/image.tar;""",
                                 ],
                             ),
                         ),
@@ -234,9 +275,12 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
                     topology="preview-gated",
                     record_deployments=False,
                     auto_deploy_stages=["CI"],
+                    github_issue_repository=OPENEDX_GH_ISSUES_REPOSITORY[
+                        deployment.deployment_name
+                    ],
                     stack_names=[
                         f"{deployment.deployment_name}.{stage}"
-                        for stage in deployment.envs_by_release(release_name)
+                        for stage in deployment.envs_by_release(openedx_release)
                     ],
                     project_name=f"ol-infrastructure-edxapp-application.{deployment.deployment_name}",
                     project_source_path=PULUMI_CODE_PATH.joinpath(
@@ -263,8 +307,29 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
             )
             job_names.extend([job.name for job in pulumi_fragments[-1].jobs])
 
+            # Non-blocking end-to-end tests after a stage's deploy (see e2e.py).
+            # Nothing takes `passed` from them, so the chain above is unchanged.
+            for stage in deployment.envs_by_release(openedx_release):
+                target = e2e_target(deployment_name, stage)
+                if target is None:
+                    continue
+                deploy_job = stage_deploy_job(
+                    [job.name for job in pulumi_fragments[-1].jobs],
+                    deployment_name,
+                    stage,
+                )
+                e2e_fragments.append(
+                    e2e_fragment(
+                        target,
+                        deploy_job=deploy_job,
+                        image=edx_registry_image_resource,
+                        pulumi_code=edx_pulumi_code,
+                    )
+                )
+                job_names.extend(job.name for job in e2e_fragments[-1].jobs)
+
         combined_fragments = PipelineFragment.combine_fragments(
-            *container_fragments, *pulumi_fragments
+            *container_fragments, *pulumi_fragments, *e2e_fragments
         )
         group_config = GroupConfig(
             name=f"{release_name}",
@@ -283,8 +348,10 @@ def build_edx_pipeline(release_names: list[str]) -> Pipeline:
 
 if __name__ == "__main__":
     releases = [release_name.name for release_name in OpenEdxSupportedRelease]
+    # meta.py points this at the lehrer checkout it passes in. Run by hand,
+    # point it at a lehrer checkout of main, which is what the pipeline builds.
     pipeline_json = pipeline_json_with_user_data(
-        build_edx_pipeline(releases),
+        build_edx_pipeline(releases, Path(os.environ["LEHRER_BUILD_MANIFEST"])),
         user_data={
             "description": (
                 "Builds the edx-platform Docker image (edx-platform + theme, via "

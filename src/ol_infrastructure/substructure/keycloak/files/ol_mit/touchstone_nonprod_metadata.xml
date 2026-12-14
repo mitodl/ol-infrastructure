@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?><md:EntityDescriptor entityID="http://www.okta.com/exk128ohli7aTT5xA698" xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"><md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:X509Data><ds:X509Certificate>MIIDnjCCAoagAwIBAgIGAZ26x0xCMA0GCSqGSIb3DQEBCwUAMIGPMQswCQYDVQQGEwJVUzETMBEG
+A1UECAwKQ2FsaWZvcm5pYTEWMBQGA1UEBwwNU2FuIEZyYW5jaXNjbzENMAsGA1UECgwET2t0YTEU
+MBIGA1UECwwLU1NPUHJvdmlkZXIxEDAOBgNVBAMMB21pdHByb2QxHDAaBgkqhkiG9w0BCQEWDWlu
+Zm9Ab2t0YS5jb20wHhcNMjYwNDIzMTQzNzM2WhcNMzYwNDIzMTQzODM2WjCBjzELMAkGA1UEBhMC
+VVMxEzARBgNVBAgMCkNhbGlmb3JuaWExFjAUBgNVBAcMDVNhbiBGcmFuY2lzY28xDTALBgNVBAoM
+BE9rdGExFDASBgNVBAsMC1NTT1Byb3ZpZGVyMRAwDgYDVQQDDAdtaXRwcm9kMRwwGgYJKoZIhvcN
+AQkBFg1pbmZvQG9rdGEuY29tMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt5sxEys+
+EFDY0jmYlvqJs4QFqhTewum+o6yDfGP1sCTrib33wJVLDmpxRfxDnnvJnNoABY1jrGFQbGuaRWL7
+DyiNgzYJO7q2pdYU0tpSl0G2M+RDPt1DkTxwPC8m0cmcnxrAQD5TfLdp4FGBRODyvtD7qol7cn0i
+MgqrZB441dfnJbpzut1YDHu2i41CJBVuvyxgPmdAGXq7vSAfZzqdvvfMlCAUkqBAC8DZAr0NzLsz
+oqOK9ptBgFk09yVPocrAVz4gnkhdn1OsZpz6Rn6tOo4w4tZriyisGMo9CmD8Oxsw/DFVbiIvv35K
+U15gFsQEAlawBogIy8MphF84N65nuwIDAQABMA0GCSqGSIb3DQEBCwUAA4IBAQBvceF2vfo7SoRg
+BztzqToHcJ7jvFXK0VgRHuQKdjN6l3AOlz9XnEk/tqXwoI7peD4lj1wbV5TyIqCaMQk9lcPXSxX8
+APFicTO22Ibeiqws7F8JYa5dRepz/JNtr/RT7ekxTmMUbDQLivcB2uZvQxzGSzv/3k8xdTN0ambU
+Ui6CgTwCxxjL41fPXacd9QyWfrnipkAiIRQK1O/38QVUEjgFl5LxO2XelHe5jRVAlA5M9PtSWRaR
+bxenM2t6gTn6wimyvBJq5vokdF7pvpAWPJw1P5ux84C98nNWFpIbpuRlomFKgBpvm0QC44OEwurk
+cQLrXXSL6AO8Mp9mZNCU4heM</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified</md:NameIDFormat><md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://okta.mit.edu/app/mitprod_ssoqaolmitedu_1/exk128ohli7aTT5xA698/sso/saml"/><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://okta.mit.edu/app/mitprod_ssoqaolmitedu_1/exk128ohli7aTT5xA698/sso/saml"/></md:IDPSSODescriptor></md:EntityDescriptor>

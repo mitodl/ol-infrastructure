@@ -77,6 +77,7 @@ def fastly_logging_args(
     application: str,
     environment: str,
     s3_path: str,
+    redact_query_strings: bool = False,
 ) -> FastlyLoggingArgs:
     """Build the logging endpoints for a Fastly service.
 
@@ -95,6 +96,8 @@ def fastly_logging_args(
     :param environment: Value of the ``environment`` label in Loki.
     :param s3_path: Key prefix for the archived logs, with a leading and a
         trailing slash. Changing it for a live service splits its archive.
+    :param redact_query_strings: Leave query strings out of the logged URL and
+        Referer, for a service whose URLs carry credentials.
     :returns: Keyword arguments to splat into :class:`pulumi_fastly.ServiceVcl`.
     :rtype: FastlyLoggingArgs
     """
@@ -110,7 +113,8 @@ def fastly_logging_args(
                     additional_static_fields={
                         "application": application,
                         "environment": environment,
-                    }
+                    },
+                    redact_query_strings=redact_query_strings,
                 ),
                 format_version=2,
                 header_name="Authorization",
@@ -124,7 +128,10 @@ def fastly_logging_args(
             fastly.ServiceVclLoggingS3Args(
                 bucket_name=bucket_name,
                 name=f"{name}-s3-logging-args",
-                format=build_fastly_log_format_string(additional_static_fields={}),
+                format=build_fastly_log_format_string(
+                    additional_static_fields={},
+                    redact_query_strings=redact_query_strings,
+                ),
                 gzip_level=S3_LOG_GZIP_LEVEL,
                 message_type="blank",
                 path=s3_path,

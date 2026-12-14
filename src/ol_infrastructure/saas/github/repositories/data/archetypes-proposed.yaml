@@ -125,6 +125,7 @@ archived:
 - ol-openedx-mfe-overrides
 - ol-rootly-manager
 - open-discussions-client
+- open-resource-blocklists
 - open-widget-framework
 - open-widget-sample-app
 - openedx-course-test
@@ -239,9 +240,7 @@ fork:
 - mitxpro-zendesk-theme
 - mynumbers
 - ocw-zendesk-theme
-- ol-parliament
 - open-edx-proposals
-- open-learning-ai-tutor
 - openedx-events
 - openedx-ledger
 - opentelemetry-python-contrib
@@ -287,7 +286,6 @@ library:
 - hacksnack
 - handbook
 - hq
-- keycloak-scim
 - learn-ai
 - lehrer
 - mit-learn-api-clients
@@ -298,6 +296,7 @@ library:
 - mitxpro-theme
 - ocw-hugo-projects
 - ocw_oer_export
+- ol-analytics-api-clients
 - ol-customizations-nytimes-library
 - ol-data-platform
 - ol-django
@@ -305,20 +304,21 @@ library:
 - ol-infra-health-checks
 - ol-keycloak
 - ol-keycloakify
+- ol-llm
 - ol-notebook-extensions
+- ol-parliament
 - oldevops-scratch
 - open-collaboration
 - open-edx-plugins
+- open-learning-ai-tutor
 - open-learnix
 - open-podcast-data
-- open-resource-blocklists
 - open-video-data
 - platform-engineering-site
 - product
 - redux-asserts
 - redux-hammock
 - smoot-design
-- superset-nl-explorer
 - tech-talk-slides
 - vault-plugin-database-starrocks
 - vault-raft-backup

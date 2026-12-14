@@ -7,6 +7,7 @@ import {
   CHANNEL_TITLE,
   SEARCH_QUERY,
 } from "../../specs/mit-learn/helpers/fixtures"
+import { expectSharedLearnSession } from "../../specs/mit-learn/helpers/learn-session"
 import { signIn } from "../../specs/mit-learn/helpers/sign-in"
 
 // Walks each mit-learn journey step for step and saves a screenshot at every
@@ -117,6 +118,10 @@ test("signed in: login, dashboard, header search", async ({ page }) => {
   await expect(page.getByRole("button", { name: "User Menu" })).toBeVisible()
   await expect(page.getByRole("link", { name: "Log In" })).toHaveCount(0)
   await shot(page, "login-and-search/04-dashboard")
+
+  // The shared-session journey, mirrored for its assertion only: what it checks
+  // is cookies and API responses, which have nothing on screen.
+  await expectSharedLearnSession(page.context())
 
   await page.goto("/")
   const searchBox = page.getByRole("textbox", { name: "Search for" })

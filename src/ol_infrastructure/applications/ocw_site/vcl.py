@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
+from ol_infrastructure.lib.fastly_shared_vcl import PERMANENT_REDIRECT_NO_STORE
+from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SNIPPETS_DIR = PROJECT_DIR.joinpath("snippets")
@@ -138,6 +140,7 @@ def ocw_site_snippets(
                 "clean_response_headers_and_handle_404_on_delivery.vcl"
             ),
         ),
+        PERMANENT_REDIRECT_NO_STORE,
         VclSnippet(
             name="Reroute Redirects",
             type="error",
@@ -177,7 +180,9 @@ def vcl_suite() -> VclSuite:
     """
     return VclSuite(
         name="ocw_site",
-        snippets=ocw_site_snippets(
+        # __main__.py deploys these alongside ocw_site_snippets().
+        snippets=SECURITY_TXT_SNIPPETS
+        + ocw_site_snippets(
             course_v3_redirects={
                 "ocw.mit.edu": "https://learn.mit.edu",
                 "www.ocw.mit.edu": "https://learn.mit.edu",

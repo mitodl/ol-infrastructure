@@ -104,14 +104,19 @@ class Services(StrEnum):
     # application is, even though nobody here wrote the code: an unlabeled
     # addon is exactly the workload whose alert cannot be routed.
     apisix = "apisix"
+    aws_ebs_csi_driver = "aws-ebs-csi-driver"
+    aws_efs_csi_driver = "aws-efs-csi-driver"
     aws_load_balancer_controller = "aws-load-balancer-controller"
     aws_node_termination_handler = "aws-node-termination-handler"
+    aws_vpc_cni = "vpc-cni"
     cert_manager = "cert-manager"
+    coredns = "coredns"
     dcgm_exporter = "dcgm-exporter"
     external_dns = "external-dns"
     grafana_k8s_monitoring = "grafana-k8s-monitoring"
     karpenter = "karpenter"
     keda = "keda"
+    kube_proxy = "kube-proxy"
     metrics_server = "metrics-server"
     traefik = "traefik"
     vantage_agent = "vantage-agent"
@@ -251,6 +256,7 @@ class Component(StrEnum):
     celery = "celery"
     controller = "controller"
     database = "database"
+    dns = "dns"
     exporter = "exporter"
     frontend = "frontend"
     gateway = "gateway"
@@ -360,8 +366,10 @@ class K8sAppLabels(K8sGlobalLabels):
     source_repository are required here.
     """
 
-    product: Product
-    application: Application
+    # Narrowing a mutable field breaks substitutability for writes, which ty
+    # reports; nothing assigns these after construction.
+    product: Product  # ty: ignore[incompatible-mutable-override]
+    application: Application  # ty: ignore[incompatible-mutable-override]
     source_repository: str
     pod_security_group: str | None = None
     commit_sha: str | None = None

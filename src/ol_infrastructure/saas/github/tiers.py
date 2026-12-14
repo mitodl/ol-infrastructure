@@ -14,6 +14,8 @@ nobody labelled.
 
 from typing import Final
 
+from bridge.settings.security_fix_owners import SECURITY_PILOT_REPOS
+
 #: Repos that get the full baseline plus the tier-1 hardening ruleset.
 TIER_ONE: Final = "tier-1"
 
@@ -36,3 +38,14 @@ TIER_VALUES: Final = (TIER_ONE, TIER_STANDARD, TIER_UNMANAGED)
 
 #: The custom property name, referenced by rulesets and by per-repo values alike.
 TIER_PROPERTY_NAME: Final = "tier"
+
+#: Repos in the Secure SDLC pilot (https://github.com/mitodl/hq/issues/14407), by bare
+#: name. They must stay `tier-1` and unarchived however long they go without a push:
+#: the pilot depends on the tier-1 rulesets, and a quiet repo is not a retired one
+#: (hacksnack, a small library, is the case that prompted this).
+#: `repositories/archetypes.load_fleet` and `apply_batch` enforce this, and the
+#: audit never proposes archiving them. The list itself belongs to the
+#: release bot's security fix owners job, so read it from there rather than copy it.
+SECURITY_PILOT_REPO_NAMES: Final = frozenset(
+    full_name.removeprefix("mitodl/") for full_name in SECURITY_PILOT_REPOS
+)

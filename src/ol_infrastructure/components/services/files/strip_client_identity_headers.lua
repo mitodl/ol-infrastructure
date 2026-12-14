@@ -20,15 +20,21 @@
 -- Configuration arrives on the plugin config under `identity_header_strip`,
 -- the same mechanism `oidc_error_callback_recovery.lua` uses.
 --
---   identity_header_strip.headers  list of header names to clear
+--   identity_header_strip.headers        header names to clear in every
+--                                        separator spelling
+--   identity_header_strip.alias_headers  header names to clear in every
+--                                        separator spelling but their own
 --
 -- The list is passed in rather than hardcoded here because it is not the whole
--- family: X-Access-Token is deliberately absent. Tika's route uses that exact
--- header name for a client-supplied shared secret, checked in the access phase
--- (applications/tika/__main__.py) -- i.e. after this runs -- and mit-learn
--- sends it on every extraction request (learning_resources/etl/utils.py). No
--- application treats it as an identity assertion, so clearing it would buy
--- nothing and break content extraction.
+-- family: X-Access-Token is deliberately absent from `headers`. Tika's route
+-- uses that exact header name for a client-supplied shared secret, checked in
+-- the access phase (applications/tika/__main__.py) -- i.e. after this runs --
+-- and mit-learn sends it on every extraction request
+-- (learning_resources/etl/utils.py), so clearing it would break content
+-- extraction. It is in `alias_headers` instead: openid-connect clears only the
+-- dash spelling of a client's X-Access-Token, so X_Access_Token would otherwise
+-- reach an app that reads the gateway's access token, and Tika's check never
+-- matches that spelling anyway.
 --
 -- Two things a header-stripping function has to get right, both of which an
 -- earlier revision of this file got wrong and both of which have a regression
@@ -91,10 +97,18 @@ end
 
 return function(conf, ctx)
     local core = require("apisix.core")
-    local headers = (conf.identity_header_strip or {}).headers
+    local strip_conf = conf.identity_header_strip or {}
+    local headers = strip_conf.headers or {}
+    local alias_headers = strip_conf.alias_headers or {}
 
-    if not headers then
-        return
+    for i = 1, #alias_headers do
+        -- variants[1] is the name as configured, the spelling a client may
+        -- send. No log line for these: $http_* matches every spelling, so it
+        -- can't tell a forged alias from the legitimate header.
+        local variants = separator_variants(alias_headers[i])
+        for j = 2, #variants do
+            core.request.set_header(ctx, variants[j], nil)
+        end
     end
 
     for i = 1, #headers do

@@ -258,6 +258,10 @@ service_tokens_fingerprint = str(
 # back to active. The migration Job's pre-flight waits for all four to show
 # `suspend: true`, which is what makes a skipped witan deploy visible.
 #
+# The same switch takes witan-server to zero replicas and skips the pre-deploy
+# migrations Job (see create_serving_tier), and the migration Job also waits
+# for witan-server to have no pods.
+#
 # Optional and defaulting to False for the same reason `managed_repos` is: the
 # output is newer than the omnigraph stack's last deploy in every environment.
 writers_frozen = bool(
@@ -894,17 +898,25 @@ witan_service_version = get_docker_image_tag("WITAN")
 # stack's `cluster apply` step, which runs before its server restarts. Gated
 # ahead of the MCPServer below via depends_on, so the new image never serves
 # against a graph its migrations haven't run over. See migrations.py.
-witan_migration_job = create_migration_job(
-    stack_info=stack_info,
-    namespace=NAMESPACE,
-    k8s_global_labels=k8s_global_labels,
-    witan_image=witan_image,
-    omnigraph_server_addr=omnigraph_server_addr,
-    council_graph_id=council_graph_id,
-    maintenance_actor_id=maintenance_actor_id,
-    maintenance_token_secret_name=maintenance_token_secret_name,
-    maintenance_token_secret_key=maintenance_token_secret_key,
-    maintenance_token_secret=maintenance_token_secret,
+#
+# Not while the omnigraph stack has a storage-format migration armed
+# (`writers_frozen`): the Job writes to the council the migration is exporting.
+# The first witan deploy after the cutover runs it against the new root.
+witan_migration_job = (
+    None
+    if writers_frozen
+    else create_migration_job(
+        stack_info=stack_info,
+        namespace=NAMESPACE,
+        k8s_global_labels=k8s_global_labels,
+        witan_image=witan_image,
+        omnigraph_server_addr=omnigraph_server_addr,
+        council_graph_id=council_graph_id,
+        maintenance_actor_id=maintenance_actor_id,
+        maintenance_token_secret_name=maintenance_token_secret_name,
+        maintenance_token_secret_key=maintenance_token_secret_key,
+        maintenance_token_secret=maintenance_token_secret,
+    )
 )
 
 #########################################
@@ -964,6 +976,7 @@ witan_serving_tier = create_serving_tier(
     cpu_request=WITAN_CPU_REQUEST,
     memory_request=WITAN_MEMORY_REQUEST,
     memory_limit=WITAN_MEMORY_LIMIT,
+    writers_frozen=writers_frozen,
 )
 
 #########################################

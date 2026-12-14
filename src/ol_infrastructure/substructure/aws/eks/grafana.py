@@ -338,6 +338,34 @@ stage.match {
 """
 
 
+def _stdio_mcp_jsonrpc_drop_alloy_config() -> str:
+    """
+    Alloy River stage that drops the JSON-RPC traffic of ToolHive's stdio MCP
+    servers (sentry, aws, context7 in toolhive-swe).
+
+    A stdio server's stdout is the protocol channel, so the kubelet logs every
+    message it sends, every tools/call result included. Calls stay visible
+    as the ToolHive proxy's audit_event lines. On 2026-12-09 sentry alone
+    wrote ~9 MB/h, mostly a ~289 KB tools/list reply every ~30s, over the
+    archive Loki's 256 KB line limit.
+
+    Only stdout lines carrying "jsonrpc":"2.0" match. On 2026-12-09 that was
+    every stdout line of the stdio servers and none of the streamable-http
+    servers (fetch, grafana) in the same namespace.
+
+    "mcp" is the name ToolHive gives every backend container, which
+    _backend_resources in applications/toolhive_swe/mcp_servers.py also has
+    to match. If that name changes, this drop silently stops matching.
+    """
+    return r"""
+stage.match {
+  selector = "{namespace=\"toolhive-swe\", container=\"mcp\", stream=\"stdout\"} |= \"\\\"jsonrpc\\\":\\\"2.0\\\"\""
+  action = "drop"
+  drop_counter_reason = "stdio_mcp_jsonrpc"
+}
+"""
+
+
 def setup_grafana(
     cluster_name: str,
     stack_info: StackInfo,
@@ -363,6 +391,10 @@ def setup_grafana(
 
     grafana_vault_secrets = read_yaml_secrets(
         Path(f"alloy/grafana.{stack_info.env_suffix}.yaml")
+    )
+    # Wrapped so the Release's values hold ciphertext in state, not the key.
+    grafana_cloud_api_key = Output.secret(
+        grafana_vault_secrets["k8s_monitoring_api_key"]
     )
     # The self-hosted telemetry archive (ADR-0014). Logs and OTLP metrics are
     # dual-shipped to it over an OTLP destination of its own, scraped metrics
@@ -399,38 +431,6 @@ def setup_grafana(
     # Cost and energy telemetry. A gap in it is a reporting problem.
     cost_exporter_labels = _labels(Component.exporter, AlertTier.ticket)
 
-    alloy_extra_env_vars = [
-        {
-            "name": "GCLOUD_RW_API_KEY",
-            "valueFrom": {
-                "secretKeyRef": {
-                    "name": "alloy-metrics-remote-cfg-grafana-k8s-monitoring",
-                    "key": "password",
-                }
-            },
-        },
-        {
-            "name": "CLUSTER_NAME",
-            "value": cluster_name,
-        },
-        {
-            "name": "NAMESPACE",
-            "valueFrom": {
-                "fieldRef": {"fieldPath": "metadata.namespace"},
-            },
-        },
-        {
-            "name": "POD_NAME",
-            "valueFrom": {
-                "fieldRef": {"fieldPath": "metadata.name"},
-            },
-        },
-        {
-            "name": "GCLOUD_FM_COLLECTOR_ID",
-            "value": "grafana-k8s-monitoring-$(CLUSTER_NAME)-$(NAMESPACE)-$(POD_NAME)",
-        },
-    ]
-
     kubernetes.helm.v3.Release(
         f"{cluster_name}-grafana-k8s-monitoring-helm-release",
         kubernetes.helm.v3.ReleaseArgs(
@@ -458,7 +458,7 @@ def setup_grafana(
                             "username": grafana_vault_secrets[
                                 "k8s_monitoring_metrics_username"
                             ],
-                            "password": grafana_vault_secrets["k8s_monitoring_api_key"],
+                            "password": grafana_cloud_api_key,
                         },
                     },
                     "grafana-cloud-logs": {
@@ -469,7 +469,7 @@ def setup_grafana(
                             "username": grafana_vault_secrets[
                                 "k8s_monitoring_logs_username"
                             ],
-                            "password": grafana_vault_secrets["k8s_monitoring_api_key"],
+                            "password": grafana_cloud_api_key,
                         },
                     },
                     "gc-otlp-endpoint": {
@@ -481,7 +481,7 @@ def setup_grafana(
                             "username": grafana_vault_secrets[
                                 "k8s_monitoring_tracing_username"
                             ],
-                            "password": grafana_vault_secrets["k8s_monitoring_api_key"],
+                            "password": grafana_cloud_api_key,
                         },
                         "metrics": {
                             "enabled": True,
@@ -590,15 +590,7 @@ def setup_grafana(
                                         "sampling_percentage": 15,
                                     },
                                 ],
-                                # chart v4.0.0 bug: alloy-sampler.yaml passes an
-                                # incomplete context (missing .Chart/.Release) when
-                                # calling collectors.remoteConfig.alloy. If the
-                                # sampler inherits collectorCommon.alloy.remoteConfig
-                                # (enabled + inline credentials), the template crashes
-                                # on secrets.kubernetesSecretName. Disable remoteConfig
-                                # explicitly on the sampler collector to avoid this.
                                 "collector": {
-                                    "remoteConfig": {"enabled": False},
                                     # The chart ships the sampler with no requests
                                     # or limits, which left it BestEffort -- first
                                     # in line for eviction under node pressure.
@@ -791,6 +783,13 @@ def setup_grafana(
                             "includeMetrics": [
                                 "kube_deployment_labels",
                                 "kube_pod_labels",
+                                # What each HPA last read for each of its
+                                # metrics, which is the only place a KEDA
+                                # trigger's value is visible: the KEDA operator
+                                # is not scraped. The grafana_alerting rule
+                                # KedaPrometheusTriggerReadsZero reads it. About
+                                # 70 series on the largest cluster.
+                                "kube_horizontalpodautoscaler_status_target_metric",
                             ],
                             # The default allowlist keeps kube_replicaset.*,
                             # and every Deployment's revision history leaves
@@ -857,7 +856,8 @@ def setup_grafana(
                     + _keycloak_olapps_idp_login_redact_alloy_config()
                     + _apisix_low_value_log_drop_alloy_config()
                     + _log_proxy_access_log_drop_alloy_config()
-                    + _edxapp_waffle_no_request_drop_alloy_config(),
+                    + _edxapp_waffle_no_request_drop_alloy_config()
+                    + _stdio_mcp_jsonrpc_drop_alloy_config(),
                 },
                 "applicationObservability": {
                     "enabled": True,
@@ -885,7 +885,7 @@ def setup_grafana(
                     # Dagster is the only stack with OTEL_METRICS_EXPORTER on
                     # (dagster/__main__.py's dagster_otel_env). Turning it on
                     # enables every installed instrumentation's metrics, not
-                    # just db.client.connections.usage -- requests/urllib3
+                    # just db.client.connection.count -- requests/urllib3
                     # also emit http.client.* duration histograms, one series
                     # per distinct host an instrumented client hits. QA's
                     # fixed set of internal calls (Vault, Airbyte,
@@ -1186,8 +1186,11 @@ def setup_grafana(
                         },
                     },
                 },
-                # v4: remoteConfig and shared extraEnv go under collectorCommon.alloy;
-                #     named alloy instances replaced by collectors map with presets
+                # v4: named alloy instances replaced by collectors map with presets.
+                # No remoteConfig: we define no Fleet Management pipelines, and
+                # the Grafana-managed self_monitoring ones re-scraped every
+                # Alloy self-metric without a cluster label or our drop_metrics
+                # (~8.4k duplicate series in prod).
                 "collectorCommon": {
                     "alloy": {
                         # Reaches all five Alloy instances, the tail-sampling
@@ -1197,20 +1200,6 @@ def setup_grafana(
                         "controller": {
                             "extraLabels": collector_labels,
                             "podLabels": collector_labels,
-                        },
-                        "extraEnv": alloy_extra_env_vars,
-                        "remoteConfig": {
-                            "enabled": True,
-                            "url": "https://fleet-management-prod-001.grafana.net",
-                            "auth": {
-                                "type": "basic",
-                                "username": grafana_vault_secrets[
-                                    "k8s_monitoring_tracing_username"
-                                ],
-                                "password": grafana_vault_secrets[
-                                    "k8s_monitoring_api_key"
-                                ],
-                            },
                         },
                     },
                 },
@@ -1277,5 +1266,12 @@ def setup_grafana(
                 },
             },
         ),
-        opts=ResourceOptions(provider=k8s_provider, delete_before_replace=True),
+        # values carries the Grafana Cloud key. Marking the output secret
+        # re-encrypts a plaintext copy already in state; preview still shows
+        # which keys change and their new values, masking only the old ones.
+        opts=ResourceOptions(
+            provider=k8s_provider,
+            delete_before_replace=True,
+            additional_secret_outputs=["values"],
+        ),
     )

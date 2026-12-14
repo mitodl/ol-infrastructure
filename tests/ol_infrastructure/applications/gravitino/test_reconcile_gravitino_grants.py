@@ -26,12 +26,13 @@ from ol_infrastructure.applications.gravitino.reconcile import render_desired_st
 from ol_infrastructure.applications.gravitino.scripts.reconcile_gravitino_grants import (  # noqa: E501
     Gravitino,
     KeycloakToken,
+    KeycloakUsers,
     ReconcileError,
     UnreachableError,
-    governance_role_holders,
     gravitino_transport,
     keycloak_get,
     reconcile,
+    scan_keycloak_users,
     usable_principal,
     validate_desired_roles,
 )
@@ -62,8 +63,12 @@ def _error(status: int, code: int, kind: str) -> tuple[int, dict[str, Any]]:
 class FakeGravitino:
     """An in-memory stand-in for the management API."""
 
-    def __init__(self, backend_schemas: list[str]) -> None:
+    def __init__(
+        self, backend_schemas: list[str], backend_tables: tuple[str, ...] = ()
+    ) -> None:
         self.backend_schemas = set(backend_schemas)
+        # "<schema>.<table>"
+        self.backend_tables = set(backend_tables)
         self.metalake_exists = False
         self.catalog: dict[str, Any] | None = None
         self.groups: dict[str, set[str]] = {}
@@ -75,8 +80,10 @@ class FakeGravitino:
     def _object_exists(self, securable_object: dict[str, Any]) -> bool:
         if securable_object["type"].lower() == "catalog":
             return securable_object["fullName"] == CATALOG
-        _, _, schema = securable_object["fullName"].partition(".")
-        return schema in self.backend_schemas
+        _, _, name = securable_object["fullName"].partition(".")
+        if securable_object["type"].lower() == "table":
+            return name in self.backend_tables
+        return name in self.backend_schemas
 
     def __call__(  # noqa: C901, PLR0911, PLR0912, PLR0915
         self, method: str, path: str, body: dict[str, Any] | None
@@ -120,6 +127,12 @@ class FakeGravitino:
                     for schema in self.backend_schemas
                 ],
             }
+        if match := re.fullmatch(
+            rf"/catalogs/{CATALOG}/schemas/([^/]+)/tables/([^/]+)", rest
+        ):
+            if f"{match[1]}.{match[2]}" not in self.backend_tables:
+                return _error(404, 1003, "NoSuchTableException")
+            return 200, {"code": 0, "table": {"name": match[2]}}
         if match := re.fullmatch(rf"/catalogs/{CATALOG}/schemas/(.+)", rest):
             if match[1] not in self.backend_schemas:
                 return _error(404, 1003, "NoSuchSchemaException")
@@ -132,6 +145,11 @@ class FakeGravitino:
                     return _error(409, 1004, "AlreadyExistsException")
                 store[body["name"]] = set()
                 return 200, {"code": 0}
+            if method == "DELETE" and (match := re.fullmatch(rf"/{kind}/(.+)", rest)):
+                return 200, {
+                    "code": 0,
+                    "removed": store.pop(match[1], None) is not None,
+                }
             if rest == f"/{kind}?details=true":
                 return 200, {
                     "code": 0,
@@ -226,32 +244,41 @@ def _desired() -> dict[str, Any]:
     )
 
 
-def _user(username: str, saml_uid: str | None = None) -> dict[str, Any]:
-    attributes = {"saml_uid": [saml_uid]} if saml_uid else {}
-    return {
-        "id": username,
-        "username": username,
-        "enabled": True,
-        "attributes": attributes,
-    }
+def _user(username: str, user_id: str | None = None) -> dict[str, Any]:
+    return {"id": user_id or username, "username": username, "enabled": True}
+
+
+def _nobody() -> KeycloakUsers:
+    return KeycloakUsers([], frozenset())
 
 
 def _run(
     server: FakeGravitino,
     desired: dict[str, Any] | None = None,
     holders: list[dict[str, Any]] | None = None,
+    other_ids: tuple[str, ...] = (),
 ) -> None:
+    """Reconcile once. ``other_ids`` are realm users who hold no governance role."""
+    holders = holders or []
+    ids = frozenset(user["id"] for user in holders) | frozenset(other_ids)
     reconcile(
         Gravitino(server, METALAKE),
         desired or _desired(),
-        lambda: holders or [],
+        lambda: KeycloakUsers(holders, ids),
         reconciler_principal=ADMIN,
     )
 
 
 @pytest.fixture
 def server() -> FakeGravitino:
-    return FakeGravitino([*LAYER_SCHEMAS, "ol_warehouse_qa_tmacey_mart", "other_db"])
+    return FakeGravitino(
+        [*LAYER_SCHEMAS, "ol_warehouse_qa_tmacey_mart", "other_db"],
+        (
+            "ol_warehouse_qa_mart.marts__combined__orders",
+            "ol_warehouse_qa_mart.marts__combined_discounts",
+            "ol_warehouse_qa_mart.marts__combined_course_enrollment_detail",
+        ),
+    )
 
 
 def test_first_run_builds_everything(server):
@@ -327,6 +354,39 @@ def test_missing_schema_is_skipped_then_granted_once_it_exists(server, capsys):
         "USE_SCHEMA",
         "SELECT_TABLE",
     }
+
+
+def test_single_table_role_reads_only_its_tables(server):
+    _run(server)
+    orders = f"{MART}.marts__combined__orders"
+
+    assert server.privileges("ol_commerce_operations", CATALOG) == {"USE_CATALOG"}
+    # USE_SCHEMA alone: SELECT_TABLE on the schema would cover every mart table.
+    assert server.privileges("ol_commerce_operations", MART) == {"USE_SCHEMA"}
+    assert server.privileges("ol_commerce_operations", orders) == {"SELECT_TABLE"}
+    assert (
+        server.privileges(
+            "ol_commerce_operations",
+            f"{MART}.marts__combined_course_enrollment_detail",
+        )
+        == set()
+    )
+
+
+def test_missing_table_is_skipped_then_granted_once_it_exists(server, capsys):
+    _run(server)
+    report = f"{CATALOG}.ol_warehouse_qa_reporting.orders_with_product_report"
+
+    assert server.privileges("ol_commerce_operations", report) == set()
+    assert f"{report} does not exist" in capsys.readouterr().err
+    assert server.privileges(
+        "ol_commerce_operations", f"{MART}.marts__combined__orders"
+    ) == {"SELECT_TABLE"}
+
+    server.backend_tables.add("ol_warehouse_qa_reporting.orders_with_product_report")
+    _run(server)
+
+    assert server.privileges("ol_commerce_operations", report) == {"SELECT_TABLE"}
 
 
 def test_roles_reach_principals_only_through_their_own_group(server):
@@ -463,14 +523,107 @@ def test_immutable_catalog_property_drift_fails(server):
         _run(server)
 
 
-def test_users_are_added_and_never_removed(server, capsys):
-    _run(server, holders=[_user("alice@mit.edu", "alice"), _user("bob@mit.edu", "bob")])
-    _run(server, holders=[_user("alice@mit.edu", "alice")])
+ALICE_ID = "0b1f6c2e-9a4d-4e57-8c3b-2f6a1d9e7b40"
+BOB_ID = "5d8e2a71-3c6f-4b09-a1e4-7f2c9b0d6e13"
 
-    assert {"alice", "bob", ADMIN} <= set(server.users)
+
+def _user_deletes(server: FakeGravitino) -> list[str]:
+    return [
+        path.removeprefix(f"/api/metalakes/{METALAKE}/users/")
+        for method, path in server.writes
+        if method == "DELETE"
+    ]
+
+
+def test_keycloak_id_users_are_added_and_kept_when_they_lose_their_role(server, capsys):
+    _run(
+        server, holders=[_user("alice@mit.edu", ALICE_ID), _user("bob@mit.edu", BOB_ID)]
+    )
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert {ALICE_ID, BOB_ID, ADMIN} <= set(server.users)
+    assert _user_deletes(server) == []
     err = capsys.readouterr().err
-    assert "['bob']" in err
+    assert f"not removed: ['{BOB_ID}']" in err
     assert ADMIN not in err
+
+
+def test_kerberos_named_user_holding_no_role_is_removed(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.users["tmacey"] = set()
+    # A managed role held directly is revoked earlier in the same run, so it does
+    # not keep the user.
+    server.users["katelyn"] = {_desired()["schema_owner_group"]}
+    capsys.readouterr()
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert set(server.users) == {ALICE_ID, ADMIN}
+    assert sorted(_user_deletes(server)) == ["katelyn", "tmacey"]
+    captured = capsys.readouterr()
+    assert (
+        f"Removed user tmacey from metalake {METALAKE}: "
+        "named by a Kerberos uid and holds no role"
+    ) in captured.out
+    assert "2 removed" in captured.out
+    assert "not removed" not in captured.err
+
+
+def test_kerberos_form_keycloak_id_is_kept_when_it_loses_its_role(server, capsys):
+    # An imported Keycloak user can have an id like "alice". Losing the role, or
+    # being disabled, must not cost it the metalake user and what it owns.
+    bob = _user("bob@mit.edu", BOB_ID)
+    _run(server, holders=[_user("alice@mit.edu", "alice"), bob])
+    _run(server, holders=[bob], other_ids=("alice",))
+
+    assert "alice" in server.users
+    assert _user_deletes(server) == []
+    assert "not removed: ['alice']" in capsys.readouterr().err
+
+
+def test_user_already_gone_is_not_counted_as_removed(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.users["tmacey"] = set()
+
+    def deleted_elsewhere(method, path, body):
+        # Another client removes the user between the listing and the DELETE.
+        if method == "DELETE":
+            server.users.pop("tmacey", None)
+        return server(method, path, body)
+
+    capsys.readouterr()
+    reconcile(
+        Gravitino(deleted_elsewhere, METALAKE),
+        _desired(),
+        lambda: KeycloakUsers([_user("alice@mit.edu", ALICE_ID)], frozenset()),
+        ADMIN,
+    )
+
+    assert _user_deletes(server) == ["tmacey"]
+    captured = capsys.readouterr()
+    assert "Removed user tmacey" not in captured.out
+    assert "0 removed, 0 kept" in captured.out
+    assert "not removed" not in captured.err
+
+
+def test_leftover_service_account_is_kept(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.users["service-account-ol-dagster"] = set()
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert "service-account-ol-dagster" in server.users
+    assert _user_deletes(server) == []
+    assert "not removed: ['service-account-ol-dagster']" in capsys.readouterr().err
+
+
+def test_kerberos_named_user_holding_an_unmanaged_role_is_kept(server, capsys):
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+    server.roles["hand_made"] = []
+    server.users["tmacey"] = {"hand_made"}
+    _run(server, holders=[_user("alice@mit.edu", ALICE_ID)])
+
+    assert server.users["tmacey"] == {"hand_made"}
+    assert _user_deletes(server) == []
+    assert "not removed: ['tmacey']" in capsys.readouterr().err
 
 
 def test_email_principal_is_refused_but_others_are_added(server, capsys):
@@ -489,7 +642,7 @@ def test_email_principal_is_refused_but_others_are_added(server, capsys):
 
 
 def test_every_holder_unusable_fails_the_run(server):
-    with pytest.raises(ReconcileError, match="saml_uid"):
+    with pytest.raises(ReconcileError, match="none has a usable principal"):
         _run(server, holders=[_user("carol@mit.edu"), _user("dave@mit.edu")])
 
 
@@ -500,7 +653,7 @@ def test_api_error_fails_the_run(server):
         return server(method, path, body)
 
     with pytest.raises(ReconcileError, match="RuntimeException"):
-        reconcile(Gravitino(broken, METALAKE), _desired(), list, ADMIN)
+        reconcile(Gravitino(broken, METALAKE), _desired(), _nobody, ADMIN)
 
 
 def test_not_a_metalake_member_fails_the_run():
@@ -510,7 +663,7 @@ def test_not_a_metalake_member_fails_the_run():
         return _error(403, 1008, "ForbiddenException")
 
     with pytest.raises(ReconcileError, match="ForbiddenException"):
-        reconcile(Gravitino(forbidden, METALAKE), _desired(), list, ADMIN)
+        reconcile(Gravitino(forbidden, METALAKE), _desired(), _nobody, ADMIN)
 
 
 @pytest.mark.parametrize(
@@ -556,16 +709,19 @@ def test_lone_deny_is_refused():
 def test_long_principal_is_unusable():
     _, problem = usable_principal(_user("service-account-" + "x" * 40))
     assert problem is not None
-    assert usable_principal(_user("alice@mit.edu", "alice")) == ("alice", None)
+    alice_id = "6f1c2e7a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+    # The id, not anything taken from the username or a saml_uid attribute.
+    alice = {**_user("alice@mit.edu", alice_id), "attributes": {"saml_uid": ["alice"]}}
+    assert usable_principal(alice) == (alice_id, None)
 
 
-def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
+def test_scan_finds_holders_through_effective_roles_and_every_user_id():
     users = [
         _user("alice@mit.edu", "alice"),
         _user("bob@mit.edu", "bob"),
         {**_user("eve@mit.edu", "eve"), "enabled": False},
     ]
-    effective = {"alice@mit.edu": ["ol_data_analyst"], "bob@mit.edu": ["unrelated"]}
+    effective = {"alice": ["ol_data_analyst"], "bob": ["unrelated"]}
     requested = []
 
     def get(url: str, _token: Any) -> Any:
@@ -578,19 +734,22 @@ def test_holders_are_found_through_effective_roles_and_skip_disabled_users():
         assert url.endswith("/role-mappings/clients/client-uuid/composite")
         return [{"name": role} for role in effective[user_id]]
 
-    holders = governance_role_holders(
+    found = scan_keycloak_users(
         "https://sso.example/realms/ol-data-platform",
-        None,
+        # Never fetched: the fake get ignores the token.
+        KeycloakToken("https://sso.example/realms/ol-data-platform", "c", "s"),
         "ol-starrocks-client",
         {"ol_data_analyst", "ol_data_engineer"},
         get=get,
     )
 
-    assert [user["username"] for user in holders] == ["alice@mit.edu"]
+    assert [user["username"] for user in found.holders] == ["alice@mit.edu"]
+    # Disabled and roleless users are still live principals.
+    assert found.ids == {"alice", "bob", "eve"}
     assert requested[0].startswith(
         "https://sso.example/admin/realms/ol-data-platform/clients"
     )
-    assert not any("eve@mit.edu" in url for url in requested)
+    assert not any("/users/eve/" in url for url in requested)
 
 
 def test_blank_catalog_property_is_removed_not_set(server):
@@ -607,7 +766,7 @@ def test_keycloak_failure_does_not_hold_up_a_revocation(server):
     desired = _desired()
     desired["roles"]["ol_data_analyst"] = []
 
-    def keycloak_down() -> list[dict[str, Any]]:
+    def keycloak_down() -> KeycloakUsers:
         msg = "Keycloak GET returned 503"
         raise ReconcileError(msg)
 
@@ -626,7 +785,7 @@ def test_one_unloadable_schema_does_not_stop_the_owner_pass(server):
         return server(method, path, body)
 
     with pytest.raises(ReconcileError, match="ol_warehouse_qa_aaa_broken"):
-        reconcile(Gravitino(flaky, METALAKE), _desired(), list, ADMIN)
+        reconcile(Gravitino(flaky, METALAKE), _desired(), _nobody, ADMIN)
 
     assert server.owners[MART] == {"name": "ol_data_engineer", "type": "group"}
 
@@ -656,7 +815,7 @@ def test_unreachable_server_stops_at_the_first_schema_request(server):
         return server(method, path, body)
 
     with pytest.raises(UnreachableError):
-        reconcile(Gravitino(down_after_listing, METALAKE), _desired(), list, ADMIN)
+        reconcile(Gravitino(down_after_listing, METALAKE), _desired(), _nobody, ADMIN)
 
     assert owner_calls == [
         f"/api/metalakes/{METALAKE}/catalogs/{CATALOG}/schemas/ol_warehouse_qa_aaa_first"
@@ -700,9 +859,11 @@ def test_object_types_outside_the_allow_list_are_refused(object_type):
         )
 
 
-@pytest.mark.parametrize("saml_uid", ["alice:admin", "alice smith", "alice,bob", "a/b"])
-def test_principal_outside_the_starrocks_form_is_unusable(saml_uid):
-    _, problem = usable_principal(_user("alice@mit.edu", saml_uid))
+@pytest.mark.parametrize(
+    "user_id", ["alice:admin", "alice smith", "alice,bob", "a/b", "a@b"]
+)
+def test_principal_outside_the_starrocks_form_is_unusable(user_id):
+    _, problem = usable_principal(_user("alice@mit.edu", user_id))
     assert problem is not None
 
 
@@ -735,7 +896,7 @@ def test_schema_iceberg_cannot_name_is_skipped_without_a_request(
         requested.append(path)
         return server(method, path, body)
 
-    reconcile(Gravitino(recording, METALAKE), _desired(), list, ADMIN)
+    reconcile(Gravitino(recording, METALAKE), _desired(), _nobody, ADMIN)
 
     assert not any("/schemas/ol_warehouse_qa_529" in path for path in requested)
     assert not any("your" in path for path in requested)

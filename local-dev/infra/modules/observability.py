@@ -197,7 +197,7 @@ def validate_retention_period(value: str) -> str:
     period; anything else is ignored in favour of the default rather than
     rejected, which would silently discard logs early or keep them forever.
     Fail the deploy instead -- the likeliest source of a bad value is a typo in
-    a developer's gitignored tilt_config.json.
+    a developer's gitignored core stack file.
 
     :raises SystemExit: if *value* is not a whole number of days.
     """
@@ -212,8 +212,8 @@ def validate_retention_period(value: str) -> str:
         f"Invalid log retention period: {value!r}\n"
         "Loki needs a whole number of days, written as hours or days "
         '(e.g. "168h", "7d", "48h").\n'
-        'Set it with "log_retention_period" in your tilt_config.json, or '
-        "LOCAL_DEV_LOG_RETENTION for a hand-run `pulumi up`."
+        "Set it with `pulumi -C local-dev/infra/core config set --stack "
+        'local-dev.core.Dev log_retention_period "168h"`.'
     )
     raise SystemExit(msg)
 

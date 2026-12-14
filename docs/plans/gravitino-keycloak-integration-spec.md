@@ -261,6 +261,11 @@ Two things to watch, both consequences of M8's silent fallback:
   machine token before relying on it; appending `sub` to the list is the fallback, at the cost of
   a UUID principal in grants and audit.
 
+Changed 2026-12: `starrocks_username` is now filled from the Keycloak user id rather than
+`saml_uid` (#7345), so a human resolves to the same id whether they sign in with Touchstone or a
+passkey, and the `saml_uid` attribute is gone (#7360). The unset-`saml_uid` fallthrough above no
+longer applies to humans.
+
 This does not resolve M16. StarRocks' own two paths still disagree with each other, and that stays
 with `tk-verify-first-then-fix-keycloak-group-sync-writes-c1bbf7`. What this spec does is pick the
 side that matches the auto-provisioned identity, which is the one real users get.

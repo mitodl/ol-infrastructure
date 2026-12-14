@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
 from ipaddress import IPv4Address
@@ -7,6 +9,28 @@ from typing import ClassVar
 # Every ClickHouseInstallation and ClickHouseKeeperInstallation lives here, in
 # every data cluster; the operator watches only this namespace.
 CLICKHOUSE_NAMESPACE = "clickhouse"
+
+# Holds the content-hashed Jupyter static bundles of every course notebook image
+# (ECR ol-course-notebooks). One bucket for all environments, because QA and
+# Production spawn the same images.
+JUPYTER_STATIC_BUCKET = "ol-course-notebooks-static"
+
+
+def not_spot_node_match_expression() -> dict[str, str | list[str]]:
+    """Return a node affinity match expression that keeps a pod off Spot capacity.
+
+    NotIn also matches nodes without the label, so it admits the on-demand core
+    node groups and steers Karpenter to on-demand when it provisions for the pod.
+
+    :returns: A ``nodeSelectorTerms[].matchExpressions`` entry.
+    :rtype: dict[str, str | list[str]]
+    """
+    return {
+        "key": "karpenter.sh/capacity-type",
+        "operator": "NotIn",
+        "values": ["spot"],
+    }
+
 
 FASTLY_CNAME_TLS_1_2 = "d.sni.global.fastly.net"
 FASTLY_CNAME_TLS_1_3 = "j.sni.global.fastly.net"
@@ -60,6 +84,17 @@ GATEWAY_IDENTITY_HEADERS = (
     "X-Raw-ID-Token",
     "X-Refresh-Token",
 )
+
+# Headers whose dash spelling a client may legitimately send, but whose other
+# separator spellings (``X_Access_Token``) it may not.  openid-connect clears an
+# inbound X-Access-Token before it sets its own, but only that spelling.  A
+# client's ``X_Access_Token`` gets through, next to the gateway's own on a route
+# that opts in to the access token (learn_ai, ol_analytics_api, marimo_data),
+# and a server that folds it onto ``HTTP_X_ACCESS_TOKEN`` hands the app the
+# client's value.
+# Tika's dash-spelled shared secret is unaffected: its check reads the header
+# by its dash name, which an underscore spelling does not match.
+GATEWAY_IDENTITY_HEADER_ALIASES = ("X-Access-Token",)
 
 
 def apisix_oidc_session_cookie_name(application: str, env_suffix: str) -> str:
@@ -138,6 +173,13 @@ def mit_learn_session_cookie_name(env_suffix: str) -> str:
     return apisix_oidc_session_cookie_name("mitlearn", env_suffix)
 
 
+# The path prefixes learn-ai and MITx Online are served under on MIT Learn's API
+# host. Their definitions route them; the Next.js frontend's definition builds
+# its endpoint URLs from them without importing either app's definition.
+LEARN_API_LEARN_AI_PATH_PREFIX = "ai"
+LEARN_API_MITXONLINE_PATH_PREFIX = "mitxonline"
+
+
 @dataclass(frozen=True)
 class LearnSession:
     """The one APISIX OIDC session shared by every route group on MIT Learn's hosts.
@@ -160,8 +202,9 @@ class LearnSession:
     env_suffix: str
     cookie_domain: str
 
-    # The Keycloak client (ol-mitlearn-client) every participant shares, and so
-    # the session.secret the cookie is encrypted with.
+    # The Keycloak client every participant shares, and the Vault path holding
+    # its credentials and so the session.secret the cookie is encrypted with.
+    client_id: ClassVar[str] = "ol-mitlearn-client"
     vault_path: ClassVar[str] = "sso/mitlearn"
     # 14 days, matching the Keycloak SSO session.  Idling and rolling are off so
     # the envelope lasts the full absolute timeout instead of lua-resty-session's
@@ -273,3 +316,23 @@ def oidc_secret_data(
     if include_session_secret:
         data["session.secret"] = vault_fields["secret"]
     return data
+
+
+def gateway_session_secret(master: str, vault_path: str) -> str:
+    """Return the session cookie key for the gateways that read ``vault_path``.
+
+    The value lands as ``secret`` in that Keycloak client's Vault path, and
+    every openid-connect resource reading the path encrypts its session cookie
+    with it.  Deriving one per path, rather than writing ``master`` everywhere,
+    means a namespace that can read one path cannot forge a session for a
+    gateway that reads another.  HMAC is one-way, so a leaked derived value
+    does not reveal ``master`` or any sibling.  Changing ``master`` rotates
+    every path at once.
+
+    :param master: The stack's ``keycloak_realm:session_secret``.
+    :param vault_path: The full KV path, e.g. ``secret-operations/sso/opik``.
+    :returns: A 64-character hex key.
+    """
+    return hmac.new(
+        master.encode(), f"apisix-session:{vault_path}".encode(), hashlib.sha256
+    ).hexdigest()

@@ -13,6 +13,7 @@ This includes:
 
 import json
 from enum import StrEnum
+from typing import cast
 
 import pulumi
 from pulumi_aws import iam, rds
@@ -46,6 +47,9 @@ from ol_infrastructure.lib.aws.rds_helper import (
 from ol_infrastructure.lib.ol_types import AWSBase
 
 MAX_BACKUP_DAYS = 35
+ONE_GIBIBYTE_BYTES = 2**30
+MIN_FREE_STORAGE_ALARM_BYTES = 5 * ONE_GIBIBYTE_BYTES
+FREE_STORAGE_ALARM_FRACTION = 0.05
 
 
 class StorageType(StrEnum):
@@ -73,7 +77,7 @@ class OLDBConfig(AWSBase):
     engine_full_version: str | None = None
     engine_major_version: str | int | None = None
     backup_days: conint(ge=0, le=MAX_BACKUP_DAYS, strict=True) = 30  # type: ignore  # noqa: PGH003
-    db_name: str | None = None  # The name of the database schema to create
+    db_name: str  # The name of the database schema to create
     instance_name: str  # The name of the RDS instance
     instance_size: str = DBInstanceTypes.general_purpose_large.value
     # Set to allow for storage autoscaling. Default to 1 TB
@@ -87,7 +91,7 @@ class OLDBConfig(AWSBase):
     public_access: bool = False
     read_replica: OLReplicaDBConfig | None = None
     security_groups: list[SecurityGroup]
-    storage: PositiveInt = PositiveInt(50)
+    storage: PositiveInt = 50
     storage_type: StorageType = StorageType.ssd
     # Provisioned IOPS for gp3 (3,000-16,000) or io1 (1,000-256,000).
     # gp3 baseline is 3,000 IOPS at no extra cost; provisioning above that
@@ -99,7 +103,7 @@ class OLDBConfig(AWSBase):
     subnet_group_name: str | pulumi.Output[str]
     take_final_snapshot: bool = True
     use_blue_green: bool = False
-    blue_green_timeout_minutes: PositiveInt = PositiveInt(60 * 12)
+    blue_green_timeout_minutes: PositiveInt = 60 * 12
     username: str = "oldevops"  # The name of the admin user for the instance
     enable_iam_auth: bool = True
     # Enhanced Monitoring: OS-level metrics via an agent installed on the DB host.
@@ -193,12 +197,13 @@ class OLDBConfig(AWSBase):
             raise ValueError(msg)
         return monitoring_profile_name
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def engine_version(self) -> str:
+        # engine_version_is_set guarantees a major version when no full version is set
+        major_version = cast("str | int", self.engine_major_version)
         return self.is_valid_version(
-            self.engine_full_version
-            or max_minor_version(self.engine, self.engine_major_version)
+            self.engine_full_version or max_minor_version(self.engine, major_version)
         )
 
 
@@ -206,8 +211,8 @@ class OLPostgresDBConfig(OLDBConfig):
     """Configuration container to specify settings specific to Postgres."""
 
     engine: str = "postgres"
-    engine_major_version: str | int = "18"
-    port: PositiveInt = PositiveInt(5432)
+    engine_major_version: str | int = "18"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    port: PositiveInt = 5432
     parameter_overrides: list[dict[str, str | bool | int | float]] = [  # noqa: RUF012
         {"name": "autovacuum", "value": 1},
         {"name": "client_encoding", "value": "UTF-8"},
@@ -242,8 +247,8 @@ class OLMariaDBConfig(OLDBConfig):
     """Configuration container to specify settings specific to MariaDB."""
 
     engine: str = "mariadb"
-    engine_major_version: str | int = "11.8"
-    port: PositiveInt = PositiveInt(3306)
+    engine_major_version: str | int = "11.8"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    port: PositiveInt = 3306
     parameter_overrides: list[dict[str, str | bool | int | float]] = [  # noqa: RUF012
         {"name": "character_set_client", "value": "utf8mb4"},
         {"name": "character_set_connection", "value": "utf8mb4"},
@@ -272,7 +277,7 @@ class OLMariaDBConfig(OLDBConfig):
 class OLAmazonDB(pulumi.ComponentResource):
     """Create an RDS instance with sane defaults and manage associated resources."""
 
-    def __init__(  # noqa: C901, PLR0915
+    def __init__(  # noqa: C901
         self, db_config: OLDBConfig, opts: pulumi.ResourceOptions | None = None
     ):
         """Create an RDS instance, parameter group, and optionally read replica.
@@ -426,7 +431,7 @@ class OLAmazonDB(pulumi.ComponentResource):
                 )
             )
         ):
-            db_instance_identifier = current_db_state.get("DBInstanceIdentifier")
+            db_instance_identifier = current_db_state["DBInstanceIdentifier"]
             turn_off_deletion_protection(
                 db_instance_identifier,
                 currently_protected=bool(current_db_state.get("DeletionProtection")),
@@ -585,21 +590,48 @@ class OLAmazonDB(pulumi.ComponentResource):
         self.register_outputs(component_outputs)
 
         if db_config.monitoring_profile_name:
-            monitoring_profile = self._get_default_monitoring_profile(
-                db_config.monitoring_profile_name
-            )
-            for alarm_name, alarm_args in monitoring_profile.items():
-                alarm_config = OLCloudWatchAlarmSimpleRDSConfig(
-                    database_identifier=db_config.instance_name,
-                    name=f"{db_config.instance_name}-{alarm_name}-OLCloudWatchAlarmSimpleRDSConfig",
-                    tags=db_config.tags,
-                    **alarm_args,
-                )
-                OLCloudWatchAlarmSimpleRDS(alarm_config=alarm_config)
+            self._create_alarms(db_config)
 
-    def _get_default_monitoring_profile(self, profile_name: str):
+    def _create_alarms(self, db_config: OLDBConfig) -> None:
+        monitoring_profile = self._get_default_monitoring_profile(
+            db_config.monitoring_profile_name, db_config.storage
+        )
+        for alarm_name, alarm_args in monitoring_profile.items():
+            alarm_config = OLCloudWatchAlarmSimpleRDSConfig(
+                database_identifier=db_config.instance_name,
+                name=f"{db_config.instance_name}-{alarm_name}-OLCloudWatchAlarmSimpleRDSConfig",
+                tags=db_config.tags,
+                **alarm_args,
+            )
+            OLCloudWatchAlarmSimpleRDS(alarm_config=alarm_config)
+        # A replica has its own volume and max_allocated_storage, and replays every
+        # write the primary takes, so it can fill independently. Only the storage
+        # alarm applies: CPU and latency on a replica track whatever analytics reads
+        # are running, not the health of the application.
+        if db_config.read_replica and "FreeStorageSpace" in monitoring_profile:
+            replica_identifier = f"{db_config.instance_name}-replica"
+            OLCloudWatchAlarmSimpleRDS(
+                alarm_config=OLCloudWatchAlarmSimpleRDSConfig(
+                    database_identifier=replica_identifier,
+                    name=f"{replica_identifier}-FreeStorageSpace-OLCloudWatchAlarmSimpleRDSConfig",
+                    tags=db_config.tags,
+                    **monitoring_profile["FreeStorageSpace"],
+                )
+            )
+
+    def _get_default_monitoring_profile(self, profile_name: str, storage_gb: int):
         if profile_name == "disabled":
             return {}
+        # Allocated storage never drops below the configured size, and autoscaling
+        # grows the volume once free space falls to 10% of it. Free space under 5%
+        # of the configured size therefore means autoscaling can't keep up: it has
+        # hit max_storage, is waiting out its cooldown, or the volume is filling
+        # faster than it can grow. A flat 5 GiB alone fired 30 minutes after
+        # edxapp-db-mitx-production (1500 GiB) went storage-full on 2026-11-23.
+        free_storage_threshold_bytes = max(
+            MIN_FREE_STORAGE_ALARM_BYTES,
+            int(storage_gb * ONE_GIBIBYTE_BYTES * FREE_STORAGE_ALARM_FRACTION),
+        )
         global_profiles = {
             "CPUUtilization": {
                 "comparison_operator": "GreaterThanThreshold",
@@ -620,7 +652,7 @@ class OLAmazonDB(pulumi.ComponentResource):
                 "period": 300,  # 5 minutes
                 "evaluation_periods": 6,  # 30 minutes
                 "metric_name": "FreeStorageSpace",
-                "threshold": 5368709120,  # 5 gigabytes
+                "threshold": free_storage_threshold_bytes,
                 "unit": "Bytes",
             },
             "WriteLatency": {

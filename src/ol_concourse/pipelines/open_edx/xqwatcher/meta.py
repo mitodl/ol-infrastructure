@@ -17,7 +17,7 @@ from ol_concourse.lib.models.pipeline import (
 from ol_concourse.lib.resources import git_repo
 
 from bridge.settings.openedx.accessors import filter_deployments_by_application
-from bridge.settings.openedx.types import OpenEdxSupportedRelease
+from bridge.settings.openedx.types import OpenEdxApplication, OpenEdxSupportedRelease
 from ol_concourse.pipelines.constants import ECR_REGION, dockerhub_ecr_image_uri
 
 pipeline_code = git_repo(
@@ -94,7 +94,7 @@ def build_meta_job(release_name):
 meta_jobs = [
     build_meta_job(release_name)
     for release_name in OpenEdxSupportedRelease
-    if filter_deployments_by_application(release_name, "xqwatcher")
+    if filter_deployments_by_application(release_name, OpenEdxApplication.xqwatcher)
 ]
 meta_jobs.append(build_meta_job("meta"))
 

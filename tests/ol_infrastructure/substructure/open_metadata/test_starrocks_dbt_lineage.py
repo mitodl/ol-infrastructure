@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 MODULE = "ol_infrastructure.substructure.open_metadata.scripts.starrocks_dbt_lineage"
-LAKE = "Starburst Galaxy"
+LAKE = "Data Lake"
 STARROCKS = "StarRocks"
 STARROCKS_DB = "default_catalog"
 SCHEMAS = frozenset({"b2b_analytics"})
@@ -152,8 +152,8 @@ def test_expected_sources_cover_every_model_in_the_schemas(job: ModuleType) -> N
 
     assert _expected(job, manifest) == {
         ("b2b_analytics", "orders"): {
-            "starburst galaxy.ol_warehouse.marts.orders",
-            "starburst galaxy.ol_warehouse.marts.users",
+            "data lake.ol_warehouse.marts.orders",
+            "data lake.ol_warehouse.marts.users",
         },
         # A model with no lake source is still in the project.
         ("b2b_analytics", "summary"): set(),
@@ -170,7 +170,7 @@ def test_alias_and_identifier_name_the_tables(job: ModuleType) -> None:
 
     assert _expected(job, manifest) == {
         ("b2b_analytics", "orders_alias"): {
-            "starburst galaxy.ol_warehouse.marts.orders_physical"
+            "data lake.ol_warehouse.marts.orders_physical"
         }
     }
 
@@ -194,7 +194,7 @@ def test_only_dbt_edges_from_the_lake_are_owned(job: ModuleType) -> None:
         job.LakeEdge(
             from_type="table",
             from_id="lake-ol_warehouse.marts.orders",
-            from_fqn="Starburst Galaxy.ol_warehouse.marts.orders",
+            from_fqn="Data Lake.ol_warehouse.marts.orders",
             to_id="sr-orders",
             to_fqn="StarRocks.default_catalog.b2b_analytics.orders",
         )
@@ -229,9 +229,7 @@ def test_edges_the_manifest_still_declares_are_kept(job: ModuleType) -> None:
 
     stale = job.stale_edges(edges, _expected(job, manifest)["b2b_analytics", "orders"])
 
-    assert [edge.from_fqn for edge in stale] == [
-        "Starburst Galaxy.ol_warehouse.marts.dropped"
-    ]
+    assert [edge.from_fqn for edge in stale] == ["Data Lake.ol_warehouse.marts.dropped"]
 
 
 def test_a_removed_model_loses_every_lake_edge(job: ModuleType) -> None:
@@ -440,7 +438,7 @@ def test_prune_deletes_only_stale_lake_edges(
         "/lineage/table/lake-ol_warehouse.marts.users/table/sr-retired",
     ]
     assert (
-        "Deleting stale lake edge Starburst Galaxy.ol_warehouse.marts.dropped"
+        "Deleting stale lake edge Data Lake.ol_warehouse.marts.dropped"
         " -> StarRocks.default_catalog.b2b_analytics.orders" in caplog.messages
     )
 

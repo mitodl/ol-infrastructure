@@ -23,7 +23,7 @@ spec:
         component: webapp
     spec:
       initContainers:
-        # Merge the image's system CA bundle with the mkcert root so the pod
+        # Merge the image's system CA bundle with the local-dev root so the pod
         # trusts both public HTTPS endpoints and local-dev TLS. Studio needs
         # both: GitHub/GitLab over the internet, Keycloak over local TLS.
       - name: ca-bundle-merge

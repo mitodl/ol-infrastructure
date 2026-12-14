@@ -5,11 +5,12 @@ Key differences from the existing jupyterhub/deployment.py:
 - APISIX route provides TLS termination and WebSocket proxying only
 - JUPYTERHUB_CRYPT_KEY is required because GenericOAuthenticator runs with
   enable_auth_state, which encrypts stored access/refresh tokens
-- Notebooks authenticate to Starburst Galaxy themselves via Galaxy's OAuth2
-  flow; the hub does not hand them a token (see the comment on singleuser
-  extraEnv below)
-- The singleuser postStart hook seeds every notebook template baked into the
-  image into each user's persistent home directory, without clobbering edits
+- Notebooks log in to StarRocks as their user with the Keycloak ID token the
+  hub holds for them, read from the hub API per connection, never from the pod
+  environment (see _AUTH_STATE_SCOPE and _REFRESH_EXPIRING_TOKENS_HOOK)
+- The singleuser postStart hook keeps the notebook templates baked into the
+  image current in each user's persistent home directory, backing up any copy
+  it replaces
 - Uses EFS dynamic storage (efs-sc) for per-user home directories
 - Mounts one RWX EFS volume at ~/shared_nb in every user pod so notebooks can
   be shared by link (see _SHARED_NOTEBOOKS_MOUNT_PATH)
@@ -51,13 +52,15 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
+from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 # Team notebook sharing. Every user pod mounts the same RWX EFS volume here, so
 # a notebook saved under it can be shared as
 #   https://<domain>/hub/user-redirect/marimo/?file=shared_nb/<user>/<nb>.py
 # user-redirect sends each viewer to their OWN server, so the notebook runs as
-# the viewer: their Galaxy OAuth login, their profile, and their per-user
+# the viewer: their warehouse login, their profile, and their per-user
 # JupyterHub auth state, never the author's. marimo resolves `file` against
 # the Jupyter server's working directory (/home/jovyan), so the mount has to
 # live under it.
@@ -83,6 +86,20 @@ _HOME_PVC_FROM_TEMPLATE_CONFIG = "\nc.KubeSpawner.remember_pvc_name = False\n"
 # (UV_CACHE_SEED_DIR, set by the image), and an init container copies that into
 # the node-local volume mounted here. The path must match the one the image
 # built with: uv environments hold their own absolute path.
+# The marimo_data stack deploys this service under the same name.
+NOTEBOOK_PUBLISHER_SERVICE = "notebook-publisher"
+NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
+    f"access:services!service={NOTEBOOK_PUBLISHER_SERVICE}"
+)
+# A publish or update answers only once the app serves: up to 60s of `marimo
+# check` and a 300s rollout (ol-data-platform services/notebook-publisher,
+# settings.py), plus a margin. The `ol-notebook publish` client waits as long.
+# APISIX otherwise cuts the request at nginx's 60s proxy_read_timeout and the
+# caller gets a 504 while the publish carries on.
+_HUB_READ_TIMEOUT = "420s"
+# z2jh's Service in front of the hub's proxy.
+_HUB_PROXY_SERVICE = "proxy-public"
+
 _UV_CACHE_DIR = "/var/cache/uv"
 _UV_CACHE_VOLUME = "uv-cache"
 # The seed is about 1Gi. Each further notebook environment hardlinks into the
@@ -103,6 +120,7 @@ _UV_CACHE_SEED_COMMAND = (
     '-exec cp -a -t "$UV_CACHE_DIR" {{}} +'
 )
 _MARIMO_AI_DEFAULTS_SCRIPT = "/etc/marimo/marimo_ai_defaults.py"
+_SEED_TEMPLATES_SCRIPT = "/etc/marimo/seed_notebook_templates.py"
 _MARIMO_AI_DEFAULTS_JSON = "/etc/marimo/ai_defaults.json"
 # JupyterLab reads overrides.json from <sys.prefix>/share/jupyter/lab/settings,
 # and the image's prefix is /opt/conda (quay.io/jupyter/minimal-notebook).
@@ -190,6 +208,73 @@ def set_git_identity_env(spawner, auth_state):
 c.KubeSpawner.auth_state_hook = set_git_identity_env
 """
 
+# A single-user server reads its own user's Keycloak tokens from the hub API
+# (GET /hub/api/users/<name>, auth_state) to log in to StarRocks. A server's
+# JUPYTERHUB_API_TOKEN gets only the scopes of the `server` role that its user
+# also holds, so the scope is added to both roles in loadRoles, filtered to the
+# user's own auth state.
+#
+# The cost: any code in the pod, and any token the user creates with these
+# scopes, can read the user's refresh token, which outlives an access token
+# until the user's Keycloak session ends.
+_AUTH_STATE_SCOPE = "admin:auth_state!user"
+
+# Keeps the ID token a server reads good for at least one login handshake.
+# Each API request runs refresh_user at most once per auth_refresh_age, and
+# GenericOAuthenticator's own refresh_user exchanges the refresh token only
+# once the access token is already rejected, so a pod could be handed a token
+# that had expired. The hook refreshes once the ID token has under
+# _MIN_TOKEN_SECONDS left, and otherwise answers without calling Keycloak.
+# Checked against auth_refresh_age, every token read gets at least
+# _MIN_TOKEN_SECONDS - auth_refresh_age (60s). ol-marimo-client issues the
+# realm default 5m tokens, which is longer than _MIN_TOKEN_SECONDS.
+#
+# _token_to_auth_model is private, but it is what refresh_user itself calls
+# after a refresh (oauthenticator 17.4, which the chart's hub image pins), so
+# the stored auth_state keeps the same shape. A failed refresh returns False,
+# as refresh_user does, which makes the hub refuse the request until the user
+# logs in again.
+_REFRESH_EXPIRING_TOKENS_HOOK = """
+import base64
+import json
+import time
+
+_AUTH_REFRESH_AGE_SECONDS = 60
+_MIN_TOKEN_SECONDS = 120
+c.Authenticator.auth_refresh_age = _AUTH_REFRESH_AGE_SECONDS
+
+
+def _jwt_expiry(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))[
+        "exp"
+    ]
+
+
+async def refresh_expiring_tokens(authenticator, user, auth_state):
+    if not auth_state or not auth_state.get("id_token"):
+        return None
+    if _jwt_expiry(auth_state["id_token"]) - time.time() > _MIN_TOKEN_SECONDS:
+        return True
+    refresh_token = auth_state.get("refresh_token")
+    if not refresh_token:
+        return False
+    try:
+        token_info = await authenticator.get_token_info(
+            None, authenticator.build_refresh_token_request_params(refresh_token)
+        )
+    except Exception as error:
+        authenticator.log.info(
+            "Refreshing tokens for %s failed, login required: %s", user.name, error
+        )
+        return False
+    token_info.setdefault("refresh_token", refresh_token)
+    return await authenticator._token_to_auth_model(token_info)
+
+
+c.GenericOAuthenticator.refresh_user_hook = refresh_expiring_tokens
+"""
+
 # Runs in the singleuser postStart hook. For each of user.name and user.email:
 # skip if the hub had no value, keep the user's own setting if their global
 # git config (on the persistent home volume, includes followed) already has
@@ -208,7 +293,7 @@ _GIT_IDENTITY_SEED_COMMAND = (
 def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     stack_info: StackInfo,
     domain_name: str,
-    trino_host: str,
+    starrocks_stack: StackReference,
     namespace: str,
     vault_config: Config,
     db_config: OLPostgresDBConfig,
@@ -224,8 +309,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     """Provision the JupyterHub data Helm release.
 
     Authentication is GenericOAuthenticator against Keycloak for the hub itself.
-    Query clients authenticate to Starburst Galaxy separately, via Galaxy's own
-    OAuth2 flow from inside the notebook — the hub injects no Trino credentials.
+    Notebooks log in to this environment's StarRocks with the ID token the hub
+    holds for their user; the pod environment carries no credential.
     """
     base_name = "jupyterhub-data"
     env_name = stack_info.name
@@ -237,8 +322,38 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     )
     keycloak_base_url = jupyterhub_data_config.get("keycloak_base_url") or ""
     keycloak_realm = jupyterhub_data_config.get("keycloak_realm") or "ol-data-platform"
-    trino_catalog = (
-        jupyterhub_data_config.get("trino_catalog") or "ol_data_lake_production"
+    # Production only, for notebooks still written against Starburst Galaxy.
+    # Galaxy authenticates query clients itself through its own OAuth2 flow
+    # (trino.auth.OAuth2Authentication), which federates the login to Keycloak.
+    # TRINO_USER is deliberately absent: marimo's environment scanner offers a
+    # "Quick add" Trino connection only when TRINO_HOST, TRINO_USER and
+    # TRINO_CATALOG are all set, and its snippet's auth would 401 on Galaxy.
+    trino_host = jupyterhub_data_config.get("trino_host")
+    trino_env = (
+        {
+            "TRINO_HOST": trino_host,
+            "TRINO_PORT": "443",
+            "TRINO_CATALOG": jupyterhub_data_config.require("trino_catalog"),
+        }
+        if trino_host
+        else {}
+    )
+    starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
+        starrocks_stack, f"{base_name}-starrocks-fe-service-{stack_info.env_suffix}"
+    )
+    # Single-user servers reach the hub API over TLS. Every call they make
+    # (activity reports, the OAuth token exchange, ol_notebook reading the
+    # user's auth_state with its refresh token) carries the server's
+    # JUPYTERHUB_API_TOKEN, and the chart only offers the hub Service over plain
+    # HTTP (z2jh has no internal_ssl support). So servers dial the hub's public
+    # name, and a hostAliases entry points it at the APISIX gateway Service,
+    # which terminates TLS with the domain's certificate and forwards to
+    # proxy-public like any browser request; the traffic stays in the cluster.
+    # The ClusterIP is read when this stack is applied, with the same caveat as
+    # the FE Service above.
+    apisix_gateway_service = kubernetes.core.v1.Service.get(
+        f"{base_name}-apisix-gateway-service-{stack_info.env_suffix}",
+        "operations/apache-apisix-gateway",
     )
     aws_region = Config("aws").require("region")
     # Homes on efs-sc show every file as the access point's uid (50000), not
@@ -478,7 +593,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     # Port 80 is passed as a numeric value because proxy-public exposes port 80
     # named "http", and the port-name-to-number mapping in OLApisixHTTPRoute
     # defaults "http" to the nginx default (8071) which is wrong here.
-    OLApisixHTTPRoute(
+    hub_route = OLApisixHTTPRoute(
         name=f"ol-{base_name}-k8s-apisix-httproute-{stack_info.env_suffix}",
         route_configs=[
             OLApisixHTTPRouteConfig(
@@ -486,7 +601,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                 shared_plugins=shared_plugins,
                 hosts=[domain_name],
                 paths=["/*"],
-                backend_service_name="proxy-public",
+                backend_service_name=_HUB_PROXY_SERVICE,
                 backend_service_port=80,
                 # APISIX only upgrades WebSockets when the routed Service port
                 # advertises appProtocol: kubernetes.io/ws. z2jh's proxy-public
@@ -508,6 +623,35 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         k8s_namespace=namespace,
         k8s_labels=application_labels,
         opts=ResourceOptions(delete_before_replace=True),
+    )
+
+    # The ingress controller ignores HTTPRoute rules[].timeouts; a
+    # BackendTrafficPolicy on the Service is how it takes an upstream timeout
+    # (as in applications/witan). websocket=True above routes every request,
+    # not only WebSockets, to the component's WebSocket sibling of
+    # proxy-public, so the policy targets that one. It covers every request to
+    # the hub, since the publisher sits behind the hub's proxy on this route.
+    hub_ws_service = hub_route.websocket_services[_HUB_PROXY_SERVICE]
+    kubernetes.apiextensions.CustomResource(
+        f"{base_name}-proxy-public-traffic-policy-{stack_info.env_suffix}",
+        api_version="apisix.apache.org/v1alpha1",
+        kind="BackendTrafficPolicy",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name="proxy-public-timeouts",
+            namespace=namespace,
+            labels=application_labels,
+        ),
+        spec={
+            "targetRefs": [
+                {
+                    "group": "",
+                    "kind": "Service",
+                    "name": hub_ws_service.metadata.name,
+                }
+            ],
+            "timeout": {"read": _HUB_READ_TIMEOUT},
+        },
+        opts=ResourceOptions(depends_on=[hub_ws_service]),
     )
 
     shared_notebooks_pvc = kubernetes.core.v1.PersistentVolumeClaim(
@@ -662,9 +806,61 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                             + _PROFILE_LIST
                             + _GIT_IDENTITY_HOOK
                             + _HOME_PVC_FROM_TEMPLATE_CONFIG
+                            + _REFRESH_EXPIRING_TOKENS_HOOK
                         ),
                     },
-                    "config": auth_config,
+                    "config": {
+                        **auth_config,
+                        # Sets JUPYTERHUB_API_URL in each single-user pod; the
+                        # proxy keeps the chart's in-cluster hub_connect_url.
+                        "KubeSpawner": {"hub_connect_url": f"https://{domain_name}"},
+                    },
+                    # The notebook publisher (deployed by the marimo_data
+                    # stack into this namespace); the hub proxies
+                    # /services/notebook-publisher/ to it. It identifies callers
+                    # by their hub token. Its "My published notebooks" page
+                    # gets a browser one through the hub's OAuth flow, as the
+                    # OAuth client the hub registers for a service with a URL;
+                    # the chart generates the client secret (the service's API
+                    # token) into the hub Secret, where the publisher reads it.
+                    "services": {
+                        NOTEBOOK_PUBLISHER_SERVICE: {
+                            "url": (
+                                f"http://{NOTEBOOK_PUBLISHER_SERVICE}.{namespace}"
+                                ".svc.cluster.local:8000"
+                            ),
+                            "display": False,
+                            # The token the page gets only identifies the user
+                            # to the publisher (no oauth_client_allowed_scopes),
+                            # so the hub needn't ask users to authorize it.
+                            "oauth_no_confirm": True,
+                        },
+                    },
+                    # The publisher only accepts tokens that carry its access
+                    # scope. Neither default role grants it, and a server's
+                    # token (JUPYTERHUB_API_TOKEN, what the publish CLI sends)
+                    # is limited to its owner's scopes as well as its own, so
+                    # both roles get it, as does _AUTH_STATE_SCOPE for the same
+                    # reason. These replace JupyterHub's default role scopes
+                    # (JupyterHub 5.5 roles.get_default_roles); the other
+                    # scopes are those defaults.
+                    "loadRoles": {
+                        "user": {
+                            "scopes": [
+                                "self",
+                                NOTEBOOK_PUBLISHER_ACCESS_SCOPE,
+                                _AUTH_STATE_SCOPE,
+                            ],
+                        },
+                        "server": {
+                            "scopes": [
+                                "users:activity!user",
+                                "access:servers!server",
+                                NOTEBOOK_PUBLISHER_ACCESS_SCOPE,
+                                _AUTH_STATE_SCOPE,
+                            ],
+                        },
+                    },
                     "resources": {
                         "requests": {"cpu": "200m", "memory": "512Mi"},
                         "limits": {"memory": "512Mi"},
@@ -719,20 +915,21 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "defaultUrl": "/lab/tree/notebooks/getting_started.py",
                     "startTimeout": 300,
                     "networkPolicy": {"enabled": False},
-                    # Seed the notebook templates into the user's home on first
-                    # login: getting_started.py (minimal starting point), demo.py
-                    # (full tour) and README.md. Copying the whole directory means
-                    # a new template ships with the image rather than needing a
+                    # Keep the notebook templates current in the user's home:
+                    # getting_started.py (minimal starting point), demo.py (full
+                    # tour) and README.md. Copying the whole directory means a
+                    # new template ships with the image rather than needing a
                     # matching change here.
                     #
-                    # cp -n is load-bearing: home is a persistent EFS volume, so
-                    # it must never overwrite a copy the user has edited. The
-                    # corollary is that template FIXES do not reach users who
-                    # already have a copy.
+                    # The copies are managed: on every start each is made to
+                    # match the image's template, so template fixes reach
+                    # everyone. A copy the user edited is moved to
+                    # ~/notebooks/template-backups/<timestamp>/ first, and a
+                    # notebook the script didn't place is never replaced (see
+                    # seed_notebook_templates.py).
                     #
                     # `|| true` guards the container: a postStart hook that exits
-                    # non-zero kills it, and the glob fails if the templates
-                    # directory is ever empty.
+                    # non-zero kills it.
                     #
                     # It then fills in the Bedrock assistant defaults for any key
                     # the user hasn't set (see marimo_ai_defaults.py), and the
@@ -743,9 +940,9 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                                 "command": [
                                     "sh",
                                     "-c",
-                                    "mkdir -p /home/jovyan/notebooks && "
-                                    "cp -n /usr/local/share/marimo/templates/* "
-                                    "/home/jovyan/notebooks/ || true; "
+                                    f"python3 {_SEED_TEMPLATES_SCRIPT} "
+                                    "/usr/local/share/marimo/templates "
+                                    "/home/jovyan/notebooks || true; "
                                     f"{_GIT_IDENTITY_SEED_COMMAND}"
                                     f"python3 {_MARIMO_AI_DEFAULTS_SCRIPT} "
                                     f"{_MARIMO_AI_DEFAULTS_JSON} || true",
@@ -761,14 +958,30 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # still runs in its own uv environment built from its
                     # `/// script` PEP 723 header. timeout=120 covers building one
                     # on first open.
+                    #
+                    # From marimo 0.26 the editor closes a browser WebSocket whose
+                    # Origin isn't allowed, and it only recognises its own origin
+                    # when the Host is localhost or its --host. Behind the proxy
+                    # the browser's origin is the hub's, so it is listed here; the
+                    # extension passes each entry as --allow-origins.
                     "extraFiles": {
                         "jupyter-server-config": {
                             "mountPath": "/etc/jupyter/jupyter_server_config.py",
-                            "stringData": "c.MarimoProxyConfig.timeout = 120\n",
+                            "stringData": (
+                                "c.MarimoProxyConfig.timeout = 120\n"
+                                "c.MarimoProxyConfig.allow_origins = "
+                                f"{json.dumps([f'https://{domain_name}'])}\n"
+                            ),
                         },
                         "lab-settings-overrides": {
                             "mountPath": _LAB_SETTINGS_OVERRIDES_PATH,
                             "stringData": json.dumps(_LAB_SETTINGS_OVERRIDES),
+                        },
+                        "seed-notebook-templates-script": {
+                            "mountPath": _SEED_TEMPLATES_SCRIPT,
+                            "stringData": Path(__file__)
+                            .parent.joinpath("seed_notebook_templates.py")
+                            .read_text(),
                         },
                         "marimo-ai-defaults-script": {
                             "mountPath": _MARIMO_AI_DEFAULTS_SCRIPT,
@@ -781,26 +994,26 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                             "stringData": json.dumps(marimo_ai_defaults),
                         },
                     },
-                    # Endpoint only, no credential. Starburst Galaxy authenticates
-                    # query clients itself: the notebook uses Galaxy's OAuth2
-                    # flow (trino.auth.OAuth2Authentication), Galaxy federates
-                    # the login to Keycloak SSO, and Galaxy issues its own
-                    # token. Galaxy has no issuer trust for a third-party IdP,
-                    # so a Keycloak access token passed as a bearer JWT is
-                    # rejected with "401 Authentication required". Injecting one
-                    # here would also go stale within minutes, since a pod's
-                    # environment is fixed for the pod's lifetime.
-                    #
-                    # TRINO_USER is deliberately absent. marimo's environment
-                    # scanner offers a "Quick add" Trino connection only when
-                    # TRINO_HOST, TRINO_USER and TRINO_CATALOG are all set, and
-                    # the snippet it generates uses BasicAuthentication or no
-                    # auth at all — neither of which Galaxy accepts here. Adding
-                    # TRINO_USER would surface a one-click connection that 401s.
+                    "extraPodConfig": {
+                        "hostAliases": [
+                            {
+                                "ip": starrocks_fe_ip,
+                                "hostnames": [starrocks_tls_server_name],
+                            },
+                            {
+                                "ip": apisix_gateway_service.spec.cluster_ip,
+                                "hostnames": [domain_name],
+                            },
+                        ],
+                    },
+                    # Endpoints only, no credential. A token here would go stale
+                    # within minutes, since a pod's environment is fixed for the
+                    # pod's lifetime; ol_notebook reads a current one from the
+                    # hub on each connection instead.
                     "extraEnv": {
-                        "TRINO_HOST": trino_host,
-                        "TRINO_PORT": "443",
-                        "TRINO_CATALOG": trino_catalog,
+                        **trino_env,
+                        "STARROCKS_HOST": starrocks_tls_server_name,
+                        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
                         "JUPYTERHUB_SINGLEUSER_APP": (
                             "jupyter_server.serverapp.ServerApp"
                         ),

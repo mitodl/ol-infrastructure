@@ -2,7 +2,7 @@
 
 The pre-flight needs three things from the declaration that nothing else
 checks until a real migration is armed, which is the worst time to find out:
-the four writers it waits on, read access to Jobs and CronJobs in BOTH
+the four writers and two servers it waits on, read access to each in BOTH
 namespaces, and the ``__cluster`` snapshot running before the migrate
 container.
 """
@@ -72,6 +72,7 @@ def test_the_armed_job_can_check_and_snapshot_before_migrating():
         aws_cli_image="aws-cli:test",
         witan_namespace="witan",
         witan_writer_cronjobs=["witan-ci-indexer", "witan-view-reaper"],
+        witan_server_deployment="witan-server",
         server_deployment=kubernetes.apps.v1.Deployment(
             "omnigraph-server",
             metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -102,18 +103,21 @@ def test_the_armed_job_can_check_and_snapshot_before_migrating():
             "verbs": ["get", "list"],
         }
         rules = {r["metadata"]["namespace"]: r["rules"] for r in roles}
-        assert rules["witan"] == [writer_rule]
-        # The server's Deployment and pods are only in this stack's namespace.
-        assert rules["omnigraph"] == [
-            writer_rule,
-            {
-                "apiGroups": ["apps"],
-                "resources": ["deployments"],
-                "resourceNames": ["omnigraph-server"],
-                "verbs": ["get"],
-            },
-            {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
-        ]
+        # Each namespace's server: its Deployment by name, and its pods.
+        for namespace, server in (
+            ("omnigraph", "omnigraph-server"),
+            ("witan", "witan-server"),
+        ):
+            assert rules[namespace] == [
+                writer_rule,
+                {
+                    "apiGroups": ["apps"],
+                    "resources": ["deployments"],
+                    "resourceNames": [server],
+                    "verbs": ["get"],
+                },
+                {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
+            ]
         bindings = mocks.of_type("kubernetes:rbac.authorization.k8s.io/v1:RoleBinding")
         assert {b["metadata"]["namespace"] for b in bindings} == {"omnigraph", "witan"}
         for binding in bindings:
@@ -126,6 +130,10 @@ def test_the_armed_job_can_check_and_snapshot_before_migrating():
             ]
 
         (job,) = mocks.of_type("kubernetes:batch/v1:Job")
+        # The apply must not wait for the Job: the stack publishes
+        # `writers_frozen` only when the apply finishes, and the Job waits for
+        # the witan deploy that reads it.
+        assert job["metadata"]["annotations"] == {"pulumi.com/skipAwait": "true"}
         pod = job["spec"]["template"]["spec"]
         assert [c["name"] for c in pod["initContainers"]] == [
             "invalidate-verdict",
@@ -151,8 +159,12 @@ def test_the_armed_job_can_check_and_snapshot_before_migrating():
             "witan/witan-ci-indexer",
             "witan/witan-view-reaper",
         ]
-        assert migrate_env["OMNIGRAPH_SERVER_DEPLOYMENT"] == (
-            "omnigraph/omnigraph-server"
+        assert migrate_env["OMNIGRAPH_SERVER_DEPLOYMENTS"].split() == [
+            "omnigraph/omnigraph-server",
+            "witan/witan-server",
+        ]
+        assert migrate_env["OMNIGRAPH_NEW_SERVER_BINARY"] == (
+            "/usr/local/bin/omnigraph-server"
         )
 
     return migration.job.urn.apply(check)
@@ -190,6 +202,7 @@ def test_an_empty_snapshot_fails_the_job(tmp_path: Path) -> None:
 
 
 def test_a_populated_snapshot_reports_its_object_count(tmp_path: Path) -> None:
+    """The log line names the count the backup copied."""
     result = _run_snapshot(tmp_path, "2026-09-22 a\n2026-09-22 b\n")
 
     assert result.returncode == 0

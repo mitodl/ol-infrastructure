@@ -11,13 +11,16 @@ reserved for break-glass administrative access; there is no public registration.
 """
 
 import json
+from pathlib import Path
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
 
 from ol_infrastructure.substructure.keycloak.client_policies import (
+    ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
+    REALM_DEFAULT_OPTIONAL_SCOPES,
     create_client_policies,
 )
 from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
@@ -25,6 +28,21 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
     SamlIdpConfig,
     onboard_saml_idp,
 )
+
+SAVED_IDP_METADATA_DIR = Path(__file__).parent.joinpath("files/ol_mit")
+
+# Touchstone's Okta apps: one for Production, one shared by CI and QA. Each
+# entry is the metadata URL and the saved copy used when Okta doesn't answer.
+TOUCHSTONE_OKTA_METADATA = {
+    "production": (
+        "https://okta.mit.edu/app/exk12ad6wcgegsrLi698/sso/saml/metadata",
+        "touchstone_production_metadata.xml",
+    ),
+    "nonprod": (
+        "https://okta.mit.edu/app/exk128ohli7aTT5xA698/sso/saml/metadata",
+        "touchstone_nonprod_metadata.xml",
+    ),
+}
 
 
 def create_ol_mit_realm(  # noqa: PLR0913
@@ -36,7 +54,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
     mit_email_username: str,
     mit_email_host: str,
     mit_ldap_bind_password: str,
-    session_secret: str,
     fetch_realm_public_key_partial,
 ):
     """Create the OL MIT realm for MIT-internal applications.
@@ -339,17 +356,25 @@ def create_ol_mit_realm(  # noqa: PLR0913
     # MIT Touchstone SAML identity provider
     # Uses the Okta metadata endpoint so that the cert and SSO URL are resolved
     # at deploy time and Keycloak can auto-refresh them at runtime.
+    touchstone_metadata_url, touchstone_saved_file = TOUCHSTONE_OKTA_METADATA[
+        "production" if stack_info.env_suffix == "production" else "nonprod"
+    ]
+    # An overridden URL points at a different Okta app, which the saved copy
+    # doesn't describe.
+    touchstone_metadata_url_override = keycloak_realm_config.get(
+        "ol-mit-touchstone-metadata-url"
+    )
     onboard_saml_idp(
         SamlIdpConfig(
             idp_alias="touchstone-idp",
             idp_display_name="MIT Touchstone",
             org_saml_metadata_url=(
-                keycloak_realm_config.get("ol-mit-touchstone-metadata-url")
-                or (
-                    "https://okta.mit.edu/app/exk12ad6wcgegsrLi698/sso/saml/metadata"
-                    if stack_info.env_suffix == "production"
-                    else "https://okta.mit.edu/app/exk128ohli7aTT5xA698/sso/saml/metadata"
-                )
+                touchstone_metadata_url_override or touchstone_metadata_url
+            ),
+            org_saml_metadata_xml=(
+                None
+                if touchstone_metadata_url_override
+                else SAVED_IDP_METADATA_DIR.joinpath(touchstone_saved_file).read_text()
             ),
             keycloak_url=keycloak_url,
             realm_id=ol_mit_realm.id,
@@ -392,28 +417,81 @@ def create_ol_mit_realm(  # noqa: PLR0913
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
     )
 
+    # Optional, not default: this client also signs users in, and their tokens
+    # should not carry the Admin API audience. The service account requests it
+    # with scope=kc-admin-api. It declared no scopes before, so the optional set
+    # keeps the realm defaults alongside it.
+    keycloak.openid.ClientOptionalScopes(
+        "ol-mit-ovs-client-optional-scopes",
+        realm_id=ol_mit_realm.id,
+        client_id=ol_mit_ovs_client.id,
+        optional_scopes=[*REALM_DEFAULT_OPTIONAL_SCOPES, ADMIN_API_SCOPE_NAME],
+        opts=resource_options,
+    )
+
     # OVS looks up users by email and reads groups, a user's groups, group members
     # and group attributes, which view-users covers (it is a composite of
     # query-users and query-groups).
-    # manage-users is for the assign_group_users management command, which adds
-    # existing users to a group.
     realm_management_client = keycloak.openid.get_client(
         realm_id=ol_mit_realm.id,
         client_id="realm-management",
         opts=InvokeOptions(provider=keycloak_provider),
     )
-    for resource_name, role in [
-        ("ol-mit-ovs-sa-manage-users", "manage-users"),
-        ("ol-mit-ovs-sa-view-users", "view-users"),
-    ]:
-        keycloak.openid.ClientServiceAccountRole(
-            resource_name,
-            realm_id=ol_mit_realm.id,
-            service_account_user_id=ol_mit_ovs_client.service_account_user_id,
-            client_id=realm_management_client.id,
-            role=role,
-            opts=resource_options,
-        )
+    keycloak.openid.ClientServiceAccountRole(
+        "ol-mit-ovs-sa-view-users",
+        realm_id=ol_mit_realm.id,
+        service_account_user_id=ol_mit_ovs_client.service_account_user_id,
+        client_id=realm_management_client.id,
+        role="view-users",
+        opts=resource_options,
+    )
+
+    # OVS's assign_group_users management command adds existing users to a group,
+    # which needs manage-users. It has its own client so that the login client,
+    # whose credentials every OVS pod holds, has no write role. The credentials go
+    # under secret-operations/sso/, which the OVS Vault policy cannot read beyond
+    # sso/ovs, and the operator passes them with --keycloak-client-id and
+    # --keycloak-client-secret.
+    ol_mit_ovs_group_admin_client = keycloak.openid.Client(
+        "ol-mit-ovs-group-admin-client",
+        name="odl-video-group-admin",
+        realm_id=ol_mit_realm.id,
+        client_id="odl-video-group-admin",
+        enabled=True,
+        access_type="CONFIDENTIAL",
+        standard_flow_enabled=False,
+        **MANAGED_CLIENT_ARGS,
+        service_accounts_enabled=True,
+        valid_redirect_uris=[],
+        opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
+    )
+    keycloak.openid.ClientDefaultScopes(
+        "ol-mit-ovs-group-admin-client-default-scopes",
+        realm_id=ol_mit_realm.id,
+        client_id=ol_mit_ovs_group_admin_client.id,
+        default_scopes=["basic", "roles", ADMIN_API_SCOPE_NAME],
+        opts=resource_options,
+    )
+    # manage-users also covers viewing users, groups and group members, which
+    # the command does to look them up.
+    keycloak.openid.ClientServiceAccountRole(
+        "ol-mit-ovs-group-admin-sa-manage-users",
+        realm_id=ol_mit_realm.id,
+        service_account_user_id=ol_mit_ovs_group_admin_client.service_account_user_id,
+        client_id=realm_management_client.id,
+        role="manage-users",
+        opts=resource_options,
+    )
+    vault.generic.Secret(
+        "ol-mit-ovs-group-admin-client-vault-credentials",
+        path="secret-operations/sso/ovs-group-admin",
+        data_json=Output.all(
+            server_url=keycloak_url,
+            realm_name="ol-mit",
+            client_id=ol_mit_ovs_group_admin_client.client_id,
+            client_secret=ol_mit_ovs_group_admin_client.client_secret,
+        ).apply(json.dumps),
+    )
 
     # The OVS pipeline (assign_user_groups) reads the `user_groups` claim to map
     # Keycloak groups to Django is_staff / is_superuser flags.
@@ -656,7 +734,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
             server_url=keycloak_url,
             client_id=ol_mit_ovs_client.client_id,
             client_secret=ol_mit_ovs_client.client_secret,
-            secret=session_secret,
             realm_id=ol_mit_ovs_client.realm_id,
             realm_name="ol-mit",
             realm_public_key=ol_mit_ovs_client.realm_id.apply(
@@ -717,7 +794,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
             server_url=keycloak_url,
             client_id=ol_mit_ocw_studio_client.client_id,
             client_secret=ol_mit_ocw_studio_client.client_secret,
-            secret=session_secret,
             realm_id=ol_mit_ocw_studio_client.realm_id,
             realm_name="ol-mit",
             realm_public_key=ol_mit_ocw_studio_client.realm_id.apply(
