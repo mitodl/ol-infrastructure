@@ -144,7 +144,7 @@ def test_copilot_review_ignores_a_hand_made_ruleset(
 
 
 def _path_reviewers_detail(name: str, team_id: int | str) -> dict[str, Any]:
-    """Build go-github's `RulesetRequiredReviewer` shape; none existed live to record."""
+    """Build go-github's `RulesetRequiredReviewer` shape; none was live to record."""
     return {
         "name": name,
         "rules": [
