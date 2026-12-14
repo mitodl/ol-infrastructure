@@ -511,13 +511,14 @@ spill_remote_globals_cmd = command.local.Command(
 
 # Automatic materialized view rewrite, off for every session. Every MV here is
 # read by name and created with enable_query_rewrite = false (ol-data-platform
-# dbt_project.yml), but on 4.1.8 the planner still checks each MV related to a
-# query's tables as a rewrite candidate (MVPreprocess / MVChooseCandidates)
-# before it reads that property. On production on 2026-12-14 that took 392 ms of
-# a 633 ms plan for count(*) on dim_course_run; with this off the whole optimizer
-# took 1 ms. Under the
+# dbt_project.yml), but on 4.1.8 and 4.1.9 the planner still collects every MV
+# related to a query's tables and filters them one by one (MVPreprocess /
+# MVChooseCandidates), reading enable_query_rewrite inside that filter. On
+# production on 2026-12-14 that took 392 ms of a 633 ms plan for count(*) on
+# dim_course_run; with this off the whole optimizer took 1 ms. Under the
 # 2026-12-11 dev build's load it took 3.3 s of 3.6 s and failed a unique test on
-# tfact_grade at the 3 s new_planner_optimize_timeout.
+# tfact_grade at the 3 s new_planner_optimize_timeout. SET GLOBAL reaches only
+# new connections, so pooled ones keep rewrite on until they reconnect.
 mv_rewrite_globals_cmd = command.local.Command(
     f"starrocks-{stack_info.env_suffix}-mv-rewrite-globals",
     create=_exec_sql,
