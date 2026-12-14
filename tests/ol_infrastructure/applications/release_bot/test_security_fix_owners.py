@@ -462,24 +462,35 @@ def test_pick_owners_never_repeats_an_assignee_from_the_fallback():
     assert _logins(one) == ("tina",)
 
 
-def test_repo_owners_uses_assignable_team_members_when_committers_are_short(
-    repo, monkeypatch
-):
+def test_repo_owners_uses_team_members_when_committers_are_short(repo, monkeypatch):
     monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
     fix = _issue(5, "Update x [SECURITY]")
     _issues_by_state(repo, [fix])
     repo.get_commits.return_value = [_commit("alice")]
-    repo.has_in_assignees.side_effect = lambda login: login != "nope"
+    # GitHub's check says no to team members with private org membership
+    # under the App's token; they are picked anyway.
+    repo.has_in_assignees.side_effect = lambda login: login == "alice"
 
-    result = so.repo_owners(
-        "mitodl/repo", NOW, ASSIGN, ["alice", "nope", "tina", "tom"]
-    )
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "tina", "tom"])
 
     fix.add_to_assignees.assert_called_once_with("alice", "tina")
     (assignment,) = result.assignments
     assert [o.from_team for o in assignment.owners] == [False, True]
-    # Stops checking once the one open slot is filled.
-    assert "tom" not in [c.args[0] for c in repo.has_in_assignees.call_args_list]
+
+
+def test_repo_owners_fills_every_slot_from_the_teams(repo, monkeypatch):
+    """No committers: each PR gets two team members, spread across the team."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    _issues_by_state(repo, [_issue(n, "Update x [SECURITY]") for n in (1, 2)])
+    repo.get_commits.return_value = []
+    repo.has_in_assignees.return_value = False
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY, ["tina", "tom", "uma", "val"])
+
+    assert [_logins(a) for a in result.assignments] == [
+        ("tina", "tom"),
+        ("uma", "val"),
+    ]
 
 
 def test_repo_owners_leaves_the_teams_alone_with_two_committers(repo):

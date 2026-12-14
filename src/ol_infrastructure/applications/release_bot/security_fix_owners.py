@@ -419,24 +419,23 @@ def team_members(
 
 
 def _fallback_owners(
-    repo: Any, members: list[str], skip: set[str], slots: int, turns: Counter[str]
+    members: list[str], skip: set[str], slots: int, turns: Counter[str]
 ) -> list[Owner]:
-    """Return up to *slots* *members* who can be assigned in *repo*.
+    """Return up to *slots* *members*, fewest *turns* in this repo first.
 
-    Fewest *turns* in this repo first, random among equals. Members are
-    checked one at a time, so a repo needing two people costs a couple of
-    calls rather than one per team member.
+    Random among equals. Every team member counts, whatever GitHub's
+    assignee check says: under the App's token it answers no for anyone
+    whose org membership is private.
     """
-    found: list[Owner] = []
     # Picking people, not a secret, so the default generator is fine.
     shuffled = random.sample(members, len(members))
     # A stable sort keeps the random order among people with equal turns.
-    for login in sorted(shuffled, key=lambda login: turns.get(login, 0)):
-        if len(found) == slots:
-            break
-        if login not in skip and repo.has_in_assignees(login):
-            found.append(Owner(login, from_team=True))
-    return found
+    eligible = [
+        login
+        for login in sorted(shuffled, key=lambda login: turns.get(login, 0))
+        if login not in skip
+    ]
+    return [Owner(login, from_team=True) for login in eligible[:slots]]
 
 
 def _renovate_fixes(repo: Any, **filters: Any) -> list[Any]:
@@ -765,7 +764,7 @@ def _repo_owners_sync(
         assigned = {a for pr in needing for a in pr.assignees}
         skip = {c.login for c in committers}
         fallback = _fallback_owners(
-            repo, team, skip, slots + len(assigned & set(team)), turns
+            team, skip, slots + len(assigned & set(team)), turns
         )
     planned = pick_owners(needing, committers, turns, fallback)
     if not settings.assign:
