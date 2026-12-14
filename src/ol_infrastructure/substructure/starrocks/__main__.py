@@ -509,6 +509,33 @@ spill_remote_globals_cmd = command.local.Command(
     ),
 )
 
+# Automatic materialized view rewrite, off for every session. Every MV here is
+# read by name and created with enable_query_rewrite = false (ol-data-platform
+# dbt_project.yml), but on 4.1.8 the planner still checks each MV related to a
+# query's tables as a rewrite candidate (MVPreprocess / MVChooseCandidates)
+# before it reads that property. On production on 2026-12-14 that took 392 ms of
+# a 633 ms plan for count(*) on dim_course_run; with this off the whole optimizer
+# took 1 ms. Under the
+# 2026-12-11 dev build's load it took 3.3 s of 3.6 s and failed a unique test on
+# tfact_grade at the 3 s new_planner_optimize_timeout.
+mv_rewrite_globals_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-mv-rewrite-globals",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": "SET GLOBAL enable_materialized_view_rewrite = false;",
+        # SessionVariable.java default on branch-4.1.
+        "STARROCKS_DELETE_SQL": "SET GLOBAL enable_materialized_view_rewrite = true;",
+    },
+    # No triggers, for the reason on query_queue_cmd.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
+
 # --- Iceberg catalogs -------------------------------------------------------
 # Each instance registers its own lake's catalog, and production also registers
 # QA's so the QA mirror (ol-data-platform lakehouse/assets/qa_mirror.py) can write
