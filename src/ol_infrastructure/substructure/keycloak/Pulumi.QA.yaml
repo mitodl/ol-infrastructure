@@ -33,6 +33,9 @@ config:
   keycloak_realm:okta_single_sign_on_service_url: https://dev-66940844.okta.com/app/dev-66940844_collintestlogin_1/exk8gfblmeePE5uUQ5d7/sso/saml
   keycloak_realm:olapps_email_theme: ol-learn
   keycloak_realm:olapps-ol-memory-enabled: "true"
+  keycloak_realm:olapps-jupyterhub-hosts:
+  - "nb.rc.learn.mit.edu"
+  - "authoring.nb.rc.learn.mit.edu"
   keycloak_realm:olapps-learn-ai-redirect-uris:
   - "https://learn-ai-qa.ol.mit.edu/*"
   - "https://api-learn-ai-qa.ol.mit.edu/*"
