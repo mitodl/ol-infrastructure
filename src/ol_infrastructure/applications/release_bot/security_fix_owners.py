@@ -10,13 +10,15 @@ gap. It assigns them on GitHub,
 which notifies them, and comments on the PR saying why. The two are equal
 owners; there is no primary.
 
-Assigning posts nothing to Slack. Slack gets one post per pass, to the
-follow-up channel, only when something is stuck: fixes still open
-`follow_up_days` after their owners were assigned, and High alerts with no
-fix PR `alert_days` after they opened. Anything Critical, with or without a
-fix PR, is due `critical_follow_up_days` after it was reported, so the post
-lands before VM-4's 7-day deadline even when the fix was assigned late.
-Platform Engineering follows up from there.
+Each pass leaves one comment on that day's standup discussion in
+`discussion_repo` (the Check-ins post hq's standup workflow opens the day
+before), and none when there is nothing to say. It lists the fixes assigned in
+the pass and the fixes past due: open `follow_up_days` after their owners were
+assigned, or, for a Critical fix, `critical_follow_up_days` after the alert was
+reported, so it lands before VM-4's 7-day deadline even when the fix was
+assigned late. Owners are named without an @: assigning already notified them.
+Alerts with no fix PR are left out; the weekly Renovate health check reports
+the repos where Renovate can't open one.
 
 "In turn" needs no stored state. Every assignee on a Renovate fix PR from the
 same window counts as one turn, and the person with the fewest turns goes
@@ -24,7 +26,7 @@ next. A restart or a missed day therefore picks up where it left off.
 
 DRY RUN UNLESS `SECURITY_FIX_OWNERS_ASSIGN=true`. A dry run only logs what it
 would assign, so the picks can be checked before anyone is assigned. Likewise
-the follow-up post is only logged unless `SECURITY_FIX_OWNERS_POST=true`.
+the comment is only logged unless `SECURITY_FIX_OWNERS_POST=true`.
 
 Every setting is an env var with a default, set from the release bot's Pulumi
 config (`release_bot:security_fix_owners_*` in Pulumi.default.yaml); see
@@ -52,7 +54,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import github_client
@@ -118,17 +119,18 @@ class Settings:
     # How far back a commit makes someone a candidate owner, and how far back
     # assignments count as turns.
     committer_days: int = 90
-    # Post the follow-ups to Slack; otherwise only log what would be posted.
+    # Comment on the standup discussion; otherwise only log the comment.
     post: bool = False
-    # Where follow-ups go: a channel name or id the bot can post to.
-    channel: str = "devops-warnings"
+    # The repo and discussion category holding the daily standup posts.
+    discussion_repo: str = "mitodl/hq"
+    discussion_category: str = "Check-ins"
     # Days after its owners were assigned that an open fix gets a follow-up.
     follow_up_days: int = 7
     # Days after a Critical alert was reported (or its fix assigned, if
     # earlier) that it gets a follow-up. VM-4's deadline is 7 days from the
     # report; 4 keeps a weekend from pushing the weekday post past it.
     critical_follow_up_days: int = 4
-    # Days a Critical or High alert can stay open with no fix PR.
+    # Days a High fix PR with no owners waits, from its alert's report.
     alert_days: int = 7
 
 
@@ -165,7 +167,8 @@ def load_settings() -> Settings:
         timezone=parsed("TIMEZONE", ZoneInfo, defaults.timezone),
         committer_days=parsed("COMMITTER_DAYS", _positive_int, defaults.committer_days),
         post=parsed("POST", _true_or_false, defaults.post),
-        channel=env("CHANNEL") or defaults.channel,
+        discussion_repo=env("DISCUSSION_REPO") or defaults.discussion_repo,
+        discussion_category=env("DISCUSSION_CATEGORY") or defaults.discussion_category,
         follow_up_days=parsed("FOLLOW_UP_DAYS", _positive_int, defaults.follow_up_days),
         critical_follow_up_days=parsed(
             "CRITICAL_FOLLOW_UP_DAYS", _positive_int, defaults.critical_follow_up_days
@@ -280,18 +283,6 @@ class FollowUp:
     reported_at: datetime | None = None
 
 
-@dataclass(frozen=True)
-class UnfixedAlert:
-    """A package's open Critical or High alerts in a repo, with no fix PR."""
-
-    repo: str
-    package: str
-    severity: str
-    count: int
-    # When the oldest of these alerts was opened.
-    oldest: datetime
-
-
 @dataclass
 class RepoResult:
     repo: str
@@ -299,7 +290,6 @@ class RepoResult:
     # Reading the repo failed, so it has no assignments.
     error: str | None = None
     follow_ups: list[FollowUp] = field(default_factory=list)
-    unfixed: list[UnfixedAlert] = field(default_factory=list)
     # Reading alerts or a fix's assignment history failed, so the follow-ups
     # may be incomplete (e.g. without alerts every fix waits the full
     # follow_up_days); the owner assignments are unaffected.
@@ -612,13 +602,11 @@ def _stuck(
     open_fixes: list[Any],
     now: datetime,
     settings: Settings,
-) -> tuple[list[FollowUp], list[UnfixedAlert], str | None]:
-    """Return the fixes due a follow-up and the alerts with no fix PR.
-
-    Also the last read error, if any. Without alerts every assigned fix still
-    gets its follow-up, on the non-Critical schedule; a fix whose assignment
-    history can't be read is left out and reported. A Critical alert, with or
-    without a fix PR, is due `critical_follow_up_days` after it was reported.
+) -> tuple[list[FollowUp], str | None]:
+    """Return the fixes due a follow-up, and the last read error if any.
+    Without alerts every assigned fix still
+       gets its follow-up, on the non-Critical schedule; a fix whose assignment
+       history can't be read is left out and reported.
     """
     error = None
     try:
@@ -629,7 +617,6 @@ def _stuck(
         alerts = []
     fixed, files_error = _alerts_fixed(repo, open_fixes, alerts)
     error = files_error or error
-    covered = {id(alert) for group in fixed.values() for alert in group}
     follow_ups = []
     for issue in open_fixes:
         follow_up, issue_error = _follow_up(
@@ -638,30 +625,7 @@ def _stuck(
         error = issue_error or error
         if follow_up is not None:
             follow_ups.append(follow_up)
-    by_package: dict[str, list[Any]] = {}
-    for alert in alerts:
-        days = (
-            min(settings.alert_days, settings.critical_follow_up_days)
-            if _severity(alert) == "critical"
-            else settings.alert_days
-        )
-        if (
-            _severity(alert) in _URGENT
-            and now - alert.created_at >= timedelta(days=days)
-            and id(alert) not in covered
-        ):
-            by_package.setdefault(alert.dependency.package.name, []).append(alert)
-    unfixed = [
-        UnfixedAlert(
-            repo_slug,
-            package,
-            _highest(_severity(a) for a in group) or "high",
-            len(group),
-            min(a.created_at for a in group),
-        )
-        for package, group in sorted(by_package.items())
-    ]
-    return follow_ups, unfixed, error
+    return follow_ups, error
 
 
 def owner_comment(assignment: Assignment) -> str:
@@ -724,7 +688,7 @@ def _repo_owners_sync(
     result = RepoResult(repo_slug)
     # Before assigning, so a fix assigned in this pass isn't due a follow-up.
     try:
-        result.follow_ups, result.unfixed, result.follow_up_error = _stuck(
+        result.follow_ups, result.follow_up_error = _stuck(
             repo, repo_slug, open_fixes, now, settings
         )
     except Exception as exc:
@@ -958,53 +922,182 @@ def _describe(owner: Owner, pr: FixPR) -> str:
     return f"{owner.login} (team fallback)" if owner.from_team else owner.login
 
 
-def follow_up_text(
-    results: list[RepoResult], mentions: Mapping[str, str], now: datetime
-) -> str | None:
-    """Return the Slack post for stuck fixes and unfixed alerts, or None.
-
-    *mentions* maps a GitHub login to its Slack mention; a login missing from
-    it is shown as plain text.
-    """
-    follow_ups = sorted(
-        (f for r in results for f in r.follow_ups),
-        key=lambda f: f.assigned_at or f.reported_at or now,
+def standup_title(day: date) -> str:
+    """Return hq's standup title for *day*, e.g. "Tuesday, December 15th, 2026"."""
+    suffix = (
+        "th"
+        if 11 <= day.day <= 13  # noqa: PLR2004
+        else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
     )
-    unfixed = sorted((a for r in results for a in r.unfixed), key=lambda a: a.oldest)
-    if not follow_ups and not unfixed:
+    return f"{day:%A, %B} {day.day}{suffix}, {day.year}"
+
+
+def _md(text: str) -> str:
+    """Return repo-controlled *text* inert in GitHub Markdown.
+
+    PR titles come from the repos: an `@scope/pkg` would mention a user or
+    team, and brackets or HTML would become links or markup.
+    """
+    for char in "\\`*_[]<>|#":
+        text = text.replace(char, f"\\{char}")
+    # A word joiner after @ stops GitHub from reading a mention.
+    return text.replace("@", "@\u2060")
+
+
+def _pr_link(pr: FixPR) -> str:
+    return f"[{_short(pr.repo)}#{pr.number}]({pr.url})"
+
+
+# Above this many PRs a section is collapsed, e.g. on the first live day.
+_OPEN_LIMIT = 10
+
+
+def discussion_text(results: list[RepoResult], now: datetime) -> str | None:
+    """Return the standup comment for this pass, or None when there is nothing.
+
+    Two sections: the fixes assigned in this pass, and the fixes past due
+    (Critical shown, High collapsed). A High fix that got owners in this pass
+    starts its follow_up_days over, so it is only listed as assigned; a
+    Critical one stays past due, since VM-4 counts from the report.
+    """
+    assigned = [a for r in results for a in r.assignments if a.new_logins()]
+    new_owners = {(a.pr.repo, a.pr.number): a for a in assigned}
+    follow_ups = sorted(
+        (
+            f
+            for r in results
+            for f in r.follow_ups
+            if f.severity == "critical" or (f.pr.repo, f.pr.number) not in new_owners
+        ),
+        key=lambda f: f.reported_at or f.assigned_at or now,
+    )
+    if not assigned and not follow_ups:
         return None
-    lines = [f"*Security fixes that need a follow-up* (<{_TRACKING_ISSUE}|hq#14414>)"]
+    lines = [f"### [Security fixes]({_TRACKING_ISSUE})"]
+    if assigned:
+        items = [
+            f"- {_pr_link(a.pr)} {_md(a.pr.title)}: "
+            + ", ".join(o.login for o in a.owners)
+            for a in assigned
+        ]
+        lines += ["", *_section(f"Assigned today ({len(items)})", items, "####")]
     if follow_ups:
-        lines.append("Fix PRs still open past their follow-up date:")
-        for f in follow_ups:
-            owners = ", ".join(mentions.get(o, f"`{o}`") for o in f.pr.assignees)
-            severity = f" ({f.severity})" if f.severity else ""
-            if f.assigned_at is not None:
-                status = f"owners {owners}, first assigned {_ago(now - f.assigned_at)}"
-            else:
-                who = (
-                    f"owners {owners}, assignment date unknown"
-                    if owners
-                    else ("no owners")
-                )
-                reported = _ago(now - f.reported_at) if f.reported_at else "unknown"
-                status = f"{who}, alert reported {reported}"
-            lines.append(
-                f"• <{f.pr.url}|{_short(f.pr.repo)}#{f.pr.number}>{severity}: {status}"
-            )
-    if unfixed:
-        lines.append("Critical or High alerts with no fix PR:")
-        for a in unfixed:
-            url = (
-                f"https://github.com/{a.repo}/security/dependabot"
-                f"?q=is%3Aopen+package%3A{quote(a.package)}"
-            )
-            alerts = "alert" if a.count == 1 else "alerts"
-            lines.append(
-                f"• <{url}|{_short(a.repo)} {a.package}> ({a.severity}, "
-                f"{a.count} {alerts}): oldest opened {_ago(now - a.oldest)}"
-            )
+        lines += ["", f"#### Past due ({len(follow_ups)})"]
+        critical = [
+            _due_line(f, new_owners, now)
+            for f in follow_ups
+            if f.severity == "critical"
+        ]
+        other = [
+            _due_line(f, new_owners, now)
+            for f in follow_ups
+            if f.severity != "critical"
+        ]
+        if critical:
+            lines += ["", "**Critical**: VM-4 gives 7 days from the report.", *critical]
+        if other:
+            lines += ["", *_section(f"High ({len(other)})", other, None, collapse=True)]
     return "\n".join(lines)
+
+
+def _section(
+    title: str, items: list[str], heading: str | None, *, collapse: bool = False
+) -> list[str]:
+    if collapse or len(items) > _OPEN_LIMIT:
+        return [
+            f"<details><summary><b>{title}</b></summary>",
+            "",
+            *items,
+            "",
+            "</details>",
+        ]
+    return [f"{heading} {title}" if heading else f"**{title}**", "", *items]
+
+
+def _due_line(
+    follow_up: FollowUp, new_owners: Mapping[tuple[str, int], Assignment], now: datetime
+) -> str:
+    pr = follow_up.pr
+    parts = []
+    if assignment := new_owners.get((pr.repo, pr.number)):
+        new = set(assignment.new_logins())
+        earlier = (
+            f" (assigned {_ago(now - follow_up.assigned_at)})"
+            if follow_up.assigned_at
+            else ""
+        )
+        parts.append(
+            ", ".join(
+                f"{o.login} (assigned today)" if o.login in new else o.login + earlier
+                for o in assignment.owners
+            )
+        )
+    elif pr.assignees:
+        when = (
+            f"assigned {_ago(now - follow_up.assigned_at)}"
+            if follow_up.assigned_at
+            else "assignment date unknown"
+        )
+        parts.append(f"{', '.join(pr.assignees)}, {when}")
+    else:
+        parts.append("no owners")
+    if follow_up.reported_at:
+        parts.append(f"reported {_ago(now - follow_up.reported_at)}")
+    return f"- {_pr_link(pr)}: {', '.join(parts)}"
+
+
+_DISCUSSIONS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    discussions(first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { id title url category { name } }
+    }
+  }
+}
+"""
+
+_COMMENT_MUTATION = """
+mutation($id: ID!, $body: String!) {
+  addDiscussionComment(input: {discussionId: $id, body: $body}) {
+    comment { url }
+  }
+}
+"""
+
+
+def post_discussion_comment(text: str, day: date, settings: Settings) -> str:
+    """Comment *text* on *day*'s standup discussion and return the comment's URL.
+
+    Raises LookupError when that discussion doesn't exist (e.g. a holiday, or
+    the standup workflow didn't run), so the caller logs it rather than posting
+    somewhere else.
+    """
+    owner, name = settings.discussion_repo.split("/", 1)
+    requester = _get_client().requester
+    _, data = requester.graphql_query(
+        _DISCUSSIONS_QUERY, {"owner": owner, "name": name}
+    )
+    repo = data["data"]["repository"]
+    title = standup_title(day)
+    discussion = next(
+        (
+            d
+            for d in repo["discussions"]["nodes"]
+            if d["title"] == title
+            and d["category"]["name"] == settings.discussion_category
+        ),
+        None,
+    )
+    if discussion is None:
+        msg = (
+            f"no {settings.discussion_category} discussion titled {title!r} "
+            f"in {settings.discussion_repo}"
+        )
+        raise LookupError(msg)
+    _, data = requester.graphql_query(
+        _COMMENT_MUTATION, {"id": discussion["id"], "body": text}
+    )
+    return data["data"]["addDiscussionComment"]["comment"]["url"]
 
 
 def _ago(age: timedelta) -> str:
