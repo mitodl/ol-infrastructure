@@ -8,6 +8,7 @@ import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
 
+from bridge.lib.constants import LEARN_AI_OIDC_VAULT_PATH
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
@@ -16,6 +17,9 @@ from ol_infrastructure.substructure.keycloak.client_policies import (
 )
 from ol_infrastructure.substructure.keycloak.client_scopes import (
     create_identity_provider_claim_mapper,
+)
+from ol_infrastructure.substructure.keycloak.jupyterhub import (
+    create_jupyterhub_client,
 )
 from ol_infrastructure.substructure.keycloak.learner_records import (
     create_learner_records_clients,
@@ -502,15 +506,20 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_id=olapps_learn_ai_client.id,
             opts=resource_options,
         )
+    learn_ai_vault_path = f"secret-operations/{LEARN_AI_OIDC_VAULT_PATH}"
     vault.generic.Secret(
         "olapps-learn-ai-client-vault-oidc-credentials",
-        path="secret-operations/sso/learn-ai",
+        path=learn_ai_vault_path,
         data_json=Output.all(
             url=olapps_learn_ai_client.realm_id.apply(
                 lambda realm_id: f"{keycloak_url}/realms/{realm_id}"
             ),
             client_id=olapps_learn_ai_client.client_id,
             client_secret=olapps_learn_ai_client.client_secret,
+            # The gateway on learn-ai's own host encrypts its session with this.
+            # Its tokens are then issued to ol-learn-ai-client, which can
+            # exchange them for memory tokens as their azp.
+            secret=session_secret_for(learn_ai_vault_path),
             realm_id=olapps_learn_ai_client.realm_id,
             realm_name="olapps",
             realm_public_key=olapps_learn_ai_client.realm_id.apply(
@@ -519,6 +528,15 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ).apply(json.dumps),
     )
     # Learn AI [END]
+
+    create_jupyterhub_client(
+        realm_id="olapps",
+        hosts=keycloak_realm_config.require_object("olapps-jupyterhub-hosts"),
+        keycloak_url=keycloak_url,
+        session_secret_for=session_secret_for,
+        fetch_realm_public_key=fetch_realm_public_key_partial,
+        resource_options=resource_options,
+    )
 
     ol_memory_scopes = (
         create_ol_memory_resources(

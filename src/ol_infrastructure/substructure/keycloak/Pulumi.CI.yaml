@@ -66,6 +66,9 @@ config:
   keycloak_realm:ol-platform-engineering-jupyterhub-redirect-uris:
   - "https://nb.ci.ol.mit.edu/*"
   - "https://binder.ci.ol.mit.edu/*"
+  keycloak_realm:olapps-jupyterhub-hosts:
+  - "nb.ci.learn.mit.edu"
+  - "authoring.nb.ci.learn.mit.edu"
   keycloak_realm:olapps-learn-ai-client-roles: ["https://api-learn-ai-ci.ol.mit.edu/*"]
   keycloak_realm:olapps-learn-ai-client-secret:
     secure: v1:hJQd4Gnpww6vFMI8:ScX791cNeXk1iWO0j/4uXMzfFivtTkhFWPCXkhJIbwIC/Jb5zaiFO591c25Ri64+
