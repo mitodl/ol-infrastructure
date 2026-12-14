@@ -237,11 +237,12 @@ security_fix_owners_settings = {
         ("security_fix_owners_alert_days", "SECURITY_FIX_OWNERS_ALERT_DAYS"),
         ("security_fix_owners_health_weekday", "SECURITY_FIX_OWNERS_HEALTH_WEEKDAY"),
         ("security_fix_owners_stale_days", "SECURITY_FIX_OWNERS_STALE_DAYS"),
+        ("security_fix_owners_health_post", "SECURITY_FIX_OWNERS_HEALTH_POST"),
         ("security_fix_owners_health_channel", "SECURITY_FIX_OWNERS_HEALTH_CHANNEL"),
     )
     if (value := bot_config.get(key))
 }
-for _switch in ("ASSIGN", "POST"):
+for _switch in ("ASSIGN", "POST", "HEALTH_POST"):
     if security_fix_owners_settings.get(
         f"SECURITY_FIX_OWNERS_{_switch}", "false"
     ).lower() not in {"true", "false"}:

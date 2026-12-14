@@ -137,6 +137,9 @@ class Settings:
     health_weekday: int = 0
     # Days without Renovate activity before the health check flags a repo.
     stale_days: int = 8
+    # Post the health check to health_channel; otherwise only log it. Separate
+    # from post so the health check can go live before the standup comment.
+    health_post: bool = False
     # The Slack channel the health check posts to.
     health_channel: str = "devops-warnings"
 
@@ -183,6 +186,7 @@ def load_settings() -> Settings:
         alert_days=parsed("ALERT_DAYS", _positive_int, defaults.alert_days),
         health_weekday=parsed("HEALTH_WEEKDAY", parse_weekday, defaults.health_weekday),
         stale_days=parsed("STALE_DAYS", _positive_int, defaults.stale_days),
+        health_post=parsed("HEALTH_POST", _true_or_false, defaults.health_post),
         health_channel=env("HEALTH_CHANNEL") or defaults.health_channel,
     )
 

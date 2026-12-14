@@ -3125,7 +3125,7 @@ async def _run_renovate_health(repos: list[str], settings) -> bool:
     text = renovate_health.health_text(results)
     if text is None:
         log.info("Renovate health: every repo looks healthy")
-    elif not settings.post or _slack_app is None:
+    elif not settings.health_post or _slack_app is None:
         for line in text.splitlines():
             log.info("Renovate health (not posted): %s", line)
     else:
@@ -3261,7 +3261,8 @@ def _start_security_fix_owners() -> None:
     settings = security_fix_owners.load_settings()
     log.info(
         "Security fix owners job on for %s repo(s), weekdays at %s %s, "
-        "committers from the last %s days (%s); standup comments in %s (%s)",
+        "committers from the last %s days (%s); standup comments in %s (%s); "
+        "Renovate health in #%s (%s)",
         len(repos),
         settings.run_at.strftime("%H:%M"),
         settings.timezone.key,
@@ -3269,6 +3270,8 @@ def _start_security_fix_owners() -> None:
         "assigning" if settings.assign else "dry run",
         settings.discussion_repo,
         "posting" if settings.post else "logged only",
+        settings.health_channel,
+        "posting" if settings.health_post else "logged only",
     )
     _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
     asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006

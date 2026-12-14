@@ -5931,7 +5931,8 @@ async def test_renovate_health_runs_only_on_its_weekday(health):
 
 
 async def test_renovate_health_logs_in_a_dry_run(health, caplog):
-    settings = bot.security_fix_owners.Settings()
+    # The standup comment's switch doesn't turn on the health post.
+    settings = bot.security_fix_owners.Settings(post=True)
 
     with caplog.at_level("INFO"):
         assert await bot._run_renovate_health(["mitodl/a"], settings) is True
@@ -5952,7 +5953,7 @@ async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
         "run_sync",
         lambda *_: [bot.renovate_health.HealthResult("mitodl/a", error="403")],
     )
-    settings = bot.security_fix_owners.Settings(post=True)
+    settings = bot.security_fix_owners.Settings(health_post=True)
 
     assert await bot._run_renovate_health(["mitodl/a"], settings) is False
     (call,) = client.chat_postMessage.await_args_list

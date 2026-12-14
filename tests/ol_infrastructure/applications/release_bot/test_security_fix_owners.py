@@ -1256,7 +1256,8 @@ def test_a_critical_fix_still_counts_from_its_first_owner_or_report(repo):
 def test_load_settings_reads_the_health_settings(monkeypatch):
     monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_WEEKDAY", "Thursday")
     monkeypatch.setenv("SECURITY_FIX_OWNERS_STALE_DAYS", "10")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_POST", "true")
     monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_CHANNEL", "infra-alerts")
     assert so.load_settings() == so.Settings(
-        health_weekday=3, stale_days=10, health_channel="infra-alerts"
+        health_weekday=3, stale_days=10, health_post=True, health_channel="infra-alerts"
     )
