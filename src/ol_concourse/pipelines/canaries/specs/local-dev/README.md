@@ -20,7 +20,12 @@ writes state a production realm should never see:
 ## Running
 
 The stack needs `mit-learn`, `mitxonline` and `openedx` enabled, and the two seeds
-below run once:
+below run once. Until
+[mitodl/mitxonline#4426](https://github.com/mitodl/mitxonline/pull/4426) merges,
+the sibling `mitxonline` checkout has to include it, or the seed doesn't create
+the course the journey opens. Email verification has to be on, which is the
+default; a stack with the `verify_email` config set to `false` in
+`local-dev/infra/apps_infra` skips the verification step the journey waits for.
 
 ```bash
 tilt args -- --enabled_apps mit-learn,mitxonline,openedx
@@ -62,7 +67,8 @@ lehrer imports openedx-demo-course, whose `course.xml` is
 `release/ulmo`, `release/verawood` and `master`. MITx Online seeded the old
 devstack id, `course-v1:edX+DemoX+Demo_Course`, so its courseware URL pointed at a
 course the LMS doesn't have. That was the class of cross-service break this journey
-exists to catch. MITx Online's seed now uses the OpenedX id. On a stack seeded
-before that change, the journey can't find `course-v1:OpenedX+DemoX` until
+exists to catch.
+[mitodl/mitxonline#4426](https://github.com/mitodl/mitxonline/pull/4426) changes
+MITx Online's seed to the OpenedX id. On a stack seeded without that change, the journey can't find `course-v1:OpenedX+DemoX` until
 `seed-mitxonline-instance` runs again. The re-run adds it beside the old course
 rather than replacing it, so DEDP then lists both as required courses.

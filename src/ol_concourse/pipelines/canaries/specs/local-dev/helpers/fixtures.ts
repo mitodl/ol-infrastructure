@@ -18,10 +18,9 @@
  * - lehrer's `demo_course` bootstrap step (Tilt resource `edxapp-demo-course`)
  *   imports openedx-demo-course into the LMS, which declares that same id.
  *
- * MITx Online seeded the old devstack id, `course-v1:edX+DemoX+Demo_Course`,
- * until mitodl/mitxonline's "Seed the demo course under the id the LMS
- * imports". A stack seeded before that keeps the old course and has no
- * OpenedX one until the seed runs again. MITx Online's other seeded course,
+ * MITx Online seeds the old devstack id, `course-v1:edX+DemoX+Demo_Course`,
+ * until https://github.com/mitodl/mitxonline/pull/4426 merges. A stack seeded
+ * without that change has no OpenedX course until the seed runs again. MITx Online's other seeded course,
  * `course-v1:edX+E2E-101`, has no courseware in the LMS at all.
  */
 export const COURSE_READABLE_ID = "course-v1:OpenedX+DemoX"

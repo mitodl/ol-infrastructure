@@ -117,7 +117,11 @@ test.describe("local-dev new learner", () => {
     }
 
     // Back on the course page, the enrollment resumes by itself.
-    await expect(page).toHaveURL(new RegExp(`/courses/${encodeURIComponent(COURSE_READABLE_ID)}`))
+    // The id may come back percent-encoded or not after the round trip
+    // through Keycloak and onboarding, so compare the decoded path.
+    await expect(page).toHaveURL((url) =>
+      decodeURIComponent(url.pathname).startsWith(`/courses/${COURSE_READABLE_ID}`),
+    )
     await completeComplianceProfile(page)
 
     await expect(page).toHaveURL(/\/dashboard.*enrollment_status=success/, {
