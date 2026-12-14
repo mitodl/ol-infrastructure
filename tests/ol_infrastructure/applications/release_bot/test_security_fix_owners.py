@@ -538,11 +538,13 @@ def test_repo_owners_reports_an_assignee_github_dropped_and_nobody_replaced(repo
 
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
 
-    assert result.assignments == []
+    # alice stuck, so she is an owner and gets the comment; bob's slot is
+    # reported as unfilled.
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
         (5, "GitHub dropped bob")
     ]
-    fix.create_comment.assert_not_called()
+    fix.create_comment.assert_called_once()
 
 
 def test_repo_owners_replaces_a_dropped_team_member_for_the_whole_run(
@@ -585,7 +587,49 @@ def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
         (5, "GitHub dropped a, b, c")
     ]
-    fix.create_comment.assert_not_called()
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+
+
+def test_repo_owners_still_assigns_the_committer_when_no_replacement_is_left(
+    repo, monkeypatch
+):
+    """mbilal, dropped on #5, is planned again on #6 with nobody to replace him."""
+    monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
+    fixes = [_issue(n, f"Update {n} [SECURITY]") for n in (5, 6)]
+    for fix in fixes:
+        _drops(fix, "mbilal")
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["mbilal"])
+
+    second = fixes[1]
+    second.add_to_assignees.assert_called_once_with("alice")
+    assert [_logins(a) for a in result.assignments] == [("alice",), ("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "GitHub dropped mbilal"),
+        (6, "GitHub dropped mbilal"),
+    ]
+    assert "alice" in second.create_comment.call_args.args[0]
+
+
+def test_repo_owners_never_treats_an_existing_assignee_as_dropped(repo):
+    """Dave was dropped elsewhere this run but is already on #6: he stays."""
+    fixes = [
+        _issue(5, "Update 5 [SECURITY]"),
+        _issue(6, "Update 6 [SECURITY]", assignees=("dave",)),
+    ]
+    _drops(fixes[0], "dave")
+    _drops(fixes[1])
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice"), _commit("dave")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    assert _logins(result.assignments[-1]) == ("dave", "alice")
+    assert (6, "GitHub dropped dave") not in [
+        (pr.number, s) for pr, s in result.assign_failures
+    ]
 
 
 def test_team_members_dedupes_and_excludes_bots_and_non_developers(monkeypatch):

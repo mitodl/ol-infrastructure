@@ -774,10 +774,23 @@ def _repo_owners_sync(
     if not settings.assign:
         result.assignments = planned
         return result
+    _assign_all(result, planned, issues, team, committers, turns)
+    return result
+
+
+def _assign_all(  # noqa: PLR0913
+    result: RepoResult,
+    planned: list[Assignment],
+    issues: dict[int, Any],
+    team: list[str],
+    committers: list[Owner],
+    turns: Counter[str],
+) -> None:
+    """Assign *planned* on GitHub, recording what happened in *result*."""
     # People GitHub dropped in this repo, and every turn taken this run, so a
     # replacement is neither someone already dropped nor the busiest person.
     unassignable: set[str] = set()
-    taken = turns + Counter(o.login for a in planned for o in a.owners)
+    taken = turns + Counter(login for a in planned for login in a.new_logins())
     skip = {c.login for c in committers}
     for planned_assignment in planned:
         if not planned_assignment.new_logins():
@@ -795,9 +808,11 @@ def _repo_owners_sync(
             result.assign_failures.append((planned_assignment.pr, status))
             continue
         if dropped:
+            # A slot nobody could fill; whoever GitHub kept is still an owner.
             result.assign_failures.append(
                 (assignment.pr, f"GitHub dropped {', '.join(dropped)}")
             )
+        if not assignment.new_logins():
             continue
         result.assignments.append(assignment)
         try:
@@ -808,7 +823,6 @@ def _repo_owners_sync(
             log.exception("Security fix owners: failed to comment on %s", assignment.pr)
             status = str(getattr(exc, "status", None) or type(exc).__name__)
             result.comment_failures.append((assignment.pr, status))
-    return result
 
 
 def _assign(  # noqa: PLR0913
@@ -825,20 +839,25 @@ def _assign(  # noqa: PLR0913
     contractor whose team isn't granted it). Each one dropped is added to
     *unassignable* and replaced by the team member with the fewest *taken*
     turns, for up to _ASSIGN_TRIES calls. Returns the assignment as it ended
-    (only owners GitHub kept) and the dropped logins nobody replaced.
+    (existing assignees plus the owners GitHub kept) and, when that is short
+    of the plan, the people dropped from this PR.
     """
+    existing = set(assignment.pr.assignees)
     owners = list(assignment.owners)
-    kept: set[str] = set(assignment.pr.assignees)
-    dropped_here: list[str] = []
+    kept = set(existing)
+    lost: list[str] = []
     for _ in range(_ASSIGN_TRIES):
-        gone = [o.login for o in owners if o.login in unassignable]
+        gone = [
+            o.login
+            for o in owners
+            if o.login in unassignable and o.login not in existing
+        ]
         if gone:
             busy = skip | unassignable | {o.login for o in owners}
             fresh = _fallback_owners(team, busy, len(gone), taken)
             taken.update(o.login for o in fresh)
+            lost += [login for login in gone if login not in lost]
             owners = [o for o in owners if o.login not in gone] + fresh
-            if len(fresh) < len(gone):
-                break
         logins = [o.login for o in owners if o.login not in kept]
         if not logins:
             break
@@ -849,10 +868,10 @@ def _assign(  # noqa: PLR0913
         if dropped := [login for login in logins if login not in kept]:
             log.warning("Security fix owners: GitHub dropped %s on %s", dropped, issue)
             unassignable.update(dropped)
-            dropped_here += dropped
     final = tuple(o for o in owners if o.login in kept)
     short = len(final) < len(assignment.owners)
-    return replace(assignment, owners=final), dropped_here if short else []
+    lost += [o.login for o in owners if o.login not in kept and o.login not in lost]
+    return replace(assignment, owners=final), lost if short else []
 
 
 def repo_owners(
