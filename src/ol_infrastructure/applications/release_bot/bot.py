@@ -3117,7 +3117,10 @@ async def _post_security_follow_ups(results, settings) -> bool:
     logs the comment instead. Returns False when posting failed.
     """
     now = _now()
-    text = security_fix_owners.discussion_text(results, now)
+    # With assign off, the picks were never made, so the comment says so.
+    text = security_fix_owners.discussion_text(
+        results, now, assigned_for_real=settings.assign
+    )
     if text is None:
         return True
     if not settings.post:

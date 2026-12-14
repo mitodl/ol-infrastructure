@@ -40,8 +40,9 @@ libraries the release flow never touches, so reusing that App would extend
 the push path to all of them. Its key is also shared with every Concourse
 pipeline (`shared/github_app`). This App holds no bypass: read access plus
 Issues and Pull requests write (assigning a PR and commenting on it need
-Pull requests write; without it GitHub answers 403) and organization Members
-read (for the fallback teams). Its credentials are the
+Pull requests write; without it GitHub answers 403), organization Members
+read (for the fallback teams), and Discussions write for the standup comment,
+so it is also installed on `discussion_repo` (mitodl/hq). Its credentials are the
 `SECURITY_FIXES_GITHUB_APP_*` env vars; without them the job does not start.
 """
 
@@ -238,8 +239,7 @@ def _get_client() -> Github:
 @dataclass(frozen=True)
 class Owner:
     login: str
-    # The newest commit email, which slack_users.mention can resolve to a
-    # Slack account for the follow-up posts.
+    # The newest commit email from the window.
     email: str | None = None
     # Commits in the window; the most active person goes first on a tie.
     commits: int = field(default=0, compare=False)
@@ -604,9 +604,10 @@ def _stuck(
     settings: Settings,
 ) -> tuple[list[FollowUp], str | None]:
     """Return the fixes due a follow-up, and the last read error if any.
-    Without alerts every assigned fix still
-       gets its follow-up, on the non-Critical schedule; a fix whose assignment
-       history can't be read is left out and reported.
+
+    Without alerts every assigned fix still gets its follow-up, on the
+    non-Critical schedule; a fix whose assignment history can't be read is
+    left out and reported.
     """
     error = None
     try:
@@ -938,10 +939,12 @@ def _md(text: str) -> str:
     PR titles come from the repos: an `@scope/pkg` would mention a user or
     team, and brackets or HTML would become links or markup.
     """
-    for char in "\\`*_[]<>|#":
+    for char in "\\`*_[]<>|&":
         text = text.replace(char, f"\\{char}")
-    # A word joiner after @ stops GitHub from reading a mention.
-    return text.replace("@", "@\u2060")
+    # A word joiner after @ stops a mention, and after # an issue reference
+    # (a backslash doesn't: `\\#5` still links). `&` is escaped so `&#64;`
+    # can't decode to an @.
+    return text.replace("@", "@\u2060").replace("#", "#\u2060")
 
 
 def _pr_link(pr: FixPR) -> str:
@@ -952,7 +955,9 @@ def _pr_link(pr: FixPR) -> str:
 _OPEN_LIMIT = 10
 
 
-def discussion_text(results: list[RepoResult], now: datetime) -> str | None:
+def discussion_text(
+    results: list[RepoResult], now: datetime, *, assigned_for_real: bool = True
+) -> str | None:
     """Return the standup comment for this pass, or None when there is nothing.
 
     Two sections: the fixes assigned in this pass, and the fixes past due
@@ -980,7 +985,8 @@ def discussion_text(results: list[RepoResult], now: datetime) -> str | None:
             + ", ".join(o.login for o in a.owners)
             for a in assigned
         ]
-        lines += ["", *_section(f"Assigned today ({len(items)})", items, "####")]
+        title = "Assigned today" if assigned_for_real else "Would assign (dry run)"
+        lines += ["", *_section(f"{title} ({len(items)})", items, "####")]
     if follow_ups:
         lines += ["", f"#### Past due ({len(follow_ups)})"]
         critical = [
@@ -1049,7 +1055,7 @@ def _due_line(
 _DISCUSSIONS_QUERY = """
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    discussions(first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
+    discussions(first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes { id title url category { name } }
     }
   }

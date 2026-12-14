@@ -1045,7 +1045,12 @@ def test_discussion_text_is_none_when_nothing_happened():
 
 
 def test_discussion_text_lists_assigned_then_past_due():
-    new = so.FixPR("mitodl/repo", 7, "Update dependency @scope/pkg [SECURITY]", "u7")
+    new = so.FixPR(
+        "mitodl/repo",
+        7,
+        "Update dependency @scope/pkg [SECURITY] for #1 &#64;org",
+        "u7",
+    )
     owners = (so.Owner("alice"), so.Owner("tina", from_team=True))
     critical = so.FixPR("mitodl/repo", 4, "t", "u4", ("bob", "carol"))
     high = so.FixPR("mitodl/other", 9, "t", "u9", ("dave",))
@@ -1070,7 +1075,8 @@ def test_discussion_text_lists_assigned_then_past_due():
         "#### Assigned today (1)",
         "",
         # The title can't mention anyone or add markup; owners have no @.
-        "- [repo#7](u7) Update dependency @\u2060scope/pkg \\[SECURITY\\]: alice, tina",
+        "- [repo#7](u7) Update dependency @\u2060scope/pkg \\[SECURITY\\] for "
+        "#\u20601 \\&#\u206064;org: alice, tina",
         "",
         "#### Past due (3)",
         "",
@@ -1085,6 +1091,15 @@ def test_discussion_text_lists_assigned_then_past_due():
         "</details>",
     ]
     assert "@scope" not in text
+    assert "&#64;" not in text
+
+
+def test_discussion_text_says_would_assign_when_assigning_is_off():
+    pr = so.FixPR("mitodl/repo", 4, "t", "u4")
+    result = so.RepoResult("mitodl/repo", [so.Assignment(pr, (so.Owner("al"),))])
+    text = so.discussion_text([result], NOW, assigned_for_real=False)
+    assert "#### Would assign (dry run) (1)" in text
+    assert "Assigned today" not in text
 
 
 def test_discussion_text_shows_owners_assigned_in_this_pass_on_a_past_due_fix():
