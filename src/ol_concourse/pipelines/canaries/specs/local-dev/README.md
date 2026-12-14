@@ -1,7 +1,9 @@
 # local-dev journeys
 
 **Target:** the k3d + Tilt stack in [`local-dev/`](../../../../../../local-dev/README.md), e.g.
-<https://learn.mit.test>. Never a deployed environment.
+<https://learn.mit.test>. Never a deployed environment: the spec skips itself
+unless `CANARY_MAILPIT_URL` is set, so a plain `npm run canary` never runs it,
+and it refuses a `CANARY_BASE_URL` outside the reserved `.test` TLD.
 **Owner:** MIT Open Learning infrastructure / devops
 
 These are not canaries. Nothing schedules them: `pipeline.py` has no `CanaryParams`
@@ -55,8 +57,9 @@ with a random password it never needs again.
 |---|---|---|
 | `signup-enroll-start.spec.ts` | `course-v1:OpenedX+DemoX` in MITx Online, with an open run that has a free (audit) track | `seed-mitxonline-instance` (MITx Online's `seed_local_instance`) |
 | `signup-enroll-start.spec.ts` | Courseware in the LMS under the same run id, `course-v1:OpenedX+DemoX+DemoCourse` | `edxapp-demo-course` (lehrer's `demo_course` step) |
+| `signup-enroll-start.spec.ts` | At least one organization in the `olapps` realm, without which Keycloak's organization-aware browser flow skips the email-first screen the spec starts on | The placeholder `org.test` organization in `create_olapps_dev_realm` (`local-dev/infra/modules/keycloak.py`) |
 
-Both are seeded from code, so a missing one is a seed that wasn't run or has
+All of these are seeded from code, so a missing one is a seed that wasn't run or has
 changed. It is never live content drifting. The course title is read off the
 course page, not pinned.
 

@@ -8,6 +8,23 @@ import { waitForMessage } from "./helpers/mailpit"
 // onboarding, the compliance profile and the LMS's first login. Local-dev only;
 // see ../README.md for why this cannot run against a deployed environment.
 
+// `npm run canary` collects every spec under specs/, so this one opts in on
+// CANARY_MAILPIT_URL and refuses any target outside the reserved .test TLD,
+// which no deployed environment can have. Without both, a run aimed at a
+// deployed property would submit its registration form before failing.
+test.skip(
+  !process.env.CANARY_MAILPIT_URL,
+  "local-dev only: set CANARY_MAILPIT_URL to run it (see ../README.md)",
+)
+if (
+  process.env.CANARY_MAILPIT_URL &&
+  !new URL(process.env.CANARY_BASE_URL ?? "").hostname.endsWith(".test")
+) {
+  throw new Error(
+    `CANARY_BASE_URL must be a local-dev .test host, got ${process.env.CANARY_BASE_URL}`,
+  )
+}
+
 const REDIRECT_TIMEOUT = 30_000
 
 // The verification link Keycloak mails. Matched on the action-token path rather
