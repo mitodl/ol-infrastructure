@@ -40,7 +40,7 @@ dependencies = [
   "pulumi-azure-native>=3.19.0,<4",
   "packaging>=24.2",
   "kubernetes>=34.1.0",
-  "ol-parliament>=1.7.0",
+  "ol-parliament>=1.8.0",
   "cyclopts>=4.4.0",
   "requests>=2.32,<3",
   "pulumi-qdrant-cloud",
@@ -408,6 +408,7 @@ required-version = ">=0.9.17"
 
 [tool.uv.exclude-newer-package]
 ol-concourse = "0d"
+ol-parliament = "0d"
 django-aqueduct = "0d"
 edx-sysadmin = "0d"
 edx-username-changer = "0d"
