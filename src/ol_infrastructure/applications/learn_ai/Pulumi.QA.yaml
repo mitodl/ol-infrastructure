@@ -36,9 +36,9 @@ config:
     # Reads support replies the phrase lists miss (learn-ai#209). QA only until
     # an off-list reply is checked in Opik here.
     AI_SUPPORT_DECISION_MODEL: "azure-decision:Decision-1.1"
-    # Support ticket routing (learn-ai#218). On unless the
-    # support_ticket_routing_enabled PostHog flag says off: MITOL_FEATURES_DEFAULT
-    # is true, so a missing flag or a PostHog outage leaves routing on.
+    # Support ticket routing (learn-ai#218). Off unless the
+    # support_ticket_routing_enabled PostHog flag says on: a missing flag or a
+    # PostHog outage leaves routing off (learn-ai#256).
     AI_TICKET_CLASSIFIER: "azure-decision:Decision-1.1"
     # Contact us support intake (hq#13712). The odl1791467332 sandbox. Field ids
     # and the OAuth credentials in SOPS are a matched pair -- both must come
