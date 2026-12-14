@@ -530,7 +530,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # Learn AI [END]
 
     create_jupyterhub_client(
-        realm_id="olapps",
+        realm_id=ol_apps_realm.realm,
         hosts=keycloak_realm_config.require_object("olapps-jupyterhub-hosts"),
         keycloak_url=keycloak_url,
         session_secret_for=session_secret_for,

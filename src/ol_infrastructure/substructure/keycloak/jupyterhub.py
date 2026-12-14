@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
-from pulumi import Output, ResourceOptions
+from pulumi import Input, Output, ResourceOptions
 
 from bridge.lib.constants import (
     JUPYTERHUB_OIDC_VAULT_PATH,
@@ -33,7 +33,7 @@ JUPYTERHUB_DEFAULT_SCOPES = ["basic", "email"]
 
 def create_jupyterhub_client(  # noqa: PLR0913
     *,
-    realm_id: str,
+    realm_id: Input[str],
     hosts: list[str],
     keycloak_url: str,
     session_secret_for: Callable[[str], str],
@@ -42,7 +42,8 @@ def create_jupyterhub_client(  # noqa: PLR0913
 ) -> keycloak.openid.Client:
     """Create JupyterHub's client and the Vault path its gateway reads.
 
-    :param realm_id: The olapps realm.
+    :param realm_id: The olapps realm, as the realm resource's ``realm`` output so
+        nothing here runs before the realm exists.
     :param hosts: The JupyterHub hosts the gateway logs learners in on.
     :param keycloak_url: Keycloak's base URL.
     :param session_secret_for: Derives a Vault path's gateway session key.
@@ -84,13 +85,14 @@ def create_jupyterhub_client(  # noqa: PLR0913
         "olapps-jupyterhub-client-vault-oidc-credentials",
         path=vault_path,
         data_json=Output.all(
-            url=f"{keycloak_url}/realms/{realm_id}",
+            url=client.realm_id.apply(lambda realm: f"{keycloak_url}/realms/{realm}"),
             client_id=client.client_id,
             client_secret=client.client_secret,
             secret=session_secret_for(vault_path),
-            realm_id=realm_id,
-            realm_name=realm_id,
-            realm_public_key=fetch_realm_public_key(realm_id),
+            realm_id=client.realm_id,
+            realm_name=client.realm_id,
+            # Fetched over HTTP, so it has to wait for the realm to exist.
+            realm_public_key=client.realm_id.apply(fetch_realm_public_key),
         ).apply(json.dumps),
     )
     return client

@@ -27,6 +27,7 @@ from ol_infrastructure.substructure.keycloak.learner_records import (
     create_learner_records_clients,
     parse_learner_records_clients,
 )
+from tests.ol_infrastructure.recording_mocks import KeycloakRecordingMocks
 
 ORG_A = "8f14e45f-ceea-467a-9c1b-2f4b9c0a3d21"
 ORG_B = "3e1a9c74-5b2d-4f88-9a01-7c6de2b4f019"
@@ -85,29 +86,10 @@ class TestParseLearnerRecordsClients:
             parse_learner_records_clients([_entry(), _entry(organizations=[ORG_B])])
 
 
-class _RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self) -> None:
-        self.resources: list[pulumi.runtime.MockResourceArgs] = []
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources.append(args)
-        outputs = dict(args.inputs)
-        if args.typ == "keycloak:openid/client:Client":
-            outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
-        return [f"{args.name}_id", outputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):  # noqa: ARG002
-        return {}
-
-    def of_type(self, typ: str) -> list[pulumi.runtime.MockResourceArgs]:
-        """Return the registered resources of one Pulumi type."""
-        return [r for r in self.resources if r.typ == typ]
-
-
 @pytest.fixture
 def mocks():
     """Record every resource the helper registers."""
-    recording = _RecordingMocks()
+    recording = KeycloakRecordingMocks()
     pulumi.runtime.set_mocks(recording, preview=False)
     return recording
 
@@ -134,17 +116,17 @@ def test_client_is_client_credentials_only(mocks):
     _create(parse_learner_records_clients([_entry()]))
 
     (client,) = mocks.of_type("keycloak:openid/client:Client")
-    assert client.inputs["clientId"] == "learner-records-contoso-lms"
-    assert client.inputs["serviceAccountsEnabled"] is True
-    assert client.inputs["standardFlowEnabled"] is False
-    assert client.inputs["implicitFlowEnabled"] is False
-    assert client.inputs["directAccessGrantsEnabled"] is False
-    assert client.inputs["accessTokenLifespan"] == "300"
+    assert client["clientId"] == "learner-records-contoso-lms"
+    assert client["serviceAccountsEnabled"] is True
+    assert client["standardFlowEnabled"] is False
+    assert client["implicitFlowEnabled"] is False
+    assert client["directAccessGrantsEnabled"] is False
+    assert client["accessTokenLifespan"] == "300"
 
     (defaults,) = mocks.of_type(
         "keycloak:openid/clientDefaultScopes:ClientDefaultScopes"
     )
-    assert defaults.inputs["defaultScopes"] == [
+    assert defaults["defaultScopes"] == [
         "basic",
         LEARNER_RECORDS_READ_SCOPE,
     ]
@@ -157,12 +139,12 @@ def test_organizations_claim_is_json_typed_and_access_token_only(mocks):
     (mapper,) = mocks.of_type(
         "keycloak:openid/hardcodedClaimProtocolMapper:HardcodedClaimProtocolMapper"
     )
-    assert mapper.inputs["claimName"] == ORGANIZATIONS_CLAIM
-    assert mapper.inputs["claimValueType"] == "JSON"
-    assert json.loads(mapper.inputs["claimValue"]) == sorted([ORG_A, ORG_B])
-    assert mapper.inputs["addToAccessToken"] is True
-    assert mapper.inputs["addToIdToken"] is False
-    assert mapper.inputs["addToUserinfo"] is False
+    assert mapper["claimName"] == ORGANIZATIONS_CLAIM
+    assert mapper["claimValueType"] == "JSON"
+    assert json.loads(mapper["claimValue"]) == sorted([ORG_A, ORG_B])
+    assert mapper["addToAccessToken"] is True
+    assert mapper["addToIdToken"] is False
+    assert mapper["addToUserinfo"] is False
 
 
 def test_access_end_date_claim_only_when_set(mocks):
@@ -179,9 +161,7 @@ def test_access_end_date_claim_only_when_set(mocks):
     mappers = mocks.of_type(
         "keycloak:openid/hardcodedClaimProtocolMapper:HardcodedClaimProtocolMapper"
     )
-    end_dates = [
-        m.inputs for m in mappers if m.inputs["claimName"] == ACCESS_END_DATE_CLAIM
-    ]
+    end_dates = [m for m in mappers if m["claimName"] == ACCESS_END_DATE_CLAIM]
     assert len(end_dates) == 1
     assert end_dates[0]["claimValue"] == "2027-06-30"
 
@@ -195,7 +175,7 @@ def test_secret_version_drives_secret_rotation(mocks):
     )
 
     rotation = {
-        c.inputs["clientId"]: c.inputs["clientSecretRegenerateWhenChanged"]
+        c["clientId"]: c["clientSecretRegenerateWhenChanged"]
         for c in mocks.of_type("keycloak:openid/client:Client")
     }
     assert rotation == {
@@ -209,13 +189,13 @@ def test_read_scope_adds_the_api_audience(mocks):
     _create([])
 
     (scope,) = mocks.of_type("keycloak:openid/clientScope:ClientScope")
-    assert scope.inputs["name"] == LEARNER_RECORDS_READ_SCOPE
-    assert scope.inputs["includeInTokenScope"] is True
+    assert scope["name"] == LEARNER_RECORDS_READ_SCOPE
+    assert scope["includeInTokenScope"] is True
     (audience,) = mocks.of_type(
         "keycloak:openid/audienceProtocolMapper:AudienceProtocolMapper"
     )
-    assert audience.inputs["includedClientAudience"] == "ol-analytics-api-client"
-    assert audience.inputs["addToAccessToken"] is True
+    assert audience["includedClientAudience"] == "ol-analytics-api-client"
+    assert audience["addToAccessToken"] is True
     assert mocks.of_type("keycloak:openid/client:Client") == []
 
 
@@ -224,12 +204,10 @@ def test_vault_secret_carries_what_the_partner_needs(mocks):
     _create(parse_learner_records_clients([_entry()]))
 
     (secret,) = mocks.of_type("vault:generic/secret:Secret")
-    assert secret.inputs["path"] == (
-        "secret-operations/sso/learner-records/contoso-lms"
-    )
+    assert secret["path"] == ("secret-operations/sso/learner-records/contoso-lms")
     # client_secret is a secret Output, so Pulumi marks the whole document
     # secret and the mock receives it wrapped.
-    data = json.loads(secret.inputs["dataJson"]["value"])
+    data = json.loads(secret["dataJson"]["value"])
     assert data["client_id"] == "learner-records-contoso-lms"
     assert data["token_url"] == (
         "https://sso-qa.ol.mit.edu/realms/olapps/protocol/openid-connect/token"  # noqa: S105
@@ -244,5 +222,5 @@ def test_vault_secret_carries_the_access_end_date(mocks):
     _create(parse_learner_records_clients([_entry(access_end_date="2027-06-30")]))
 
     (secret,) = mocks.of_type("vault:generic/secret:Secret")
-    data = json.loads(secret.inputs["dataJson"]["value"])
+    data = json.loads(secret["dataJson"]["value"])
     assert data["access_end_date"] == "2027-06-30"
