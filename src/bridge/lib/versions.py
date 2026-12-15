@@ -11,7 +11,7 @@ KEYCLOAK_VERSION = "26.8.2"
 # renovate: datasource=docker depName=leek packageName=kodhive/leek
 LEEK_VERSION = "0.7.7"
 # renovate: datasource=docker depName=meilisearch packageName=getmeili/meilisearch
-MEILISEARCH_VERSION = "v1.60.0"
+MEILISEARCH_VERSION = "v1.60.1"
 # renovate: datasource=helm depName=open-metadata packageName=openmetadata registryUrl=https://helm.open-metadata.org
 OPEN_METADATA_VERSION = "2.1.1"
 # renovate: datasource=docker depName=openapi-generator-cli packageName=openapitools/openapi-generator-cli
@@ -29,7 +29,7 @@ VECTOR_VERSION = "0.40.1"
 # renovate: datasource=helm depName=airbyte packageName=airbyte registryUrl=https://airbytehq.github.io/charts
 AIRBYTE_CHART_VERSION = "2.6.0"
 # renovate: datasource=helm depName=superset packageName=superset registryUrl=https://apache.github.io/superset
-SUPERSET_CHART_VERSION = "0.23.0"
+SUPERSET_CHART_VERSION = "0.23.1"
 # renovate: datasource=helm depName=tika packageName=tika registryUrl=https://apache.jfrog.io/artifactory/tika
 TIKA_CHART_VERSION = "3.2.2"
 # The Stripe-written PayPal adapter, run unmodified from the vendor image
@@ -124,7 +124,7 @@ CLICKHOUSE_SERVER_VERSION = "26.3.64.10001.altinitystable"
 # renovate: datasource=docker depName=clickhouse/clickhouse-keeper packageName=clickhouse/clickhouse-keeper
 CLICKHOUSE_KEEPER_VERSION = "26.11-alpine"
 # renovate: datasource=helm depName=traefik packageName=traefik registryUrl=https://traefik.github.io/charts
-TRAEFIK_CHART_VERSION = "43.1.0"
+TRAEFIK_CHART_VERSION = "43.3.0"
 # renovate: datasource=helm depName=vantage-kubernetes-agent packageName=vantage-kubernetes-agent registryUrl=https://vantage-sh.github.io/helm-charts
 VANTAGE_K8S_AGENT_CHART_VERSION = "1.10.3"
 # renovate: datasource=helm depName=vault-secrets-operator packageName=vault-secrets-operator registryUrl=https://helm.releases.hashicorp.com
@@ -160,7 +160,7 @@ LOKI_CHART_VERSION = "7.7.0"
 # renovate: datasource=helm depName=mimir-distributed packageName=mimir-distributed registryUrl=https://grafana.github.io/helm-charts
 MIMIR_DISTRIBUTED_CHART_VERSION = "6.2.3"
 # renovate: datasource=docker depName=pdc-agent packageName=grafana/pdc-agent
-PDC_AGENT_VERSION = "0.0.70"
+PDC_AGENT_VERSION = "0.0.72"
 # renovate: datasource=helm depName=dcgm-exporter packageName=dcgm-exporter registryUrl=https://nvidia.github.io/dcgm-exporter/helm-charts
 NVIDIA_DCGM_EXPORTER_CHART_VERSION = "4.10.0"
 # renovate: datasource=helm depName=nvidia-device-plugin packageName=nvidia-device-plugin registryUrl=https://nvidia.github.io/k8s-device-plugin
@@ -182,11 +182,11 @@ TYPESENSE_OPERATOR_CHART_VERSION = "0.4.2"
 # renovate: datasource=helm depName=vertical-pod-autoscaler packageName=vertical-pod-autoscaler registryUrl=https://kubernetes.github.io/autoscaler
 VPA_CHART_VERSION = "0.18.0"
 # renovate: datasource=docker depName=toolhive-operator-crds packageName=ghcr.io/stacklok/toolhive/toolhive-operator-crds
-TOOLHIVE_OPERATOR_CRDS_CHART_VERSION = "0.78.0"
+TOOLHIVE_OPERATOR_CRDS_CHART_VERSION = "0.80.0"
 # renovate: datasource=docker depName=toolhive-operator packageName=ghcr.io/stacklok/toolhive/toolhive-operator
 TOOLHIVE_OPERATOR_CHART_VERSION = "0.79.1"
 # renovate: datasource=docker depName=mcp-grafana packageName=grafana/mcp-grafana
-MCP_GRAFANA_VERSION = "2.5.0"
+MCP_GRAFANA_VERSION = "2.6.0"
 # ToolHive-built npx wrapper image for the Sentry MCP server (getsentry/sentry-mcp
 # self-hosted stdio mode). Tag tracks the dockyard build, not the upstream npm pkg.
 # renovate: datasource=docker depName=sentry-mcp-server packageName=ghcr.io/stacklok/dockyard/npx/sentry-mcp-server
@@ -194,7 +194,7 @@ MCP_SENTRY_VERSION = "0.51.0"
 # ToolHive-built npx wrapper image for the Context7 MCP server (upstash/context7
 # stdio mode). Tag tracks the dockyard build, not the upstream npm pkg.
 # renovate: datasource=docker depName=context7 packageName=ghcr.io/stacklok/dockyard/npx/context7
-MCP_CONTEXT7_VERSION = "4.9.2"
+MCP_CONTEXT7_VERSION = "4.9.9"
 # AWS's official SigV4 proxy image, the stdio bridge to the managed AWS MCP Server
 # endpoint. Image tags track the PyPI package (mcp-proxy-for-aws) one-for-one.
 # renovate: datasource=docker depName=mcp-proxy-for-aws packageName=public.ecr.aws/mcp-proxy-for-aws/mcp-proxy-for-aws
@@ -204,7 +204,7 @@ MCP_PROXY_FOR_AWS_VERSION = "2.0.1"
 # or nothing in these places; everything local-dev shares with a deployed stack
 # reads the deployed constant above instead.
 # renovate: datasource=helm depName=cloudnative-pg packageName=cloudnative-pg registryUrl=https://cloudnative-pg.github.io/charts
-CNPG_CHART_VERSION = "0.29.2"
+CNPG_CHART_VERSION = "0.30.0"
 # The local-pg Cluster's image. Without it the operator applies its own default,
 # which moves with the chart above (17.2 under 0.23.0, 18.4 under 0.29.0), so a
 # chart bump would give new clusters a different Postgres major from existing
@@ -218,9 +218,9 @@ OPENSEARCH_CHART_VERSION = "3.11.0"
 # renovate: datasource=docker depName=valkey packageName=valkey/valkey
 VALKEY_VERSION = "7.2.17-alpine"
 # renovate: datasource=docker depName=mailpit packageName=axllent/mailpit
-MAILPIT_VERSION = "v1.34.1"
+MAILPIT_VERSION = "v1.35.1"
 # renovate: datasource=docker depName=litellm packageName=ghcr.io/berriai/litellm
-LITELLM_VERSION = "1.113.2"
+LITELLM_VERSION = "1.113.5"
 # Keep this on a plain release tag. Renovate never proposes an update from a
 # prerelease pin (a -rc.N suffix only matches the same suffix), and the same
 # rule keeps it from proposing the -preview.N tags RustFS also publishes.
@@ -231,7 +231,7 @@ LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
 MIMIR_VERSION = "3.2.7"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
-ALLOY_VERSION = "v1.22.1"
+ALLOY_VERSION = "v1.23.0"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
 GRAFANA_VERSION = "13.4.0"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
@@ -239,4 +239,4 @@ GRAFANA_VERSION = "13.4.0"
 HINDSIGHT_VERSION = "1.3.2-slim"
 # The stock uv image the Hindsight forget job runs its locked script on.
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
-UV_IMAGE_TAG = "0.13.14-python3.13-trixie-slim"
+UV_IMAGE_TAG = "0.13.15-python3.13-trixie-slim"

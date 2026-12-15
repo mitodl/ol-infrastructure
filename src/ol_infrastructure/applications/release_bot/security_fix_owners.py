@@ -6,9 +6,14 @@ pilot repos, and nobody owns them, so they sit for weeks
 owners: people with commits on the repo's default branch in the last 90 days,
 bots and non-developers excluded, taken in turn. When a repo has fewer than
 two, random members of the fallback teams (FALLBACK_OWNER_TEAMS) fill the
-gap. It assigns them on GitHub,
-which notifies them, and comments on the PR saying why. The two are equal
-owners; there is no primary.
+gap. A repo in REPO_OWNERS instead always takes its owners from that list,
+in turn. It assigns them on GitHub,
+which notifies them, and comments on the PR saying why. The first owner is
+the primary, who does the work; the second is the backup, who steps in when
+the primary is out. An assignee already on the PR stays primary. GitHub lists
+assignees in no particular order, so the primary is read back as the first
+current assignee in the PR's assignment history; the job assigns the primary
+first, and its PR comment names both roles.
 
 Each pass leaves one comment on that day's standup discussion in
 `discussion_repo` (the Check-ins post hq's standup workflow opens the day
@@ -50,6 +55,7 @@ import json
 import logging
 import os
 import random
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -261,6 +267,23 @@ def _get_client() -> Github:
     return _client
 
 
+def repo_owner_overrides() -> dict[str, list[str]]:
+    """Return the repos whose owners come from a fixed list, not committers."""
+    raw = os.environ.get("SECURITY_FIX_REPO_OWNERS", "").strip() or "{}"
+    try:
+        owners = json.loads(raw)
+    except ValueError:
+        owners = None
+    if not isinstance(owners, dict) or not all(
+        isinstance(v, list) and all(isinstance(x, str) for x in v)
+        for v in owners.values()
+    ):
+        # Like fallback_teams: a bad value degrades to committers everywhere.
+        log.warning("SECURITY_FIX_REPO_OWNERS=%r is invalid; using none", raw)
+        return {}
+    return owners
+
+
 @dataclass(frozen=True)
 class Owner:
     login: str
@@ -324,6 +347,9 @@ class RepoResult:
     assign_failures: list[tuple[FixPR, str]] = field(default_factory=list)
     # Assigned, but the explanatory comment failed (e.g. the App can't comment).
     comment_failures: list[tuple[FixPR, str]] = field(default_factory=list)
+    # Each open fix's highest severity among the open alerts it fixes, by PR
+    # number; a fix that matches no open alert is left out.
+    severities: dict[int, str] = field(default_factory=dict)
 
 
 def is_fix_title(title: str) -> bool:
@@ -335,7 +361,12 @@ def is_fix_title(title: str) -> bool:
     maintenance". So match without case.
     """
     title = title.lower()
-    return "[security]" in title or "lock file maintenance" in title
+    return "[security]" in title or is_lockfile_title(title)
+
+
+def is_lockfile_title(title: str) -> bool:
+    """Return whether a Renovate PR title is a lock file refresh."""
+    return "lock file maintenance" in title.lower()
 
 
 def _is_bot(user: Any) -> bool:
@@ -491,7 +522,7 @@ def fixes_alert(title: str, alert: Any, changed: frozenset[str] = frozenset()) -
     # package, so its alerts read as having no fix PR; match on the PR's
     # changed files if Renovate groups security updates.
     title = title.lower()
-    if "lock file maintenance" in title:
+    if is_lockfile_title(title):
         return (
             alert.dependency.relationship != "direct"
             and alert.dependency.manifest_path in changed
@@ -528,20 +559,28 @@ query($id: ID!) {
 """
 
 
-def _assigned_at(issue: Any) -> tuple[datetime, datetime] | None:
-    """Return when *issue*'s current assignees were first and last assigned.
+def _assigned_at(issue: Any) -> tuple[datetime, datetime, tuple[str, ...]] | None:
+    """Return when *issue*'s current assignees were first and last assigned,
+    and those assignees in the order they were first assigned (primary first).
 
     None when no assignment of a current assignee is in the timeline.
     """
     current = {user.login for user in issue.assignees}
     _, data = issue.requester.graphql_query(_ASSIGNED_QUERY, {"id": issue.node_id})
     node = data["data"]["node"] or {}
-    times = [
-        datetime.fromisoformat(item["createdAt"])
+    events = [
+        (datetime.fromisoformat(item["createdAt"]), login)
         for item in node.get("timelineItems", {}).get("nodes", [])
-        if (item.get("assignee") or {}).get("login") in current
+        if (login := (item.get("assignee") or {}).get("login")) in current
     ]
-    return (min(times), max(times)) if times else None
+    if not events:
+        return None
+    times = [at for at, _ in events]
+    # The timeline is oldest first. Someone unassigned and assigned again is
+    # current because of their latest assignment, so that one sets their place.
+    latest = {str(login): n for n, (_, login) in enumerate(events)}
+    order: tuple[str, ...] = tuple(sorted(latest, key=latest.__getitem__))
+    return min(times), max(times), order
 
 
 def _alerts_fixed(
@@ -552,7 +591,7 @@ def _alerts_fixed(
     fixed = {}
     for issue in open_fixes:
         changed: frozenset[str] = frozenset()
-        if alerts and "lock file maintenance" in issue.title.lower():
+        if alerts and is_lockfile_title(issue.title):
             try:
                 pr = repo.get_pull(issue.number)
                 changed = frozenset(f.filename for f in pr.get_files())
@@ -580,6 +619,7 @@ def _follow_up(
         (a.created_at for a in fixed if _severity(a) == severity), default=None
     )
     assigned_at = last_assigned = None
+    order: tuple[str, ...] = ()
     if issue.assignees:
         try:
             times = _assigned_at(issue)
@@ -590,7 +630,7 @@ def _follow_up(
             if times is None:
                 error = f"#{issue.number}: no assignment found"
             else:
-                assigned_at, last_assigned = times
+                assigned_at, last_assigned, order = times
     if assigned_at is None:
         # No owners, or none readable. Its alert counts as having a fix
         # PR, so an urgent one is followed up here on the alert's clock,
@@ -617,13 +657,11 @@ def _follow_up(
         )
     if not due:
         return None, error
-    pr = FixPR(
-        repo_slug,
-        issue.number,
-        issue.title,
-        issue.html_url,
-        tuple(user.login for user in issue.assignees),
-    )
+    logins = tuple(user.login for user in issue.assignees)
+    if assigned_at is not None:
+        # Primary first: the order they were assigned, not GitHub's listing.
+        logins = (*order, *(login for login in logins if login not in order))
+    pr = FixPR(repo_slug, issue.number, issue.title, issue.html_url, logins)
     return FollowUp(pr, assigned_at, severity, reported_at), error
 
 
@@ -633,8 +671,9 @@ def _stuck(
     open_fixes: list[Any],
     now: datetime,
     settings: Settings,
-) -> tuple[list[FollowUp], str | None]:
-    """Return the fixes due a follow-up, and the last read error if any.
+) -> tuple[list[FollowUp], str | None, dict[int, str]]:
+    """Return the fixes due a follow-up, the last read error if any, and each
+    open fix's highest severity by PR number.
 
     Without alerts every assigned fix still gets its follow-up, on the
     non-Critical schedule; a fix whose assignment history can't be read is
@@ -650,6 +689,11 @@ def _stuck(
     fixed, files_error = _alerts_fixed(repo, open_fixes, alerts)
     error = files_error or error
     follow_ups = []
+    severities = {
+        number: severity
+        for number, alerts in fixed.items()
+        if (severity := _highest(_severity(a) for a in alerts))
+    }
     for issue in open_fixes:
         follow_up, issue_error = _follow_up(
             issue, repo_slug, fixed[issue.number], now, settings
@@ -657,15 +701,22 @@ def _stuck(
         error = issue_error or error
         if follow_up is not None:
             follow_ups.append(follow_up)
-    return follow_ups, error
+    return follow_ups, error, severities
 
 
 def owner_comment(assignment: Assignment) -> str:
     """Return the PR comment telling the owners why they were assigned."""
-    names, verb = _names(assignment.owners)
+    primary, *backup = assignment.owners
     comment = (
-        f"{names} {verb} assigned to this dependency update ({_TRACKING_ISSUE}). "
-        "Please review and merge it, or comment here if it can't go in."
+        f"@{primary.login} owns this dependency update ({_TRACKING_ISSUE})"
+        + (f", with @{backup[0].login} as backup" if backup else "")
+        + f". @{primary.login}: please review and merge it, or comment here if "
+        "it can't go in."
+        + (
+            f" @{backup[0].login}: please step in if @{primary.login} is out."
+            if backup
+            else ""
+        )
     )
     if team := [o for o in assignment.owners if o.from_team]:
         names, _ = _names(team)
@@ -720,7 +771,7 @@ def _repo_owners_sync(
     result = RepoResult(repo_slug)
     # Before assigning, so a fix assigned in this pass isn't due a follow-up.
     try:
-        result.follow_ups, result.follow_up_error = _stuck(
+        result.follow_ups, result.follow_up_error, result.severities = _stuck(
             repo, repo_slug, open_fixes, now, settings
         )
     except Exception as exc:
@@ -739,13 +790,17 @@ def _repo_owners_sync(
     # fallback teams must pass its assignee check. Team members skip it: under
     # the App's token it says no to anyone whose org membership is private.
     members = set(team)
-    committers = [
-        owner
-        for owner in recent_committers(
-            repo.get_commits(since=since), never_owner_logins()
-        )
-        if owner.login in members or repo.has_in_assignees(owner.login)
-    ]
+    if fixed := repo_owner_overrides().get(repo_slug):
+        # A fixed list stands in for the committers, never-owners included.
+        committers = [Owner(login) for login in fixed]
+    else:
+        committers = [
+            owner
+            for owner in recent_committers(
+                repo.get_commits(since=since), never_owner_logins()
+            )
+            if owner.login in members or repo.has_in_assignees(owner.login)
+        ]
     fallback: list[Owner] = []
     # With two or more committers every PR is planned without the teams
     # (they can still replace someone GitHub drops, in _assign_all).
@@ -880,12 +935,19 @@ def _assign(  # noqa: PLR0913
         if not logins:
             break
         try:
-            issue.add_to_assignees(*logins)
+            # The first in its own call, so the PR's history shows the primary
+            # assigned first (read back by _assigned_at on later runs).
+            issue.add_to_assignees(logins[0])
+            if logins[1:]:
+                issue.add_to_assignees(*logins[1:])
         except Exception:
-            if not attempt:
+            now_kept = {user.login for user in issue.assignees}
+            if not attempt and now_kept <= kept:
                 raise
-            # Earlier tries already assigned people; keep them as owners.
+            # Someone was already assigned (this try or an earlier one); keep
+            # them as owners.
             log.exception("Security fix owners: failed to assign %s", issue)
+            kept = now_kept
             break
         # add_to_assignees refreshes the issue from GitHub's reply, which
         # leaves out anyone GitHub dropped instead of rejecting.
@@ -984,18 +1046,47 @@ def _pr_link(pr: FixPR) -> str:
 
 # Above this many PRs a section is collapsed, e.g. on the first live day.
 _OPEN_LIMIT = 10
+_POLICY = "https://engineering.ol.mit.edu/policies/vulnerability-management/"
+# Renovate's title wrapping, e.g. "chore(deps): update dependency x [security]".
+_TITLE_NOISE = re.compile(r"^\w+\(deps\):\s*|\s*\[security\]\s*$", re.IGNORECASE)
+
+
+def _intro(settings: Settings) -> str:
+    """Return the comment's opening note, for developers new to this job."""
+    return (
+        "_Each open Renovate security fix gets a primary owner and a backup, "
+        "taken in turn from the people who work on the repo. Primary: review and "
+        "merge it, or comment "
+        "on the PR if it can't go in. Backup: step in if the primary is out. "
+        "Severity is the worst alert the PR fixes; the "
+        f"[Vulnerability Management Policy]({_POLICY}) (VM-4) gives Critical "
+        "fixes 7 days and High 30 days from the report to reach Production. "
+        f"Past due means a Critical still open {settings.critical_follow_up_days} "
+        f"days after its report, or a High still open {settings.follow_up_days} "
+        "days after it was last assigned._"
+    )
 
 
 def discussion_text(
-    results: list[RepoResult], now: datetime, *, assigned_for_real: bool = True
+    results: list[RepoResult],
+    now: datetime,
+    *,
+    assigned_for_real: bool = True,
+    settings: Settings | None = None,
 ) -> str | None:
     """Return the standup comment for this pass, or None when there is nothing.
 
-    Two sections: the fixes assigned in this pass, and the fixes past due
-    (Critical shown, High collapsed). A High fix that got owners in this pass
-    starts its follow_up_days over, so it is only listed as assigned; a
-    Critical one stays past due, since VM-4 counts from the report.
+    Two sections: the fixes assigned in this pass, grouped by owner, and the
+    fixes past due (Critical shown, High collapsed). A High fix that got owners
+    in this pass starts its follow_up_days over, so it is only listed as
+    assigned; a Critical one stays past due, since VM-4 counts from the report.
     """
+    settings = settings or Settings()
+    severities = {
+        (r.repo, number): severity
+        for r in results
+        for number, severity in r.severities.items()
+    }
     assigned = [a for r in results for a in r.assignments if a.new_logins()]
     # Dry-run picks weren't made, so past-due fixes keep their real owners.
     new_owners = (
@@ -1012,38 +1103,158 @@ def discussion_text(
     )
     if not assigned and not follow_ups:
         return None
-    lines = [f"### [Security fixes]({_TRACKING_ISSUE})"]
+    lines = [f"### [Security fixes]({_TRACKING_ISSUE})", "", _intro(settings)]
     if assigned:
-        items = [
-            f"- {_pr_link(a.pr)} {_md(a.pr.title)}: "
-            + ", ".join(o.login for o in a.owners)
-            for a in assigned
-        ]
         title = "Assigned today" if assigned_for_real else "Would assign (dry run)"
-        lines += ["", *_section(f"{title} ({len(items)})", items, "####")]
+        lines += ["", *_by_owner(assigned, severities, title)]
     if follow_ups:
-        lines += ["", f"#### Past due ({len(follow_ups)})"]
-        critical = [
-            _due_line(f, new_owners, now)
-            for f in follow_ups
-            if f.severity == "critical"
-        ]
-        other = [
-            _due_line(f, new_owners, now)
-            for f in follow_ups
-            if f.severity != "critical"
-        ]
-        if critical:
-            lines += ["", "**Critical**: VM-4 gives 7 days from the report.", *critical]
-        if other:
-            lines += ["", *_section(f"High ({len(other)})", other, None, collapse=True)]
+        lines += ["", *_past_due(follow_ups, new_owners, now)]
     return "\n".join(lines)
+
+
+def _by_owner(
+    assigned: list[Assignment], severities: Mapping[tuple[str, int], str], title: str
+) -> list[str]:
+    """Return the assigned fixes grouped by primary owner (see _grouped)."""
+    rows = [
+        (
+            tuple(o.login for o in a.owners),
+            sev := severities.get((a.pr.repo, a.pr.number)),
+            _fix_line(a.pr, sev, tuple(o.login for o in a.owners)),
+        )
+        for a in assigned
+    ]
+    items, people = _grouped(rows, [a.pr for a in assigned])
+    prs = "1 PR" if len(assigned) == 1 else f"{len(assigned)} PRs"
+    heading = f"{title} ({prs}, {people})"
+    return _section(heading, items, "####", collapse=len(assigned) > _OPEN_LIMIT)
+
+
+def _past_due(
+    follow_ups: list[FollowUp],
+    new_owners: Mapping[tuple[str, int], Assignment],
+    now: datetime,
+) -> list[str]:
+    """Return the past-due fixes grouped by primary owner, like _by_owner.
+
+    Each line ends with when it was assigned and when its alert was reported.
+    """
+    rows = []
+    for f in follow_ups:
+        owners, when = _owners_and_when(f, new_owners, now)
+        if f.reported_at:
+            when.append(f"reported {_ago(now - f.reported_at)}")
+        if (
+            owners
+            and f.assigned_at is None
+            and (f.pr.repo, f.pr.number) not in new_owners
+        ):
+            # No readable history, so GitHub's unordered list can't say who's
+            # primary: list everyone rather than guess.
+            line = _fix_line(
+                f.pr, f.severity, (), [f"assigned to {', '.join(owners)}", *when]
+            )
+            rows.append(((_PRIMARY_UNKNOWN,), f.severity, line))
+        else:
+            rows.append((owners, f.severity, _fix_line(f.pr, f.severity, owners, when)))
+    items, _ = _grouped(rows, [f.pr for f in follow_ups])
+    counts = Counter(f.severity for f in follow_ups)
+    split = ", ".join(
+        f"{counts[s]} {s.capitalize()}" for s in ("critical", "high") if counts[s]
+    )
+    heading = f"Past due ({len(follow_ups)}{': ' + split if split else ''})"
+    # Never collapsed: it's the part to act on, and a long list is the point.
+    return _section(heading, items, "####")
+
+
+_PRIMARY_UNKNOWN = "Primary unknown"
+
+
+def _owners_and_when(
+    follow_up: FollowUp, new_owners: Mapping[tuple[str, int], Assignment], now: datetime
+) -> tuple[tuple[str, ...], list[str]]:
+    """Return a past-due fix's owners, primary first, and when they were assigned."""
+    pr = follow_up.pr
+    earlier = (
+        f"assigned {_ago(now - follow_up.assigned_at)}"
+        if follow_up.assigned_at
+        else "assignment date unknown"
+    )
+    if assignment := new_owners.get((pr.repo, pr.number)):
+        owners = tuple(o.login for o in assignment.owners)
+        new = set(assignment.new_logins())
+        if new >= set(owners):
+            return owners, ["assigned today"]
+        added = "backup added today" if owners[0] not in new else "added today"
+        return owners, [earlier, added]
+    if pr.assignees:
+        return pr.assignees, [earlier]
+    return (), []
+
+
+def _grouped(
+    rows: list[tuple[tuple[str, ...], str | None, str]], prs: list[FixPR]
+) -> tuple[list[str], str]:
+    """Return *rows* grouped under their primary owner, and "N people".
+
+    Each row is (owners primary first, severity, line). Fixes with no owner come
+    first, then the busiest primary; within a group, most severe first.
+    """
+    groups: dict[str, list[tuple[int, FixPR, str]]] = {}
+    for (owners, severity, line), pr in zip(rows, prs, strict=True):
+        key = owners[0] if owners else ""
+        groups.setdefault(key, []).append((_rank(severity), pr, line))
+    items = []
+    for login, mine in sorted(
+        groups.items(), key=lambda kv: (kv[0] != "", -len(kv[1]), kv[0].lower())
+    ):
+        items += ["", f"**{login or 'No owners yet'}** ({len(mine)})"]
+        items += [
+            line
+            for _, _, line in sorted(
+                mine, key=lambda m: (-m[0], m[1].repo, m[1].number)
+            )
+        ]
+    named = len([g for g in groups if g])
+    people = "1 person" if named == 1 else f"{named} people"
+    return items[1:], people
+
+
+def _rank(severity: str | None) -> int:
+    """Return *severity*'s rank, Critical highest; a fix matching no alert is 0."""
+    return _SEVERITIES.index(severity) + 1 if severity else 0
+
+
+def _fix_line(
+    pr: FixPR,
+    severity: str | None,
+    owners: tuple[str, ...],
+    when: Iterable[str] = (),
+) -> str:
+    """Return one fix's line: severity, title, its backup, and *when* notes."""
+    tag = f"{severity.capitalize()}: " if severity else ""
+    # A lock file refresh's title says nothing about why it's a security fix.
+    what = (
+        "Lock file refresh, picks up fixed versions"
+        if is_lockfile_title(pr.title)
+        else _md(_TITLE_NOISE.sub("", pr.title))
+    )
+    what = what[:1].upper() + what[1:]
+    if not owners:
+        backup = ""
+    elif len(owners) > 1:
+        backup = f" (backup: {owners[1]})"
+    else:
+        backup = " (no backup)"
+    tail = "".join(f", {w}" for w in when)
+    return f"- {_pr_link(pr)} {tag}{what}{backup}{tail}"
 
 
 def _section(
     title: str, items: list[str], heading: str | None, *, collapse: bool = False
 ) -> list[str]:
-    if collapse or len(items) > _OPEN_LIMIT:
+    # Callers decide by PR count: *items* includes owner headings and blanks.
+    if collapse:
         return [
             f"<details><summary><b>{title}</b></summary>",
             "",
@@ -1052,38 +1263,6 @@ def _section(
             "</details>",
         ]
     return [f"{heading} {title}" if heading else f"**{title}**", "", *items]
-
-
-def _due_line(
-    follow_up: FollowUp, new_owners: Mapping[tuple[str, int], Assignment], now: datetime
-) -> str:
-    pr = follow_up.pr
-    parts = []
-    if assignment := new_owners.get((pr.repo, pr.number)):
-        new = set(assignment.new_logins())
-        earlier = (
-            f" (assigned {_ago(now - follow_up.assigned_at)})"
-            if follow_up.assigned_at
-            else " (assignment date unknown)"
-        )
-        parts.append(
-            ", ".join(
-                f"{o.login} (assigned today)" if o.login in new else o.login + earlier
-                for o in assignment.owners
-            )
-        )
-    elif pr.assignees:
-        when = (
-            f"assigned {_ago(now - follow_up.assigned_at)}"
-            if follow_up.assigned_at
-            else "assignment date unknown"
-        )
-        parts.append(f"{', '.join(pr.assignees)}, {when}")
-    else:
-        parts.append("no owners")
-    if follow_up.reported_at:
-        parts.append(f"reported {_ago(now - follow_up.reported_at)}")
-    return f"- {_pr_link(pr)}: {', '.join(parts)}"
 
 
 _DISCUSSIONS_QUERY = """

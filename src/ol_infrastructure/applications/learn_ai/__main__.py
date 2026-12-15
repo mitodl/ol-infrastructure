@@ -28,6 +28,7 @@ from bridge.lib.magic_numbers import (
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.learn_ai import definition
 from ol_infrastructure.applications.learn_ai.vault_secrets import (
+    anonymous_id_secret,
     memory_exchange_secret,
     undescribed_static_keys,
     vault_secrets,
@@ -815,6 +816,31 @@ opik_keycloak_secret = OLVaultK8SSecret(
     ),
 )
 
+# The platform-wide keyring for anonymous users' LLM trace ids (ol-llm's
+# anonymous_user_id), from secret-global, which the vault secrets substructure
+# fills from its sops file.
+anonymous_id = anonymous_id_secret()
+anonymous_id_k8s_secret = OLVaultK8SSecret(
+    name=f"learn-ai-{stack_info.env_suffix}-llm-anonymous-id-secret",
+    resource_config=OLVaultK8SStaticSecretConfig(
+        name=anonymous_id.name,
+        namespace=learn_ai_namespace,
+        labels=k8s_global_labels,
+        dest_secret_name=anonymous_id.name,
+        dest_secret_labels=k8s_global_labels,
+        mount=anonymous_id.mount,
+        mount_type=anonymous_id.static_mount_type,
+        path=anonymous_id.path,
+        restart_targets=env_secret_restart_targets,
+        templates=anonymous_id.templates,
+        vaultauth=vault_k8s_resources.auth_name,
+    ),
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        parent=vault_k8s_resources,
+    ),
+)
+
 env_vars = dict(learn_ai_config.require_object("env_vars") or {})
 
 # Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
@@ -954,8 +980,9 @@ bindings = definition.LearnAiBindings(
         static_secrets_name,
         *memory_secret_names,
     ],
-    # Optional so pods start before the Production keycloak stack writes it.
-    optional_secret_names=[opik_keycloak_secret_name],
+    # Optional so pods start before the Production keycloak stack writes the Opik
+    # one, and before the vault secrets substructure writes the anonymous id keyring.
+    optional_secret_names=[opik_keycloak_secret_name, anonymous_id.name],
     **docker_image_config_kwargs("LEARN_AI"),
     cluster=definition.ClusterCapabilities(
         security_group_id=learn_ai_application_security_group.id,
@@ -987,6 +1014,7 @@ learn_ai_app_k8s = OLApplicationK8s(
             redis_creds,
             static_secrets,
             opik_keycloak_secret,
+            anonymous_id_k8s_secret,
             *memory_secret_resources,
             vault_k8s_resources,
             learn_ai_application_security_group,

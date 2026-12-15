@@ -192,9 +192,17 @@ def test_repo_owners_assigns_two_owners_and_comments_when_enabled(repo):
 
     so.repo_owners("mitodl/repo", NOW, ASSIGN)
 
-    fix.add_to_assignees.assert_called_once_with("alice", "bob")
+    # The primary in its own call, so the PR's history shows them first.
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("bob",),
+    ]
     (comment,) = fix.create_comment.call_args.args
-    assert comment.startswith("@alice and @bob are assigned to this dependency")
+    assert comment.startswith(
+        f"@alice owns this dependency update ({so._TRACKING_ISSUE}), with @bob as "
+        "backup. @alice: please review and merge it"
+    )
+    assert comment.endswith("@bob: please step in if @alice is out.")
 
 
 def test_repo_owners_skips_reading_commits_when_nothing_needs_an_owner(repo):
@@ -257,9 +265,37 @@ def test_repo_owners_reports_a_failed_assign_and_keeps_the_others(repo):
     assert [a.pr.number for a in result.assignments] == [6]
 
 
+def test_repo_owners_takes_a_fixed_repos_owners_in_turn(repo, monkeypatch):
+    """The listed people own every fix, never-owners included; committers don't."""
+    monkeypatch.setenv(
+        "SECURITY_FIX_REPO_OWNERS", '{"mitodl/repo": ["ops1", "ops2", "ops3"]}'
+    )
+    monkeypatch.setenv("NON_DEVELOPER_GITHUB_LOGINS", '["ops1", "ops2", "ops3"]')
+    fixes = [_issue(5, "Update x [SECURITY]"), _issue(6, "Update y [SECURITY]")]
+    _issues_by_state(repo, fixes)
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [_logins(a) for a in result.assignments] == [
+        ("ops1", "ops2"),
+        ("ops3", "ops1"),
+    ]
+    repo.get_commits.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["", "not json", '["a"]', '{"r": "a"}', '{"r": [1]}'])
+def test_repo_owner_overrides_falls_back_to_none_on_a_bad_value(monkeypatch, value):
+    monkeypatch.setenv("SECURITY_FIX_REPO_OWNERS", value)
+    assert so.repo_owner_overrides() == {}
+
+
 def test_owner_comment_with_one_owner():
     a = so.Assignment(_pr(1), (so.Owner("alice"),))
-    assert so.owner_comment(a).startswith("@alice is assigned to this dependency")
+    assert so.owner_comment(a) == (
+        f"@alice owns this dependency update ({so._TRACKING_ISSUE}). @alice: please "
+        "review and merge it, or comment here if it can't go in."
+    )
     assert "picked at random" not in so.owner_comment(a)
 
 
@@ -481,7 +517,10 @@ def test_repo_owners_uses_team_members_when_committers_are_short(repo, monkeypat
 
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "tina", "tom"])
 
-    fix.add_to_assignees.assert_called_once_with("alice", "tina")
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("tina",),
+    ]
     (assignment,) = result.assignments
     assert [o.from_team for o in assignment.owners] == [False, True]
 
@@ -569,10 +608,14 @@ def test_repo_owners_replaces_a_dropped_team_member_for_the_whole_run(
     assert [_logins(a) for a in result.assignments] == [("alice", "tina")] * 3
     first, _, last = fixes
     assert [c.args for c in first.add_to_assignees.call_args_list] == [
-        ("alice", "mbilal"),
+        ("alice",),
+        ("mbilal",),
         ("tina",),
     ]
-    assert [c.args for c in last.add_to_assignees.call_args_list] == [("alice", "tina")]
+    assert [c.args for c in last.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("tina",),
+    ]
     # The comment names who GitHub actually kept.
     assert "tina" in first.create_comment.call_args.args[0]
     assert "mbilal" not in first.create_comment.call_args.args[0]
@@ -587,7 +630,13 @@ def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
 
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["a", "b", "c", "d"])
 
-    assert fix.add_to_assignees.call_count == so._ASSIGN_TRIES
+    # One try per replacement: alice and a, then b, then c.
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("a",),
+        ("b",),
+        ("c",),
+    ]
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
         (5, "not assigned: a, b, c")
     ]
@@ -862,7 +911,29 @@ def test_repo_owners_follows_up_a_critical_fix_sooner(repo):
     result = so.repo_owners("mitodl/repo", NOW, DRY)
 
     assert [(f.pr.number, f.severity) for f in result.follow_ups] == [(4, "critical")]
+    # Every open fix's severity is kept for the comment, due or not.
+    assert result.severities == {4: "critical", 5: "high"}
     repo.get_dependabot_alerts.assert_called_once_with(state="open")
+
+
+def test_a_past_due_fix_lists_its_first_assignee_as_primary(repo):
+    """GitHub lists zed first, but al was assigned first, so al is primary.
+
+    Zed's earlier stint, before being unassigned, doesn't count: their latest
+    assignment is the one that made them an owner.
+    """
+    fix = _assigned(
+        _issue(4, "Update dependency tar [SECURITY]", assignees=["zed", "al"]),
+        ("zed", 10),
+        ("al", 9),
+        ("zed", 8),
+    )
+    _issues_by_state(repo, [fix])
+    repo.get_dependabot_alerts.return_value = [_alert("tar", "critical")]
+
+    result = so.repo_owners("mitodl/repo", NOW, DRY)
+
+    assert [f.pr.assignees for f in result.follow_ups] == [("al", "zed")]
 
 
 def test_repo_owners_still_follows_up_when_alerts_cannot_be_read(repo):
@@ -931,7 +1002,10 @@ def test_repo_owners_assigns_even_when_follow_ups_fail(repo):
 
     assert result.error is None
     assert result.follow_up_error == "AttributeError"
-    fix.add_to_assignees.assert_called_once_with("alice", "bob")
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("bob",),
+    ]
 
 
 def test_repo_owners_gives_a_critical_fix_four_days_from_its_report(repo):
@@ -1003,14 +1077,36 @@ def test_repo_owners_replaces_a_dropped_committer_with_the_next_committer(
     assert result.assign_failures == []
 
 
+def test_repo_owners_keeps_the_primary_when_the_backups_call_fails(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+
+    def add(*logins):
+        if logins == ("bob",):
+            msg = "GitHub is down"
+            raise RuntimeError(msg)
+        fix.assignees.extend(_user(x) for x in logins)
+
+    fix.add_to_assignees.side_effect = add
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: bob")
+    ]
+
+
 def test_repo_owners_keeps_owners_assigned_before_a_retry_fails(repo, monkeypatch):
     monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
     fix = _issue(5, "Update x [SECURITY]")
     calls = []
 
     def add(*logins):
+        # First try: alice, then mbilal (dropped). The retry with tina fails.
         calls.append(logins)
-        if len(calls) > 1:
+        if len(calls) > 2:
             msg = "GitHub is down"
             raise RuntimeError(msg)
         fix.assignees.extend(_user(x) for x in logins if x != "mbilal")
@@ -1048,20 +1144,24 @@ def test_discussion_text_is_none_when_nothing_happened():
     assert so.discussion_text([so.RepoResult("mitodl/repo")], NOW) is None
 
 
-def test_discussion_text_lists_assigned_then_past_due():
+def test_discussion_text_lists_assigned_by_owner_then_past_due():
     new = so.FixPR(
         "mitodl/repo",
         7,
-        "Update dependency @scope/pkg [SECURITY] for #1 &#64;org",
+        "chore(deps): update dependency @scope/pkg for #1 &#64;org [security]",
         "u7",
     )
+    lock = so.FixPR("mitodl/repo", 8, "Lock file maintenance", "u8")
     owners = (so.Owner("alice"), so.Owner("tina", from_team=True))
     critical = so.FixPR("mitodl/repo", 4, "t", "u4", ("bob", "carol"))
     high = so.FixPR("mitodl/other", 9, "t", "u9", ("dave",))
-    unowned = so.FixPR("mitodl/repo", 5, "t", "u5")
+    unowned = so.FixPR("mitodl/repo", 5, "Lock file maintenance", "u5")
     result = so.RepoResult(
         "mitodl/repo",
-        assignments=[so.Assignment(new, owners)],
+        assignments=[
+            so.Assignment(new, owners),
+            so.Assignment(lock, (so.Owner("alice"),)),
+        ],
         follow_ups=[
             so.FollowUp(high, NOW - timedelta(days=8), "high", NOW - timedelta(30)),
             so.FollowUp(
@@ -1069,40 +1169,77 @@ def test_discussion_text_lists_assigned_then_past_due():
             ),
             so.FollowUp(unowned, None, "critical", NOW - timedelta(days=6)),
         ],
+        severities={7: "medium", 8: "critical"},
+    )
+
+    text = so.discussion_text([result], NOW, settings=so.Settings())
+    lines = text.splitlines()
+
+    assert lines[0] == "### [Security fixes](https://github.com/mitodl/hq/issues/14414)"
+    # The intro links the policy and states the follow-up days from settings.
+    assert so._POLICY in lines[2]
+    assert "open 4 days after its report" in lines[2]
+    assert "open 7 days after it was last assigned" in lines[2]
+    assert lines[3:] == [
+        "",
+        "#### Assigned today (2 PRs, 1 person)",
+        "",
+        # Each fix once, under its primary, most severe first, naming the
+        # backup. A lock file refresh says what it does instead of its title.
+        "**alice** (2)",
+        "- [repo#8](u8) Critical: Lock file refresh, picks up fixed versions "
+        "(no backup)",
+        # The title loses Renovate's wrapping, and can't mention anyone or
+        # add markup; owners have no @.
+        "- [repo#7](u7) Medium: Update dependency @\u2060scope/pkg for "
+        "#\u20601 \\&#\u206064;org (backup: tina)",
+        "",
+        # Grouped by primary like the assigned list; unowned fixes first.
+        "#### Past due (3: 2 Critical, 1 High)",
+        "",
+        "**No owners yet** (1)",
+        "- [repo#5](u5) Critical: Lock file refresh, picks up fixed versions, "
+        "reported 6 days ago",
+        "",
+        "**bob** (1)",
+        "- [repo#4](u4) Critical: T (backup: carol), assigned 1 day ago, "
+        "reported 5 days ago",
+        "",
+        "**dave** (1)",
+        "- [other#9](u9) High: T (no backup), assigned 8 days ago, "
+        "reported 30 days ago",
+    ]
+    assert "@scope" not in text
+    assert "&#64;" not in text
+
+
+def test_discussion_text_puts_a_fix_with_no_matching_alert_last():
+    prs = [
+        so.FixPR("mitodl/repo", n, f"Update x{n} [SECURITY]", f"u{n}")
+        for n in (1, 2, 3)
+    ]
+    result = so.RepoResult(
+        "mitodl/repo",
+        assignments=[so.Assignment(pr, (so.Owner("al"),)) for pr in prs],
+        severities={2: "low", 3: "high"},
     )
 
     text = so.discussion_text([result], NOW)
 
-    assert text.splitlines() == [
-        "### [Security fixes](https://github.com/mitodl/hq/issues/14414)",
-        "",
-        "#### Assigned today (1)",
-        "",
-        # The title can't mention anyone or add markup; owners have no @.
-        "- [repo#7](u7) Update dependency @\u2060scope/pkg \\[SECURITY\\] for "
-        "#\u20601 \\&#\u206064;org: alice, tina",
-        "",
-        "#### Past due (3)",
-        "",
-        "**Critical**: VM-4 gives 7 days from the report.",
-        "- [repo#5](u5): no owners, reported 6 days ago",
-        "- [repo#4](u4): bob, carol, assigned 1 day ago, reported 5 days ago",
-        "",
-        "<details><summary><b>High (1)</b></summary>",
-        "",
-        "- [other#9](u9): dave, assigned 8 days ago, reported 30 days ago",
-        "",
-        "</details>",
+    assert [
+        line.split(")")[0] for line in text.splitlines() if line.startswith("- ")
+    ] == [
+        "- [repo#3](u3",
+        "- [repo#2](u2",
+        "- [repo#1](u1",
     ]
-    assert "@scope" not in text
-    assert "&#64;" not in text
 
 
 def test_discussion_text_says_would_assign_when_assigning_is_off():
     pr = so.FixPR("mitodl/repo", 4, "t", "u4")
     result = so.RepoResult("mitodl/repo", [so.Assignment(pr, (so.Owner("al"),))])
     text = so.discussion_text([result], NOW, assigned_for_real=False)
-    assert "#### Would assign (dry run) (1)" in text
+    assert "#### Would assign (dry run) (1 PR, 1 person)" in text
     assert "Assigned today" not in text
 
 
@@ -1117,7 +1254,7 @@ def test_discussion_text_shows_owners_assigned_in_this_pass_on_a_past_due_fix():
     text = so.discussion_text([result], NOW)
 
     assert (
-        "- [repo#4](u4): alice (assigned today), bob (assigned today), "
+        "**alice** (1)\n- [repo#4](u4) Critical: T (backup: bob), assigned today, "
         "reported 9 days ago"
     ) in text
 
@@ -1141,11 +1278,11 @@ def test_discussion_text_keeps_an_earlier_owners_date_and_drops_assigned_highs()
     text = so.discussion_text([result], NOW)
 
     assert (
-        "- [repo#4](u4): jk (assigned 4 days ago), rh (assigned today), "
-        "reported 1 day ago"
+        "**jk** (1)\n- [repo#4](u4) Critical: T (backup: rh), assigned 4 days ago, "
+        "backup added today, reported 1 day ago"
     ) in text
-    assert "#### Past due (1)" in text
-    assert "High" not in text
+    assert "#### Past due (1: 1 Critical)" in text
+    assert "<b>High" not in text
 
 
 def test_discussion_text_collapses_a_long_assigned_list():
@@ -1154,7 +1291,24 @@ def test_discussion_text_collapses_a_long_assigned_list():
         for n in range(so._OPEN_LIMIT + 1)
     ]
     text = so.discussion_text([so.RepoResult("mitodl/repo", assignments)], NOW)
-    assert f"<details><summary><b>Assigned today ({so._OPEN_LIMIT + 1})</b>" in text
+    assert (
+        f"<details><summary><b>Assigned today ({so._OPEN_LIMIT + 1} PRs, 1 person)</b>"
+        in text
+    )
+
+
+def test_discussion_text_never_collapses_past_due():
+    follow_ups = [
+        so.FollowUp(so.FixPR("mitodl/repo", n, "t", f"u{n}"), None, "critical", NOW)
+        for n in range(so._OPEN_LIMIT + 1)
+    ]
+    text = so.discussion_text(
+        [so.RepoResult("mitodl/repo", follow_ups=follow_ups)], NOW
+    )
+    assert (
+        f"#### Past due ({so._OPEN_LIMIT + 1}: {so._OPEN_LIMIT + 1} Critical)" in text
+    )
+    assert "<details>" not in text
 
 
 def test_discussion_text_leaves_out_prs_that_needed_no_one_new():
@@ -1225,8 +1379,9 @@ def test_discussion_text_keeps_real_owners_on_past_due_fixes_in_a_dry_run():
 
     text = so.discussion_text([result], NOW, assigned_for_real=False)
 
-    assert "- [repo#4](u4): no owners, reported 9 days ago" in text
-    assert "- [repo#5](u5): no owners, reported 30 days ago" in text
+    assert "**No owners yet** (2)" in text
+    assert "- [repo#4](u4) Critical: T, reported 9 days ago" in text
+    assert "- [repo#5](u5) High: T, reported 30 days ago" in text
     assert "assigned today" not in text
 
 
@@ -1261,3 +1416,18 @@ def test_load_settings_reads_the_health_settings(monkeypatch):
     assert so.load_settings() == so.Settings(
         health_weekday=3, stale_days=10, health_post=True, health_channel="infra-alerts"
     )
+
+
+def test_discussion_text_lists_a_fix_with_no_history_under_primary_unknown():
+    pr = so.FixPR("mitodl/repo", 4, "Update x [SECURITY]", "https://x/4", ("zed", "al"))
+    result = so.RepoResult(
+        "mitodl/repo",
+        follow_ups=[so.FollowUp(pr, None, "critical", NOW - timedelta(9))],
+    )
+
+    text = so.discussion_text([result], NOW, assigned_for_real=True)
+
+    assert "**Primary unknown** (1)" in text
+    assert "**zed**" not in text
+    assert "backup" not in text.split("Past due")[1]
+    assert "assigned to zed, al, assignment date unknown" in text

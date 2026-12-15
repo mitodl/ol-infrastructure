@@ -57,6 +57,7 @@ ol-openedx-otel-monitoring = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S"
 ol-openedx-rapid-response-reports = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 ol-openedx-sentry = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 ol-openedx-uai-content-customization = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
+ol-parliament = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 ol-social-auth = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 openedx-companion-auth = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 rapid-response-xblock = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
@@ -1575,7 +1576,7 @@ requires-dist = [
     { name = "hvac", extras = ["parser"], specifier = ">=2.0.0,<3" },
     { name = "kubernetes", specifier = ">=34.1.0" },
     { name = "ol-concourse", specifier = ">=0.20,<0.21" },
-    { name = "ol-parliament", specifier = ">=1.7.0" },
+    { name = "ol-parliament", specifier = ">=1.8.0" },
     { name = "packaging", specifier = ">=24.2" },
     { name = "pulumi", specifier = ">=3.39.1,<4" },
     { name = "pulumi-aws", specifier = ">=7.1,<8" },
@@ -1625,17 +1626,18 @@ prek = [{ name = "prek", specifier = "==0.6.1" }]
 
 [[package]]
 name = "ol-parliament"
-version = "1.7.0"
+version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
+    { name = "certifi" },
     { name = "jmespath" },
     { name = "json-cfg" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/1e/c91f9efbaa4fc2d5b0943f781062b51b2360b9fa47ce4b306d4bb8faee37/ol_parliament-1.7.0.tar.gz", hash = "sha256:8a2899108904c4122e7c42f0af9752d8d51df5c8e31bc812a053f7586ee1e203", size = 680329, upload-time = "2026-05-28T18:33:36.279Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/ce/566218192f05bd5f88359eaf448ec24723fc33534fffd1783e0eea199040/ol_parliament-1.8.0.tar.gz", hash = "sha256:8238c4a647d83576814224f0347d37330e665769ae5f57cb3c043c0d8caee4d9", size = 680750, upload-time = "2026-12-09T17:06:46.551Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/87/47/2e46ecdcabeb0486f7e687fc67b8186e188875c756a04ab0ee8fbf59d4ab/ol_parliament-1.7.0-py3-none-any.whl", hash = "sha256:9ecc61c90df02d96444c5d8ff825db5bab0f37cefaddbcb33db90aabceca1b4a", size = 715211, upload-time = "2026-05-28T18:33:34.749Z" },
+    { url = "https://files.pythonhosted.org/packages/80/c8/e997a01876b4e4e34dbea6672d3ed89b238ecf63690b085ccf160de53288/ol_parliament-1.8.0-py3-none-any.whl", hash = "sha256:91a36e45b7bdbaaf2d3afeef2de224253a97882ef319ee4168923dffabde9618", size = 710808, upload-time = "2026-12-09T17:06:45.154Z" },
 ]
 
 [[package]]

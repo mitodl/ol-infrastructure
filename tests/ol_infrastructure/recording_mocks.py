@@ -21,3 +21,13 @@ class RecordingMocks(pulumi.runtime.Mocks):
     def of_type(self, typ: str) -> list[dict[str, Any]]:
         """Return the inputs of every recorded resource of Pulumi type ``typ``."""
         return [r.inputs for r in self.resources if r.typ == typ]
+
+
+class KeycloakRecordingMocks(RecordingMocks):
+    """RecordingMocks that also give each Keycloak client a fake secret."""
+
+    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
+        resource_id, outputs = super().new_resource(args)
+        if args.typ == "keycloak:openid/client:Client":
+            outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
+        return [resource_id, outputs]

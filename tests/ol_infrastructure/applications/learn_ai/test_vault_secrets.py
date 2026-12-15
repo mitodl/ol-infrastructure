@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from ol_infrastructure.applications.learn_ai.vault_secrets import (
+    anonymous_id_secret,
     memory_exchange_secret,
     secret_env_names,
     undescribed_static_keys,
@@ -92,3 +93,23 @@ def test_the_memory_exchange_secret_is_ol_learn_ai_client():
 
 def test_local_dev_gets_no_memory_variables():
     assert not any(name.startswith("OL_LLM_MEMORY") for name in secret_env_names())
+
+
+def test_the_anonymous_id_secret_is_the_platform_keyring():
+    secret = anonymous_id_secret()
+    assert (secret.mount, secret.mount_type, secret.path) == (
+        "secret-global",
+        "kv-v2",
+        "llm_anonymous_id",
+    )
+    assert secret.templates == {
+        "OL_LLM_ANONYMOUS_ID_KEYRING": (
+            '{"current": {{ get .Secrets "current" | toJson }}, '
+            '"keys": {{ get .Secrets "keys" | toJson }}}'
+        )
+    }
+
+
+def test_local_dev_gets_no_anonymous_id_keyring():
+    # Local dev sets its own keyring in env/backend.env; the platform's stays in Vault.
+    assert "OL_LLM_ANONYMOUS_ID_KEYRING" not in secret_env_names()
