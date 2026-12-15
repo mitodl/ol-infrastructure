@@ -10,7 +10,8 @@ config:
     - text-embedding-3-small
     dagster-ml:
     - text-embedding-3-large
-  # 1M TPM per deployment. Four consumers x 1000 is 4000 units of each model's
+  # 1M TPM per deployment by default (learn-ai's gpt-6-sol is overridden below). Four
+  # consumers x 1000 is 4000 units of each model's
   # subscription-wide pool; the tightest at that size are gpt-5-mini, gpt-5.4,
   # gpt-5.4-mini, gpt-6-luna and gpt-6-sol at 10000 (measured 2026-09-29, 2026-11-16 and
   # 2026-12-02).

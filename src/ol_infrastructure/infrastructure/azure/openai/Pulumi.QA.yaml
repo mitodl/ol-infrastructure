@@ -23,7 +23,7 @@ config:
       gpt-6-luna: 100
       # 1M TPM. The tutor's model. Each tutor turn sends the problem set twice, about
       # 250K tokens for the largest set on RC, which 100K could not fit. Production's
-      # four deployments of 1000 plus this stay well under the model's 10000-unit pool.
+      # 6000 units plus this stay under the model's 10000-unit pool.
       gpt-6-sol: 1000
     mitlearn:
       gpt-6-luna: 100

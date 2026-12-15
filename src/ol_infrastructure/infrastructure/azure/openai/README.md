@@ -128,7 +128,8 @@ Capacity (`azure_openai:model_capacity`, in thousands of tokens per minute) defa
 stack raises at preview otherwise, because a default that asks for capacity nobody
 confirmed turns a bootstrap into a partial deploy: the account and identity create, then
 `Deployment` creation fails on quota. Production is set to 1000 (1M TPM per deployment),
-except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000.
+except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000,
+and learn-ai's `gpt-6-sol` at 3000, for the tutor's problem-set prompts.
 
 The `ol-engineering` subscription's `GlobalStandard` limits in capacity units (1 unit =
 1K TPM):
