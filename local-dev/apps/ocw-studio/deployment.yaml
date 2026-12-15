@@ -50,7 +50,7 @@ spec:
         - |
           set -eu
           export PGPASSWORD=localdev  # pragma: allowlist secret
-          PSQL="psql -h local-pg-rw.local-infra.svc.cluster.local -U app -d postgres -tAc"
+          PSQL="psql -h local-pg-rw.local-infra.svc.cluster.local -U app -d app -tAc"
           until $PSQL "SELECT 1" >/dev/null 2>&1; do
             echo "waiting for postgres..."
             sleep 2
