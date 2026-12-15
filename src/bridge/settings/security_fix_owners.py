@@ -31,6 +31,7 @@ SECURITY_PILOT_REPOS: tuple[str, ...] = (
 #: from #devops-warnings instead. Add others here as needed.
 NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
     *DEVOPS,
+    "cachob",
     "Ferdi",
     "ichuang",
     "pdpinch",
@@ -38,6 +39,14 @@ NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
     "skurchak",
     "steven-hatch",
 )
+
+#: Repos whose fixes always go to a fixed set of people instead of the repo's
+#: recent committers, taken in turn. Platform Engineering runs these repos, so
+#: their fixes go to DEVOPS even though DEVOPS is never picked elsewhere.
+REPO_OWNERS: dict[str, tuple[str, ...]] = {
+    "mitodl/ol-infrastructure": tuple(DEVOPS),
+    "mitodl/ol-parliament": tuple(DEVOPS),
+}
 
 #: Teams whose members fill in when a pilot repo has fewer than two developers
 #: with recent commits (`org/team-slug`). Picked at random, minus

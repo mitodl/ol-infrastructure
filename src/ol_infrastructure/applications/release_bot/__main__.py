@@ -34,6 +34,7 @@ from bridge.settings.libraries import LIBRARIES, UNPUBLISHABLE_LIBRARIES
 from bridge.settings.security_fix_owners import (
     FALLBACK_OWNER_TEAMS,
     NON_DEVELOPER_GITHUB_LOGINS,
+    REPO_OWNERS,
     SECURITY_PILOT_REPOS,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
@@ -434,6 +435,12 @@ bot_deployment = kubernetes.apps.v1.Deployment(
                             kubernetes.core.v1.EnvVarArgs(
                                 name="SECURITY_FIX_OWNER_TEAMS",
                                 value=json.dumps(list(FALLBACK_OWNER_TEAMS)),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="SECURITY_FIX_REPO_OWNERS",
+                                value=json.dumps(
+                                    {r: list(o) for r, o in REPO_OWNERS.items()}
+                                ),
                             ),
                             kubernetes.core.v1.EnvVarArgs(
                                 name="SECURITY_FIXES_REPOS",

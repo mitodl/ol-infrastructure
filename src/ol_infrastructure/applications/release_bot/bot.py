@@ -3119,7 +3119,7 @@ async def _post_security_follow_ups(results, settings) -> bool:
     now = _now()
     # With assign off, the picks were never made, so the comment says so.
     text = security_fix_owners.discussion_text(
-        results, now, assigned_for_real=settings.assign
+        results, now, assigned_for_real=settings.assign, settings=settings
     )
     if text is None:
         return True

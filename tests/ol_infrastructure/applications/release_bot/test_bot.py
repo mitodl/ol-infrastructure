@@ -5830,13 +5830,13 @@ def _ctx():
     return {"user_id": "U1"}
 
 
-def _stuck_result():
+def _stuck_result(now: datetime | None = None):
+    """Return a result with one fix assigned 9 days before *now* (default: real now)."""
+    now = now or datetime.now(tz=UTC)
     pr = bot.security_fix_owners.FixPR("mitodl/repo", 4, "fix", "https://x/4", ("al",))
     return bot.security_fix_owners.RepoResult(
         "mitodl/repo",
-        follow_ups=[
-            bot.security_fix_owners.FollowUp(pr, datetime.now(tz=UTC) - timedelta(9))
-        ],
+        follow_ups=[bot.security_fix_owners.FollowUp(pr, now - timedelta(9))],
     )
 
 
@@ -5860,10 +5860,11 @@ async def test_security_follow_ups_comment_once_on_todays_standup(monkeypatch):
     monkeypatch.setattr(bot, "_now", lambda: now)
     settings = bot.security_fix_owners.Settings(post=True)
 
-    assert await bot._post_security_follow_ups([_stuck_result()], settings) is True
+    assert await bot._post_security_follow_ups([_stuck_result(now)], settings) is True
 
     ((text, day, passed),) = [c.args for c in post.call_args_list]
-    assert "al, assigned 9 days ago" in text
+    assert "**al** (1)" in text
+    assert "(no backup), assigned 9 days ago" in text
     assert "@al" not in text
     # 14:30 UTC is 09:30 in New York: that day's standup post.
     assert day == date(2026, 12, 15)
