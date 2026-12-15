@@ -306,13 +306,17 @@ def setup_karpenter(  # noqa: PLR0913
                 "podLabels": karpenter_labels,
                 "additionalLabels": karpenter_labels,
                 "controller": {
+                    # 512Mi was too tight: 30-day peaks reached 330-440Mi in
+                    # every production cluster and applications-production
+                    # was OOMKilled (Dec 2026), before nodeRepair added
+                    # node-health work.
                     "resources": {
                         "requests": {
                             "cpu": "100m",
-                            "memory": "512Mi",
+                            "memory": "1Gi",
                         },
                         "limits": {
-                            "memory": "512Mi",
+                            "memory": "1Gi",
                         },
                     },
                 },
