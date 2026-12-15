@@ -5864,7 +5864,8 @@ async def test_security_follow_ups_comment_once_on_todays_standup(monkeypatch):
     assert await bot._post_security_follow_ups([_stuck_result(now)], settings) is True
 
     ((text, day, passed),) = [c.args for c in post.call_args_list]
-    assert "al, assigned 9 days ago" in text
+    assert "**al** (1)" in text
+    assert "(no backup), assigned 9 days ago" in text
     assert "@al" not in text
     # 14:30 UTC is 09:30 in New York: that day's standup post.
     assert day == date(2026, 12, 15)
