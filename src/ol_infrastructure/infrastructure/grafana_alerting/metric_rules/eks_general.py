@@ -295,13 +295,21 @@ def create(
             # node) keeps a kube-state-metrics restart, which starts a fresh
             # series, from cutting that hour short.
             #
+            # Karpenter node repair (karpenter.py) replaces a node whose Ready
+            # has been False or Unknown for 30 minutes. Repair is a disruption,
+            # so it applies the same karpenter.sh/disrupted taint: a stuck
+            # Karpenter node fires here for about 25 minutes, then drops out.
+            # A node outside Karpenter, or one repair refuses (more than 20% of
+            # its NodePool unhealthy), keeps firing.
+            #
             # Without the exclusion, 30 days to 2026-12-11 would have fired on
             # ~250 applications-production nodes for 3-8 minutes each. With it,
             # Production fires 3 times: an applications-production g4dn.xlarge
             # Unknown for ~20m on 2026-11-27, and two data-production nodes
             # Unknown for ~80m on 2026-11-26 and ~30m on 2026-12-04. QA fires on
             # 17 data-qa default-pool nodes, each Unknown for about an hour with
-            # no removal under way. The CI stack has no kube_node_* series.
+            # no removal under way. All of these predate node repair. The CI
+            # stack has no kube_node_* series.
             alerting.RuleGroupRuleArgs(
                 name="NodeNotReadyWarning",
                 condition="C",
