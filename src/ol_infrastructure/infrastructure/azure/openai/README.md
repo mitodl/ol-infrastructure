@@ -196,10 +196,10 @@ To add a model:
    ```
 
 2. Check its quota pool. Each pool is subscription-wide and separate per model, so sum
-   every deployment of the new model: Production's `model_capacity` (or its
-   `model_capacities` override) times four consumers, plus 5 per deployment in CI and QA,
-   replacing the value for any deployment a stack sets in `consumer_model_capacities`.
-   That sum has to fit in `limit` minus `current`, since anything else in the
+   every deployment of the new model across CI, QA and Production. Each deployment's
+   capacity is the first one its stack sets: `consumer_model_capacities[consumer][model]`,
+   then `model_capacities[model]`, then `model_capacity` (5 when unset outside
+   Production). That sum has to fit in `limit` minus `current`, since anything else in the
    subscription already deployed on the model draws from the same pool.
 
    ```shell
