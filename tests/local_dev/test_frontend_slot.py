@@ -335,3 +335,12 @@ def test_list_shows_each_slots_holder(monkeypatch, capsys):
         "wt3  /wt  wt-abc  Running",
         "wt4  free",
     ]
+
+
+def test_a_bad_invocation_is_a_one_line_usage_error(capsys):
+    assert frontend_slot.main(["serve", "wt9"]) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("frontend-slot: ")
+    assert "wt9" in err
+    assert len(err.splitlines()) == 1

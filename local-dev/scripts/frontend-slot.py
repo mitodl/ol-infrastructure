@@ -486,7 +486,10 @@ def list_slots() -> None:
 
 def main(argv: list[str]) -> int:
     try:
-        app(argv, exit_on_error=False)
+        app(argv, exit_on_error=False, print_error=False)
+    except cyclopts.CycloptsError as error:
+        _log(f"{error} See --help.")
+        return 2
     except SlotError as failure:
         message, *code = failure.args
         _log(message)
