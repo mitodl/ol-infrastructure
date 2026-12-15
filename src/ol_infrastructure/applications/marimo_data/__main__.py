@@ -92,6 +92,7 @@ from ol_infrastructure.lib.pulumi_helper import (
 )
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import setup_vault_provider
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 stack_info = parse_stack()
 setup_vault_provider(stack_info)
@@ -356,7 +357,12 @@ starrocks_tls_server_name, starrocks_fe_ip = fe_host_alias(
 published_app_env = starrocks_tls_server_name.apply(
     lambda host: {
         "STARROCKS_HOST": host,
-        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
+        # marimo run derives its skew-protection token from hash() of the
+        # notebook source, and str hashes differ per process unless this is
+        # fixed.  Without it a pod restart changes the token and every tab
+        # left open gets 401 "Invalid server token" until it is reloaded.
+        "PYTHONHASHSEED": "0",
     }
 )
 published_app_host_aliases = Output.all(
@@ -813,8 +819,8 @@ _admission_policy(
                     f" && {json.dumps(env)}[e.name] == e.value))"
                 )
             ),
-            "marimo's env can only hold the StarRocks host and catalog, as plain "
-            "values.",
+            "marimo's env can only hold the StarRocks host and catalog and the "
+            "hash seed, as plain values.",
         ),
         (
             "variables.overrides.serviceAccountName == 'marimo-published'"

@@ -5,7 +5,7 @@ can be driven directly with async stubs -- no Slack app or socket needed.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -5828,3 +5828,79 @@ async def test_promote_button_rechecks_the_checklist_on_click(repos, checklist_a
 
 def _ctx():
     return {"user_id": "U1"}
+
+
+def _stuck_result(now: datetime | None = None):
+    # A test that pins bot._now must pass the same instant, or the reported
+    # age drifts with the wall clock.
+    assigned_at = (now or datetime.now(tz=UTC)) - timedelta(9)
+    pr = bot.security_fix_owners.FixPR("mitodl/repo", 4, "fix", "https://x/4", ("al",))
+    return bot.security_fix_owners.RepoResult(
+        "mitodl/repo",
+        follow_ups=[bot.security_fix_owners.FollowUp(pr, assigned_at)],
+    )
+
+
+async def test_security_follow_ups_are_only_logged_in_a_dry_run(monkeypatch, caplog):
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    settings = bot.security_fix_owners.Settings()
+
+    with caplog.at_level("INFO"):
+        ok = await bot._post_security_follow_ups([_stuck_result()], settings)
+
+    assert ok is True
+    post.assert_not_called()
+    assert "repo#4" in caplog.text
+
+
+async def test_security_follow_ups_comment_once_on_todays_standup(monkeypatch):
+    post = MagicMock(return_value="https://github.com/mitodl/hq/discussions/1#c")
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    now = datetime(2026, 12, 15, 14, 30, tzinfo=UTC)
+    monkeypatch.setattr(bot, "_now", lambda: now)
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._post_security_follow_ups([_stuck_result(now)], settings) is True
+
+    ((text, day, passed),) = [c.args for c in post.call_args_list]
+    assert "**al** (1)" in text
+    assert "(no backup), assigned 9 days ago" in text
+    assert "@al" not in text
+    # 14:30 UTC is 09:30 in New York: that day's standup post.
+    assert day == date(2026, 12, 15)
+    assert passed is settings
+
+
+async def test_security_follow_ups_post_nothing_when_nothing_is_stuck(monkeypatch):
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    settings = bot.security_fix_owners.Settings(post=True)
+    results = [bot.security_fix_owners.RepoResult("mitodl/repo")]
+
+    assert await bot._post_security_follow_ups(results, settings) is True
+    post.assert_not_called()
+
+
+async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypatch):
+    monkeypatch.setattr(
+        bot.security_fix_owners,
+        "post_discussion_comment",
+        MagicMock(side_effect=LookupError("no Check-ins discussion")),
+    )
+    monkeypatch.setattr(
+        bot.security_fix_owners, "run_sync", lambda *_: [_stuck_result()]
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatch):
+    result = bot.security_fix_owners.RepoResult(
+        "mitodl/repo", follow_up_error="alerts: 403"
+    )
+    monkeypatch.setattr(bot.security_fix_owners, "run_sync", lambda *_: [result])
+    settings = bot.security_fix_owners.Settings()
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False

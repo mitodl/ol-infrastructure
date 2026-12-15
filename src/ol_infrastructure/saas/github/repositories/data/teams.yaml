@@ -4,6 +4,7 @@
 # on create, but imported state records the id, so a slug shows as a replace
 # -- which revokes and re-grants the team's access.
 arbisoft-contractors: 1346485
+b2b-metrics-reviewers: 20959782
 code-owners: 8016187
 code-owners-mitx-online: 9936042
 copilot: 9218402

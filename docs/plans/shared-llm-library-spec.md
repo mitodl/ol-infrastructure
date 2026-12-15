@@ -784,12 +784,14 @@ from.
 Decided 2026-11-19: Hindsight scales automatically and is planned as the memory substrate for
 agentic workloads, not sized for today's writers. That commits us to the following.
 
-Scale. Hindsight runs as a hand-written Deployment with `hindsight:api_replicas: "1"` in both
-stacks and no HPA (`applications/hindsight/__main__.py:379-417`), and the PoC's throughput was
-bound by its one API process. `tk-autoscale-the-hindsight-memory-service-and-size--7222ae` adds
-an HPA and a PDB, checks worker ids, the split between API and worker, and the Postgres
-connection budget, and load-tests past one replica. A service SLO for availability and recall
-latency belongs with it; none is defined.
+Scale. The PoC's throughput was bound by its one API process. Hindsight now runs as a
+StatefulSet that an HPA scales on CPU between 2 and 4 pods, with a PDB
+(ol-infrastructure#7528). It is a StatefulSet so each pod's worker id (its pod name) survives the
+pod being replaced: a worker recovers only the operations held under its own id, so under a
+Deployment a replaced pod's in-flight operations would stay in `processing` and a forget of that
+learner would time out on them. The Postgres pool is sized so the most pods the HPA allows fit under
+the instance's connections. A QA load test past one replica is still to run, and a service SLO
+for availability and recall latency belongs with it; none is defined.
 
 Server-side features. Everything that makes Hindsight more than a note store is off:
 `LLM_PROVIDER=none`, observations and consolidation off, and reflect, mental models and

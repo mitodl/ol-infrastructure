@@ -67,11 +67,11 @@ def _stub_slack_bolt() -> None:
         return
     slack_bolt = types.ModuleType("slack_bolt")
     async_app = types.ModuleType("slack_bolt.async_app")
-    async_app.AsyncApp = MagicMock(name="AsyncApp")  # type: ignore[attr-defined]
+    async_app.AsyncApp = MagicMock(name="AsyncApp")  # ty: ignore[missing-attribute]  # stub module
     adapter = types.ModuleType("slack_bolt.adapter")
     socket_mode = types.ModuleType("slack_bolt.adapter.socket_mode")
     async_handler = types.ModuleType("slack_bolt.adapter.socket_mode.async_handler")
-    async_handler.AsyncSocketModeHandler = MagicMock(  # type: ignore[attr-defined]
+    async_handler.AsyncSocketModeHandler = MagicMock(  # ty: ignore[missing-attribute]  # stub module
         name="AsyncSocketModeHandler"
     )
     sys.modules.update(

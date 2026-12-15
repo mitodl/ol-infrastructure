@@ -99,3 +99,12 @@ def load_slack_user_overrides() -> dict[str, str]:
     ``pulumi up`` in __main__.py.
     """
     return json.loads(os.environ.get("SLACK_USER_OVERRIDES", "").strip() or "{}")
+
+
+def load_security_fixes_repos() -> list[str]:
+    """Load the "owner/repo" slugs the security fix owners job covers.
+
+    From bridge.settings.security_fix_owners.SECURITY_PILOT_REPOS via __main__.py.
+    Optional, like LIBRARIES_CONFIG, so an image newer than its stack boots.
+    """
+    return json.loads(os.environ.get("SECURITY_FIXES_REPOS", "").strip() or "[]")

@@ -55,5 +55,8 @@ config:
   clickhouse:vault_admin_password:
     secure: v1:qoXD6YkoVf+v8Wg8:cyTAhYI2bXGjUEiMhhEUxCymV/WfpaV6q6O4eu9sBjsFwsUiF491y/jX1agI6K+tMtpVye8q0Mk=
   clickhouse:vault_database_enabled: "true"
+  clickhouse:cluster_secret_enabled: "true" # pragma: allowlist secret
+  clickhouse:cluster_secret:
+    secure: v1:pwN56cy1SqEPc4+R:v8pekdcfR4Hpn8w5OCIH+OCok26UxFZ9xb9mZi7EH9OM0BnZkTqCxMmXIoSVAavettVphF/8oPsg5tW9b5o8Ww==
 secretsprovider: awskms://alias/infrastructure-secrets-qa
 encryptedkey: AQICAHjZAY5LtmRWGljev0oiDGn0jR5cRwD4IVXCn50TW5i0qQFJ5ilpKwEX1fFnZEcvabyvAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkiHCg5JwutG4bAb/AgEQgDvRQvEmWMj3/wmxQkcAhY9N/KfDJD2xcy+97xpIF8CzCM5r6eC/Hspei7YI4EPw4CosTwavWa0jl4bvEw==

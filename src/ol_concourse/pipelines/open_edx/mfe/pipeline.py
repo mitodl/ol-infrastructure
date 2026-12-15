@@ -15,7 +15,7 @@ import sys
 import textwrap
 from collections import defaultdict
 from itertools import chain
-from typing import Literal
+from typing import Literal, cast
 
 from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import (
@@ -110,15 +110,28 @@ class OpenEdxVars(BaseModel):
     @property
     def release_name(self) -> OpenEdxSupportedRelease:
         """Return the Open edX release name for the current environment stage."""
-        return OpenLearningOpenEdxDeployment.get_item(
+        release = OpenLearningOpenEdxDeployment.get_item(
             self.deployment_name
         ).release_by_env(self.environment_stage)
+        if release is None:
+            msg = f"{self.deployment_name} has no release for {self.environment_stage}"
+            raise ValueError(msg)
+        return release
+
+
+def _mfe_path(mfe: OpenEdxApplicationVersion) -> str:
+    """Return the URL path the MFE is served under."""
+    if not isinstance(mfe.application, OpenEdxMicroFrontend):
+        msg = f"{mfe.application} is not a micro-frontend"
+        raise TypeError(msg)
+    return mfe.application.path
 
 
 def mfe_params(
     open_edx: OpenEdxVars, mfe: OpenEdxApplicationVersion
 ) -> dict[str, str | None]:
     """Generate MFE-specific parameters for the build process."""
+    mfe_path = _mfe_path(mfe)
     learning_mfe_path = OpenEdxMicroFrontend.learn.path
     discussion_mfe_path = OpenEdxMicroFrontend.discussion.path
     return {
@@ -130,9 +143,9 @@ def mfe_params(
         ),
         "ACCOUNT_SETTINGS_URL": open_edx.account_settings_url,
         "BASE_URL": (
-            f"https://{open_edx.studio_domain}/{mfe.application.path}"
+            f"https://{open_edx.studio_domain}/{mfe_path}"
             if mfe.application == OpenEdxMicroFrontend.course_authoring
-            else f"https://{open_edx.lms_domain}/{mfe.application.path}"
+            else f"https://{open_edx.lms_domain}/{mfe_path}"
         ),
         "CONTACT_URL": open_edx.contact_url,
         "CSRF_TOKEN_API_PATH": "/csrf/api/v1/token",
@@ -162,7 +175,7 @@ def mfe_params(
         "MIT_LEARN_BASE_URL": open_edx.mit_learn_base_url or "",
         "ORDER_HISTORY_URL": None,  # Intentionally left blank to turn off a menu entry
         "PRIVACY_POLICY_URL": open_edx.privacy_policy_url,
-        "PUBLIC_PATH": f"/{mfe.application.path}/",
+        "PUBLIC_PATH": f"/{mfe_path}/",
         "REFRESH_ACCESS_TOKEN_ENDPOINT": f"https://{open_edx.lms_domain}/login_refresh",
         "SCHEDULE_EMAIL_SECTION": open_edx.schedule_email_section,
         "SEARCH_CATALOG_URL": f"https://{open_edx.lms_domain}/courses",
@@ -259,6 +272,7 @@ def mfe_job(
 ) -> PipelineFragment:
     """Generate a Concourse job for building and deploying a single MFE."""
     mfe_name = mfe.application.value
+    mfe_path = _mfe_path(mfe)
 
     # mfe_repo is kept as a trigger-only resource so CI jobs fire on upstream changes.
     mfe_repo = git_repo(
@@ -342,8 +356,7 @@ def mfe_job(
                     {
                         "command": "sync",
                         "dir": (
-                            f"s3-remote:{open_edx.environment}-edxapp-mfe/"
-                            f"{mfe.application.path}/"
+                            f"s3-remote:{open_edx.environment}-edxapp-mfe/{mfe_path}/"
                         ),
                     }
                 ],
@@ -357,7 +370,7 @@ def mfe_job(
                 put=fastly_resource.name,
                 params={
                     "mode": "url",
-                    "url": f"https://{mfe_serving_domain}/{mfe.application.path}/",
+                    "url": f"https://{mfe_serving_domain}/{mfe_path}/",
                 },
                 no_get=True,
             )
@@ -505,8 +518,9 @@ def mfe_pipeline(
 if __name__ == "__main__":
     from ol_concourse.pipelines.open_edx.mfe.values import deployments
 
-    deployment: OpenEdxDeploymentName = sys.argv[1]
-    release_name: OpenEdxSupportedRelease = sys.argv[2]
+    # get_item rejects any other name before the pipeline is built.
+    deployment = cast("OpenEdxDeploymentName", sys.argv[1])
+    release_name = OpenEdxSupportedRelease[sys.argv[2]]
     pipeline = mfe_pipeline(deployment, release_name)
     output = pipeline_json_with_user_data(
         pipeline,

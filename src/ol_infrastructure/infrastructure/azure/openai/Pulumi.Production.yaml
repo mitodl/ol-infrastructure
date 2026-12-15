@@ -10,7 +10,8 @@ config:
     - text-embedding-3-small
     dagster-ml:
     - text-embedding-3-large
-  # 1M TPM per deployment. Four consumers x 1000 is 4000 units of each model's
+  # 1M TPM per deployment by default (learn-ai's gpt-6-sol is overridden below). Four
+  # consumers x 1000 is 4000 units of each model's
   # subscription-wide pool; the tightest at that size are gpt-5-mini, gpt-5.4,
   # gpt-5.4-mini, gpt-6-luna and gpt-6-sol at 10000 (measured 2026-09-29, 2026-11-16 and
   # 2026-12-02).
@@ -19,10 +20,18 @@ config:
   # 8 x 5 in CI and QA is 1240.
   azure_openai:model_capacities:
     gpt-5.4-pro: 300
-    # learn-ai's deployment only. Its pool (AIServices.GlobalStandard) is 10200 units
-    # with 0 used (2026-11-25); 5000 here plus 5 each in CI and QA is 5010. Microsoft
-    # does not document the unit for this model.
+    # learn-ai's and mitlearn's deployments. Its pool (AIServices.GlobalStandard) is
+    # 10200 units, 5010 used by learn-ai's three (2026-12-08); 2 x 5000 here plus 5
+    # each for both consumers in CI and QA is 10020. Microsoft does not document the
+    # unit for this model.
     Microsoft-Decision-1.1: 5000
+  # 3M TPM. gpt-6-sol is the tutor's model once Production switches to it. Each tutor
+  # turn sends the problem set twice, about 250K tokens for the largest Canvas set, so
+  # 10 learners sending at once need about 2.5M. With the other three consumers at 1000
+  # and QA's learn-ai at 1000, gpt-6-sol's 10000-unit pool has about 7000 in use.
+  azure_openai:consumer_model_capacities:
+    learn-ai:
+      gpt-6-sol: 3000
   # The versions CI and QA have been serving (auto-upgraded there, so they canary new
   # defaults). Pinning makes these NoAutoUpgrade in Production only.
   azure_openai:model_versions:

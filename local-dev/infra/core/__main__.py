@@ -49,7 +49,7 @@ from modules.namespaces import create_namespaces
 from modules.objectstore import OBJECT_STORE_APPS, create_object_store
 from modules.observability import create_observability
 from modules.search import create_search
-from modules.tls import create_tls_resources
+from modules.tls import create_tls_resources, read_mkcert_root
 from pulumi import Config
 
 from bridge.lib.versions import (
@@ -60,6 +60,7 @@ from bridge.lib.versions import (
     KEYCLOAK_OPERATOR_CRD_VERSION,
     LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST,
 )
+from ol_infrastructure.lib.local_dev_ca import default_caroot, load_local_ca
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -90,6 +91,12 @@ observability_enabled = config.get_bool("observability_enabled") is not False
 # How long Loki keeps logs. A developer overrides it in their gitignored copy
 # of Pulumi.local-dev.core.Dev.yaml.
 log_retention_period = config.get("log_retention_period") or "168h"
+
+# The shared Postgres serves every app Tilt runs plus the test suites run by
+# local-dev/scripts/test-in-pod.py. The defaults fit two `-n 4` runs at once;
+# raise these in the gitignored stack file to run more.
+postgres_memory_limit = config.get("postgres_memory_limit") or "512Mi"
+postgres_max_connections = config.get_int("postgres_max_connections") or 100
 
 # Which apps the developer has switched on, forwarded by the Tiltfile from
 # tilt_config.json's enabled_apps. Only the app-specific resources added since
@@ -142,6 +149,19 @@ _cert_path = _repo_root / tls_cert_path
 _key_path = _repo_root / tls_key_path
 _ca_cert_path = _repo_root / mkcert_ca_cert_path
 
+# The root CA setup.sh created, which cert-manager signs with. setup.sh also
+# copies it to rootCA.pem for the CA bundles below; an older copy there means
+# bundles that don't trust the certificates. Checked before any resource is
+# registered, so a stale root changes nothing in the cluster.
+local_ca = load_local_ca(default_caroot(), root_domain)
+if read_mkcert_root(_ca_cert_path) != local_ca.cert_pem:
+    msg = (
+        f"{_ca_cert_path} is not local-dev's root CA. Run "
+        f"LOCAL_DEV_ROOT_DOMAIN={root_domain} ./local-dev/scripts/setup.sh "
+        "--skip-hosts to copy it there."
+    )
+    raise SystemExit(msg)
+
 # ---------------------------------------------------------------------------
 # Kubernetes provider
 # ---------------------------------------------------------------------------
@@ -183,6 +203,7 @@ ingress = create_ingress(
     apisix_version=APISIX_CHART_VERSION,
     trusted_ca_secret=tls.apisix_trusted_ca,
     trusted_ca_checksum=tls.apisix_trusted_ca_checksum,
+    local_ca=local_ca,
 )
 
 # ---------------------------------------------------------------------------
@@ -294,7 +315,12 @@ if observability_enabled:
 
 # Create database cluster (needed by Keycloak, LiteLLM)
 db = create_database(
-    _k8s, namespaces["local-infra"], CNPG_CHART_VERSION, CNPG_POSTGRES_VERSION
+    _k8s,
+    namespaces["local-infra"],
+    CNPG_CHART_VERSION,
+    CNPG_POSTGRES_VERSION,
+    memory_limit=postgres_memory_limit,
+    max_connections=postgres_max_connections,
 )
 
 create_ai_services(_k8s, namespaces["local-infra"], db.cluster, _infra_dir)

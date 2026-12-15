@@ -1,12 +1,14 @@
 """Tests for the MIT Learn Next.js frontend's environment definition."""
 
+from typing import Any
+
 import pytest
 
 from ol_infrastructure.applications.mit_learn_nextjs import definition
 
 
 def _bindings(**overrides):
-    fields = {
+    fields: dict[str, Any] = {
         "origin": "https://rc.learn.mit.edu",
         "api_base_url": "https://api.rc.learn.mit.edu",
         "mitxonline_legacy_base_url": "https://rc.mitxonline.mit.edu",

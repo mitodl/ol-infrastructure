@@ -12,6 +12,8 @@ from typing import Any
 
 import yaml
 
+from ol_infrastructure.saas.github.tiers import SECURITY_PILOT_REPO_NAMES, TIER_ONE
+
 DATA_DIR = Path(__file__).parent / "data"
 REPOS_DIR = DATA_DIR / "repos"
 
@@ -258,6 +260,18 @@ STRICT_REQUIRED_CHECKS_KEY = "required_status_checks_strict"
 COPILOT_REVIEW_KEY = "copilot_code_review"
 COPILOT_REVIEW_PARAMETERS = frozenset({"review_draft_pull_requests", "review_on_push"})
 
+#: The key a repo declares per-path required reviewers under, and the fields each
+#: entry carries. See `build_path_reviewers()` in rulesets.py.
+PATH_REVIEWERS_KEY = "path_reviewers"
+PATH_REVIEWER_FIELDS = frozenset({"team", "minimum_approvals", "file_patterns"})
+#: GitHub's limits on the required-reviewers rule: at most 15 teams, and 0-10
+#: approvals per team.
+MAX_PATH_REVIEWER_TEAMS = 15
+MAX_PATH_REVIEWER_APPROVALS = 10
+#: Team permissions whose members' approvals GitHub counts toward a required
+#: reviewer: write access or higher.
+PATH_REVIEWER_PERMISSIONS = frozenset({"push", "maintain", "admin"})
+
 
 def _strict_problems(repo: dict[str, Any]) -> list[str]:
     if STRICT_REQUIRED_CHECKS_KEY not in repo:
@@ -298,23 +312,113 @@ def _copilot_review_problems(repo: dict[str, Any]) -> list[str]:
     return problems
 
 
-def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
-    """Fail on `required_status_checks_strict` or `copilot_code_review` data that lies.
+def _path_reviewer_entry_problems(
+    repo: dict[str, Any], index: int, entry: Any
+) -> list[str]:
+    name = repo["name"]
+    where = f"{name}: {PATH_REVIEWERS_KEY}[{index}]"
+    if not isinstance(entry, dict):
+        return [f"{where} must be a mapping of {sorted(PATH_REVIEWER_FIELDS)}"]
+    problems: list[str] = []
+    unknown = sorted(set(entry) - PATH_REVIEWER_FIELDS)
+    if unknown:
+        problems.append(f"{where} has unknown keys {unknown}")
+    missing = sorted(PATH_REVIEWER_FIELDS - set(entry))
+    if missing:
+        problems.append(f"{where} is missing {missing}")
+    team = entry.get("team")
+    if "team" in entry and team not in TEAM_IDS:
+        problems.append(f"{where} names unknown team {team!r}")
+    elif (
+        "team" in entry
+        and (repo.get("teams") or {}).get(team) not in PATH_REVIEWER_PERMISSIONS
+    ):
+        # Without write access the team's approvals never count, so every matching
+        # PR stays blocked until an owner bypasses.
+        problems.append(
+            f"{where} team {team!r} needs push, maintain or admin on the repo for "
+            "its approvals to count"
+        )
+    approvals = entry.get("minimum_approvals")
+    # bool is a subclass of int, and `minimum_approvals: true` would mean 1.
+    if "minimum_approvals" in entry and (
+        isinstance(approvals, bool)
+        or not isinstance(approvals, int)
+        or not 1 <= approvals <= MAX_PATH_REVIEWER_APPROVALS
+    ):
+        problems.append(
+            f"{where} minimum_approvals must be an int from 1 to "
+            f"{MAX_PATH_REVIEWER_APPROVALS}"
+        )
+    patterns = entry.get("file_patterns")
+    if "file_patterns" in entry and (
+        not isinstance(patterns, list)
+        or not patterns
+        or not all(isinstance(p, str) and p.strip() for p in patterns)
+    ):
+        problems.append(f"{where} file_patterns must be a non-empty list of strings")
+    return problems
 
-    Both are read with `bool()` in rulesets.py, so a typo there does not crash. It
-    gives the wrong answer quietly instead. `review_on_pusj: true` would be dropped
-    and `review_on_push` would default to false, and `required_status_checks_strict:
-    "false"` is a non-empty string that `bool()` turns into true. Checking here makes
-    both fail loudly.
+
+def _path_reviewers_problems(repo: dict[str, Any]) -> list[str]:
+    """Check one repo's `path_reviewers`, the data behind the path-reviewers ruleset.
+
+    Zero approvals is refused even though GitHub accepts it: it adds the team for
+    visibility and requires nothing, which reads as a review gate that is not one.
+    """
+    if PATH_REVIEWERS_KEY not in repo:
+        return []
+    name = repo["name"]
+    entries = repo[PATH_REVIEWERS_KEY]
+    if repo.get("archived"):
+        return [f"{name}: archived repos cannot carry rulesets"]
+    if not isinstance(entries, list) or not entries:
+        return [f"{name}: {PATH_REVIEWERS_KEY} must be a non-empty list"]
+    problems: list[str] = []
+    for index, entry in enumerate(entries):
+        problems.extend(_path_reviewer_entry_problems(repo, index, entry))
+    teams: list[str] = [
+        e["team"]
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("team"), str)
+    ]
+    duplicates = sorted({t for t in teams if teams.count(t) > 1})
+    if duplicates:
+        problems.append(
+            f"{name}: {PATH_REVIEWERS_KEY} lists {duplicates} more than once; "
+            "give each team one entry with all of its file_patterns"
+        )
+    if len(entries) > MAX_PATH_REVIEWER_TEAMS:
+        problems.append(
+            f"{name}: {PATH_REVIEWERS_KEY} names {len(entries)} teams; GitHub "
+            f"allows at most {MAX_PATH_REVIEWER_TEAMS}"
+        )
+    return problems
+
+
+def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
+    """Fail on `required_status_checks_strict`, `copilot_code_review` or
+    `path_reviewers` data that lies.
+
+    The first two are read with `bool()` in rulesets.py, so a typo there does not
+    crash. It gives the wrong answer quietly instead. `review_on_pusj: true` would be
+    dropped and `review_on_push` would default to false, and
+    `required_status_checks_strict: "false"` is a non-empty string that `bool()`
+    turns into true. Checking here makes both fail loudly.
 
     The strict flag also needs `required_status_checks`, because it is a setting on
     that ruleset. Without the checks there is no ruleset to apply it to, and it would
     be silently ignored.
+
+    `path_reviewers` is checked here too so that a misspelled team or a
+    `minimum_approvals: "2"` fails before preview rather than as a provider error
+    partway through the fleet.
     """
     problems: list[str] = []
     for repo in fleet:
         problems.extend(_strict_problems(repo))
         problems.extend(_copilot_review_problems(repo))
+        problems.extend(_path_reviewers_problems(repo))
     if problems:
         message = "fleet data carries invalid ruleset options:\n  " + "\n  ".join(
             problems
@@ -387,6 +491,68 @@ def _check_team_references(fleet: list[dict[str, Any]]) -> None:
         raise ValueError(message)
 
 
+def _check_security_pilot_tiers(fleet: list[dict[str, Any]]) -> None:
+    """Fail if any Secure SDLC pilot repo is missing, archived, or below `tier-1`.
+
+    Lowering a tier is a one-line archetype or YAML edit whose effect, which org
+    rulesets stop applying, is invisible in preview: the property diff reads the same
+    for any repo. A pilot repo with no recent pushes looks like a routine archive
+    candidate, so this check stops that change before it reaches a preview. Archiving
+    counts as lowering, because archived repos resolve to `unmanaged`.
+
+    A pilot repo absent from the fleet also fails. It is either a typo in
+    SECURITY_PILOT_REPOS or a repo the crawl has not picked up yet, and either way it
+    carries GitHub's `standard` default rather than `tier-1`.
+    """
+    by_name = {repo["name"]: repo for repo in fleet}
+    problems: list[str] = []
+    for name in sorted(SECURITY_PILOT_REPO_NAMES):
+        repo = by_name.get(name)
+        if repo is None:
+            problems.append(
+                f"{name}: no data/repos/{name}.yaml; run "
+                "`bin/github-org-inventory crawl`, or fix the name"
+            )
+        elif repo.get("archived"):
+            problems.append(f"{name}: archived (archetype {repo.get('archetype')!r})")
+        elif repo.get("tier") != TIER_ONE:
+            problems.append(
+                f"{name}: tier {repo.get('tier')!r} "
+                f"(archetype {repo.get('archetype')!r}), expected {TIER_ONE!r}"
+            )
+    if problems:
+        message = (
+            "Secure SDLC pilot repos must stay tier-1 and unarchived, however long "
+            "they go without a push (SECURITY_PILOT_REPOS in "
+            "bridge/settings/security_fix_owners.py):\n  " + "\n  ".join(problems)
+        )
+        raise ValueError(message)
+
+
+def apply_batch(fleet: list[dict[str, Any]], batch: str) -> list[dict[str, Any]]:
+    """Narrow the fleet to the comma-separated repo names in the `batch` config.
+
+    Refuses a batch that leaves out a Secure SDLC pilot repo. A repo missing from the
+    program is deleted from the stack, and `mitodl-repo-tier-<repo>` has no
+    `retain_on_delete`, so the delete clears its value and GitHub falls back to the
+    `standard` default. That is the same downgrade `_check_security_pilot_tiers`
+    blocks, reached by a different route.
+    """
+    wanted = {name.strip() for name in batch.split(",") if name.strip()}
+    unknown = sorted(wanted - {repo["name"] for repo in fleet})
+    if unknown:
+        message = f"batch names not present in the fleet: {unknown}"
+        raise ValueError(message)
+    omitted_pilot = sorted(SECURITY_PILOT_REPO_NAMES - wanted)
+    if omitted_pilot:
+        message = (
+            "batch leaves out Secure SDLC pilot repos, which would delete their "
+            f"tier and drop them to the `standard` default: {omitted_pilot}"
+        )
+        raise ValueError(message)
+    return [repo for repo in fleet if repo["name"] in wanted]
+
+
 def load_fleet() -> list[dict[str, Any]]:
     """Return one merged dict per repo: archetype defaults under its own values.
 
@@ -409,6 +575,9 @@ def load_fleet() -> list[dict[str, Any]]:
         merged = {**effective[archetype], **declared}
         fleet.append(merged)
 
+    # First, so archiving a pilot repo reports why it is refused rather than a
+    # side effect such as its required checks no longer being allowed.
+    _check_security_pilot_tiers(fleet)
     _check_team_references(fleet)
     _check_permission_values(fleet)
     _check_public_repo_teams(fleet)

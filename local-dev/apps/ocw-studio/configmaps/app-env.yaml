@@ -41,7 +41,7 @@ data:
   USE_X_FORWARDED_HOST: "True"
   USE_X_FORWARDED_PORT: "True"
 
-  # mkcert root CA — lets the pod trust local HTTPS endpoints (Keycloak token
+  # local-dev root CA — lets the pod trust local HTTPS endpoints (Keycloak token
   # exchange, and the s3/draft/live hostnames when reached over ingress).
   REQUESTS_CA_BUNDLE: "/etc/ssl/local-dev/rootCA.pem"
   SSL_CERT_FILE: "/etc/ssl/local-dev/rootCA.pem"
@@ -160,7 +160,7 @@ data:
   # starting at the Service address made the callback fail with a 400. compose
   # had the same constraint, defaulting CONCOURSE_EXTERNAL_URL to CONCOURSE_URL.
   # In-cluster this resolves through the CoreDNS override to APISIX, and the
-  # pod trusts the mkcert CA (see REQUESTS_CA_BUNDLE above).
+  # pod trusts the local-dev root (see REQUESTS_CA_BUNDLE above).
   CONCOURSE_URL: "https://concourse.ocw.mit.test"
   CONCOURSE_TEAM: "main"
   CONCOURSE_IS_PRIVATE_REPO: "False"
@@ -169,7 +169,7 @@ data:
   #
   # The in-cluster Service over plain HTTP, not the public hostname. Task
   # containers can resolve the public name through the CoreDNS override, but
-  # they carry only public CAs and do not trust the local mkcert root, so the
+  # they carry only public CAs and do not trust the local-dev root, so the
   # Hugo build died on "certificate signed by unknown authority". Injecting the
   # CA into every build image is the alternative; not terminating TLS at all
   # for an in-cluster hop is simpler. The compose fallback for this setting is

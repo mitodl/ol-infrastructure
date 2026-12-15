@@ -15,7 +15,7 @@
 import base64
 import json
 import textwrap
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -369,7 +369,7 @@ vault_listener_csr = tls.CertRequest(
     ),
 )
 vault_listener_cert = acmpca.Certificate(
-    f"vault-server-listener-tls-certificate-{datetime.utcnow().year}",  # noqa: DTZ003
+    f"vault-server-listener-tls-certificate-{datetime.now(tz=UTC).year}",
     certificate_authority_arn=root_ca["arn"],
     certificate_signing_request=vault_listener_csr.cert_request_pem,
     signing_algorithm="SHA512WITHRSA",

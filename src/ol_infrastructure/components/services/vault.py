@@ -723,7 +723,7 @@ class OLVaultK8SSecretConfig(BaseModel):
 class OLVaultK8SStaticSecretConfig(OLVaultK8SSecretConfig):
     kind: str = "VaultStaticSecret"
     refresh_after: str | None = "1h"
-    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v2"
+    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v2"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
     contents: dict[str, Any] | None = None
 
     @field_validator("kind")

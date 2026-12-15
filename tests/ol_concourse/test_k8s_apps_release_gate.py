@@ -14,7 +14,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 import pytest
 
@@ -125,7 +125,8 @@ class _FakeGitHub(BaseHTTPRequestHandler):
     last_edited_at: ClassVar[str | None] = "2026-10-15T19:33:53Z"
     calls: ClassVar[list[tuple[str, str]]] = []
 
-    def log_message(self, *_args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def _reply(self, body: Any) -> None:
@@ -661,7 +662,8 @@ class _FakeLabelGitHub(BaseHTTPRequestHandler):
     strip_after_add: ClassVar[set[str]] = set()
     calls: ClassVar[list[tuple[str, str, Any]]] = []
 
-    def log_message(self, *_args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def _reply(self, status: int, body: Any) -> None:

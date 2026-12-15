@@ -69,7 +69,7 @@ bindings = definition.MitLearnNextjsBindings(
         "PORT": str(DEFAULT_NEXTJS_PORT),
         "HOSTNAME": "0.0.0.0",  # noqa: S104
         # Node keeps its bundled roots and adds these: public roots plus the
-        # mkcert root, for server-side fetches to the local API hosts.
+        # local-dev root, for server-side fetches to the local API hosts.
         "NODE_EXTRA_CA_CERTS": CA_BUNDLE_FILE,
         # The Contact us launcher, only while learn-ai serves the support
         # endpoint the definition points it at.

@@ -1,4 +1,5 @@
 import sys
+from typing import TypedDict
 
 from ol_concourse.lib.containers import container_build_task
 from ol_concourse.lib.models.fragment import PipelineFragment
@@ -30,11 +31,18 @@ from ol_concourse.pipelines.secrets_map import project_secrets_paths
 from ol_concourse.pipelines.versions_map import project_version_paths
 
 
+class CodeLocation(TypedDict):
+    """A Dagster code location image built from ol-data-platform."""
+
+    name: str
+    module: str | None
+
+
 def build_dagster_docker_pipeline() -> Pipeline:
     data_platform_branch = "main"
 
     # Define all code location images based on docker-compose.yaml
-    code_locations = [
+    code_locations: list[CodeLocation] = [
         {"name": "data_loading", "module": "data_loading.definitions"},
         {"name": "edxorg", "module": "edxorg.definitions"},
         {"name": "lakehouse", "module": "lakehouse.definitions"},
@@ -72,7 +80,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create git resources for each code location with specific path filters
     code_location_repos = {}
     for location in code_locations:
-        name: str = location["name"]  # type: ignore[index]
+        name = location["name"]
         # dagster-k8s is the base image, not a code location
         if name == "k8s":
             paths = [
@@ -96,7 +104,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create registry image resources for each code location
     code_location_images = {}
     for location in code_locations:
-        location_name: str = location["name"]  # type: ignore[index]
+        location_name = location["name"]
         code_location_images[location_name] = registry_image(
             name=Identifier(f"dagster-{location_name}-image"),
             image_repository=f"mitodl/dagster-{location_name}",
@@ -124,7 +132,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create build jobs for each code location
     docker_build_jobs = []
     for location in code_locations:
-        build_name: str = location["name"]  # type: ignore[index]
+        build_name = location["name"]
         repo = code_location_repos[build_name]
         image = code_location_images[build_name]
 
@@ -230,7 +238,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Collect env vars from all code location images for Pulumi
     pulumi_env_vars = {}
     for location in code_locations:
-        img_name: str = location["name"]  # type: ignore[index]
+        img_name = location["name"]
         image = code_location_images[img_name]
         env_var_name = f"DAGSTER_{img_name.upper()}_IMAGE_TAG"
         pulumi_env_vars[env_var_name] = f"{image.name}/tag"

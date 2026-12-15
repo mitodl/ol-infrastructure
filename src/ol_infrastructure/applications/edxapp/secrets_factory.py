@@ -1,5 +1,4 @@
 # ruff: noqa: E501, PLR0913, FBT001
-# mypy: ignore-errors
 """Secret factory functions for edxapp Kubernetes secrets.
 
 This module provides factory functions and builders to eliminate boilerplate
@@ -7,7 +6,7 @@ when creating OLVaultK8SSecret resources, reducing code from 500+ lines to ~200.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from pulumi import Output, ResourceOptions
 
@@ -81,7 +80,7 @@ class VaultSecretBuilder:
         mount: str,
         path: str,
         templates: dict[str, str],
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
         resource_name: str | None = None,
     ) -> OLVaultK8SSecret:
         """Create a static Vault secret (no Output.apply wrapper needed).
@@ -218,7 +217,7 @@ class SecretRegistry:
         mount: str,
         path: str,
         templates: dict[str, str],
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     ) -> None:
         """Register a static Vault secret.
 
@@ -284,7 +283,7 @@ class SecretRegistry:
         path: str,
         templates: dict[str, str],
         condition: bool,
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     ) -> None:
         """Register a conditional Vault secret (only if condition is True).
 

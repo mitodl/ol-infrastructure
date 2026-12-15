@@ -6,15 +6,15 @@ This includes:
 """
 
 import re
-from typing import Any, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 import pulumi
 from pulumi_aws import elasticache
 from pydantic import (
     ConfigDict,
+    Field,
     PositiveInt,
     ValidationInfo,
-    conint,
     field_validator,
 )
 from pydantic.functional_validators import model_validator
@@ -49,7 +49,7 @@ class OLAmazonCacheConfig(AWSBase):
     engine_version: str
     instance_type: str
     monitoring_profile_name: str = "production"
-    num_instances: PositiveInt = PositiveInt(3)
+    num_instances: PositiveInt = 3
     parameter_overrides: dict[str, Any] | None = None
     port: int
     security_groups: list[PulumiString]
@@ -91,16 +91,16 @@ class OLAmazonCacheConfig(AWSBase):
 
 class OLAmazonRedisConfig(OLAmazonCacheConfig):
     cluster_mode_enabled: bool
-    encrypt_transit: bool = True
+    encrypt_transit: bool = True  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
     auth_token: PulumiString | None = None
-    encrypted: bool = True
-    engine: Literal["redis", "valkey"] = "valkey"
+    encrypted: bool = True  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    engine: Literal["redis", "valkey"] = "valkey"  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
     engine_version: str = "8.0"
     kms_key_id: PulumiString | None = None
-    num_instances: conint(ge=1, le=5) = 1  # type: ignore  # noqa: PGH003
-    shard_count: PositiveInt = PositiveInt(1)
-    port: PositiveInt = PositiveInt(DEFAULT_REDIS_PORT)
-    snapshot_retention_days: PositiveInt = PositiveInt(5)
+    num_instances: Annotated[int, Field(ge=1, le=5)] = 1
+    shard_count: PositiveInt = 1  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
+    port: PositiveInt = DEFAULT_REDIS_PORT
+    snapshot_retention_days: PositiveInt = 5  # ty: ignore[incompatible-mutable-override]  # pydantic subclass narrows the field
 
     @field_validator("auth_token")
     @classmethod
@@ -148,8 +148,8 @@ class OLAmazonRedisConfig(OLAmazonCacheConfig):
 class OLAmazonMemcachedConfig(OLAmazonCacheConfig):
     engine: str = "memcached"
     engine_version: str = "1.5.16"
-    port: PositiveInt = PositiveInt(DEFAULT_MEMCACHED_PORT)
-    num_instances: conint(ge=1, le=MAX_MEMCACHED_CLUSTER_SIZE) = 3  # type: ignore[valid-type]
+    port: PositiveInt = DEFAULT_MEMCACHED_PORT
+    num_instances: Annotated[int, Field(ge=1, le=MAX_MEMCACHED_CLUSTER_SIZE)] = 3
 
     @field_validator("cluster_name")
     @classmethod
@@ -205,7 +205,7 @@ class OLAmazonCache(pulumi.ComponentResource):
             tags=cache_config.tags,
         )
 
-        if cache_config.engine in ("redis", "valkey"):
+        if isinstance(cache_config, OLAmazonRedisConfig):
             if cache_config.engine_version.startswith("6"):
                 cache_options = resource_options.merge(
                     pulumi.ResourceOptions(ignore_changes=["engine_version"])

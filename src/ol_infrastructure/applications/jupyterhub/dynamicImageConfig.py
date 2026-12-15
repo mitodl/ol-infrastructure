@@ -1,6 +1,11 @@
+import json
 import os
+from urllib.parse import urlparse
 
+from jupyterhub.utils import get_accepted_mimetype
 from kubespawner import KubeSpawner
+from tmpauthenticator import TmpAuthenticateHandler, TmpAuthenticator
+from tornado import web
 
 GPU_NODE_AFFINITY_LIST = [
     {
@@ -139,9 +144,58 @@ class QueryStringKubeSpawner(KubeSpawner):
         return options
 
 
-c.JupyterHub.spawner_class = QueryStringKubeSpawner  # type: ignore[name-defined] # noqa: F821
-c.Authenticator.allow_all = True  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.db_url = os.environ["DATABASE_URL"]  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.tornado_settings["cookie_options"] = {"expires_days": 1}  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.logo_file = "/opt/mit_learn.svg"  # type: ignore[name-defined] # noqa: F821
-c.JupyterHub.template_vars = {"logo_url": "https://learn.mit.edu/dashboard"}  # type: ignore[name-defined] # noqa: F821
+class OrphanAwareTmpLoginHandler(TmpAuthenticateHandler):
+    """Don't mint a tmp user for a request that the new user could never open.
+
+    Once the culler deletes a user, an open JupyterLab tab keeps polling
+    /user/<old>/api/...  The hub bounces it via /hub/login to /hub/tmplogin,
+    which would mint a fresh user only for /hub/user/<old>/... to 404.  The
+    404s aren't activity, so the culler deletes that user 20 minutes later and
+    the next poll mints another, for as long as the tab stays open.
+    """
+
+    async def get(self):
+        next_path = urlparse(self.get_argument("next", "")).path
+        user_prefix = f"{self.hub.base_url}user/"
+        if not next_path.startswith(user_prefix):
+            return await super().get()
+
+        # 424 is what the hub returns for a known user's stopped server, so
+        # JupyterLab shows its "server not running" dialog and backs off.
+        self.set_status(424)
+        user_path = next_path[len(user_prefix) :]
+        is_api = "api" in user_path.split("/") or (
+            get_accepted_mimetype(
+                self.request.headers.get("Accept", ""),
+                choices=["application/json", "text/html"],
+            )
+            == "application/json"
+        )
+        message = (
+            "This notebook session has ended. "
+            "Relaunch the notebook from your course to start a new one."
+        )
+        if is_api:
+            self.set_header("Content-Type", "application/json")
+            self.finish(json.dumps({"message": message}))
+            return None
+        raise web.HTTPError(424, message)
+
+
+class OrphanAwareTmpAuthenticator(TmpAuthenticator):
+    def get_handlers(self, _app):
+        # S108: a URL route, not a filesystem path.
+        return [("/tmplogin", OrphanAwareTmpLoginHandler)]  # noqa: S108
+
+
+# JupyterHub defines `c` in the namespace it execs this file in.
+# This file is shared with the shared-password authoring hub, so only the tmp
+# deployment (hub.config, loaded before extraConfig) gets the swap.
+if c.JupyterHub.authenticator_class == "tmp":  # ty: ignore[unresolved-reference]  # noqa: F821
+    c.JupyterHub.authenticator_class = OrphanAwareTmpAuthenticator  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.spawner_class = QueryStringKubeSpawner  # ty: ignore[unresolved-reference]  # noqa: F821
+c.Authenticator.allow_all = True  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.db_url = os.environ["DATABASE_URL"]  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.tornado_settings["cookie_options"] = {"expires_days": 1}  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.logo_file = "/opt/mit_learn.svg"  # ty: ignore[unresolved-reference]  # noqa: F821
+c.JupyterHub.template_vars = {"logo_url": "https://learn.mit.edu/dashboard"}  # ty: ignore[unresolved-reference]  # noqa: F821

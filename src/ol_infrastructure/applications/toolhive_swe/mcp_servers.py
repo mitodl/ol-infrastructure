@@ -108,6 +108,8 @@ def _backend_resources(*, memory_request: str, memory_limit: str) -> dict[str, o
             "spec": {
                 "containers": [
                     {
+                        # ToolHive's backend container name; the stdio JSON-RPC
+                        # log drop in substructure/aws/eks/grafana.py selects it.
                         "name": "mcp",
                         "resources": {
                             "requests": {

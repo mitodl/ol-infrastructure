@@ -550,7 +550,11 @@ bin/omnigraph-cutover-pr --env QA \
 
 It refuses unless the verdict is `ok`, every graph landed on one format, the
 verdict's roots are in that environment's bucket, and the stack config still
-serves the verdict's old root with this migration armed. It edits the four
+serves the verdict's old root with this migration armed. The old root has to be
+named `fmt<N>`, with `internal_schema_version` set to that `N`, and the old
+graphs' format has to sit between `N` and the target: a server since omnigraph
+0.14 upgrades graphs in place, so an `fmt14` root can hold format 16 graphs. It
+edits the four
 config lines in a fresh clone of `main`, checks the diff touched only those
 lines and that yamlfmt leaves the file unchanged, then prints the diff and the
 PR body. Without `--dry-run` it pushes `omnigraph-cutover-<env>-fmt<N>` and

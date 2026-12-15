@@ -102,6 +102,10 @@ def setup_vpa(
             namespace="kube-system",
             cleanup_on_fail=True,
             max_history=10,
+            # Pre-0.18 charts created vpa-tls-certs from a certGen hook Job, so
+            # the Secret carries no Helm ownership and 0.18's rendered copy
+            # would conflict with it.
+            take_ownership=True,
             repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
                 repo="https://kubernetes.github.io/autoscaler",
             ),
@@ -129,11 +133,10 @@ def setup_vpa(
                     "extraEnv": [
                         {"name": "GOMEMLIMIT", "value": "460MiB"},
                     ],
-                    # certGen (the chart default) is the preferred TLS strategy.
-                    # A pre-install hook job creates the vpa-tls-certs Secret
-                    # (self-signed CA + cert/key), Helm creates the
-                    # MutatingWebhookConfiguration, and a post-install hook patches
-                    # the caBundle into it.  registerWebhook is left at its default
+                    # tls.create (the chart default since 0.18) renders the
+                    # vpa-tls-certs Secret and the webhook caBundle from one
+                    # self-signed CA, reusing the existing Secret via lookup.
+                    # registerWebhook is left at its default
                     # (false) so the admission controller does not attempt to manage
                     # the webhook itself — that path would require granting it
                     # cluster-wide delete on mutatingwebhookconfigurations, which is

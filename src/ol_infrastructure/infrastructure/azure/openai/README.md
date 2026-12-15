@@ -32,19 +32,20 @@ a different model would mean a full reindex. In QA and Production the Dagster `m
 account also gets `text-embedding-3-large`, for the embeddings it computes of Learn's
 content, which have to be comparable with Learn's vectors for the same reason.
 
-learn-ai also gets a second account, `ol-decision-learn-ai-{env}`, of kind `AIServices`,
-holding a deployment of `Microsoft-Decision-1.1` (`azure_openai:consumer_decision_models`),
-named `Decision-1.1` because Azure refuses a deployment name containing "Microsoft".
-Azure offers that model only on `AIServices` and `MaaS` accounts, with format
-`Microsoft`, and the accounts above are kind `OpenAI`. Changing an account's kind
-replaces it, which would take down the GPT deployments on it, so the decision model gets
-its own account instead. learn-ai's existing identity holds `Cognitive Services User` on
-it (OpenAI User's data actions are limited to `accounts/OpenAI/*`). Every decision model
-must have an `azure_openai:model_versions` entry in every stack, CI and QA included, and
-the stack fails at preview without one: whether Azure accepts a `Microsoft`-format
-deployment with no version is unverified. learn-ai's pods get the account's endpoint as
-`OL_LLM_AZURE_DECISION_ENDPOINT` once `learn_ai:enable_azure_decision` is set in that
-environment, which has to wait for this stack to apply there.
+learn-ai and mitlearn each also get a second account, `ol-decision-{consumer}-{env}`,
+of kind `AIServices`, holding a deployment of `Microsoft-Decision-1.1`
+(`azure_openai:consumer_decision_models`), named `Decision-1.1` because Azure refuses a
+deployment name containing "Microsoft". Azure offers that model only on `AIServices`
+and `MaaS` accounts, with format `Microsoft`, and the accounts above are kind `OpenAI`.
+Changing an account's kind replaces it, which would take down the GPT deployments on
+it, so the decision model gets its own account instead. The consumer's existing
+identity holds `Cognitive Services User` on it (OpenAI User's data actions are limited
+to `accounts/OpenAI/*`). Every decision model must have an `azure_openai:model_versions`
+entry in every stack, CI and QA included, and the stack fails at preview without one:
+whether Azure accepts a `Microsoft`-format deployment with no version is unverified. The app's pods get the account's endpoint as
+`OL_LLM_AZURE_DECISION_ENDPOINT` once `learn_ai:enable_azure_decision` (or
+`mitlearn:enable_azure_decision`) is set in that environment, which has to wait for this
+stack to apply there.
 
 Each identity holds one federated identity credential trusting the OIDC issuer of the
 EKS cluster its consumer runs on (`applications` for the first three, `data` for
@@ -127,7 +128,8 @@ Capacity (`azure_openai:model_capacity`, in thousands of tokens per minute) defa
 stack raises at preview otherwise, because a default that asks for capacity nobody
 confirmed turns a bootstrap into a partial deploy: the account and identity create, then
 `Deployment` creation fails on quota. Production is set to 1000 (1M TPM per deployment),
-except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000.
+except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000,
+and learn-ai's `gpt-6-sol` at 3000, for the tutor's problem-set prompts.
 
 The `ol-engineering` subscription's `GlobalStandard` limits in capacity units (1 unit =
 1K TPM):
@@ -156,7 +158,7 @@ Check current usage against them with `az cognitiveservices usage list -l eastus
 
 `Microsoft-Decision-1.1` draws on `AIServices.GlobalStandard.Microsoft-Decision-1.1`,
 limit 10200 (2026-11-25), and Microsoft does not document its capacity unit. Production
-sets it to 5000 through `model_capacities`, and it deploys for learn-ai only.
+sets it to 5000 through `model_capacities`, for each of learn-ai and mitlearn.
 
 Quota is pooled **per model and version, per deployment type** — not one pool shared by
 all models. These are `GlobalStandard` deployments, and [Microsoft's
@@ -194,9 +196,10 @@ To add a model:
    ```
 
 2. Check its quota pool. Each pool is subscription-wide and separate per model, so sum
-   every deployment of the new model: Production's `model_capacity` (or its
-   `model_capacities` override) times four consumers, plus 5 per deployment in CI and QA.
-   That sum has to fit in `limit` minus `current`, since anything else in the
+   every deployment of the new model across CI, QA and Production. Each deployment's
+   capacity is the first one its stack sets: `consumer_model_capacities[consumer][model]`,
+   then `model_capacities[model]`, then `model_capacity` (5 when unset outside
+   Production). That sum has to fit in `limit` minus `current`, since anything else in the
    subscription already deployed on the model draws from the same pool.
 
    ```shell

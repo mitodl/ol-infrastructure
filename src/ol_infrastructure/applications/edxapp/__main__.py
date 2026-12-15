@@ -41,6 +41,7 @@ from bridge.lib.magic_numbers import (
     DEFAULT_REDIS_PORT,
 )
 from bridge.secrets.sops import read_yaml_secrets
+from bridge.settings.openedx.types import EnvStage, OpenEdxDeploymentName
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
 from ol_infrastructure.applications.edxapp.k8s_resources import create_k8s_resources
 from ol_infrastructure.applications.edxapp.meilisearch import (
@@ -158,11 +159,13 @@ aws_config = AWSBase(
 )
 
 fastly_provider = get_fastly_provider()
-openedx_release = (
-    OpenLearningOpenEdxDeployment.get_item(stack_info.env_prefix)
-    .release_by_env(stack_info.name)
-    .value
-)
+stack_release = OpenLearningOpenEdxDeployment.get_item(
+    cast("OpenEdxDeploymentName", stack_info.env_prefix)
+).release_by_env(cast("EnvStage", stack_info.name))
+if stack_release is None:
+    msg = f"No Open edX release is mapped to {stack_info.env_prefix} {stack_info.name}"
+    raise ValueError(msg)
+openedx_release = stack_release.value
 edxapp_domains = edxapp_config.require_object("domains")
 edxapp_mfes = edxapp_config.require_object("enabled_mfes")
 edxapp_mfe_paths = list(edxapp_mfes.values())

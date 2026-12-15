@@ -29,8 +29,13 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.local_dev_program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
@@ -96,6 +101,7 @@ LOCAL_ENV_DEFAULTS = {
     # to a Learn host and falls back to https://learn.mit.edu, so "local" would
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
+    "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
     # The pair each deployed stack sets. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.
@@ -260,6 +266,11 @@ sizing = definition.MitxonlineSizing(
     ),
 )
 
+# Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches the
+# gate. Test it with a stand-in LMS (see PR #6402).
+openedx_login_gate = definition.OpenedxLoginGate(
+    lms_host=f"courses.learn.{root_domain}"
+)
 bindings = definition.MitxonlineBindings(
     env_suffix=ENV_SUFFIX,
     hostnames=definition.MitxonlineHostnames(
@@ -281,12 +292,13 @@ bindings = definition.MitxonlineBindings(
     min_replicas=1,
     sizing=sizing,
     granian_reload=tilt_built,
+    # The local Keycloak shares a laptop's CPUs with the whole stack and answers
+    # the gateway's code exchange in over 3s often enough to fail sign-ins
+    # (openidc.lua "accessing token endpoint ... failed: timeout", then a 500 on
+    # /login/.apisix/redirect).
+    oidc_timeout=10,
     celery_topology="merged",
-    # Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches
-    # the gate. Test it with a stand-in LMS (see PR #6402).
-    openedx_login_gate=definition.OpenedxLoginGate(
-        lms_host=f"courses.learn.{root_domain}"
-    ),
+    openedx_login_gate=openedx_login_gate,
 )
 
 config_hash = secrets_hash(secret_data)
@@ -324,6 +336,28 @@ OLApplicationK8s(
             partial(start_after_live_update, environ=os.environ),
         ],
     ),
+)
+
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. It also covers the frontend host, which Fastly terminates deployed,
+# and the Open edX login gate's host.
+OLCertManagerCert(
+    f"mitxonline-cert-manager-certificate-{ENV_SUFFIX}",
+    cert_config=OLCertManagerCertConfig(
+        application_name="mitxonline",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        dest_secret_name="mitxonline-tls-pair",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[
+            bindings.hostnames.api,
+            bindings.hostnames.frontend,
+            openedx_login_gate.lms_host,
+        ],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
+    opts=opts,
 )
 
 # The gateway routes, built as the deployed __main__.py builds them.
@@ -379,7 +413,7 @@ OLApisixRoute(
 gate_upstream = OLApisixExternalUpstream(
     f"mitxonline-openedx-login-gate-upstream-{ENV_SUFFIX}",
     external_upstream_config=definition.openedx_login_gate_upstream_config(
-        bindings.openedx_login_gate, ENV_SUFFIX, LABELS
+        openedx_login_gate, ENV_SUFFIX, LABELS
     ),
     opts=opts,
 )

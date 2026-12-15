@@ -43,7 +43,7 @@ What StarRocks holds itself:
 
 | State | Where it lives | Recreated by |
 |---|---|---|
-| Catalogs, roles, grants, resource groups, query queue, security integrations, the `b2b_analytics` and `b2b_learner_records` databases | FE metadata (`lakehouse-fe-storage-meta-*` PVCs) | `pulumi up` on `substructure/starrocks` (every statement is idempotent or drop-and-create) |
+| Catalogs, roles, grants, resource groups, security integrations, the `b2b_analytics` and `b2b_learner_records` databases, and the `SET GLOBAL` variables (query queue, remote spill, `enable_materialized_view_rewrite`) | FE metadata (`lakehouse-fe-storage-meta-*` PVCs) | `pulumi up` on `substructure/starrocks` (every statement is idempotent or drop-and-create) |
 | Native tables and MVs: the `b2b_analytics` and `b2b_learner_records` dbt groups | FE metadata plus tablet files in `ol-starrocks-lakehouse-<env>` | the Dagster `dbt_starrocks` assets in `lakehouse`, which drop and recreate each MV on every build |
 | Vault dynamic users | FE metadata | Vault, on the next lease (revoke and reissue the VaultDynamicSecrets) |
 | OIDC users | nowhere: ephemeral per connection | the group sync CronJob rewrites the group file |

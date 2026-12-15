@@ -2,5 +2,25 @@
 config:
   vault:address: https://vault-production.odl.mit.edu
   release_bot:concourse_url: https://cicd.odl.mit.edu
+  # Security fix owners job (security_fix_owners.py, hq#14414). "false" is a
+  # dry run that only logs its picks; "true" assigns on GitHub.
+  release_bot:security_fix_owners_assign: "true"
+  # Weekdays at this time (HH:MM, before 23:00) in this timezone. Before the
+  # 9:00 standup, so its comment is there when the team meets.
+  release_bot:security_fix_owners_run_at: "08:00"
+  release_bot:security_fix_owners_timezone: America/New_York
+  # Days of commits that make someone a candidate owner.
+  release_bot:security_fix_owners_committer_days: "90"
+  # One comment per pass on that day's standup discussion: the fixes assigned
+  # in the pass, and the fixes past due (open follow_up_days after their owners
+  # were assigned, or Critical critical_follow_up_days after the report; VM-4's
+  # deadline is 7). An unowned High fix waits alert_days from its report.
+  # "false" only logs the comment.
+  release_bot:security_fix_owners_post: "true"
+  release_bot:security_fix_owners_discussion_repo: mitodl/hq
+  release_bot:security_fix_owners_discussion_category: Check-ins
+  release_bot:security_fix_owners_follow_up_days: "7"
+  release_bot:security_fix_owners_critical_follow_up_days: "4"
+  release_bot:security_fix_owners_alert_days: "7"
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG8fw3M8Hlc3o1k8H6ZZVBIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMIZ4r8lx++C0NH8NsAgEQgDs/gJacFqyotzBvtEp4j4JpwUl4z0UNeikxGbVMJqRT5uGRWANdwOc6rNSRALNH0KUzqLBsWiBwikc9GQ==

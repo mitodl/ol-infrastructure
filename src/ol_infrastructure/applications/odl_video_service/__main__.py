@@ -9,6 +9,7 @@
 
 import json
 from pathlib import Path
+from typing import Literal, cast
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -922,7 +923,11 @@ cert_manager_certificate = OLCertManagerCert(
     ),
 )
 
-celery_log_level = (ovs_config.get("log_level") or "INFO").upper()
+# Pydantic rejects a configured level outside the Literal the Celery configs accept.
+celery_log_level = cast(
+    'Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "FATAL"]',
+    (ovs_config.get("log_level") or "INFO").upper(),
+)
 
 ovs_k8s_app = OLApplicationK8s(
     ol_app_k8s_config=OLApplicationK8sConfig(

@@ -1,4 +1,4 @@
-"""cert-manager and APISIX ingress resources for the local-dev infra stack.
+"""cert-manager, its CA issuer and APISIX for the local-dev infra stack.
 
 APISIX's chart values, its GatewayClass and Gateway, and the
 identity-header-strip global rule come from the code the deployed clusters use
@@ -9,6 +9,7 @@ module only supplies what differs on k3d.
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import pulumi
 import pulumi_kubernetes as k8s
 from pulumi import Output, ResourceOptions
 
@@ -29,6 +30,8 @@ from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     http2_safe_chart,
     identity_header_strip_rule_spec,
 )
+from ol_infrastructure.lib.local_dev_ca import LocalCA
+from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
 
 from .tls import APISIX_TRUSTED_CA_FILENAME
 
@@ -44,6 +47,7 @@ TLS_NODE_PORT = 30443
 @dataclass
 class IngressResources:
     cert_manager: k8s.helm.v3.Release
+    local_ca_issuer: k8s.apiextensions.CustomResource
     apisix: k8s.helm.v3.Release
 
 
@@ -56,6 +60,7 @@ def create_ingress(  # noqa: PLR0913
     apisix_version: str,
     trusted_ca_secret: k8s.core.v1.Secret,
     trusted_ca_checksum: str,
+    local_ca: LocalCA,
 ) -> IngressResources:
     """Deploy cert-manager and APISIX into the operations namespace."""
     operations_ns = namespaces["operations"]
@@ -79,6 +84,25 @@ def create_ingress(  # noqa: PLR0913
             },
         ),
         opts=_k8s(parent=operations_ns),
+    )
+
+    # cert-manager reads a ClusterIssuer's Secret from its own namespace.
+    local_ca_secret = k8s.core.v1.Secret(
+        "local-dev-ca",
+        metadata={"name": LOCAL_CA_ISSUER, "namespace": "operations"},
+        type="kubernetes.io/tls",
+        string_data=pulumi.Output.secret(
+            {"tls.crt": local_ca.cert_pem, "tls.key": local_ca.key_pem}
+        ),
+        opts=_k8s(parent=operations_ns),
+    )
+    local_ca_issuer = k8s.apiextensions.CustomResource(
+        "local-dev-ca-cluster-issuer",
+        api_version="cert-manager.io/v1",
+        kind="ClusterIssuer",
+        metadata={"name": LOCAL_CA_ISSUER},
+        spec={"ca": {"secretName": LOCAL_CA_ISSUER}},
+        opts=_k8s(parent=operations_ns, depends_on=[cert_manager, local_ca_secret]),
     )
 
     error_pages = k8s.core.v1.ConfigMap(
@@ -192,4 +216,6 @@ def create_ingress(  # noqa: PLR0913
     # and enableServerTokens from the same hardening do come through
     # apisix_helm_values.
 
-    return IngressResources(cert_manager=cert_manager, apisix=apisix)
+    return IngressResources(
+        cert_manager=cert_manager, local_ca_issuer=local_ca_issuer, apisix=apisix
+    )

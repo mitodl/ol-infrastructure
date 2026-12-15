@@ -1,8 +1,9 @@
 """TLS secrets and CA ConfigMaps for the local-dev infra stack.
 
-mkcert generates a wildcard certificate during setup.sh.  This module copies
-the cert+key into every namespace that needs TLS termination, and distributes
-the mkcert root CA so containers can trust local HTTPS endpoints (e.g. Keycloak).
+setup.sh has mkcert issue a wildcard certificate from local-dev's own root CA.
+This module copies the cert+key into every namespace that needs TLS termination,
+and distributes the local-dev root so containers can trust local HTTPS endpoints
+(e.g. Keycloak).
 """
 
 import hashlib
@@ -27,7 +28,7 @@ class TlsResources:
     app_tls_secrets: dict[str, k8s.core.v1.Secret]
     """Per-app-namespace TLS secrets keyed by namespace name."""
     app_ca_configmaps: dict[str, k8s.core.v1.ConfigMap]
-    """Per-app-namespace mkcert CA ConfigMaps keyed by namespace name."""
+    """Per-app-namespace local-dev root CA ConfigMaps keyed by namespace name."""
     app_ca_bundle_configmaps: dict[str, k8s.core.v1.ConfigMap]
     """Per-app-namespace ``CA_BUNDLE_CONFIGMAP`` ConfigMaps keyed by namespace
     name."""
@@ -40,7 +41,7 @@ class TlsResources:
 
 
 APISIX_TRUSTED_CA_FILENAME = "ca-bundle.pem"
-# Public roots plus the mkcert root, in every app namespace, for pods that make
+# Public roots plus the local-dev root, in every app namespace, for pods that make
 # HTTPS calls to local hostnames. Mounted as a directory: SSL_CERT_FILE and
 # REQUESTS_CA_BUNDLE name the file in it, and Concourse copies the whole
 # directory into resource containers as /etc/ssl/certs, which is why the file
@@ -57,19 +58,19 @@ HOST_CA_BUNDLE_FILENAME = "combined-ca.pem"
 
 
 def read_mkcert_root(ca_cert_path: Path) -> str:
-    """Read the mkcert root CA, or explain how to generate it."""
+    """Read the local-dev root CA, or explain how to generate it."""
     try:
         return ca_cert_path.read_text()
     except FileNotFoundError as e:
         msg = (
-            f"mkcert root CA not found: {ca_cert_path}\n"
+            f"local-dev root CA not found: {ca_cert_path}\n"
             "Run ./local-dev/scripts/setup.sh to generate local TLS certificates."
         )
         raise SystemExit(msg) from e
 
 
 def trusted_ca_bundle(ca_cert_content: str) -> str:
-    """Public roots plus the mkcert root.
+    """Public roots plus the local-dev root.
 
     Whoever reads this reads it *instead of* their own trust store, so the public
     roots have to be in it. certifi comes from the venv the Pulumi programs run
@@ -79,7 +80,7 @@ def trusted_ca_bundle(ca_cert_content: str) -> str:
 
 
 def write_host_ca_bundle(ca_cert_path: Path) -> Path:
-    """Write the trust bundle next to the mkcert root and return its path.
+    """Write the trust bundle next to the local-dev root and return its path.
 
     Rewritten on every call rather than generated once by setup.sh: a checkout
     whose certs predate the bundle then heals itself instead of failing with a
@@ -141,9 +142,9 @@ def create_tls_resources(
         for ns in app_namespaces
     }
 
-    # For APISIX the mkcert root is what lets openid-connect verify Keycloak:
+    # For APISIX the local-dev root is what lets openid-connect verify Keycloak:
     # the discovery document's token and JWKS endpoints are on sso.ol.<domain>,
-    # which the CoreDNS override sends back through APISIX's own mkcert
+    # which the CoreDNS override sends back through APISIX's own wildcard
     # certificate.
     ca_bundle = trusted_ca_bundle(ca_cert_content)
     app_ca_bundle_configmaps = {

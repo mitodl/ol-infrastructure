@@ -83,6 +83,7 @@ config:
   # into node memory pressure before it ever reaches the limit.
   edxapp:courseware_reindex_memory_request: 10Gi
   edxapp:courseware_reindex_memory_limit: 12Gi
+  edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:
     admin_console: admin-console
     authoring: authoring

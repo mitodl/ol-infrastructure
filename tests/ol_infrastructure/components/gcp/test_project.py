@@ -417,15 +417,14 @@ class TestRecaptchaKeys:
 
     @staticmethod
     def key_config(**overrides) -> OLGCPRecaptchaKeyConfig:
-        return OLGCPRecaptchaKeyConfig(
-            **{
-                "key_name": "learn-rc",
-                "display_name": "Learn RC and CI",
-                "integration_type": "CHECKBOX",
-                "allowed_domains": ["rc.learn.mit.edu", "ci.learn.mit.edu"],
-                **overrides,
-            }
-        )
+        settings: dict[str, Any] = {
+            "key_name": "learn-rc",
+            "display_name": "Learn RC and CI",
+            "integration_type": "CHECKBOX",
+            "allowed_domains": ["rc.learn.mit.edu", "ci.learn.mit.edu"],
+            **overrides,
+        }
+        return OLGCPRecaptchaKeyConfig(**settings)
 
     def test_key_without_domains_rejected(self):
         # A site key is public; without a domain list it works on any site.

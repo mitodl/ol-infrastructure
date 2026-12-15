@@ -1866,8 +1866,8 @@ starrocks_apisix_httproute = OLApisixHTTPRoute(
 # Consumers on the data cluster (OpenMetadata, Superset, ol-analytics-api,
 # JupyterHub, Marimo) do not use this NLB. They dial the operator's in-cluster
 # FE Service, exported below as fe_mysql_internal_host. That path needs no SG
-# entry: NetworkPolicy is not enforced on the data clusters (the VPC CNI runs
-# with enableNetworkPolicy false), and the FE pods carry no pod security group.
+# entry: no NetworkPolicy selects the FE pods, so the VPC CNI's standard mode
+# admits all traffic to them, and they carry no pod security group.
 FE_MYSQL_PORT = 9030
 
 fe_mysql_nlb_security_group = ec2.SecurityGroup(

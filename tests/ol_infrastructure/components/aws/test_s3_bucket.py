@@ -148,9 +148,11 @@ class TestOLBucketVersioningResource:
                 f"Versioning status should be 'Suspended', got '{versioning_status}'"
             )
 
+        bucket_versioning = bucket.bucket_versioning
+        assert bucket_versioning is not None
         return pulumi.Output.all(
-            bucket.bucket_versioning,
-            bucket.bucket_versioning.versioning_configuration.apply(
+            bucket_versioning,
+            bucket_versioning.versioning_configuration.apply(
                 lambda vc: vc.get("status") if vc else None
             ),
         ).apply(check_suspended_versioning)
@@ -174,9 +176,11 @@ class TestOLBucketVersioningResource:
                 f"Versioning status should be 'Enabled', got '{versioning_status}'"
             )
 
+        bucket_versioning = bucket.bucket_versioning
+        assert bucket_versioning is not None
         return pulumi.Output.all(
-            bucket.bucket_versioning,
-            bucket.bucket_versioning.versioning_configuration.apply(
+            bucket_versioning,
+            bucket_versioning.versioning_configuration.apply(
                 lambda vc: vc.get("status") if vc else None
             ),
         ).apply(check_enabled_versioning)
@@ -222,9 +226,11 @@ class TestOLBucketVersioningResource:
                 f"Versioning status should be 'Enabled', got '{versioning_status}'"
             )
 
+        bucket_versioning = bucket.bucket_versioning
+        assert bucket_versioning is not None
         return pulumi.Output.all(
-            bucket.bucket_versioning,
-            bucket.bucket_versioning.versioning_configuration.apply(
+            bucket_versioning,
+            bucket_versioning.versioning_configuration.apply(
                 lambda vc: vc.get("status") if vc else None
             ),
         ).apply(check_enabled_by_flag)
@@ -250,9 +256,11 @@ class TestOLBucketVersioningResource:
                 f"versioning_status should take precedence, got '{versioning_status}'"
             )
 
+        bucket_versioning = bucket.bucket_versioning
+        assert bucket_versioning is not None
         return pulumi.Output.all(
-            bucket.bucket_versioning,
-            bucket.bucket_versioning.versioning_configuration.apply(
+            bucket_versioning,
+            bucket_versioning.versioning_configuration.apply(
                 lambda vc: vc.get("status") if vc else None
             ),
         ).apply(check_status_precedence)
@@ -574,9 +582,11 @@ class TestOLBucketAbortMPUResource:
                 f"Expected abort rule in lifecycle rules, got: {rule_ids}"
             )
 
+        bucket_lifecycle = bucket.bucket_lifecycle
+        assert bucket_lifecycle is not None
         return pulumi.Output.all(
-            bucket.bucket_lifecycle,
-            bucket.bucket_lifecycle.rules.apply(
+            bucket_lifecycle,
+            bucket_lifecycle.rules.apply(
                 lambda r: [
                     {
                         "id": rule.get("id")
@@ -828,8 +838,10 @@ class TestOLBucketTransitionDefaultMinimumObjectSizeResource:
         def check(value):
             assert value is None
 
+        bucket_lifecycle = bucket.bucket_lifecycle
+        assert bucket_lifecycle is not None
         return pulumi.Output.from_input(
-            bucket.bucket_lifecycle.transition_default_minimum_object_size
+            bucket_lifecycle.transition_default_minimum_object_size
         ).apply(check)
 
     @pulumi.runtime.test
@@ -844,6 +856,8 @@ class TestOLBucketTransitionDefaultMinimumObjectSizeResource:
         def check(value):
             assert value == "varies_by_storage_class"
 
+        bucket_lifecycle = bucket.bucket_lifecycle
+        assert bucket_lifecycle is not None
         return pulumi.Output.from_input(
-            bucket.bucket_lifecycle.transition_default_minimum_object_size
+            bucket_lifecycle.transition_default_minimum_object_size
         ).apply(check)

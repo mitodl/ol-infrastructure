@@ -17,7 +17,7 @@ spec:
         app: micromasters-webapp
     spec:
       initContainers:
-        # Merge the image's system CA bundle with the mkcert root so pods trust
+        # Merge the image's system CA bundle with the local-dev root so pods trust
         # both public HTTPS endpoints and local-dev TLS.
       - name: ca-bundle-merge
         image: mitodl/micromasters-app:latest
@@ -43,7 +43,7 @@ spec:
         - |
           set -eu
           export PGPASSWORD=localdev  # pragma: allowlist secret
-          PSQL="psql -h local-pg-rw.local-infra.svc.cluster.local -U app -d postgres -tAc"
+          PSQL="psql -h local-pg-rw.local-infra.svc.cluster.local -U app -d app -tAc"
           until $PSQL "SELECT 1" >/dev/null 2>&1; do
             echo "waiting for postgres..."
             sleep 2

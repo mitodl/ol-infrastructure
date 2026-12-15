@@ -5,6 +5,7 @@ Create the resources needed to run an edxnotes server
 import json
 import os
 from pathlib import Path
+from typing import cast
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -12,6 +13,7 @@ from pulumi import Config, Output, ResourceOptions, export
 from pulumi_aws import ec2, get_caller_identity
 
 from bridge.secrets.sops import read_yaml_secrets
+from bridge.settings.openedx.types import EnvStage, OpenEdxDeploymentName
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
 from ol_infrastructure.components.applications.eks import (
     OLEKSAuthBinding,
@@ -81,11 +83,13 @@ if elasticsearch_enabled:
 
 env_name = f"{stack_info.env_prefix}-{stack_info.env_suffix}"
 target_vpc_name = notes_config.get("target_vpc")
-openedx_release = (
-    OpenLearningOpenEdxDeployment.get_item(stack_info.env_prefix)
-    .release_by_env(stack_info.name)
-    .value
-)
+stack_release = OpenLearningOpenEdxDeployment.get_item(
+    cast("OpenEdxDeploymentName", stack_info.env_prefix)
+).release_by_env(cast("EnvStage", stack_info.name))
+if stack_release is None:
+    msg = f"No Open edX release is mapped to {stack_info.env_prefix} {stack_info.name}"
+    raise ValueError(msg)
+openedx_release = stack_release.value
 notes_server_tag = f"edx-notes-server-{env_name}"
 target_vpc = network_stack.require_output(target_vpc_name)
 

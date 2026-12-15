@@ -211,6 +211,49 @@ WHERE name LIKE 'v-%';
 The apply removes `vault_admin` and its environment variable, which restarts
 every replica once.
 
+### The `default` cluster secret
+
+`clickhouse:cluster_secret_enabled` gives the `default` cluster a shared secret,
+so `cluster()` and `clusterAllReplicas()` run on the other replicas as the user
+who started the query instead of as the passwordless `default` user. The value,
+`clickhouse:cluster_secret`, reaches each replica as
+`CLICKHOUSE_INTERNODE_CLUSTER_SECRET` from the `cluster_secret` key of the
+`clickhouse-interserver-credentials` Secret. As with `vault_admin`, a replica
+reads it only when it restarts, and one that restarts before VSO has written the
+key fails with `CreateContainerConfigError`. A peer accepts any user once the
+secret checks out, so treat the value like the admin password.
+
+Turning it on:
+
+1. `pulumi config set --secret clickhouse:cluster_secret` with 48 random
+   alphanumerics on stdin, and `pulumi config set clickhouse:cluster_secret_enabled true`.
+2. Apply only the KV write (`clickhouse-vault-kv-secrets-<env>`) and the
+   `clickhouse-interserver-credentials` VaultStaticSecret, with a
+   `pulumi up --target` for each (`pulumi stack --show-urns` lists them).
+3. Confirm the key landed:
+   `kubectl -n clickhouse get secret clickhouse-interserver-credentials -o jsonpath='{.data.cluster_secret}'`
+   prints a non-empty value.
+4. `pulumi up`. The operator restarts every replica once. Until the last one
+   is back, a cluster query started on a restarted replica fails on a peer
+   that hasn't restarted (Code 516, "Interserver authentication failed (no
+   salt/cluster secret)"), so don't run this during a cutover backfill.
+5. `chi-clickhouse-common-configd` shows `<secret from_env=...>` under
+   `remote_servers/default`, and a `clusterAllReplicas` query run as a
+   non-admin user shows that user, not `default`, in the peer's
+   `system.query_log`.
+
+Rotating it: set a new `clickhouse:cluster_secret`, `pulumi up` (no replica
+restarts, since the pod template doesn't change), force a VSO sync (the
+`kubectl annotate` under [Rotate a per-tool password](#rotate-a-per-tool-password)),
+then delete each `chi-clickhouse-default-0-<n>-0` pod in turn, waiting for it
+to be Ready before the next. Cluster queries between replicas holding
+different values fail in both directions until the last one restarts.
+
+Turning it off: set `cluster_secret_enabled` to false and apply the
+ClickHouseInstallation alone first (`--target` its URN), so the Secret keeps
+the key while the operator rolls every replica. Then `pulumi up` to drop the
+key from KV and the VaultStaticSecret.
+
 ---
 
 ## Tiered Storage and the Opik v2 Cutover

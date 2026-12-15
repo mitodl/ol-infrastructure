@@ -12,7 +12,7 @@ RUN uv build --all-packages && \
     uv export --locked --all-packages --no-dev --no-emit-workspace \
       --format requirements-txt --output-file dist/requirements.txt
 
-FROM python:3.14-slim
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 COPY --from=build /home/app/workspace/dist/*.whl /home/app/workspace/dist/requirements.txt /tmp/
 COPY --from=build /home/app/workspace/pyproject.toml /opt/ol-infrastructure/
 COPY --from=build /home/app/workspace/uv.lock /opt/ol-infrastructure/

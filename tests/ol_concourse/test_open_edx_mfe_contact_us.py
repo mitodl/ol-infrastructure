@@ -3,6 +3,11 @@
 import pytest
 
 from bridge.settings.openedx.accessors import fetch_applications_by_type
+from bridge.settings.openedx.types import (
+    OpenEdxApplication,
+    OpenEdxDeploymentName,
+    OpenEdxMicroFrontend,
+)
 from ol_concourse.pipelines.open_edx.mfe.pipeline import OpenEdxVars, mfe_params
 from ol_concourse.pipelines.open_edx.mfe.values import deployments
 
@@ -19,8 +24,8 @@ ALL_ENV_VARS = [
 
 
 def _params_by_mfe(
-    edx_var: OpenEdxVars, deployment_name: str
-) -> dict[str, dict[str, str | None]]:
+    edx_var: OpenEdxVars, deployment_name: OpenEdxDeploymentName
+) -> dict[OpenEdxApplication | OpenEdxMicroFrontend, dict[str, str | None]]:
     mfes = fetch_applications_by_type(edx_var.release_name, deployment_name, "MFE")
     by_mfe = {mfe.application: mfe_params(edx_var, mfe) for mfe in mfes}
     assert by_mfe, f"no MFEs for {edx_var.environment}"
@@ -29,7 +34,7 @@ def _params_by_mfe(
 
 @pytest.mark.parametrize(("edx_var", "deployment_name"), ALL_ENV_VARS)
 def test_support_endpoint_matches_the_enabled_list(
-    edx_var: OpenEdxVars, deployment_name: str
+    edx_var: OpenEdxVars, deployment_name: OpenEdxDeploymentName
 ) -> None:
     """Only mitxonline rc and production get an endpoint; the rest stay None."""
     expected = ENABLED.get(edx_var.environment)
@@ -39,7 +44,7 @@ def test_support_endpoint_matches_the_enabled_list(
 
 @pytest.mark.parametrize(("edx_var", "deployment_name"), ALL_ENV_VARS)
 def test_every_mfe_in_an_enabled_environment_gets_it(
-    edx_var: OpenEdxVars, deployment_name: str
+    edx_var: OpenEdxVars, deployment_name: OpenEdxDeploymentName
 ) -> None:
     """Not just the learning MFE -- the launcher is footer-wide, like Appzi."""
     if edx_var.environment not in ENABLED:

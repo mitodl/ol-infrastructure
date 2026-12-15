@@ -751,6 +751,43 @@ Three things the render showed.
 The Gravitino posture and reconcile CronJobs and the schema Job are not tiered here:
 §3.5 counts Deployments, StatefulSets and DaemonSets.
 
+#### 3.3.7 [2026-12-07] EKS-managed addons take `podLabels` in their addon configuration
+
+§3.3.1's third finding assumed the EKS-managed addons could only be patched. Four of
+them do not need to be: `aws eks describe-addon-configuration` at the versions live on
+`applications-production` lists a `podLabels` key for each.
+It is part of the addon's configuration, which these stacks send on every addon
+create and update, so a version bump carries it along instead of reconciling a patch
+away. Where it lands is the addon's own chart behaviour and is not visible in a
+preview. The EBS and EFS charts build every selector from fixed keys. The public
+`aws-vpc-cni` chart copies `podLabels` into the DaemonSet selector unless
+`originalMatchLabels` is true; the live `aws-node` selector on all three QA clusters on
+2026-12-07 was `{k8s-app: aws-node}` alone, which is the `originalMatchLabels=true`
+branch, so the labels stay on the pod template. `kube-proxy` has no public chart: check
+its selector and pod labels on QA after apply.
+
+| Workload | How it is managed here | Key |
+|---|---|---|
+| `aws-node` (`vpc-cni` v1.23.3) | `eks.Cluster(vpc_cni_options=...)` | `configuration_values.podLabels` |
+| `kube-proxy` (v1.37.0) | `eks.Cluster(kube_proxy_addon_options=...)`, previously defaulted | `configuration_values.podLabels` |
+| `ebs-csi-node` / `ebs-csi-controller` (v1.66.0) | `eks.Addon` | `node.podLabels` / `controller.podLabels` |
+| `efs-csi-node` / `efs-csi-controller` (v3.4.2) | `eks.Addon` | `node.podLabels` / `controller.podLabels` |
+| `coredns` | not an EKS addon on these clusters (`describe-addon` returns not found); `core_dns.py` already patches the Deployment | `spec.template.metadata.labels` in that patch |
+| `aws-guardduty-agent` (v1.17.4) | installed by GuardDuty runtime monitoring, not by us | none: the schema has only `dnsPolicy`, `priorityClassName`, `resources`, `startupProbe` |
+
+Tiers: `coredns` is `page`, because every pod in the cluster resolves through it (the
+same reasoning that made the load balancer controller `page` in `aws_utils.py`). The node DaemonSets (`aws-node`,
+`kube-proxy`, both CSI node plugins) are `agent`/`notify`: one pod per node, so a failure
+is confined to that node. The CSI controllers are
+`controller`/`notify`: losing them blocks new attaches, not mounted volumes.
+
+**The GuardDuty agent stays unlabeled** *(tmacey, 2026-12-07)*. GuardDuty owns that
+addon (`EKS_ADDON_MANAGEMENT` is enabled on the detector) and updates it itself, so a
+patch would be reverted on its schedule rather than ours. Labeling its pods at admission
+(a MutatingAdmissionPolicy or Kyverno rule) would work but is new machinery for one
+workload. Its pods (48 across the production clusters on 2026-12-07) are excluded from the
+§3.5 coverage count instead.
+
 Also backfill CI/QA clusters, which the analysis explicitly did not measure. Coverage
 there does not affect paging (CI/QA alerts go Slack-only per §8.1, apart from the
 QA total-outage page added 2026-10-26) but an unlabeled QA
@@ -792,6 +829,7 @@ allowlist a faithful progress bar — one call site can produce many workloads.
   Deployments/StatefulSets/DaemonSets carrying `ol.mit.edu/service`,
   `ol.mit.edu/component` and `ol.mit.edu/alert_tier`.
 - 100% for `operations-production`.
+- The `amazon-guardduty` namespace is excluded from both counts (§3.3.7).
 - The CI gate's allowlist is empty.
 - `mypy` clean after Commit A, which is what proves the `| str` escape hatch is gone.
 

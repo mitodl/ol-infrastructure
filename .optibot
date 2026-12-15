@@ -52,8 +52,11 @@
   "enableCIFixer": false,
   "guidelinesUrl": "",
   "directoryInstructions": {
-    "enabled": false,
-    "paths": [],
+    "enabled": true,
+    "paths": [
+      "src/ol_infrastructure/applications/keycloak/REVIEW.md",
+      "src/ol_infrastructure/substructure/keycloak/REVIEW.md"
+    ],
     "glob": "",
     "discoveredPaths": [],
     "excludedGlobPaths": []

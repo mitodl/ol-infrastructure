@@ -15,6 +15,7 @@ import pytest
 from ol_infrastructure.applications.omnigraph.cluster_config import (
     BRIDGE_GRAPH_ID,
     COUNCIL_GRAPH_ID,
+    PolicyBundle,
     build_cluster_graphs,
     build_cluster_policies,
     require_withheld_graphs_removable,
@@ -26,7 +27,7 @@ REPOS = [
 ]
 
 
-def policies_for(repos: list[str]) -> dict[str, dict[str, object]]:
+def policies_for(repos: list[str]) -> dict[str, PolicyBundle]:
     return build_cluster_policies(build_cluster_graphs(repos))
 
 

@@ -24,7 +24,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from ol_infrastructure.saas.github.tiers import TIER_ONE, TIER_PROPERTY_NAME
+from ol_infrastructure.saas.github.tiers import (
+    SECURITY_PILOT_REPO_NAMES,
+    TIER_ONE,
+    TIER_PROPERTY_NAME,
+)
 
 Axis = Literal["security", "consistency", "developer-experience"]
 Scope = Literal["active", "archived", "fleet", "tier-1"]
@@ -537,6 +541,10 @@ RULES: tuple[Rule, ...] = (
         # a real question worth surfacing, not noise. What differs is the remediation:
         # a fork is not ours to archive on staleness alone, so the wording says "check
         # upstream" rather than "archive it".
+        #
+        # Secure SDLC pilot repos are exempt: they stay tier-1 and unarchived however
+        # quiet they get, and load_fleet refuses to archive one. Reporting them
+        # would invite exactly the change that check exists to block.
         lambda r: (
             (
                 f"last push {r.get('_pushed_at', '?')[:10]}",
@@ -545,7 +553,7 @@ RULES: tuple[Rule, ...] = (
                 if r.get("archetype") == "fork"
                 else "archive it",
             )
-            if _is_stale(r)
+            if _is_stale(r) and r.get("name") not in SECURITY_PILOT_REPO_NAMES
             else None
         ),
     ),

@@ -261,6 +261,17 @@ class LearnSession:
         return f"https://{self.api_host}/logout/"
 
 
+# JupyterHub's own Keycloak client (the gateway in front of nb. and authoring.nb.
+# authenticates with it), as a path under secret-operations, and the hub page the
+# gateway returns a browser to after logout. The keycloak substructure registers
+# that page as the client's only post-logout redirect, so the two must agree.
+JUPYTERHUB_OIDC_VAULT_PATH = "sso/learn-jupyterhub"
+JUPYTERHUB_POST_LOGOUT_PATH = "/hub/login"
+# ol-learn-ai-client, which learn-ai's own host authenticates with and which
+# exchanges learners' tokens for memory tokens.
+LEARN_AI_OIDC_VAULT_PATH = "sso/learn-ai"
+
+
 def edxapp_lms_webapp_name(env_prefix: str, env_suffix: str) -> str:
     """Return the name of an Open edX deployment's LMS webapp Service.
 

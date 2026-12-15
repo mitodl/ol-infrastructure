@@ -29,6 +29,27 @@ from collections.abc import Callable
 from pulumi import Input, ResourceOptions
 from pulumiverse_grafana import alerting
 
+# Used by KedaPrometheusTriggerReadsZero below, which explains the selectors.
+KEDA_WEBAPP_HPA_MATCH = "keda-hpa-.*-webapp-scaledobject"
+KEDA_WEBAPP_HPA_EXCLUDE = ".*cms.*"
+KEDA_TRIGGER_ZERO_EXPR = (
+    "max by (cluster, namespace, horizontalpodautoscaler, metric_name) ("
+    "kube_horizontalpodautoscaler_status_target_metric{"
+    'cluster=~".*-(production)", metric_name=~"s[0-9]+-prometheus", '
+    f'horizontalpodautoscaler=~"{KEDA_WEBAPP_HPA_MATCH}", '
+    f'horizontalpodautoscaler!~"{KEDA_WEBAPP_HPA_EXCLUDE}"'
+    "}) == bool 0"
+)
+
+# Used by NodeNotReady below, which explains why these nodes are excluded.
+NODE_BEING_REMOVED = (
+    "kube_node_deletion_timestamp"
+    ' or kube_node_spec_taint{key="karpenter.sh/disrupted"}'
+    " or ((kube_node_spec_unschedulable == 1)"
+    " unless on (cluster, node)"
+    " (min by (cluster, node) (min_over_time(kube_node_spec_unschedulable[1h])) == 1))"
+)
+
 
 def create(
     folder_uid: Input[str],
@@ -43,8 +64,15 @@ def create(
         interval_seconds=60,
         rules=[
             # --- Daemonset replicas ---
-            # Fires when scheduled replicas / desired replicas < 1.0, meaning at
-            # least one node is missing a daemonset pod (e.g. scheduling issue).
+            # Fires when fewer pods are scheduled than desired, meaning the
+            # controller could not create a daemonset pod for some node (e.g.
+            # admission or quota rejection). A pod that exists but is Pending on
+            # its node, or crash-looping, still counts as scheduled, so this rule
+            # does not see it. The value is the number missing. It used to be
+            # the scheduled/desired ratio compared against 1.0, which is 0 when
+            # no pod is scheduled anywhere, and base.py fires on a value > 0
+            # (the bug #6489 fixed for StatefulSets). Neither form fired in the
+            # 30 days to 2026-12-11 on the QA or Production stacks.
             alerting.RuleGroupRuleArgs(
                 name="DaemonsetReplicasMissingWarning",
                 condition="C",
@@ -53,10 +81,10 @@ def create(
                 exec_err_state="OK",
                 labels={"severity": "warning"},
                 annotations={
-                    "description": "There is a mismatch between the requested number of instances for daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }}. This may mean there is a node stuck leaving or joining the cluster or another issue preventing the daemonset from being correctly scheduled."
+                    "description": "Daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has had fewer pods created than nodes it should run on for 10 minutes. The controller is failing to create a pod for some node; check the daemonset's events for an admission or quota rejection."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(ci|qa)"}) / sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled) < 1.0'
+                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{cluster=~".*-(ci|qa)"}) - sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(ci|qa)"}) > 0'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -67,10 +95,10 @@ def create(
                 exec_err_state="KeepLast",
                 labels={"severity": "critical"},
                 annotations={
-                    "description": "There is a mismatch between the requested number of instances for daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }}. This may mean there is a node stuck leaving or joining the cluster or another issue preventing the daemonset from being correctly scheduled."
+                    "description": "Daemonset {{ $labels.daemonset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has had fewer pods created than nodes it should run on for 10 minutes. The controller is failing to create a pod for some node; check the daemonset's events for an admission or quota rejection."
                 },
                 datas=rd(
-                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(production)"}) / sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled) < 1.0'
+                    'sum by (cluster, namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{cluster=~".*-(production)"}) - sum by (cluster, namespace, daemonset) (kube_daemonset_status_current_number_scheduled{cluster=~".*-(production)"}) > 0'
                 ),
             ),
             # --- Deployment replicas ---
@@ -249,7 +277,39 @@ def create(
                 ),
             ),
             # --- Node readiness ---
-            # Fires when a node's Ready condition == 0 (not ready).
+            # Fires when a node's Ready condition is false or unknown (the kubelet
+            # stopped reporting) and nothing is removing the node. The value is 1.
+            # It used to be `sum(...{status="true"} == 0)`, which keeps only
+            # series whose value is 0, so it summed to 0 and base.py's > 0 never
+            # fired.
+            #
+            # Nodes being removed are excluded. Karpenter consolidation and
+            # expiry taint a node karpenter.sh/disrupted, drain it and delete it,
+            # and the node reports Unknown for a few minutes on the way out. The
+            # taint and deletion arms are bounded only by the NodePool's
+            # terminationGracePeriod (up to 48h, see karpenter.py), after which
+            # Karpenter forces the node out. The node termination handler
+            # cordons a node before a spot or ASG termination instead, so a
+            # cordon counts as removal too, but only for its first hour: a node
+            # can stay cordoned for days and still run pods. The min by (cluster,
+            # node) keeps a kube-state-metrics restart, which starts a fresh
+            # series, from cutting that hour short.
+            #
+            # Karpenter node repair (karpenter.py) replaces a node whose Ready
+            # has been False or Unknown for 30 minutes. Repair is a disruption,
+            # so it applies the same karpenter.sh/disrupted taint: a stuck
+            # Karpenter node fires here for about 25 minutes, then drops out.
+            # A node outside Karpenter, or one repair refuses (more than 20% of
+            # its NodePool unhealthy), keeps firing.
+            #
+            # Without the exclusion, 30 days to 2026-12-11 would have fired on
+            # ~250 applications-production nodes for 3-8 minutes each. With it,
+            # Production fires 3 times: an applications-production g4dn.xlarge
+            # Unknown for ~20m on 2026-11-27, and two data-production nodes
+            # Unknown for ~80m on 2026-11-26 and ~30m on 2026-12-04. QA fires on
+            # 17 data-qa default-pool nodes, each Unknown for about an hour with
+            # no removal under way. All of these predate node repair. The CI
+            # stack has no kube_node_* series.
             alerting.RuleGroupRuleArgs(
                 name="NodeNotReadyWarning",
                 condition="C",
@@ -261,7 +321,8 @@ def create(
                     "description": "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has been in a not-ready state for more than 5 minutes."
                 },
                 datas=rd(
-                    'sum by (cluster, node) (kube_node_status_condition{cluster=~".*-(ci|qa)", condition="Ready", status="true"} == 0)'
+                    'max by (cluster, node) (kube_node_status_condition{cluster=~".*-(ci|qa)", condition="Ready", status=~"false|unknown"}) > 0'
+                    f" unless on (cluster, node) ({NODE_BEING_REMOVED})"
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -275,7 +336,8 @@ def create(
                     "description": "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has been in a not-ready state for more than 5 minutes."
                 },
                 datas=rd(
-                    'sum by (cluster, node) (kube_node_status_condition{cluster=~".*-(production)", condition="Ready", status="true"} == 0)'
+                    'max by (cluster, node) (kube_node_status_condition{cluster=~".*-(production)", condition="Ready", status=~"false|unknown"}) > 0'
+                    f" unless on (cluster, node) ({NODE_BEING_REMOVED})"
                 ),
             ),
             # --- Pod crash looping ---
@@ -768,6 +830,90 @@ def create(
                     "max by (cluster, namespace, cronjob) (time() - "
                     "(kube_cronjob_status_last_successful_time"
                     '{cluster=~".*-(production)", cronjob=~"omnigraph-optimize|omnigraph-cleanup|cms-edxapp-reindex-courses"} > 0)) > 1296000'
+                ),
+            ),
+            # --- KEDA Prometheus trigger reading zero ---
+            # KEDA's prometheus scaler defaults ignoreNullValues to true, so a
+            # query that returns nothing is reported to the HPA as 0, not as
+            # an error. The webapp request-rate trigger (lib/k8s_keda.py) then
+            # asks for no replicas and the app scales on its cpu backstop
+            # alone, with nothing flagging it. That happened on
+            # applications-production from 2026-11-29 to 2026-12-07, when the
+            # APISIX exporter stopped serving apisix_http_status, and it is
+            # what a renamed OLApisixRoute or a stale query does too.
+            #
+            # The value comes from kube-state-metrics' view of the HPA status
+            # (allowlisted in substructure/aws/eks/grafana.py), where a KEDA
+            # trigger appears as metric_name="s<index>-prometheus". An exact 0
+            # held for 30m is the signal. The comparison is `== bool 0`
+            # because the threshold stage fires on a value above 0 (base.py's
+            # _rule_data): a plain `== 0` keeps the matching series at 0,
+            # which never fires.
+            #
+            # Webapp ScaledObjects only. Other Prometheus triggers can sit at
+            # 0 when healthy: the StarRocks CN ones read spill bytes and
+            # batch memory in use.
+            # OLApplicationK8s truncates the ScaledObject name to 62
+            # characters, so an application_name longer than 42 loses the
+            # suffix matched here and drops out of the rule. Every name in
+            # use is well under that.
+            #
+            # Production only, and not the CMS webapps, because both do go
+            # idle and an exact 0 cannot tell idle from broken. Over the 30
+            # days to 2026-12-08 the request query behind each production
+            # trigger was never 0 for 30m on mitxonline, mit-learn, any LMS
+            # or the mitx CMSes. It was on one 5-minute sample for learn-ai,
+            # four for mitxonline CMS, and for hours most nights on xpro CMS.
+            # A CMS whose route is renamed is therefore not caught here.
+            #
+            # Setting ignoreNullValues to "false" instead would turn the
+            # empty result into an invalid metric, which blocks scale-down
+            # until Prometheus recovers.
+            #
+            # Appended rather than placed beside the HPA rules above: the
+            # provider tracks each rule's uid by its position in the group,
+            # so inserting mid-list hands every later rule's uid, with its
+            # state history and silences, to its neighbour.
+            alerting.RuleGroupRuleArgs(
+                name="KedaPrometheusTriggerReadsZero",
+                condition="C",
+                for_="30m",
+                no_data_state="OK",
+                exec_err_state="OK",
+                labels={"severity": "warning", "channel": "devops-warnings"},
+                annotations={
+                    "description": "KEDA trigger {{ $labels.metric_name }} on HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has read exactly 0 for 30 minutes. KEDA reports an empty Prometheus result as 0, so the trigger's query probably matches no series and the workload is scaling on its other triggers alone. Run the query from the ScaledObject against Mimir: an empty result means the metric or the route label it selects is gone."
+                },
+                datas=rd(KEDA_TRIGGER_ZERO_EXPR),
+            ),
+            # The StatefulSet counterpart of DeploymentUnavailableCritical: no
+            # replica ready at all. Rootly demotes StatefulSetReplicasMissingCritical
+            # to Medium (one pod short is usually a reschedule), so without this a
+            # workload moved from a Deployment to a StatefulSet stops paging when
+            # it is fully down. The value is the desired replica count. 10m like
+            # the Deployment rule, not the 20m of StatefulSetReplicasMissing*,
+            # which covers one pod waiting
+            # on an EBS reattach, and a single-replica StatefulSet with a volume
+            # (meilisearch) was fully down at most 8 minutes in the 90 days to
+            # 2026-12-11. Excluded: clickhouse has its own rule, starrocks is
+            # tiered notify and has its own FE quorum rules, and z2jh's
+            # user-placeholder pods exist to be preempted. Appended rather than
+            # placed beside the StatefulSet rules, for the uid reason given
+            # on KedaPrometheusTriggerReadsZero.
+            alerting.RuleGroupRuleArgs(
+                name="StatefulSetUnavailableCritical",
+                condition="C",
+                for_="10m",
+                no_data_state="OK",
+                exec_err_state="KeepLast",
+                labels={"severity": "critical"},
+                annotations={
+                    "description": "No replica of statefulset {{ $labels.statefulset }} in namespace {{ $labels.namespace }} in cluster {{ $labels.cluster }} has been ready for 10 minutes."
+                },
+                datas=rd(
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_replicas{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) > 0'
+                    " and "
+                    'sum by (cluster, namespace, statefulset) (kube_statefulset_status_replicas_ready{cluster=~".*-(production)", namespace!~"clickhouse|starrocks", statefulset!="user-placeholder"}) == 0'
                 ),
             ),
         ],

@@ -70,15 +70,15 @@ class OLFargateServiceConfig(AWSBase):
     # IAM Role for ECS Service to use for Load Balancer communication
     service_role: Role | None
     # Desired count for number of tasks on ECS Service
-    desired_count: PositiveInt = PositiveInt(1)
+    desired_count: PositiveInt = 1
     # Max amount, as percentage, of running tasks that can run during a deployment
-    deployment_max_percent: PositiveInt = PositiveInt(100)
+    deployment_max_percent: PositiveInt = 100
     # Minimum amount, as percentage, of running and healthy tasks required during a
     # deployment
-    deployment_min_percent: PositiveInt = PositiveInt(50)
+    deployment_min_percent: PositiveInt = 50
     # Seconds to ignore failing load balancer health checks on newly created tasks. Only
     # applies when LB exists
-    health_check_grace_period_seconds: PositiveInt = PositiveInt(60)
+    health_check_grace_period_seconds: PositiveInt = 60
     # If enabled, circuit breaker will automatically roll Service back to last
     # successful deployment, if error occurs during deployment
     deployment_circuit_breaker_enabled: bool = False

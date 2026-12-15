@@ -1,5 +1,4 @@
 # ruff: noqa: E501, S105, PLR0913, PLR0915
-# mypy: ignore-errors
 """Kubernetes secrets for edxapp using Vault integration.
 
 This module creates all Kubernetes secrets needed for edxapp, using a

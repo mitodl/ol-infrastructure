@@ -32,7 +32,7 @@ data:
   # Redirect target for first-time OIDC logins; defaults to a legacy open.odl.local host.
   MITOL_NEW_USER_LOGIN_URL: "https://learn.mit.test/onboarding"
 
-  # mkcert root CA — trusts the local wildcard TLS cert for inter-pod HTTPS
+  # local-dev root CA — trusts the local wildcard TLS cert for inter-pod HTTPS
   # (e.g. Django OIDC token exchange with Keycloak at sso.ol.mit.test)
   REQUESTS_CA_BUNDLE: "/etc/ssl/local-dev/rootCA.pem"
   SSL_CERT_FILE: "/etc/ssl/local-dev/rootCA.pem"

@@ -15,7 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -357,6 +357,12 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            # Every statement that grants PutObject grants this too.
+            # ol-orchestrate's FileObjectIOManager writes through an fsspec
+            # transaction, so s3fs uses a multipart upload for every file and
+            # aborts it when a copy fails, and when it commits an empty file
+            # (mitodl/ol-data-platform#3736).
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": [
@@ -370,6 +376,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
         ],
         "Resource": ["arn:aws:s3:::mitx-etl*", "arn:aws:s3:::mitx-etl*/*"],
@@ -380,6 +387,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:ListBucket*",
             "s3:GetObject",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject*",
             # Lets Dagster (and operational scripts running as this role) restore
             # objects that have aged into S3 Intelligent-Tiering's archive access
@@ -399,6 +407,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::ol-warehouse-results-{stack_info.env_suffix}",
@@ -412,6 +421,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
             "s3:DeleteObject",
         ],
         "Resource": [
@@ -426,6 +436,7 @@ dagster_s3_permissions: list[dict[str, str | list[str]]] = [
             "s3:GetObject*",
             "s3:ListBucket",
             "s3:PutObject",
+            "s3:AbortMultipartUpload",
         ],
         "Resource": [
             f"arn:aws:s3:::{bucket_name}" for bucket_name in dagster_pipeline_buckets
@@ -1028,6 +1039,9 @@ dagster_auth_binding = OLEKSAuthBinding(
     )
 )
 
+if dagster_auth_binding.iam_policy is None:
+    msg = "Dagster's auth binding must create an IAM policy for the Vault AWS role"
+    raise ValueError(msg)
 dagster_vault_iam_role = vault.aws.SecretBackendRole(
     f"ol-mitopen-iam-permissions-vault-policy-{stack_info.env_suffix}",
     name="dagster",
@@ -1182,6 +1196,47 @@ if stack_info.env_suffix == "production":
                     "google_developer_token",
                     "google_manager_account",
                 )
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# A private app token per HubSpot portal, for the data_loading HubSpot
+# dlt source (ol_dlt.sources.hubspot reads <deployment>_private_app_token).
+# Production only: both portals are the production CRMs, and their inventory
+# units omit QA, so a QA load would copy real contacts into the QA lake.
+if stack_info.env_suffix == "production":
+    hubspot_secrets = read_yaml_secrets(Path("ol_data/hubspot.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-hubspot-{stack_info.env_suffix}",
+        path="secret-data/pipelines/hubspot",
+        data_json=json.dumps(
+            {
+                f"{deployment}_private_app_token": hubspot_secrets[
+                    f"{deployment}_private_app_token"
+                ]
+                for deployment in ("mitxonline", "xpro")
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+
+# The Zendesk OAuth client (client_credentials grant) for the data_loading
+# Zendesk dlt source, which reads id, secret and token_url from this path in its
+# qa and production profiles. Production only: the token acts as the Zendesk
+# admin who created the client and reads every ticket, comment and user, and QA
+# Vault is readable by every QA code location and by QA Concourse. The unit is
+# `qa: mirror`, so QA has no load that needs it.
+if stack_info.env_suffix == "production":
+    zendesk_oauth_client = read_yaml_secrets(Path("ol_data/zendesk.production.yaml"))
+    vault.generic.Secret(
+        f"dagster-zendesk-{stack_info.env_suffix}",
+        path="secret-data/pipelines/zendesk",
+        data_json=json.dumps(
+            {
+                "id": zendesk_oauth_client["client_id"],
+                "secret": zendesk_oauth_client["client_secret"],
+                "token_url": zendesk_oauth_client["token_url"],
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -3020,9 +3075,17 @@ def grpc_health_check_command(port: int) -> list[str]:
     ]
 
 
+class CodeLocation(TypedDict):
+    """A Dagster user code location and the gRPC port it serves."""
+
+    name: str
+    module: str
+    port: int
+
+
 # Define the user code deployments before the main helm chart so they can be referenced
 # Define all code locations based on ol-data-platform structure
-code_locations: list[dict[str, str | int]] = [
+code_locations: list[CodeLocation] = [
     {"name": "data_loading", "module": "data_loading.definitions", "port": 4000},
     {"name": "edxorg", "module": "edxorg.definitions", "port": 4002},
     {"name": "lakehouse", "module": "lakehouse.definitions", "port": 4003},
@@ -3047,9 +3110,9 @@ multi_replica_locations = {"legacy_openedx", "lakehouse", "data_loading", "ml"}
 
 deployments = []
 for location in code_locations:
-    name: str = location["name"]  # type: ignore[assignment]
-    module: str = location["module"]  # type: ignore[assignment]
-    port: int = location["port"]  # type: ignore[assignment]
+    name = location["name"]
+    module = location["module"]
+    port = location["port"]
 
     # Get image tag from environment variable set by Concourse pipeline
     # The pipeline tags each image with the git short-ref of the commit
@@ -3064,7 +3127,7 @@ for location in code_locations:
         # Fallback to tag-based reference
         image_tag_or_digest = dagster_config.get("docker_image_tag") or "latest"
 
-    deployment = {
+    deployment: dict[str, Any] = {
         "name": name.replace("_", "-"),
         "image": {
             "repository": ecr_image_uri(f"mitodl/dagster-{name}"),
@@ -3279,12 +3342,20 @@ for location in code_locations:
     # stack writes to secret-data/pipelines/qdrant. Same expression as mit_learn's
     # QDRANT_COLLECTION_NAME: Learn's QA collections are mitlearn-qa, not the -rc
     # suffix of mitlearn_env_suffix above, which only Learn's bucket names use.
+    # LEARN_APP_BASE_URL is Learn's frontend URL (mit_learn's MITOL_APP_BASE_URL),
+    # which the content-file projection builds an offeror's channel URL from.
     if name == "ml":
-        deployment["env"].append(
-            {
-                "name": "LEARN_QDRANT_COLLECTION_BASE",
-                "value": f"mitlearn-{stack_info.env_suffix}",
-            }
+        deployment["env"].extend(
+            [
+                {
+                    "name": "LEARN_QDRANT_COLLECTION_BASE",
+                    "value": f"mitlearn-{stack_info.env_suffix}",
+                },
+                {
+                    "name": "LEARN_APP_BASE_URL",
+                    "value": dagster_config.require("learn_app_base_url"),
+                },
+            ]
         )
 
     # Add higher resources for lakehouse deployment (runs dbt)
@@ -3362,6 +3433,15 @@ for location in code_locations:
                 "memory": "32Gi",
             },
         }
+
+    # openedx run workers peak at 2.8Gi p95 and 4.4Gi max (data-qa, 7d to
+    # 2026-12-11). At the default 1Gi request the scheduler packed 14 of them onto
+    # one fresh 32Gi node when a course_structure/course_xml fan-out started; the
+    # host ran out of memory faster than kubelet eviction reacts, froze, and sat
+    # Ready=Unknown for up to an hour until its EC2 status check failed. Requesting
+    # near p95 makes the scheduler spread them.
+    if name == "openedx":
+        deployment["resources"]["requests"]["memory"] = "3Gi"
 
     # Add AWS profile configuration for edxorg deployment to handle cross-account access
     if name == "edxorg":

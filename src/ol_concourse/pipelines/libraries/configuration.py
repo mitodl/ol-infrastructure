@@ -1,3 +1,20 @@
+from typing import NotRequired, TypedDict
+
+
+class ApiClientPipelineConfig(TypedDict):
+    """Keyword arguments to ``generate_api_client_pipeline`` for one variant."""
+
+    source_repo_name: str
+    source_repo_uri: str
+    source_repo_branch: str
+    source_repo_tag_regex: NotRequired[str]
+    client_repo_name: str
+    client_repo_uri: str
+    client_repo_branch: str
+    client_repo_subpath: str | list[str]
+    prerelease_branch: str | None
+
+
 # A release that reached Production. ol-analytics-api and mitxonline cut
 # releases as bare CalVer tags (2026.9.17.1) through the release-resource
 # workflow and keep no long-lived release branch, and their Production jobs add
@@ -14,7 +31,7 @@
 # release resource's abandoned/<version> tombstones.
 PRODUCTION_RELEASE_TAG_REGEX = r"^production/[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]+$"
 
-PIPELINE_CONFIGS = {
+PIPELINE_CONFIGS: dict[str, ApiClientPipelineConfig] = {
     "ol-analytics-api": {
         "source_repo_name": "ol-analytics-api",
         "source_repo_uri": "https://github.com/mitodl/ol-analytics-api",

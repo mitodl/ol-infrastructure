@@ -84,6 +84,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
     group_configs = []
 
     for release_name in release_names:
+        openedx_release = OpenEdxSupportedRelease[release_name]
         job_names = []
         for deployment in filter_deployments_by_release(release_name):
             deployment_name = deployment.deployment_name
@@ -92,8 +93,11 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
             theme_git_resources = []
             theme_get_steps = []
             theme = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.theme
+                openedx_release, deployment_name, OpenEdxApplication.theme
             )
+            if theme is None:
+                msg = f"No theme version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
             theme_git_resource = git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-theme"),
                 uri=theme.git_origin,
@@ -107,8 +111,11 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
             edx_platform_git_resources = []
             edx_platform_get_steps = []
             edx_platform = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.edxapp
+                openedx_release, deployment_name, OpenEdxApplication.edxapp
             )
+            if edx_platform is None:
+                msg = f"No edx-platform version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
             edx_platform_git_resource = git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-edx-platform"),
                 uri=edx_platform.git_origin,
@@ -273,7 +280,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                     ],
                     stack_names=[
                         f"{deployment.deployment_name}.{stage}"
-                        for stage in deployment.envs_by_release(release_name)
+                        for stage in deployment.envs_by_release(openedx_release)
                     ],
                     project_name=f"ol-infrastructure-edxapp-application.{deployment.deployment_name}",
                     project_source_path=PULUMI_CODE_PATH.joinpath(
@@ -302,7 +309,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
 
             # Non-blocking end-to-end tests after a stage's deploy (see e2e.py).
             # Nothing takes `passed` from them, so the chain above is unchanged.
-            for stage in deployment.envs_by_release(release_name):
+            for stage in deployment.envs_by_release(openedx_release):
                 target = e2e_target(deployment_name, stage)
                 if target is None:
                     continue

@@ -49,14 +49,20 @@ from ol_infrastructure.lib.github_helper import (
 from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 from ol_infrastructure.saas.github.repositories.archetypes import (
     COPILOT_REVIEW_KEY,
+    PATH_REVIEWERS_KEY,
     STRICT_REQUIRED_CHECKS_KEY,
+    TEAM_IDS,
 )
 from ol_infrastructure.saas.github.repositories.rulesets import (
     COPILOT_REVIEW_RULESET_NAME,
+    PATH_REVIEWERS_RULESET_NAME,
     RELEASE_BRANCHES_RULESET_NAME,
     REQUIRED_CHECKS_RULESET_NAME,
 )
-from ol_infrastructure.saas.github.tiers import TIER_PROPERTY_NAME
+from ol_infrastructure.saas.github.tiers import (
+    SECURITY_PILOT_REPO_NAMES,
+    TIER_PROPERTY_NAME,
+)
 
 app = cyclopts.App(help="Inventory the mitodl GitHub org for the Pulumi import.")
 
@@ -421,6 +427,70 @@ def _copilot_review(
     return None
 
 
+def _path_reviewers(
+    client: httpx2.Client,
+    name: str,
+    rulesets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Recover the entries of our path-reviewers ruleset, if the repo has one.
+
+    Same reasoning as `_copilot_review`: a `path_reviewers` value the crawl does not
+    derive from live state is deleted by the next crawl, and Pulumi then wants to
+    remove the ruleset that requires the second reviewer.
+
+    Team ids are mapped back to slugs through teams.yaml. An id that is not there is
+    written as the number, which `load_fleet()` then rejects as an unknown team, so a
+    team created outside this stack fails loudly instead of being dropped. GitHub
+    has returned `reviewer.id` as both a number and a string (go-github's
+    `RulesetReviewer.UnmarshalJSON` accepts either), so it is normalised to int
+    before the lookup.
+
+    The shape read here (`parameters.required_reviewers[].{file_patterns,
+    minimum_approvals, reviewer.{id,type}}`) is go-github's `RulesetRequiredReviewer`,
+    not a recorded response: no repo in the org had a non-empty one when this was
+    written. So a ruleset of ours that yields no entries is an error, not an empty
+    result. Returning `[]` would let the crawl delete `path_reviewers` from the YAML
+    and leave Pulumi planning to remove the ruleset.
+    """
+    slugs = {team_id: slug for slug, team_id in TEAM_IDS.items()}
+
+    def team(reviewer: dict[str, Any]) -> Any:
+        team_id = reviewer.get("id")
+        if isinstance(team_id, str) and team_id.isdigit():
+            team_id = int(team_id)
+        return slugs.get(team_id, team_id)
+
+    for listed in rulesets:
+        if listed.get("source_type") != "Repository":
+            continue
+        if listed.get("name") != PATH_REVIEWERS_RULESET_NAME:
+            continue
+        detail = _maybe(client, f"/repos/{ORG}/{name}/rulesets/{listed['id']}")
+        if not detail:
+            continue
+        for rule in detail.get("rules") or []:
+            if rule.get("type") != "pull_request":
+                continue
+            required = (rule.get("parameters") or {}).get("required_reviewers") or []
+            if required:
+                return [
+                    {
+                        "team": team(entry.get("reviewer") or {}),
+                        "minimum_approvals": entry.get("minimum_approvals"),
+                        "file_patterns": list(entry.get("file_patterns") or []),
+                    }
+                    for entry in required
+                ]
+        message = (
+            f"{name}: ruleset {PATH_REVIEWERS_RULESET_NAME!r} (id {listed['id']}) has "
+            "no pull_request rule with required_reviewers in the shape this crawl "
+            "reads. Writing nothing would delete path_reviewers from the repo YAML; "
+            "fix `_path_reviewers` against the live response first."
+        )
+        raise SystemExit(message)
+    return []
+
+
 def _push_restrictions(
     protection: dict[str, Any] | None,
 ) -> dict[str, list[str]] | None:
@@ -507,6 +577,7 @@ def _crawl_repo(token: str, listed: dict[str, Any]) -> dict[str, Any]:
         )
         release_branches = _release_branches(client, name, rulesets)
         copilot_review = _copilot_review(client, name, rulesets)
+        path_reviewers = _path_reviewers(client, name, rulesets)
         push_restrictions = _push_restrictions(protection)
 
         return {
@@ -556,6 +627,7 @@ def _crawl_repo(token: str, listed: dict[str, Any]) -> dict[str, Any]:
             "required_status_checks_strict": strict_required_checks,
             "protected_release_branches": release_branches,
             "copilot_code_review": copilot_review,
+            "path_reviewers": path_reviewers,
             "ruleset_count": len(rulesets),
             "rulesets": [
                 {
@@ -628,6 +700,7 @@ _EXPECTED_REPO_KEYS = frozenset(
         "required_status_checks_strict",
         "protected_release_branches",
         "copilot_code_review",
+        "path_reviewers",
         "secret_scanning",
         "secret_scanning_push_protection",
         "dependabot_security_updates",
@@ -978,8 +1051,11 @@ def _findings(
         "DX-01 allow_auto_merge off": [
             r["name"] for r in live if not r["allow_auto_merge"]
         ],
+        # Pilot repos are never archive candidates; see audit.py's DX-07.
         "DX-07 no push in 12+ months (archive candidate)": [
-            r["name"] for r in live if _is_stale(r)
+            r["name"]
+            for r in live
+            if _is_stale(r) and r["name"] not in SECURITY_PILOT_REPO_NAMES
         ],
         "DX-08 environment sprawl": [
             r["name"]
@@ -1334,6 +1410,9 @@ def crawl(
         # Same again for Copilot review. See `_copilot_review`.
         if repo["copilot_code_review"]:
             doc[COPILOT_REVIEW_KEY] = repo["copilot_code_review"]
+        # And for per-path required reviewers. See `_path_reviewers`.
+        if repo["path_reviewers"]:
+            doc[PATH_REVIEWERS_KEY] = repo["path_reviewers"]
         if repo["teams"]:
             doc["teams"] = repo["teams"]
         # "Not enforced" must not become "not recorded". Where the archetype has no
