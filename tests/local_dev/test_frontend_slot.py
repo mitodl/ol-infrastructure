@@ -314,7 +314,16 @@ def test_list_shows_each_slots_holder(monkeypatch, capsys):
                 },
             },
             "status": {"phase": "Running"},
-        }
+        },
+        # Stopped, but still in its grace period: serve would take the slot.
+        {
+            "metadata": {
+                "labels": {"ol-local-dev/frontend-slot": "wt1"},
+                "annotations": {"ol-local-dev/worktree": "/old"},
+                "deletionTimestamp": "2026-12-14T00:00:00Z",
+            },
+            "status": {"phase": "Running"},
+        },
     ]
     monkeypatch.setattr(frontend_slot, "_slot_pods", lambda: pods)
 

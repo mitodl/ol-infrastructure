@@ -242,15 +242,22 @@ def pod_manifest(
     }
 
 
+def holds_slot(pod: dict[str, Any]) -> bool:
+    """Whether the pod holds its slot.
+
+    A pod being deleted (by `stop`, say) keeps running through its grace
+    period, but no longer holds the slot.
+    """
+    return "deletionTimestamp" not in pod["metadata"]
+
+
 def pod_action(
     pod: dict[str, Any] | None, manifest: dict[str, Any]
 ) -> Literal["create", "reuse", "replace"]:
     """Decide what serve does with a slot's existing pod."""
     if pod is None:
         return "create"
-    # A pod being deleted (by `stop`, say) keeps running through its grace
-    # period, but no longer holds the slot.
-    if "deletionTimestamp" in pod["metadata"]:
+    if not holds_slot(pod):
         return "replace"
     annotations = pod["metadata"].get("annotations", {})
     wanted = manifest["metadata"]["annotations"]
@@ -461,7 +468,11 @@ def stop(slot: Literal["wt1", "wt2", "wt3", "wt4"]) -> None:
 @app.command(name="list")
 def list_slots() -> None:
     """Show which worktree each slot serves."""
-    held = {pod["metadata"]["labels"][SLOT_LABEL]: pod for pod in _slot_pods()}
+    held = {
+        pod["metadata"]["labels"][SLOT_LABEL]: pod
+        for pod in _slot_pods()
+        if holds_slot(pod)
+    }
     for slot in SLOTS:
         pod = held.get(slot)
         if pod is None:
