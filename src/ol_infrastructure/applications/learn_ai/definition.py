@@ -111,7 +111,8 @@ LOCAL_AND_DEPLOYED_ENV: dict[str, Any] = {
     # startup. Only the local-dev image built from a learn-ai checkout can run
     # with DEBUG on, and a developer sets that per cluster.
     "DEBUG": "false",
-    # Feature flags default on where no PostHog key decides them.
+    # Feature flags default on where no PostHog key decides them, except
+    # those whose code passes default=False (learn-ai#256).
     "MITOL_FEATURES_DEFAULT": "true",
     # TLS terminates at the gateway in every environment.
     "MITOL_SECURE_SSL_REDIRECT": "False",

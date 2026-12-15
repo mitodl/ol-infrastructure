@@ -29,8 +29,9 @@ config:
     AI_MIT_SEARCH_URL: "https://api.learn.mit.edu/api/v0/vector_learning_resources_search/"
     AI_PROMPT_CACHE_FUNCTION: "ai_chatbots.utils.get_django_cache"
     # Support ticket routing (learn-ai#218). Off unless the
-    # support_ticket_routing_enabled PostHog flag says on: a missing flag or a
-    # PostHog outage leaves routing off (learn-ai#256).
+    # support_ticket_routing_enabled PostHog flag says on. If the flag
+    # is missing or PostHog is unreachable, routing defaults off once
+    # any cached answer expires (up to 5 minutes, learn-ai#256).
     AI_TICKET_CLASSIFIER: "azure-decision:Decision-1.1"
     # Contact us support intake (hq#13712). The production Zendesk instance.
     # Field ids and the OAuth credentials in SOPS are a matched pair -- both
