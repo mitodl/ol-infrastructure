@@ -1402,3 +1402,18 @@ def test_a_critical_fix_still_counts_from_its_first_owner_or_report(repo):
 
     (follow_up,) = so.repo_owners("mitodl/repo", NOW, DRY).follow_ups
     assert follow_up.severity == "critical"
+
+
+def test_discussion_text_lists_a_fix_with_no_history_under_primary_unknown():
+    pr = so.FixPR("mitodl/repo", 4, "Update x [SECURITY]", "https://x/4", ("zed", "al"))
+    result = so.RepoResult(
+        "mitodl/repo",
+        follow_ups=[so.FollowUp(pr, None, "critical", NOW - timedelta(9))],
+    )
+
+    text = so.discussion_text([result], NOW, assigned_for_real=True)
+
+    assert "**Primary unknown** (1)" in text
+    assert "**zed**" not in text
+    assert "backup" not in text.split("Past due")[1]
+    assert "assigned to zed, al, assignment date unknown" in text

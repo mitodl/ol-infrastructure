@@ -497,7 +497,7 @@ def fixes_alert(title: str, alert: Any, changed: frozenset[str] = frozenset()) -
     # package, so its alerts read as having no fix PR; match on the PR's
     # changed files if Renovate groups security updates.
     title = title.lower()
-    if "lock file maintenance" in title:
+    if is_lockfile_title(title):
         return (
             alert.dependency.relationship != "direct"
             and alert.dependency.manifest_path in changed
@@ -1119,7 +1119,19 @@ def _past_due(
         owners, when = _owners_and_when(f, new_owners, now)
         if f.reported_at:
             when.append(f"reported {_ago(now - f.reported_at)}")
-        rows.append((owners, f.severity, _fix_line(f.pr, f.severity, owners, when)))
+        if (
+            owners
+            and f.assigned_at is None
+            and (f.pr.repo, f.pr.number) not in new_owners
+        ):
+            # No readable history, so GitHub's unordered list can't say who's
+            # primary: list everyone rather than guess.
+            line = _fix_line(
+                f.pr, f.severity, (), [f"assigned to {', '.join(owners)}", *when]
+            )
+            rows.append(((_PRIMARY_UNKNOWN,), f.severity, line))
+        else:
+            rows.append((owners, f.severity, _fix_line(f.pr, f.severity, owners, when)))
     items, _ = _grouped(rows, [f.pr for f in follow_ups])
     counts = Counter(f.severity for f in follow_ups)
     split = ", ".join(
@@ -1128,6 +1140,9 @@ def _past_due(
     heading = f"Past due ({len(follow_ups)}{': ' + split if split else ''})"
     # Never collapsed: it's the part to act on, and a long list is the point.
     return _section(heading, items, "####")
+
+
+_PRIMARY_UNKNOWN = "Primary unknown"
 
 
 def _owners_and_when(
