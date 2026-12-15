@@ -5831,12 +5831,13 @@ def _ctx():
 
 
 def _stuck_result(now: datetime | None = None):
-    """Return a result with one fix assigned 9 days before *now* (default: real now)."""
-    now = now or datetime.now(tz=UTC)
+    # A test that pins bot._now must pass the same instant, or the reported
+    # age drifts with the wall clock.
+    assigned_at = (now or datetime.now(tz=UTC)) - timedelta(9)
     pr = bot.security_fix_owners.FixPR("mitodl/repo", 4, "fix", "https://x/4", ("al",))
     return bot.security_fix_owners.RepoResult(
         "mitodl/repo",
-        follow_ups=[bot.security_fix_owners.FollowUp(pr, now - timedelta(9))],
+        follow_ups=[bot.security_fix_owners.FollowUp(pr, assigned_at)],
     )
 
 
