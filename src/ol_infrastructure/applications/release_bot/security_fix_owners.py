@@ -551,8 +551,10 @@ def _assigned_at(issue: Any) -> tuple[datetime, datetime, tuple[str, ...]] | Non
     if not events:
         return None
     times = [at for at, _ in events]
-    # The timeline is oldest first; a person assigned twice keeps their first.
-    order: tuple[str, ...] = tuple(dict.fromkeys(str(login) for _, login in events))
+    # The timeline is oldest first. Someone unassigned and assigned again is
+    # current because of their latest assignment, so that one sets their place.
+    latest = {str(login): n for n, (_, login) in enumerate(events)}
+    order: tuple[str, ...] = tuple(sorted(latest, key=latest.__getitem__))
     return min(times), max(times), order
 
 
@@ -908,12 +910,19 @@ def _assign(  # noqa: PLR0913
         if not logins:
             break
         try:
-            issue.add_to_assignees(*logins)
+            # The first in its own call, so the PR's history shows the primary
+            # assigned first (read back by _assigned_at on later runs).
+            issue.add_to_assignees(logins[0])
+            if logins[1:]:
+                issue.add_to_assignees(*logins[1:])
         except Exception:
-            if not attempt:
+            now_kept = {user.login for user in issue.assignees}
+            if not attempt and now_kept <= kept:
                 raise
-            # Earlier tries already assigned people; keep them as owners.
+            # Someone was already assigned (this try or an earlier one); keep
+            # them as owners.
             log.exception("Security fix owners: failed to assign %s", issue)
+            kept = now_kept
             break
         # add_to_assignees refreshes the issue from GitHub's reply, which
         # leaves out anyone GitHub dropped instead of rejecting.
@@ -1020,15 +1029,16 @@ _TITLE_NOISE = re.compile(r"^\w+\(deps\):\s*|\s*\[security\]\s*$", re.IGNORECASE
 def _intro(settings: Settings) -> str:
     """Return the comment's opening note, for developers new to this job."""
     return (
-        "_Each open Renovate security fix gets a primary owner and a backup from "
-        "the repo's recent committers. Primary: review and merge it, or comment "
+        "_Each open Renovate security fix gets a primary owner and a backup, "
+        "taken in turn from the people who work on the repo. Primary: review and "
+        "merge it, or comment "
         "on the PR if it can't go in. Backup: step in if the primary is out. "
         "Severity is the worst alert the PR fixes; the "
         f"[Vulnerability Management Policy]({_POLICY}) (VM-4) gives Critical "
         "fixes 7 days and High 30 days from the report to reach Production. "
         f"Past due means a Critical still open {settings.critical_follow_up_days} "
         f"days after its report, or a High still open {settings.follow_up_days} "
-        "days after it was assigned._"
+        "days after it was last assigned._"
     )
 
 

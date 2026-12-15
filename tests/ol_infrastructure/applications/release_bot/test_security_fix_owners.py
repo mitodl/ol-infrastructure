@@ -192,7 +192,11 @@ def test_repo_owners_assigns_two_owners_and_comments_when_enabled(repo):
 
     so.repo_owners("mitodl/repo", NOW, ASSIGN)
 
-    fix.add_to_assignees.assert_called_once_with("alice", "bob")
+    # The primary in its own call, so the PR's history shows them first.
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("bob",),
+    ]
     (comment,) = fix.create_comment.call_args.args
     assert comment.startswith(
         f"@alice owns this dependency update ({so._TRACKING_ISSUE}), with @bob as "
@@ -509,7 +513,10 @@ def test_repo_owners_uses_team_members_when_committers_are_short(repo, monkeypat
 
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["alice", "tina", "tom"])
 
-    fix.add_to_assignees.assert_called_once_with("alice", "tina")
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("tina",),
+    ]
     (assignment,) = result.assignments
     assert [o.from_team for o in assignment.owners] == [False, True]
 
@@ -597,10 +604,14 @@ def test_repo_owners_replaces_a_dropped_team_member_for_the_whole_run(
     assert [_logins(a) for a in result.assignments] == [("alice", "tina")] * 3
     first, _, last = fixes
     assert [c.args for c in first.add_to_assignees.call_args_list] == [
-        ("alice", "mbilal"),
+        ("alice",),
+        ("mbilal",),
         ("tina",),
     ]
-    assert [c.args for c in last.add_to_assignees.call_args_list] == [("alice", "tina")]
+    assert [c.args for c in last.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("tina",),
+    ]
     # The comment names who GitHub actually kept.
     assert "tina" in first.create_comment.call_args.args[0]
     assert "mbilal" not in first.create_comment.call_args.args[0]
@@ -615,7 +626,13 @@ def test_repo_owners_gives_up_after_the_last_try(repo, monkeypatch):
 
     result = so.repo_owners("mitodl/repo", NOW, ASSIGN, ["a", "b", "c", "d"])
 
-    assert fix.add_to_assignees.call_count == so._ASSIGN_TRIES
+    # One try per replacement: alice and a, then b, then c.
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("a",),
+        ("b",),
+        ("c",),
+    ]
     assert [(pr.number, s) for pr, s in result.assign_failures] == [
         (5, "not assigned: a, b, c")
     ]
@@ -896,13 +913,16 @@ def test_repo_owners_follows_up_a_critical_fix_sooner(repo):
 
 
 def test_a_past_due_fix_lists_its_first_assignee_as_primary(repo):
-    """GitHub lists zed first, but al was assigned first, so al is primary."""
+    """GitHub lists zed first, but al was assigned first, so al is primary.
+
+    Zed's earlier stint, before being unassigned, doesn't count: their latest
+    assignment is the one that made them an owner.
+    """
     fix = _assigned(
         _issue(4, "Update dependency tar [SECURITY]", assignees=["zed", "al"]),
+        ("zed", 10),
         ("al", 9),
         ("zed", 8),
-        # Re-assigned later; their first assignment still counts.
-        ("al", 1),
     )
     _issues_by_state(repo, [fix])
     repo.get_dependabot_alerts.return_value = [_alert("tar", "critical")]
@@ -978,7 +998,10 @@ def test_repo_owners_assigns_even_when_follow_ups_fail(repo):
 
     assert result.error is None
     assert result.follow_up_error == "AttributeError"
-    fix.add_to_assignees.assert_called_once_with("alice", "bob")
+    assert [c.args for c in fix.add_to_assignees.call_args_list] == [
+        ("alice",),
+        ("bob",),
+    ]
 
 
 def test_repo_owners_gives_a_critical_fix_four_days_from_its_report(repo):
@@ -1050,14 +1073,36 @@ def test_repo_owners_replaces_a_dropped_committer_with_the_next_committer(
     assert result.assign_failures == []
 
 
+def test_repo_owners_keeps_the_primary_when_the_backups_call_fails(repo):
+    fix = _issue(5, "Update x [SECURITY]")
+
+    def add(*logins):
+        if logins == ("bob",):
+            msg = "GitHub is down"
+            raise RuntimeError(msg)
+        fix.assignees.extend(_user(x) for x in logins)
+
+    fix.add_to_assignees.side_effect = add
+    _issues_by_state(repo, [fix])
+    repo.get_commits.return_value = [_commit("alice"), _commit("bob")]
+
+    result = so.repo_owners("mitodl/repo", NOW, ASSIGN, [])
+
+    assert [_logins(a) for a in result.assignments] == [("alice",)]
+    assert [(pr.number, s) for pr, s in result.assign_failures] == [
+        (5, "not assigned: bob")
+    ]
+
+
 def test_repo_owners_keeps_owners_assigned_before_a_retry_fails(repo, monkeypatch):
     monkeypatch.setattr(so.random, "sample", lambda seq, _k: list(seq))
     fix = _issue(5, "Update x [SECURITY]")
     calls = []
 
     def add(*logins):
+        # First try: alice, then mbilal (dropped). The retry with tina fails.
         calls.append(logins)
-        if len(calls) > 1:
+        if len(calls) > 2:
             msg = "GitHub is down"
             raise RuntimeError(msg)
         fix.assignees.extend(_user(x) for x in logins if x != "mbilal")
@@ -1130,7 +1175,7 @@ def test_discussion_text_lists_assigned_by_owner_then_past_due():
     # The intro links the policy and states the follow-up days from settings.
     assert so._POLICY in lines[2]
     assert "open 4 days after its report" in lines[2]
-    assert "open 7 days after it was assigned" in lines[2]
+    assert "open 7 days after it was last assigned" in lines[2]
     assert lines[3:] == [
         "",
         "#### Assigned today (2 PRs, 1 person)",
