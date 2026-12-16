@@ -113,6 +113,9 @@ def _apply_deployment_secret_overrides(
         secrets["DEEPL_API_KEY"] = '{{ get .Secrets "deepl_api_key" }}'
         secrets["CANVAS_ACCESS_TOKEN"] = '{{ get .Secrets "canvas_access_token" }}'
         secrets["YOUTUBE_API_KEY"] = '{{ get .Secrets "youtube_api_key" }}'
+        secrets["PROCTORTRACK_PUBLIC_KEY"] = (
+            '{{ get .Secrets "proctortrack_public_key" }}'
+        )
 
     # xpro and mitx share email configuration
     if env_prefix in ("xpro", "mitx"):

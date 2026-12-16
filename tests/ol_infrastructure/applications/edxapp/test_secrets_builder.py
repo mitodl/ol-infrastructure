@@ -149,6 +149,10 @@ class TestBuildBaseGeneralSecretsDict:
         assert "DEEPL_API_KEY" in secrets
         assert "CANVAS_ACCESS_TOKEN" in secrets
         assert "YOUTUBE_API_KEY" in secrets
+        assert (
+            secrets["PROCTORTRACK_PUBLIC_KEY"]
+            == '{{ get .Secrets "proctortrack_public_key" }}'
+        )
 
     def test_xpro_specific_secrets(self, mock_stack_info_xpro):
         """Test xpro-specific configuration."""
@@ -156,11 +160,13 @@ class TestBuildBaseGeneralSecretsDict:
             stack_info=mock_stack_info_xpro,
             redis_hostname="redis.example.com",
             lms_domain="xpro.example.com",
+            proctortrack_url="https://proctortrack.example.com",
         )
 
         # xpro should have email but not canvas
         assert "EMAIL_HOST_USER" in secrets
         assert "CANVAS_ACCESS_TOKEN" not in secrets
+        assert "PROCTORTRACK_PUBLIC_KEY" not in secrets
 
     def test_proctoring_default_backend_xpro(self, mock_stack_info_xpro):
         """Verify xpro uses null as default proctoring backend."""
