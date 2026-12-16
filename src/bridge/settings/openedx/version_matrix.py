@@ -157,7 +157,7 @@ ReleaseMap: dict[
                 # run after a rerun or import. Upstream release/verawood commits
                 # don't reach this branch until it is rebased. Drop both
                 # overrides once release/verawood has the fix.
-                branch_override="tmacey/backport-39514-verawood",
+                branch_override="xpro/verawood",
                 origin_override="https://github.com/mitodl/edx-platform",
             ),
             OpenEdxApplicationVersion(
