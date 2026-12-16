@@ -31,6 +31,7 @@ from ol_concourse.lib.resources import git_repo
 
 from ol_concourse.pipelines.constants import ECR_REGION, dockerhub_ecr_image_uri
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
+from ol_concourse.pipelines.versions_map import version_pin_paths
 
 _OL_INFRA_IMAGE_SOURCE = {
     "repository": dockerhub_ecr_image_uri("mitodl/ol-infrastructure"),
@@ -157,6 +158,10 @@ def meta_pipeline() -> Pipeline:
             "src/ol_concourse/pipelines/constants.py",
             "src/ol_concourse/pipelines/jobs.py",
             "src/ol_concourse/pipelines/secrets_map.py",
+            # The keycloak pipeline renders this pin into its resource sources
+            # (upstream image tag, CAS SPI tag_filter), so a bump only takes
+            # effect once that pipeline is re-set.
+            *version_pin_paths("KEYCLOAK_VERSION"),
         ],
     )
 
