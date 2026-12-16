@@ -35,7 +35,8 @@ behind the ``delete_course`` management command, run in the CMS process so every
 ``course_deleted`` receiver fires (course overview, search index, block
 structures). Split modulestore deletion drops the course index only: the
 course's structures stay in Mongo, and ``HistoricalSplitModulestoreCourseIndex``
-keeps the index row, so a deleted course can be restored by hand.
+keeps the index row, so a deleted course can be restored by hand. Its staff and
+instructor roles are removed too and have to be granted again.
 """
 
 import json
@@ -50,7 +51,7 @@ LOG_PREFIX = "e2e-course-cleanup"
 ORG_PATTERN = re.compile(r"^E2E[0-9A-Z]*$")
 NUMBER_PATTERN = re.compile(r"^E2E(?P<run_id>[0-9A-Z]{8})[0-9A-Z_.\-]*$")
 
-# The suite's run ids are 8 base-36 characters from 2019 to 2059; anything that
+# The suite's run ids are 8 base-36 characters from 1972 to 2059; anything that
 # decodes before the job existed was not made by it.
 RUN_ID_FLOOR = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -60,8 +61,8 @@ RUN_ID_FLOOR = datetime(2026, 1, 1, tzinfo=UTC)
 CREATED_BEFORE_RUN = timedelta(hours=1)
 CREATED_AFTER_RUN = timedelta(hours=12)
 
-# Stop after this many failed deletions in a row rather than repeating one
-# fault across the whole backlog.
+# Stop after this many failed or unverified courses in a row rather than
+# repeating one fault across the whole backlog.
 MAX_CONSECUTIVE_FAILURES = 5
 
 # Pause between deletions so a large backlog doesn't load Studio's databases in
@@ -154,6 +155,11 @@ def foreign_users(usernames: list[str], prefix: str) -> int:
     return sum(1 for name in usernames if not name.lower().startswith(prefix))
 
 
+def describe(error: Exception) -> str:
+    """Quote an error's type and message so it stays one logfmt value."""
+    return json.dumps(repr(error))
+
+
 def log(event: str, **fields) -> None:
     """Print one logfmt line; the job's log is the only record of a run."""
     parts = [f"{LOG_PREFIX} {event}"]
@@ -162,7 +168,10 @@ def log(event: str, **fields) -> None:
 
 
 def run(config: dict) -> None:  # noqa: C901, PLR0915
-    """Select the suite's old courses on this install and delete them."""
+    """Select the suite's old courses on this install and delete them.
+
+    ``config`` is the dict ``cleanup_command`` builds; the defaults live there.
+    """
     from cms.djangoapps.contentstore.utils import delete_course  # noqa: PLC0415
     from common.djangoapps.split_modulestore_django.models import (  # noqa: PLC0415
         SplitModulestoreCourseIndex,
@@ -177,11 +186,11 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
     )
     from xmodule.modulestore import ModuleStoreEnum  # noqa: PLC0415
 
-    dry_run = bool(config["dry_run"])
-    retention = timedelta(hours=int(config["retention_hours"]))
-    max_courses = int(config["max_courses"])
-    keep = frozenset(config.get("keep", []))
-    user_prefix = str(config.get("user_prefix", "e2e")).lower()
+    dry_run = config["dry_run"]
+    retention = timedelta(hours=config["retention_hours"])
+    max_courses = config["max_courses"]
+    keep = frozenset(config["keep"])
+    user_prefix = config["user_prefix"].lower()
 
     cms_base = getattr(settings, "CMS_BASE", None)
     if cms_base != config["expected_cms_base"]:
@@ -197,16 +206,14 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
     # Every course the install knows of, from both the course index and the
     # overview table, so a course that an interrupted deletion left in one of the
     # two is still found and finished.
-    created_by_key = {
-        str(key): created
-        for key, created in CourseOverview.objects.values_list("id", "created")
-    }
+    overviews = list(CourseOverview.objects.values_list("id", "created"))
+    created_by_key = {str(key): created for key, created in overviews}
     candidates: dict[str, Candidate] = {}
     # The CourseKey objects themselves: delete_course and the CourseKeyField
     # lookups below take keys, not their strings.
     course_keys = {}
     index_keys = SplitModulestoreCourseIndex.objects.values_list("course_id", flat=True)
-    for key in [*index_keys, *CourseOverview.objects.values_list("id", flat=True)]:
+    for key in [*index_keys, *(key for key, _ in overviews)]:
         key_str = str(key)
         if not key_str.startswith("course-v1:") or key_str in candidates:
             continue
@@ -234,76 +241,97 @@ def run(config: dict) -> None:  # noqa: C901, PLR0915
         not_selected=json.dumps(held, separators=(",", ":")),
     )
 
-    stats = {"deleted": 0, "would_delete": 0, "foreign_users": 0, "failed": 0}
+    def process(key) -> tuple[str, dict]:  # noqa: PLR0911
+        """Handle one due course; return the outcome and its log fields.
+
+        Each step has its own ``try``, so that a lost database connection is
+        counted and stops the run instead of crashing it, and a deletion that
+        worked but could not be checked is not reported as a failed one.
+        """
+        try:
+            users = [
+                *CourseAccessRole.objects.filter(course_id=key).values_list(
+                    "user__username", flat=True
+                ),
+                *CourseEnrollment.objects.filter(course_id=key).values_list(
+                    "user__username", flat=True
+                ),
+            ]
+        except Exception as error:  # noqa: BLE001
+            return "failed", {"step": "user-lookup", "error": describe(error)}
+        foreign = foreign_users(users, user_prefix)
+        if foreign:
+            return "foreign_users", {"reason": "foreign-users", "count": foreign}
+        if dry_run:
+            return "would_delete", {"users": len(users)}
+        try:
+            delete_course(key, ModuleStoreEnum.UserID.mgmt_command, False)  # noqa: FBT003
+        except Exception as error:  # noqa: BLE001
+            return "failed", {"step": "delete", "error": describe(error)}
+        try:
+            in_index = SplitModulestoreCourseIndex.objects.filter(
+                course_id=key
+            ).exists()
+            in_overview = CourseOverview.objects.filter(id=key).exists()
+        except Exception as error:  # noqa: BLE001
+            return "unverified", {"step": "check", "error": describe(error)}
+        if in_index or in_overview:
+            left = [
+                *(["index"] if in_index else []),
+                *(["overview"] if in_overview else []),
+            ]
+            return "failed", {"step": "check", "left": ",".join(left)}
+        return "deleted", {}
+
+    stats = {
+        "deleted": 0,
+        "would_delete": 0,
+        "foreign_users": 0,
+        "failed": 0,
+        "unverified": 0,
+    }
     consecutive_failures = 0
-    # max_courses caps deletions, not courses looked at: a course skipped for its
-    # users stays due and sorts first every night, so counting it would let a
-    # few such courses use up the whole run. A dry run deletes nothing, so it
-    # lists every due course instead of the same oldest few each night.
-    attempted = 0
     for chosen_verdict in chosen:
+        # max_courses caps deletions, not courses looked at: a course skipped for
+        # its users stays due and sorts first every night, so counting it would
+        # let a few such courses use up the whole run. A dry run deletes nothing,
+        # so it lists every due course instead of the same oldest few each night.
+        # Failed and unverified courses do count, as attempts.
+        attempted = stats["deleted"] + stats["failed"] + stats["unverified"]
         if not dry_run and attempted >= max_courses:
             break
         key = course_keys[chosen_verdict.key]
         # Set on every chosen verdict; `or now` only narrows the type.
         run_time = chosen_verdict.run_time or now
         age_hours = int((now - run_time).total_seconds() // 3600)
-        users = [
-            *CourseAccessRole.objects.filter(course_id=key).values_list(
-                "user__username", flat=True
-            ),
-            *CourseEnrollment.objects.filter(course_id=key).values_list(
-                "user__username", flat=True
-            ),
-        ]
-        foreign = foreign_users(users, user_prefix)
-        if foreign:
-            stats["foreign_users"] += 1
-            log("skip", key=key, reason="foreign-users", count=foreign)
-            continue
-        attempted += 1
-        if dry_run:
-            stats["would_delete"] += 1
-            log("would-delete", key=key, age_hours=age_hours, users=len(users))
-            continue
         started = time.monotonic()
-        try:
-            delete_course(key, ModuleStoreEnum.UserID.mgmt_command, False)  # noqa: FBT003
-            left = [
-                name
-                for name, still_there in (
-                    (
-                        "index",
-                        SplitModulestoreCourseIndex.objects.filter(
-                            course_id=key
-                        ).exists(),
-                    ),
-                    ("overview", CourseOverview.objects.filter(id=key).exists()),
-                )
-                if still_there
-            ]
-        except Exception as error:  # noqa: BLE001
-            left = [f"error:{type(error).__name__}"]
+        outcome, fields = process(key)
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        if left:
-            stats["failed"] += 1
+        stats[outcome] += 1
+        log(
+            "skip" if outcome == "foreign_users" else outcome.replace("_", "-"),
+            key=key,
+            age_hours=age_hours,
+            **fields,
+            ms=elapsed_ms,
+        )
+        if outcome in {"failed", "unverified"}:
             consecutive_failures += 1
-            log("failed", key=key, left=",".join(left), ms=elapsed_ms)
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                 log("stopped", reason="consecutive-failures")
                 break
-        else:
-            stats["deleted"] += 1
+        elif outcome != "foreign_users":
+            # A skipped course says nothing about whether deletions work.
             consecutive_failures = 0
-            log("deleted", key=key, age_hours=age_hours, ms=elapsed_ms)
-        time.sleep(PAUSE_SECONDS)
+        if not dry_run and outcome != "foreign_users":
+            time.sleep(PAUSE_SECONDS)
 
     log(
         "done",
         dry_run=dry_run,
-        # Still due on the next run: skipped and failed courses included.
+        # Still due on the next run: skipped, failed and unverified included.
         remaining_due=len(chosen) - stats["deleted"],
         **stats,
     )
-    if stats["failed"]:
+    if stats["failed"] or stats["unverified"]:
         sys.exit(1)

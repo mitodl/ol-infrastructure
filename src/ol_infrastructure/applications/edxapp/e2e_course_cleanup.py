@@ -15,9 +15,10 @@ script's docstring says how it tells suite courses from everything else.
 
 import json
 from pathlib import Path
+from typing import Annotated
 
 from pulumi import Config
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sScheduledJobConfig,
@@ -26,6 +27,15 @@ from ol_infrastructure.components.services.k8s import (
 SCRIPT_PATH = Path(__file__).parent / "e2e_course_cleanup_script.py"
 
 JOB_NAME = "delete-e2e-courses"
+
+# A key in any other shape would match no course and so protect nothing.
+CourseKeyString = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        pattern=r"^course-v1:[\w\-~.:]+\+[\w\-~.:]+\+[\w\-~.:]+$",
+    ),
+]
 
 
 class E2ECourseCleanupConfig(BaseModel):
@@ -57,7 +67,8 @@ class E2ECourseCleanupConfig(BaseModel):
     max_courses: int = Field(
         default=200,
         ge=1,
-        le=5000,
+        # Tied to active_deadline_seconds below; raise them together.
+        le=500,
         description=(
             "Most courses deleted in one run; the rest wait for the next. A dry run "
             "lists every due course."
@@ -67,7 +78,7 @@ class E2ECourseCleanupConfig(BaseModel):
         default=True,
         description="Log what would be deleted and delete nothing.",
     )
-    keep: list[str] = Field(
+    keep: list[CourseKeyString] = Field(
         default_factory=list,
         description="Course keys never to delete, e.g. the e2e job's COURSE_KEY.",
     )
@@ -130,7 +141,7 @@ def e2e_course_cleanup_jobs(
             # A failed run is reported, not retried: the next day's run picks up
             # whatever is left, and a retry would repeat the same fault at once.
             backoff_limit=0,
-            # max_courses bounds the work: at the QA cap of 500, three hours
+            # max_courses bounds the work: at its limit of 500, three hours
             # allows about 20 s per course.
             active_deadline_seconds=3 * 60 * 60,
             suspend=config.suspend,

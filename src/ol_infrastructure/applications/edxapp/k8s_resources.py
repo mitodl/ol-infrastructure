@@ -841,8 +841,9 @@ def create_k8s_resources(  # noqa: C901
         )
 
     # Daily deletion of the courses the end-to-end test job creates, on a stage
-    # that sets edxapp:e2e_course_cleanup (mitxonline QA). Same CMS-image pod and
-    # sizing as the reindex sweep: it boots the CMS and walks every course key.
+    # that sets edxapp:e2e_course_cleanup (mitxonline QA). Same CMS-image pod as
+    # the reindex sweep, and the CMS celery sizing that sweep uses by default
+    # (its courseware_reindex_memory_* overrides don't apply here).
     e2e_cleanup_jobs = e2e_course_cleanup_jobs(
         edxapp_config,
         resource_requests={

@@ -1,5 +1,6 @@
 """Tests for the e2e course-cleanup CronJob and the script it runs."""
 
+import ast
 import json
 import sys
 import types
@@ -130,15 +131,22 @@ def test_foreign_users_counts_non_e2e_accounts():
     assert script.foreign_users(names[:3], "e2e") == 0
 
 
+def _script_params(config: E2ECourseCleanupConfig) -> dict:
+    """Read back the dict that the job's command passes to the script's run()."""
+    source = cleanup_command(config)[5]
+    return json.loads(
+        ast.literal_eval(source.rsplit("json.loads(", 1)[1].rsplit("))", 1)[0])
+    )
+
+
 def test_command_runs_the_script_in_a_cms_shell():
     config = E2ECourseCleanupConfig(
         expected_cms_base="studio.example.com", keep=list(KEEP), dry_run=True
     )
     command = cleanup_command(config)
     assert command[:5] == ["python", "manage.py", "cms", "shell", "--command"]
-    source = command[5]
-    compile(source, "e2e_course_cleanup", "exec")
-    params = json.loads(source.rsplit("json.loads(", 1)[1].rsplit(")", 2)[0][1:-1])
+    compile(command[5], "e2e_course_cleanup", "exec")
+    params = _script_params(config)
     assert params["dry_run"] is True
     assert params["expected_cms_base"] == "studio.example.com"
     assert params["keep"] == ["course-v1:E2E+DemoX+DemoCourse"]
@@ -149,6 +157,29 @@ def test_retention_cannot_go_below_a_day():
         E2ECourseCleanupConfig(
             expected_cms_base="studio.example.com", retention_hours=6
         )
+
+
+def test_max_courses_cannot_outgrow_the_job_deadline():
+    """The job's fixed 3-hour deadline only leaves ~20 s a course up to 500."""
+    with pytest.raises(ValidationError):
+        E2ECourseCleanupConfig(expected_cms_base="studio.example.com", max_courses=501)
+
+
+@pytest.mark.parametrize(
+    "key", ["course-v1:E2E+DemoX", "E2E/DemoX/DemoCourse", "course-v1:E2E+Demo X+Run"]
+)
+def test_a_malformed_keep_entry_is_rejected(key):
+    """It would match no course, so it would silently protect nothing."""
+    with pytest.raises(ValidationError):
+        E2ECourseCleanupConfig(expected_cms_base="studio.example.com", keep=[key])
+
+
+def test_keep_entries_are_stripped():
+    config = E2ECourseCleanupConfig(
+        expected_cms_base="studio.example.com",
+        keep=[" course-v1:E2E+DemoX+DemoCourse "],
+    )
+    assert config.keep == ["course-v1:E2E+DemoX+DemoCourse"]
 
 
 def test_unknown_config_keys_are_rejected():
@@ -179,6 +210,9 @@ def test_qa_config_is_valid_and_targets_rc():
     assert "course-v1:E2E+DemoX+DemoCourse" in cleanup.keep
 
 
+DB_GONE = "(2006, 'MySQL server has gone away')"
+
+
 class _Key:
     """Enough of a CourseKey for run(): org, course and its string."""
 
@@ -204,35 +238,55 @@ class _QuerySet(list):
 
 
 class _Manager:
-    """The few ORM calls run() makes, over {key: (created, role usernames)}."""
+    """The few ORM calls run() makes.
 
-    def __init__(self, kind: str, courses: dict) -> None:
-        self.kind, self.courses = kind, courses
+    ``courses`` is {key: (created, role usernames, enrolled usernames)}. With
+    ``broken``, every per-course lookup raises.
+    """
 
-    def values_list(self, *_fields, flat=False):
-        if self.kind == "overview" and not flat:
+    def __init__(self, kind: str, courses: dict, *, broken: bool) -> None:
+        self.kind, self.courses, self.broken = kind, courses, broken
+
+    def values_list(self, *_fields, flat=False):  # noqa: ARG002
+        if self.kind == "overview":
             return _QuerySet((key, c[0]) for key, c in self.courses.items())
         return _QuerySet(self.courses)
 
     def filter(self, **lookup):
+        if self.broken:
+            raise RuntimeError(DB_GONE)
         key = lookup.get("course_id") or lookup.get("id")
+        if key not in self.courses:
+            return _QuerySet()
         if self.kind in {"index", "overview"}:
-            return _QuerySet([key] if key in self.courses else [])
-        if self.kind == "role" and key in self.courses:
-            return _QuerySet(self.courses[key][1])
-        return _QuerySet()
+            return _QuerySet([key])
+        return _QuerySet(self.courses[key][1 if self.kind == "role" else 2])
 
 
-def _stub_cms(monkeypatch, courses: dict) -> list:
-    """Stand in for the edx-platform modules run() imports; return deletions."""
+def _stub_cms(
+    monkeypatch,
+    courses: dict,
+    *,
+    delete_fails_for: frozenset = frozenset(),
+    survives_in: str | None = None,
+    broken: str | None = None,
+) -> list:
+    """Stand in for the edx-platform modules run() imports; return deletions.
+
+    ``survives_in`` names a table that keeps its row after a deletion, and
+    ``broken`` one whose per-course lookups raise.
+    """
     deleted: list = []
 
     def delete_course(key, _user_id, _keep_instructors):
+        if key in delete_fails_for:
+            raise RuntimeError(DB_GONE)
         deleted.append(key)
         courses.pop(key)
 
     def model(kind: str) -> type:
-        return type(kind, (), {"objects": _Manager(kind, courses)})
+        rows = dict(courses) if kind == survives_in else courses
+        return type(kind, (), {"objects": _Manager(kind, rows, broken=kind == broken)})
 
     modules = {
         "cms.djangoapps.contentstore.utils": {"delete_course": delete_course},
@@ -261,27 +315,27 @@ def _stub_cms(monkeypatch, courses: dict) -> list:
     return deleted
 
 
-def _suite_courses(users_per_course: list[list[str]]) -> dict:
+def _suite_courses(
+    users_per_course: list[list[str]], enrolled: tuple[str, ...] = ()
+) -> dict:
     """Due suite courses, oldest first, each with the given role usernames."""
     start = datetime.now(tz=UTC) - timedelta(days=30)
     courses = {}
     for i, users in enumerate(users_per_course):
         run_start = start + timedelta(minutes=i)
         key = _Key("E2E", f"E2E{run_id(run_start)}W{i}", "e2e")
-        courses[key] = (run_start, users)
+        courses[key] = (run_start, users, list(enrolled))
     return courses
 
 
-def _run(*, dry_run: bool, max_courses: int) -> None:
-    script.run(
-        {
-            "expected_cms_base": "studio.x",
-            "dry_run": dry_run,
-            "retention_hours": 72,
-            "max_courses": max_courses,
-            "keep": [],
-        }
+def _run(
+    *, dry_run: bool, max_courses: int, expected_cms_base: str = "studio.x"
+) -> None:
+    """Call run() with the parameters the job's command would pass it."""
+    config = E2ECourseCleanupConfig(
+        expected_cms_base=expected_cms_base, dry_run=dry_run, max_courses=max_courses
     )
+    script.run(_script_params(config))
 
 
 def _summary(output: str) -> str:
@@ -327,6 +381,123 @@ def test_a_dry_run_lists_every_due_course_and_deletes_none(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert output.count(" would-delete ") == 5
     assert "remaining_due=5 " in _summary(output)
+
+
+def test_run_refuses_an_unexpected_cms(monkeypatch, capsys):
+    deleted = _stub_cms(monkeypatch, _suite_courses([["e2e_x"]]))
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=False, max_courses=5, expected_cms_base="studio.other")
+
+    assert exit_info.value.code == 2
+    assert deleted == []
+    assert " refused reason=unexpected-cms-base " in capsys.readouterr().out
+
+
+def test_a_course_with_a_real_enrollment_is_skipped(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"]], enrolled=("e2e_y", "jsmith"))
+    deleted = _stub_cms(monkeypatch, courses)
+
+    _run(dry_run=False, max_courses=5)
+
+    assert deleted == []
+    assert "foreign_users=1 " in _summary(capsys.readouterr().out)
+
+
+def test_consecutive_failures_stop_the_run_and_log_the_error(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"]] * 7)
+    deleted = _stub_cms(monkeypatch, courses, delete_fails_for=frozenset(courses))
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=False, max_courses=7)
+
+    assert exit_info.value.code == 1
+    assert deleted == []
+    output = capsys.readouterr().out
+    assert output.count(" failed key=") == script.MAX_CONSECUTIVE_FAILURES
+    assert DB_GONE in output
+    assert " stopped reason=consecutive-failures" in output
+    assert "remaining_due=7 " in _summary(output)
+
+
+def test_a_success_resets_the_failure_streak(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"]] * 12)
+    fails = frozenset(list(courses)[::2])
+    deleted = _stub_cms(monkeypatch, courses, delete_fails_for=fails)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=False, max_courses=12)
+
+    assert exit_info.value.code == 1
+    assert len(deleted) == 6
+    output = capsys.readouterr().out
+    assert " stopped " not in output
+    assert "failed=6" in _summary(output)
+
+
+def test_a_skipped_course_does_not_reset_the_failure_streak(monkeypatch, capsys):
+    courses = _suite_courses([["e2e_x"], ["jsmith"]] * 6)
+    _stub_cms(monkeypatch, courses, delete_fails_for=frozenset(courses))
+
+    with pytest.raises(SystemExit):
+        _run(dry_run=False, max_courses=12)
+
+    output = capsys.readouterr().out
+    assert " stopped reason=consecutive-failures" in output
+    assert output.count(" reason=foreign-users ") == 4
+
+
+@pytest.mark.parametrize("table", ["index", "overview"])
+def test_a_course_left_behind_after_deletion_is_a_failure(monkeypatch, capsys, table):
+    _stub_cms(monkeypatch, _suite_courses([["e2e_x"]]), survives_in=table)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=False, max_courses=5)
+
+    assert exit_info.value.code == 1
+    output = capsys.readouterr().out
+    assert f"left={table} " in output
+    assert "deleted=0 " in _summary(output)
+
+
+def test_a_deletion_that_cannot_be_checked_is_not_a_failure(monkeypatch, capsys):
+    """The deletion worked, so it is reported as unverified, not failed.
+
+    The run still stops and exits non-zero: it must not keep deleting blind.
+    """
+    courses = _suite_courses([["e2e_x"]] * 7)
+    deleted = _stub_cms(monkeypatch, courses, broken="index")
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=False, max_courses=7)
+
+    assert exit_info.value.code == 1
+    assert len(deleted) == script.MAX_CONSECUTIVE_FAILURES
+    output = capsys.readouterr().out
+    assert DB_GONE in output
+    assert " stopped reason=consecutive-failures" in output
+    summary = _summary(output)
+    assert "unverified=5" in summary
+    assert "failed=0" in summary
+
+
+@pytest.mark.parametrize("table", ["role", "enrollment"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_failing_user_lookup_stops_the_run_cleanly(
+    monkeypatch, capsys, table, dry_run
+):
+    """A dead connection ends in a summary, and no course is deleted unchecked."""
+    courses = _suite_courses([["e2e_x"]] * 7)
+    deleted = _stub_cms(monkeypatch, courses, broken=table)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(dry_run=dry_run, max_courses=7)
+
+    assert exit_info.value.code == 1
+    assert deleted == []
+    output = capsys.readouterr().out
+    assert DB_GONE in output
+    assert "failed=5" in _summary(output)
 
 
 def test_an_empty_user_prefix_is_rejected():
