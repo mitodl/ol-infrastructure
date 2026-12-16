@@ -392,7 +392,7 @@ async def test_display_name_uses_the_real_name_for_github_comments():
 
     assert (
         await slack_users.display_name(client, "UTESTUSER01")
-        == "`Test User` (UTESTUSER01)"
+        == "UTESTUSER01 (`Test User`)"
     )
 
 
@@ -409,7 +409,7 @@ async def test_display_name_cannot_break_out_of_its_code_span():
 
     assert (
         await slack_users.display_name(client, "UTESTUSER01")
-        == "`x [click](http://evil) @octocat # hi` (UTESTUSER01)"
+        == "UTESTUSER01 (`x [click](http://evil) @octocat # hi`)"
     )
 
 

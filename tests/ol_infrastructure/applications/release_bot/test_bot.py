@@ -3655,6 +3655,20 @@ async def test_promote_button_resolves_a_message_stranded_by_a_restart(
     assert "has no open release issue" in posted
 
 
+@pytest.mark.usefixtures("promote_api")
+async def test_promote_button_names_the_person_who_clicked_it(repos, promote_api):
+    """GitHub shows a Slack <@U…> as raw text, so the comment names the clicker."""
+    client = AsyncMock()
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(user="UCLICKER"), AsyncMock(), client
+    )
+
+    bot.slack_users.display_name.assert_awaited_once_with(client, "UCLICKER")
+    comment = promote_api.close_release_issue.call_args.kwargs["comment"]
+    assert comment == "Promoted to Production by Test User via Slack button."
+
+
 async def test_a_second_click_cannot_promote_the_same_release_twice(repos, promote_api):
     """Two concurrent clicks must not both close the issue."""
     closes = []
@@ -5767,6 +5781,7 @@ async def test_promote_override_closes_with_the_label_and_records_why(
     repo, number, comment = checklist_api.override_and_close.call_args.args
     assert (repo, number) == ("mitodl/my-app", 7)
     # GitHub shows a Slack <@U…> as raw text, so the comment names the person.
+    bot.slack_users.display_name.assert_awaited_once_with(ANY, "U1")
     assert "Promoted to Production by Test User" in comment
     assert "<@" not in comment
     # In an indented code block, so the @mention notifies nobody on GitHub.
