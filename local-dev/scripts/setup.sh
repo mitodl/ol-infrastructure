@@ -431,7 +431,7 @@ else
 
     # local-dev's own root CA, not mkcert's default one: cert-manager in the
     # cluster signs with it too, so it is constrained to ${ROOT_DOMAIN} and
-    # in-cluster Service names (src/ol_infrastructure/lib/local_dev_ca.py).
+    # in-cluster Service names (local-dev/lib/local_dev/ca.py).
     # The script replaces it when ROOT_DOMAIN changes and prints its per-user
     # directory, which mkcert uses as CAROOT.
     CA_DIR=$(uv run --project "${REPO_ROOT}" python "${SCRIPT_DIR}/local-dev-ca.py" \

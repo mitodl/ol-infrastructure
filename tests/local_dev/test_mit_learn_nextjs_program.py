@@ -2,13 +2,13 @@
 
 import functools
 
-from ol_infrastructure.applications.mit_learn_nextjs import definition
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
     CA_BUNDLE_CONFIGMAP,
     CA_BUNDLE_DIR,
     CA_BUNDLE_FILE,
     MANAGED_BY_LABEL,
 )
+from ol_infrastructure.applications.mit_learn_nextjs import definition
 from tests.local_dev.program_render import (
     DEPLOYMENT,
     SECRET_TYPE,

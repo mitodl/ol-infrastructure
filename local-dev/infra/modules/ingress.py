@@ -13,6 +13,8 @@ import pulumi
 import pulumi_kubernetes as k8s
 from pulumi import Output, ResourceOptions
 
+from local_dev.ca import LocalCA
+from local_dev.program import LOCAL_CA_ISSUER
 from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     APISIX_CHART_REPOSITORY,
     APISIX_NAMESPACE,
@@ -30,8 +32,6 @@ from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     http2_safe_chart,
     identity_header_strip_rule_spec,
 )
-from ol_infrastructure.lib.local_dev_ca import LocalCA
-from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
 
 from .tls import APISIX_TRUSTED_CA_FILENAME
 

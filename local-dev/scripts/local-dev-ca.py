@@ -6,7 +6,7 @@ to issue the wildcard certificate, and reads the CAROOT from what it prints. A
 kept root is reused; one constrained to a different root domain, one close to
 expiry, or one whose files don't match is first removed from the trust stores
 it was installed in and then replaced. See
-src/ol_infrastructure/lib/local_dev_ca.py.
+local-dev/lib/local_dev/ca.py.
 """
 
 import datetime as dt
@@ -18,7 +18,7 @@ from pathlib import Path
 import cyclopts
 from cryptography import x509
 
-from ol_infrastructure.lib.local_dev_ca import (
+from local_dev.ca import (
     ROOT_CERT_FILENAME,
     ROOT_KEY_FILENAME,
     default_caroot,

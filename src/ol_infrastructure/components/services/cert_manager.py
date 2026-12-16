@@ -22,7 +22,7 @@ class OLCertManagerCertConfig(BaseModel):
     # is ignored when this is set.
     issuer_name: str | None = None
     # A cluster-wide issuer other than Let's Encrypt is a ClusterIssuer, e.g.
-    # local-dev's CA (LOCAL_CA_ISSUER in lib/local_dev_program.py).
+    # local-dev's CA (LOCAL_CA_ISSUER in local-dev/lib/local_dev/program.py).
     issuer_kind: Literal["Issuer", "ClusterIssuer"] = "Issuer"
     # Certificate lifetime as a Go duration, e.g. "87600h". cert-manager defaults
     # to 90 days.

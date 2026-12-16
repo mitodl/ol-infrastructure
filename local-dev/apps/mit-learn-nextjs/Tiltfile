@@ -106,6 +106,7 @@ k8s_custom_deploy(
         os.path.join(config.main_dir, 'local-dev/scripts/pulumi-plugins.py'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mit_learn_nextjs'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/lib'),
+        os.path.join(config.main_dir, 'local-dev/lib'),
         os.path.join(config.main_dir, 'src/bridge/lib'),
     ],
     # Without a checkout nothing registers the image, and naming it here would

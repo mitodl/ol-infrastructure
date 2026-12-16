@@ -18,8 +18,7 @@ import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 
 from bridge.lib.magic_numbers import DEFAULT_NEXTJS_PORT
-from ol_infrastructure.applications.mit_learn_nextjs import definition
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
     CA_BUNDLE_FILE,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
@@ -31,6 +30,7 @@ from ol_infrastructure.lib.local_dev_program import (
     merged_env,
     warn_leftover_app_env_local,
 )
+from ol_infrastructure.applications.mit_learn_nextjs import definition
 
 # The app's Tilt directory, this program's parent.
 APP_DIR = Path(__file__).resolve().parents[1]

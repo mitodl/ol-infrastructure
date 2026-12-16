@@ -9,7 +9,7 @@ import pulumi
 import pytest
 from pulumi import ResourceOptions, ResourceTransformArgs
 
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
     CA_BUNDLE_CONFIGMAP,
     CA_BUNDLE_DIR,
     CA_BUNDLE_FILE,

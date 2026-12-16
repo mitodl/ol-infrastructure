@@ -105,6 +105,7 @@ k8s_custom_deploy(
         os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mitxonline'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/components/services'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/lib'),
+        os.path.join(config.main_dir, 'local-dev/lib'),
         os.path.join(config.main_dir, 'src/bridge/lib'),
         'secrets.yaml',
     ],

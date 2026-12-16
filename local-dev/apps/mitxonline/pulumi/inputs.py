@@ -3,7 +3,7 @@
 Kept apart from ``__main__.py`` so the steps appended to the deployed pre-deploy
 command are plain functions with tests. The decisions every Tilt-run program
 shares (which image runs, how the stack file's env map merges, what Pulumi waits
-on and how the Job fails) are in ``ol_infrastructure.lib.local_dev_program``.
+on and how the Job fails) are in ``local_dev.program``.
 """
 
 IMAGE_REPOSITORY = "mitodl/mitxonline-app"

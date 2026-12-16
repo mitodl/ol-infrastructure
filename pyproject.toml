@@ -50,7 +50,7 @@ dependencies = [
   "pulumiverse-grafana>=2.0.0,<3",
   "pulumiverse-sentry==0.0.9",
   "pyjwt[crypto]>=2.9,<3",
-  # local-dev's root CA (src/ol_infrastructure/lib/local_dev_ca.py).
+  # local-dev's root CA (local-dev/lib/local_dev/ca.py).
   "cryptography>=50",
   # Imported directly throughout this project but, until now, only ever
   # installed as somebody else's transitive dependency -- pulumi-kubernetes
@@ -95,6 +95,7 @@ include = [
   "src/bridge",
   "src/bilder",
   "src/ol_concourse",
+  "local-dev/lib/local_dev",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -103,6 +104,7 @@ include = [
   "src/bridge",
   "src/bilder",
   "src/ol_concourse",
+  "local-dev/lib/local_dev",
 ]
 
 [tool.hatch.build.targets.wheel.sources]
@@ -110,6 +112,7 @@ include = [
 "src/bridge" = "bridge"
 "src/bilder" = "bilder"
 "src/ol_concourse" = "ol_concourse"
+"local-dev/lib/local_dev" = "local_dev"
 
 # Allow for installing dependencies from git
 [tool.hatch.metadata]
@@ -121,6 +124,10 @@ build-backend = "hatchling.build"
 
 [tool.ty.environment]
 python-version = "3.12"
+# ty's default roots miss the local_dev package in local-dev/lib (see the wheel
+# sources above), and the hook's environment has no editable install to find it
+# through, so its imports would type as Any.
+root = [".", "src", "local-dev/lib"]
 
 [tool.ty.src]
 exclude = ["scripts/helpers/", "dockerfiles/", "sdks/"]
@@ -150,6 +157,9 @@ replace-imports-with-any = ["kubernetes", "kubernetes.**"]
 [tool.ruff]
 target-version = "py312"
 line-length = 88
+# local-dev/lib holds the local_dev package (see the wheel sources above), so
+# ruff sorts it as first-party.
+src = [".", "src", "local-dev/lib"]
 exclude = [
   "scripts/helpers/dump_settings.py",
   "scripts/helpers/json_deep_diff.py",

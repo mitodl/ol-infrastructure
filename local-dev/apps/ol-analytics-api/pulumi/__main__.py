@@ -22,6 +22,22 @@ import pulumi
 import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 
+from local_dev.program import (
+    LOCAL_CA_ISSUER,
+    MANAGED_BY_LABEL,
+    ROOT_DOMAIN_DEFAULT,
+    await_policy,
+    ca_bundle_env,
+    ca_bundle_mount,
+    ca_bundle_volume,
+    frontend_slot_origins,
+    image_reference,
+    k3d_provider,
+    manifest,
+    merged_env,
+    secrets_hash,
+    warn_leftover_app_env_local,
+)
 from ol_infrastructure.applications.ol_analytics_api import definition
 from ol_infrastructure.applications.ol_analytics_api.vault_secrets import (
     MITXONLINE_CLIENT_ID,
@@ -39,22 +55,6 @@ from ol_infrastructure.components.services.cert_manager import (
     OLCertManagerCertConfig,
 )
 from ol_infrastructure.components.services.k8s import OLApplicationK8s
-from ol_infrastructure.lib.local_dev_program import (
-    LOCAL_CA_ISSUER,
-    MANAGED_BY_LABEL,
-    ROOT_DOMAIN_DEFAULT,
-    await_policy,
-    ca_bundle_env,
-    ca_bundle_mount,
-    ca_bundle_volume,
-    frontend_slot_origins,
-    image_reference,
-    k3d_provider,
-    manifest,
-    merged_env,
-    secrets_hash,
-    warn_leftover_app_env_local,
-)
 from ol_infrastructure.lib.ol_types import BusinessUnit, K8sGlobalLabels, Services
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 from ol_infrastructure.lib.secret_env import local_secret_data
