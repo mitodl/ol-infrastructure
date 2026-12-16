@@ -39,6 +39,7 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
     OrgConfig,
     SamlIdpConfig,
     create_org_for_learn,
+    dashboard_owned_org_options,
     onboard_oidc_org,
     onboard_saml_org,
 )
@@ -1075,7 +1076,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     ]
     ol_apps_mit_org = keycloak.organization.Organization(
         "ol-apps-mit-organization",
-        opts=resource_options,
+        opts=dashboard_owned_org_options(resource_options),
         domains=[
             keycloak.organization.OrganizationDomainArgs(name=mit_domain, verified=True)
             for mit_domain in mit_mail_domains
