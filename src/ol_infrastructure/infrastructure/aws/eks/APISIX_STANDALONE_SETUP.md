@@ -475,7 +475,6 @@ upgrade by writing both prefixes, then dropped the alpha keys once every cluster
 on v0.23.0.
 
 **Expected Domains (CI environment):**
-- `api-pay-ci.ol.mit.edu`
 - `api-learn-ai-ci.ol.mit.edu`
 - `api.ci.learn.mit.edu`
 - `nb.ci.learn.mit.edu`
