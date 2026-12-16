@@ -273,7 +273,7 @@ claims are not what makes these cookies large.
 | Value | Upstream use | Who needs it |
 | --- | --- | --- |
 | `user` | `X-Userinfo` header (`openid-connect.lua:1497-1500`) | mit-learn, learn-ai, mitxonline via `mitol.apigateway` (`ol-django src/apigateway/mitol/apigateway/api.py:19-54`), ol-analytics-api (`core/auth/userinfo.py:21`) |
-| `id_token` | `X-ID-Token` header (`openid-connect.lua:1491-1494`) | mitxonline reads `auth_time` from it (`authentication/backends/apisix_remote_user_org.py:19-80`) |
+| `id_token` | `X-ID-Token` header (`openid-connect.lua:1491-1494`) | mitxonline reads `auth_time` from it (`get_session_auth_time`) |
 | `enc_id_token` | `id_token_hint` on RP-initiated logout (`openidc.lua:1860,1907-1908`) | every resource with a logout path |
 | `access_token`, `refresh_token` | Renewal. When renewal fails, the session is marked unauthenticated on the next request (`openidc.lua:2091-2128`) | every resource that should notice a Keycloak-side session end before `absolute_timeout` |
 
