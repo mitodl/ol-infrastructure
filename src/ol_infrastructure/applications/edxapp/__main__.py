@@ -632,36 +632,7 @@ rds_defaults = defaults(stack_info)["rds"]
 rds_defaults["instance_size"] = (
     edxapp_config.get("db_instance_size") or rds_defaults["instance_size"]
 )
-# Stack config can hold an existing instance back from newer RDS defaults. With
-# blue/green updates on, turning on enhanced monitoring or Performance Insights for
-# an instance that never had them runs a blue/green deployment (xpro Production).
-db_enhanced_monitoring_interval = edxapp_config.get_int(
-    "db_enhanced_monitoring_interval"
-)
-if db_enhanced_monitoring_interval is not None:
-    rds_defaults["enhanced_monitoring_interval"] = db_enhanced_monitoring_interval
-db_performance_insights_enabled = edxapp_config.get_bool(
-    "db_performance_insights_enabled"
-)
-if db_performance_insights_enabled is not None:
-    rds_defaults["performance_insights_enabled"] = db_performance_insights_enabled
-default_db_parameters = OLMariaDBConfig.model_fields["parameter_overrides"].default
-db_omitted_parameters = set(edxapp_config.get_object("db_omitted_parameters") or [])
-unknown_db_parameters = db_omitted_parameters - {
-    parameter["name"] for parameter in default_db_parameters
-}
-if unknown_db_parameters:
-    msg = (
-        "edxapp:db_omitted_parameters names parameters that are not in the MariaDB "
-        f"defaults: {sorted(unknown_db_parameters)}"
-    )
-    raise ValueError(msg)
 edxapp_db_config = OLMariaDBConfig(
-    parameter_overrides=[
-        parameter
-        for parameter in default_db_parameters
-        if parameter["name"] not in db_omitted_parameters
-    ],
     instance_name=f"edxapp-db-{env_name}",
     password=edxapp_config.require("db_password"),
     subnet_group_name=rds_subnet,
