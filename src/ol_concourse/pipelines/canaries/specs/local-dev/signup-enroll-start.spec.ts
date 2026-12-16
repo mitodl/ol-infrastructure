@@ -41,7 +41,7 @@ async function signUp(page: Page, email: string, password: string): Promise<void
   // Assert it positively: landing anywhere else means the identity-first flow
   // has changed what it does with an unknown address, which is the finding.
   await expect(page).toHaveURL(/\/login-actions\/registration/)
-  await expect(page.getByRole("heading", { name: "Join MIT Learn for free" })).toBeVisible()
+  await expect(page.getByText("Join MIT Learn for free", { exact: true })).toBeVisible()
 
   const emailField = page.getByLabel("Email", { exact: true })
   if ((await emailField.inputValue()) === "") {
