@@ -228,7 +228,8 @@ if __name__ == "__main__":
                 "Pulumi/Packer infrastructure pipelines from `PIPELINE_CONFIGS`, "
                 "one job per entry, whenever `src/ol_concourse/pipelines/"
                 "infrastructure/` (or its shared `constants.py`/`jobs.py`/"
-                "`secrets_map.py`) changes. Also keeps itself up to date via a "
+                "`secrets_map.py`) changes, or the `KEYCLOAK_VERSION` pin moves. "
+                "Also keeps itself up to date via a "
                 "`set_pipeline: self` job."
             ),
             "team": "infrastructure",
