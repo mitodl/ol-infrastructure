@@ -256,7 +256,7 @@ async def mention(client: Any, author: str) -> str:
 
 
 async def display_name(client: Any, user_id: str) -> str:
-    """Return ``U… (Name)`` for text read outside Slack, else the bare id.
+    """Return ``U… (`Name`)`` for text read outside Slack, else the bare id.
 
     GitHub shows ``<@U…>`` as raw text, so a comment there needs the name.
     The id stays beside it because a Slack name is self-chosen and not unique.
