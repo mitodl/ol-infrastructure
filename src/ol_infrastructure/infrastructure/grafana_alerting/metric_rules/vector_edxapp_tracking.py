@@ -19,11 +19,13 @@ this module is deployed to every stack, each querying its own Mimir tenant, so t
 CI and QA stacks' own edxapp deployments are excluded by tenant before the cluster
 filter is even consulted.
 
-Three namespaces match today -- ``mitxonline-openedx`` in
+Four namespaces match today -- ``mitxonline-openedx`` and ``xpro-openedx`` in
 ``applications-production``, plus ``mitx-openedx`` and ``mitx-staging-openedx`` in
-``residential-production``. That last one is in scope despite the name, and
-deliberately so: ``mitx-staging`` is a peer deployment of ``mitx`` with its own
-VPC and its own CI/QA/Production stacks
+``residential-production``. Rootly attributes each to its Open edX service by
+namespace (the Grafana Production Service Route in ``saas/rootly/__main__.py``),
+since none of these rules carries a ``service`` label. ``mitx-staging-openedx`` is
+in scope despite the name, and deliberately so: ``mitx-staging`` is a peer
+deployment of ``mitx`` with its own VPC and its own CI/QA/Production stacks
 (``applications/edxapp/Pulumi.mitx-staging.Production.yaml``), serving residential
 course authors who write courses as XML, and it ships tracking logs to a
 production bucket of its own. Its firings are production signal and page like any
