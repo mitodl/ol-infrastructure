@@ -4,10 +4,11 @@ import pulumi
 import pulumi_keycloak as keycloak
 
 # Keycloak runs a user's pending required actions sorted by priority, then by
-# display name (RequiredActionProviderModel.RequiredActionComparator). Created
-# without a priority, every action stores 0 and the name decides, which puts
-# "Update Password" ahead of "Verify Email": a new account would pick its
-# password before proving it owns the address. These are the priorities
+# name (RequiredActionProviderModel.RequiredActionComparator). Created without
+# a priority, every action stores 0 and the name decides. Pulumi auto-names
+# these (e.g. ol-apps-update-password-5478217), which puts UPDATE_PASSWORD
+# ahead of VERIFY_EMAIL: a new account would pick its password before proving
+# it owns the address. These are the priorities
 # Keycloak gives a new realm (DefaultRequiredActions), so the email is verified
 # first and the registration form, which leaves out the password when "Verify
 # email" is on, hands the password to the UPDATE_PASSWORD action afterwards.

@@ -1,8 +1,8 @@
 """Email verification must run before the password is set.
 
 Keycloak orders pending required actions by priority, then by name, so an
-action left at the default priority of 0 sorts by name and "Update Password"
-runs ahead of "Verify Email".
+action left at the default priority of 0 sorts by its Pulumi-generated name and
+UPDATE_PASSWORD runs ahead of VERIFY_EMAIL.
 """
 
 import asyncio
