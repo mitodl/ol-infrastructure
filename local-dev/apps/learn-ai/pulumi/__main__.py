@@ -27,20 +27,7 @@ import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 from pulumi_kubernetes.meta.v1 import ObjectMetaArgs
 
-from ol_infrastructure.applications.learn_ai import definition
-from ol_infrastructure.applications.learn_ai.vault_secrets import secret_env_names
-from ol_infrastructure.components.services.apisix import (
-    OLApisixOIDCResources,
-    OLApisixRoute,
-    OLApisixSharedPlugins,
-    OLApisixSharedPluginsConfig,
-)
-from ol_infrastructure.components.services.cert_manager import (
-    OLCertManagerCert,
-    OLCertManagerCertConfig,
-)
-from ol_infrastructure.components.services.k8s import OLApplicationK8s
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
     LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
@@ -57,6 +44,19 @@ from ol_infrastructure.lib.local_dev_program import (
     start_after_live_update,
     warn_leftover_app_env_local,
 )
+from ol_infrastructure.applications.learn_ai import definition
+from ol_infrastructure.applications.learn_ai.vault_secrets import secret_env_names
+from ol_infrastructure.components.services.apisix import (
+    OLApisixOIDCResources,
+    OLApisixRoute,
+    OLApisixSharedPlugins,
+    OLApisixSharedPluginsConfig,
+)
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
+from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.ol_types import BusinessUnit, K8sGlobalLabels, Services
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 from ol_infrastructure.lib.secret_env import local_secret_data

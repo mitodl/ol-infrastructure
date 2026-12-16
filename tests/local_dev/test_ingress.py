@@ -9,13 +9,13 @@ from typing import Any
 import pulumi
 
 from bridge.lib.versions import APISIX_CHART_VERSION
+from local_dev.ca import LocalCA
+from local_dev.program import LOCAL_CA_ISSUER
 from ol_infrastructure.infrastructure.aws.eks.apisix_definition import (
     gateway_class_spec,
     gateway_spec,
     identity_header_strip_rule_spec,
 )
-from ol_infrastructure.lib.local_dev_ca import LocalCA
-from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
 from tests.local_dev.infra_mocks import RecordingMocks
 
 # Python 3.14+ compatibility, as test_mitxonline_program.py does.

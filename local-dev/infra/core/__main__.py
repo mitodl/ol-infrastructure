@@ -60,7 +60,7 @@ from bridge.lib.versions import (
     KEYCLOAK_OPERATOR_CRD_VERSION,
     LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST,
 )
-from ol_infrastructure.lib.local_dev_ca import default_caroot, load_local_ca
+from local_dev.ca import default_caroot, load_local_ca
 
 # ---------------------------------------------------------------------------
 # Configuration

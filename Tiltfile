@@ -578,6 +578,8 @@ local_resource(
     deps=[
         "./local-dev/infra/modules",
         "./local-dev/infra/core/__main__.py",
+        # local_dev.ca and local_dev.program (the root CA and its issuer).
+        "./local-dev/lib",
         # A `pulumi config set` (kc-theme-image.sh's among them) re-applies.
         core_stack_file,
         "./local-dev/scripts/pulumi-plugins.py",

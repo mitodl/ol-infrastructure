@@ -2,7 +2,7 @@
 
 import pytest
 
-from ol_infrastructure.lib.local_dev_program import LOCAL_CA_ISSUER
+from local_dev.program import LOCAL_CA_ISSUER
 from tests.local_dev.program_render import ROUTE, render_program
 
 CERTIFICATE = "kubernetes:cert-manager.io/v1:Certificate"

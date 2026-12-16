@@ -8,8 +8,8 @@ import pulumi
 import pytest
 import yaml
 
+from local_dev.program import CA_BUNDLE_DIR
 from ol_infrastructure.applications.mitxonline import definition, vault_secrets
-from ol_infrastructure.lib.local_dev_program import CA_BUNDLE_DIR
 from ol_infrastructure.lib.secret_env import VaultSecret
 from tests.local_dev.program_render import (
     APP_COMPONENT,

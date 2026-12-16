@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
-from ol_infrastructure.lib.local_dev_ca import (
+from local_dev.ca import (
     ROOT_CERT_FILENAME,
     ROOT_KEY_FILENAME,
     ROOT_USAGES,
