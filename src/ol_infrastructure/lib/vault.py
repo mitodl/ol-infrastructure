@@ -358,8 +358,11 @@ def postgres_redacted_role_statements(
                     """ALTER ROLE "{{name}}" SET idle_in_transaction_session_timeout = '60s';"""
                 ),
             ],
-            # DROP OWNED also revokes the column privileges.
+            # DROP OWNED needs the privileges of the role being dropped, which the
+            # non-superuser RDS master that created it lacks; join it first. DROP
+            # OWNED also revokes the column privileges.
             "revoke": [
+                Template("""GRANT "{{name}}" TO CURRENT_USER;"""),
                 Template("""DROP OWNED BY "{{name}}";"""),
                 Template("""DROP USER "{{name}}";"""),
             ],

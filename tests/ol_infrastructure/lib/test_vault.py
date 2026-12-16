@@ -72,13 +72,18 @@ def test_redacted_role_grants_only_allowlisted_columns():
     assert "IN ROLE" not in create[0]
     assert 'ALTER ROLE "{{name}}" SET default_transaction_read_only = on;' in create
     assert "ALTER ROLE \"{{name}}\" SET statement_timeout = '30s';" in create
+    assert (
+        "ALTER ROLE \"{{name}}\" SET idle_in_transaction_session_timeout = '60s';"
+        in create
+    )
     assert not any("ALL TABLES" in s for s in create)
 
 
 def test_redacted_role_revocation_drops_owned_then_user():
-    """Revocation drops owned privileges before the user"""
+    """Revocation joins the user's role, then drops its privileges and the user"""
     role = vault_lib.postgres_redacted_role_statements({"users_user": ["id"]})
     assert _render(role["mcp_redacted"]["revoke"]) == [
+        'GRANT "{{name}}" TO CURRENT_USER;',
         'DROP OWNED BY "{{name}}";',
         'DROP USER "{{name}}";',
     ]
