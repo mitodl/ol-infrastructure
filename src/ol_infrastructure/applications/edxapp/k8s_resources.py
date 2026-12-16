@@ -115,6 +115,14 @@ HIGH_MEM_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 4 * 60 * 60
 # would if reused here.
 DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 
+# cms-celery gets longer: its KEDA scale-down (see k8s_autoscaling.py) can remove a
+# busy pod, and over the 7d to 2026-12-16 its longest tasks ran past 10 minutes
+# (sync_canvas_due_dates_for_all_courses ~740s, update_search_index ~660s). A task
+# killed at the grace limit waits out the broker's 4 hour visibility_timeout before
+# it is redelivered. A warm shutdown exits as soon as running tasks finish, so an
+# idle pod still stops at once.
+CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
+
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
 # (LMS, CMS, all celery-family deployments).  These are process-environment
 # variables consumed by the auto-instrumentation agent *before* Django loads any
@@ -2173,7 +2181,7 @@ def create_k8s_resources(  # noqa: C901
                     annotations=cms_config_hash_annotations,
                 ),
                 spec=kubernetes.core.v1.PodSpecArgs(
-                    termination_grace_period_seconds=DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                    termination_grace_period_seconds=CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
                     affinity=kubernetes.core.v1.AffinityArgs(
                         pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
                             preferred_during_scheduling_ignored_during_execution=[
