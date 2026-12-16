@@ -1,13 +1,13 @@
 # ruff: noqa: E501
 import json
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pulumi
 import pulumi_aws as aws
 import pulumi_kubernetes as kubernetes
 from pulumi import Output, ResourceOptions, StackReference
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from bridge.lib.magic_numbers import AWS_EVENT_TARGET_GROUP_NAME_MAX_LENGTH
 from bridge.lib.versions import KARPENTER_CHART_VERSION
@@ -39,6 +39,11 @@ class DisruptionWindow(BaseModel):
     duration: str
 
 
+EC2_INSTANCE_SIZE_PATTERN = (
+    r"^(nano|micro|small|medium|large|[0-9]*xlarge|metal(-[0-9]+xl)?)$"
+)
+
+
 class KarpenterSettings(BaseModel):
     """Per-stack overrides for the Karpenter controller and its default NodePool.
 
@@ -52,10 +57,13 @@ class KarpenterSettings(BaseModel):
     # kube-scheduler still honors the preferences when it places pods.
     preference_policy: Literal["Respect", "Ignore"] | None = None
     # Sizes the default NodePool may launch. Unset, it may launch any size
-    # except nano through medium.
-    default_nodepool_instance_sizes: list[str] | None = Field(
-        default=None, min_length=1
-    )
+    # except nano through medium. Validated against the EC2 size names because a
+    # misspelled size matches no instance type and leaves the pool unable to
+    # launch anything.
+    default_nodepool_instance_sizes: (
+        list[Annotated[str, StringConstraints(pattern=EC2_INSTANCE_SIZE_PATTERN)]]
+        | None
+    ) = Field(default=None, min_length=1)
 
 
 class StarRocksCnNodePoolConfig(BaseModel):
