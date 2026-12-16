@@ -41,7 +41,7 @@ class OpenLearningOpenEdxDeployment(Enum):
         env_release_map=[
             EnvRelease("CI", OpenEdxSupportedRelease["verawood"]),
             EnvRelease("QA", OpenEdxSupportedRelease["verawood"]),
-            EnvRelease("Production", OpenEdxSupportedRelease["ulmo"]),
+            EnvRelease("Production", OpenEdxSupportedRelease["verawood"]),
         ],
     )
 

@@ -34,6 +34,14 @@ config:
   edxapp:db_password:
     secure: v1:U83x0i6WAndxuOLK:XsAILALTGbtjCqGJllcqg3EaOM0FF/SNmuiMAK2r3E9X5joW26kjOQzYUcKr0slkHBv8RUEr3xA=
   edxapp:db_use_blue_green: "true"
+  # Hold the database at its current settings. Enabling enhanced monitoring or
+  # Performance Insights here runs a blue/green deployment of the instance.
+  edxapp:db_enhanced_monitoring_interval: "0"
+  edxapp:db_performance_insights_enabled: "false"
+  edxapp:db_omitted_parameters:
+  - log_slow_query
+  - log_slow_query_time
+  - rds.optimized_writes
   edxapp:dns_zone: xpro
   edxapp:default_module_class: xmodule.hidden_block.HiddenBlock
   edxapp:domains:
@@ -112,7 +120,7 @@ config:
         memory_limit: "6Gi"
   edxapp:k8s_vpc: applications_vpc
   meilisearch:deploy: "true"
-  meilisearch:enabled: "false"
+  meilisearch:enabled: "true"
   meilisearch:domain: meilisearch.xpro.mit.edu
   meilisearch:replica_count: "1"
   meilisearch:pv_size: 100Gi
