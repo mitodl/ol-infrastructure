@@ -98,12 +98,7 @@ config:
         ol.mit.edu/gpu_node: false
       node_group_options: {}
       scaling:
-        # Temporary: 8 (two per AZ) while the instance refresh to r8i-flex runs,
-        # so each core-pinned pod with a zone-locked EBS volume (meilisearch,
-        # typesense) has a second core node in its AZ to move to. The refresh
-        # terminates each old node before launching its replacement. Back to 4
-        # once the refresh completes.
-        desired: 8
+        desired: 4
         max: 8
         min: 3
       tags:
