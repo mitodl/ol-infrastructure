@@ -78,7 +78,6 @@ config:
   keycloak_realm:olapps-mitlearn-client-roles:
   - "https://ci.learn.mit.edu/*"
   - "https://learn-ai-ci.ol.mit.edu/*"
-  - "https://pay-ci.ol.mit.edu/*"
   - "https://ci.mitxonline.mit.edu/*"
   - "https://nb.ci.learn.mit.edu/*"
   - "https://authoring.nb.ci.learn.mit.edu/*"
@@ -88,8 +87,6 @@ config:
   - "https://ci.learn.mit.edu/*"
   - "https://api-learn-ai-ci.ol.mit.edu/*"
   - "https://learn-ai-ci.ol.mit.edu/*"
-  - "https://api-pay-ci.ol.mit.edu/*"
-  - "https://pay-ci.ol.mit.edu/*"
   - "https://ci.mitxonline.mit.edu/*"
   - "https://api.ci.mitxonline.mit.edu/*"
   - "https://authoring.nb.ci.learn.mit.edu/*"
