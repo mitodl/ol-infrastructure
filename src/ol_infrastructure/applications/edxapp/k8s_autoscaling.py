@@ -302,12 +302,28 @@ def create_celery_autoscaling_resources(
     # queued five minutes later is a real backlog; anything shorter is absorbed by the
     # replicas already running and would only buy an image pull that lands too late.
     #
-    # scaleDown at 1800s with a 1-pod/300s policy: bleed replicas off gradually rather
+    # scaleDown at 900s with a 25%/300s policy: bleed replicas off gradually rather
     # than dropping 20 -> 1 the moment the queue reads empty. Queue depth goes to zero
     # as soon as tasks are picked up, not when they finish, so an empty
-    # edx.cms.core.default is a poor signal that the work is done -- and the git export
-    # tasks that dominate these bursts run 30-113s each. Bleeding down also keeps warm
-    # pods around for the next burst, which is what actually breaks the flapping cycle.
+    # edx.cms.core.default is a poor signal that the work is done. Bleeding down also
+    # keeps warm pods around for the next burst, which is what actually breaks the
+    # flapping cycle.
+    #
+    # The earlier 1800s window and 1-pod/300s policy took ~110 minutes to go from 20
+    # back to 3, and the VPA sizes each pod at 1 cpu, so a burst held ~17 cpu of
+    # requests for most of two hours. In mitxonline production over the 7d to
+    # 2026-12-16, while scaled above its floor of 3 the deployment ran 330 pod-hours
+    # and used 45 core-hours of cpu; for 82% of those pod-hours the whole deployment
+    # used under 3 cores. Course exports no longer run here in production (they go to
+    # the cms-export worker below); the bursts come from
+    # sync_canvas_due_dates_for_all_courses, which every 15 minutes enqueues several
+    # thousand sync_canvas_due_dates tasks of ~0.07s each. With 25% per 300s the HPA
+    # steps 20 -> 15 -> 11 -> 8 -> 6 -> 4 -> 3, back at the floor ~40 minutes after
+    # the queue drains. Both policies remove the same pods, only sooner. A few tasks
+    # here can outlast the pods' 10 minute termination grace period (over the 7d to
+    # 2026-12-16, sync_canvas_due_dates_for_all_courses ran up to ~740s and
+    # update_search_index ~660s); if a removed pod is running one, the task is killed
+    # and CELERY_ACKS_LATE puts it back on the queue.
     #
     # Second trigger: memory. On 2026-08-19 a mitxonline production cms-celery
     # replica's memory climbed from ~1.3Gi to ~3.5Gi (of a 4Gi request / 6Gi
@@ -364,9 +380,13 @@ def create_celery_autoscaling_resources(
                     "behavior": {
                         "scaleUp": {"stabilizationWindowSeconds": 300},
                         "scaleDown": {
-                            "stabilizationWindowSeconds": 1800,
+                            "stabilizationWindowSeconds": 900,
                             "policies": [
-                                {"type": "Pods", "value": 1, "periodSeconds": 300},
+                                {
+                                    "type": "Percent",
+                                    "value": 25,
+                                    "periodSeconds": 300,
+                                },
                             ],
                         },
                     }
