@@ -320,12 +320,11 @@ def create_celery_autoscaling_resources(
     # thousand sync_canvas_due_dates tasks of ~0.07s each. With 25% per 300s the HPA
     # steps 20 -> 15 -> 11 -> 8 -> 6 -> 4 -> 3, back at the floor ~40 minutes after
     # the queue drains. Both policies remove the same number of pods, this one sooner
-    # and up to 5 at a time. A few tasks here can outlast the pods' 10 minute
-    # termination grace period (over the 7d to 2026-12-16,
-    # sync_canvas_due_dates_for_all_courses ran up to ~740s and update_search_index
-    # ~660s); if a removed pod is running one, the task is killed and, with
-    # CELERY_ACKS_LATE, redelivered once the broker's 4 hour visibility_timeout
-    # expires.
+    # and up to 5 at a time. A removed pod can be mid-task, so cms-celery gets a 15
+    # minute termination grace period
+    # (CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS in k8s_resources.py) to cover its
+    # longest observed tasks. The same policy applies outside production, where
+    # course exports still run on this queue.
     #
     # Second trigger: memory. On 2026-08-19 a mitxonline production cms-celery
     # replica's memory climbed from ~1.3Gi to ~3.5Gi (of a 4Gi request / 6Gi
