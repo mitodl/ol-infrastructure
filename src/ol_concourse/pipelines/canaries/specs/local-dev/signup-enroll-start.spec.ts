@@ -47,9 +47,10 @@ async function signUp(page: Page, email: string, password: string): Promise<void
   if ((await emailField.inputValue()) === "") {
     await emailField.fill(email)
   }
+  // With "Verify email" on, Keycloak leaves the password off this form and
+  // asks for it after the address is verified (the UPDATE_PASSWORD required
+  // action), so only the inbox owner picks it.
   await page.getByLabel("Full name", { exact: true }).fill("Canary Learner")
-  await page.getByLabel(/^Password/).fill(password)
-  await page.getByLabel(/^Confirm password/i).fill(password)
   const terms = page.getByRole("checkbox", { name: /accept/i })
   if (await terms.isVisible()) {
     await terms.check()
@@ -63,6 +64,11 @@ async function signUp(page: Page, email: string, password: string): Promise<void
   // Same tab, not a new one: mit-learn remembers the enroll click in this
   // context's localStorage, and that is what lets the enrollment resume.
   await page.goto(link as string)
+
+  await expect(page.getByRole("heading", { name: "Create a new password" })).toBeVisible()
+  await page.getByLabel(/^New Password/i).fill(password)
+  await page.getByLabel(/^Confirm password/i).fill(password)
+  await page.getByRole("button", { name: "Next", exact: true }).click()
 }
 
 async function completeOnboarding(page: Page): Promise<void> {

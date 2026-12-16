@@ -28,6 +28,11 @@ the sibling `mitxonline` checkout has to include it, or the seed doesn't create
 the course the journey opens. Email verification has to be on, which is the
 default; a stack with the `verify_email` config set to `false` in
 `local-dev/infra/apps_infra` skips the verification step the journey waits for.
+The journey expects deployed `olapps`' order of email verification first, then
+"Create a new password". Local-dev gets that order from the required-action
+priorities in `substructure/keycloak/required_actions.py`; a realm created
+before they were set asks for the password first until
+`local-dev/infra/apps_infra` is applied again.
 
 ```bash
 tilt args -- --enabled_apps mit-learn,mitxonline,openedx
