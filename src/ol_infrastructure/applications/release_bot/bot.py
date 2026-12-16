@@ -756,16 +756,16 @@ async def _close_for_promote(
         return None
     issue = issues[0]
     unchecked = github.unchecked_items(issue["body"])
+    client = _slack_app.client if _slack_app else None
     if unchecked and not override:
-        client = _slack_app.client if _slack_app else None
         await _refuse(
             respond, await _unchecked_refusal(client, app_name, issue, unchecked)
         )
         return None
-    user = context["user_id"]
-    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    name = await slack_users.display_name(client, context["user_id"])
+    comment = f"Promoted to Production by {name} via `/doof promote`."
     if override:
-        comment = _override_comment(user, reason, unchecked)
+        comment = _override_comment(name, reason, unchecked)
     try:
         if override:
             await github.override_and_close(cfg.repo, issue["number"], comment)
@@ -790,14 +790,14 @@ async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str])
     )
 
 
-def _override_comment(user: str, reason: str, unchecked: list[str]) -> str:
+def _override_comment(name: str, reason: str, unchecked: list[str]) -> str:
     """Record on the issue who skipped its checklist, why, and what was skipped."""
     # An indented code block: an @mention typed in Slack must not notify
     # anyone on GitHub, and no line of it can end the block early.
     quoted = "\n".join(f"    {line}" for line in reason.splitlines())
     skipped = "\n".join(unchecked) or "(none)"
     return (
-        f"Promoted to Production by <@{user}> via `/doof promote ... override`, "
+        f"Promoted to Production by {name} via `/doof promote ... override`, "
         f"skipping the checklist (`{github.CHECKLIST_OVERRIDE_LABEL}`).\n\n"
         f"Reason:\n\n{quoted}\n\nUnchecked when promoted:\n{skipped}"
     )
@@ -1329,7 +1329,10 @@ async def _close_from_button(  # noqa: PLR0913
         await github.close_release_issue(
             cfg.repo,
             matching[0]["number"],
-            comment=f"Promoted to Production by <@{user_id}> via Slack button.",
+            comment=(
+                "Promoted to Production by "
+                f"{await slack_users.display_name(client, user_id)} via Slack button."
+            ),
         )
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
