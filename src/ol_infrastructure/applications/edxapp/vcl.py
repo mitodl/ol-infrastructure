@@ -11,6 +11,10 @@ import textwrap
 from ol_infrastructure.lib.falco import VclSnippet, VclSuite
 from ol_infrastructure.lib.security_txt import SECURITY_TXT_SNIPPETS
 
+# AI-dubbed videos, served from the edxapp storage bucket. The S3 key is the URL
+# path, so the bucket backend needs no rewrite.
+DUBBED_VIDEOS_PATH_REGEX = "^/media/dubbed-videos/"
+
 
 def mfe_path_regex(mfe_paths: list[str]) -> str:
     """Match a request path under any of the legacy MFEs' path prefixes.
@@ -109,14 +113,22 @@ def site_project_snippets(
     return snippets
 
 
-def edxapp_snippets(mfe_regex: str) -> list[VclSnippet]:
+def edxapp_snippets(
+    mfe_regex: str, *, serve_dubbed_videos: bool = False
+) -> list[VclSnippet]:
     """Build the MFE and redirect snippets for one edxapp Fastly service.
 
     :param mfe_regex: The MFE path regex from :func:`mfe_path_regex`.
+    :param serve_dubbed_videos: Whether the service routes
+        :data:`DUBBED_VIDEOS_PATH_REGEX` to the storage bucket, with segmented
+        caching and a CORS header on its responses.
     :returns: The snippets, in the order the service declares them.
     :rtype: list[VclSnippet]
     """
-    return [
+    s3_path_condition = f'req.url.path ~ "{mfe_regex}"'
+    if serve_dubbed_videos:
+        s3_path_condition += f' || req.url.path ~ "{DUBBED_VIDEOS_PATH_REGEX}"'
+    snippets = [
         VclSnippet(
             content=textwrap.dedent(
                 """\
@@ -130,7 +142,7 @@ def edxapp_snippets(mfe_regex: str) -> list[VclSnippet]:
         VclSnippet(
             content=textwrap.dedent(
                 f"""\
-                if (req.url.path ~ "{mfe_regex}") {{
+                if ({s3_path_condition}) {{
                   set req.url = req.url.path;
                   unset req.http.Cookie;
                 }}"""
@@ -196,6 +208,37 @@ def edxapp_snippets(mfe_regex: str) -> list[VclSnippet]:
             type="error",
         ),
     ]
+    if serve_dubbed_videos:
+        # mp4 renditions can exceed what Fastly caches as one object, and players
+        # seek with Range requests, so cache them in segments.
+        snippets.append(
+            VclSnippet(
+                content=textwrap.dedent(
+                    f"""\
+                    if (req.url.path ~ "{DUBBED_VIDEOS_PATH_REGEX}") {{
+                      set req.enable_segmented_caching = true;
+                    }}"""
+                ),
+                name="Segmented caching for dubbed videos",
+                type="recv",
+            )
+        )
+        # The objects are public-read. Without this, Fastly could cache a
+        # response to a request with no Origin, which S3 sends without CORS
+        # headers, and serve it to Studio's cross-origin player.
+        snippets.append(
+            VclSnippet(
+                content=textwrap.dedent(
+                    f"""\
+                    if (req.url.path ~ "{DUBBED_VIDEOS_PATH_REGEX}") {{
+                      set resp.http.Access-Control-Allow-Origin = "*";
+                    }}"""
+                ),
+                name="CORS for dubbed videos",
+                type="deliver",
+            )
+        )
+    return snippets
 
 
 def vcl_suite() -> VclSuite:
@@ -226,7 +269,7 @@ def vcl_suite() -> VclSuite:
         + site_project_snippets(
             "mitxonline", ["instructor-dashboard"], ["admin-console", "gradebook"]
         )
-        + edxapp_snippets(mfe_regex),
+        + edxapp_snippets(mfe_regex, serve_dubbed_videos=True),
         dictionaries={
             "marketing_redirects": {"/about": "https://mitxonline.mit.edu/about-us"}
         },

@@ -341,6 +341,9 @@ policy_definition = {
                 "mediaconvert:DescribeEndpoints",
                 "mediaconvert:GetQueue",
                 "mediaconvert:ListTagsForResource",
+                # CreateQueue with tags needs TagResource (edxapp dubbing queue).
+                "mediaconvert:TagResource",
+                "mediaconvert:UntagResource",
                 "mediaconvert:UpdateQueue",
                 "rds:AddTagsToResource",
                 "rds:CreateBlueGreenDeployment",

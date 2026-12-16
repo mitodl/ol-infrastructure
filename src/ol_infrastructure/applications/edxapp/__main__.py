@@ -13,7 +13,7 @@
 import json
 from pathlib import Path
 from string import Template
-from typing import cast
+from typing import Any, cast
 
 import pulumi_fastly as fastly
 import pulumi_mongodbatlas as atlas
@@ -30,6 +30,7 @@ from pulumi_aws import (
     ec2,
     get_caller_identity,
     iam,
+    mediaconvert,
     route53,
     s3,
     ses,
@@ -43,6 +44,10 @@ from bridge.lib.magic_numbers import (
 from bridge.secrets.sops import read_yaml_secrets
 from bridge.settings.openedx.types import EnvStage, OpenEdxDeploymentName
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
+from ol_infrastructure.applications.edxapp.k8s_configmaps import (
+    DUBBED_VIDEOS_PREFIX,
+    uses_video_dubbing,
+)
 from ol_infrastructure.applications.edxapp.k8s_resources import create_k8s_resources
 from ol_infrastructure.applications.edxapp.meilisearch import (
     NOTES_MEILISEARCH_INDEX,
@@ -50,6 +55,7 @@ from ol_infrastructure.applications.edxapp.meilisearch import (
     notes_meilisearch_api_key,
 )
 from ol_infrastructure.applications.edxapp.vcl import (
+    DUBBED_VIDEOS_PATH_REGEX,
     edxapp_snippets,
     mfe_path_regex,
     site_project_snippets,
@@ -146,6 +152,7 @@ azure_openai_stack = (
 # Variables #
 #############
 env_name = f"{stack_info.env_prefix}-{stack_info.env_suffix}"
+video_dubbing_enabled = uses_video_dubbing(stack_info)
 target_vpc = edxapp_config.get("target_vpc") or f"{stack_info.env_prefix}_vpc"
 k8s_vpc = edxapp_config.require("k8s_vpc")
 aws_account = get_caller_identity()
@@ -295,6 +302,25 @@ edxapp_storage_bucket_config = S3BucketConfig(
             max_age_seconds=3000,
         )
     ],
+    # Re-dubs replace a whole version folder and delete the old one; on this
+    # versioned bucket the deleted renditions would otherwise be billed forever.
+    lifecycle_rules=[
+        s3.BucketLifecycleConfigurationRuleArgs(
+            id="expire-noncurrent-dubbed-videos",
+            status="Enabled",
+            filter=s3.BucketLifecycleConfigurationRuleFilterArgs(
+                prefix=f"{DUBBED_VIDEOS_PREFIX}/"
+            ),
+            noncurrent_version_expiration=s3.BucketLifecycleConfigurationRuleNoncurrentVersionExpirationArgs(
+                noncurrent_days=7,
+            ),
+            expiration=s3.BucketLifecycleConfigurationRuleExpirationArgs(
+                expired_object_delete_marker=True,
+            ),
+        )
+    ]
+    if video_dubbing_enabled
+    else None,
     tags=aws_config.tags,
     bucket_policy_document=cast(
         str,
@@ -458,6 +484,116 @@ parliament_config = {
     "RESOURCE_MISMATCH": {},
 }
 
+#####################################
+# MediaConvert for AI video dubbing #
+#####################################
+# ol-openedx-course-translations submits jobs that mux the OVS original (read
+# over OVS CloudFront, so no OVS bucket access) with a dubbed audio track and
+# polls ListJobs on its queue for completion, so unlike
+# OLMediaConvert there is no SNS topic, EventBridge rule or webhook.
+course_dubbing_mediaconvert: dict[str, str] | None = None
+edxapp_mediaconvert_statements: list[dict[str, Any]] = []
+if video_dubbing_enabled:
+    dubbed_videos_arn = f"arn:aws:s3:::{storage_bucket_name}/{DUBBED_VIDEOS_PREFIX}/*"
+    mediaconvert_region = Config("aws").require("region")
+    mediaconvert_queue_name = f"edxapp-{env_name}-mediaconvert-queue"
+    mediaconvert_role_name = f"edxapp-{env_name}-mediaconvert-role"
+    # The Concourse deploy role may only manage IAM under /ol-applications/*.
+    mediaconvert_iam_path = (
+        f"/ol-applications/edxapp/{stack_info.env_prefix}/{stack_info.env_suffix}/"
+    )
+    # Built from the names rather than read from the resources so they can go in
+    # the plain-dict IAM policy and the rendered CMS settings YAML.
+    mediaconvert_queue_arn = f"arn:aws:mediaconvert:{mediaconvert_region}:{aws_account.account_id}:queues/{mediaconvert_queue_name}"
+    mediaconvert_role_arn = (
+        f"arn:aws:iam::{aws_account.account_id}:role"
+        f"{mediaconvert_iam_path}{mediaconvert_role_name}"
+    )
+
+    edxapp_mediaconvert_queue = mediaconvert.Queue(
+        "edxapp-mediaconvert-queue",
+        name=mediaconvert_queue_name,
+        description=f"edxapp {env_name} video dubbing",
+        tags=aws_config.tags,
+    )
+    edxapp_mediaconvert_role = iam.Role(
+        "edxapp-mediaconvert-role",
+        name=mediaconvert_role_name,
+        path=mediaconvert_iam_path,
+        assume_role_policy=json.dumps(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": {
+                    "Effect": "Allow",
+                    "Action": "sts:AssumeRole",
+                    "Principal": {"Service": "mediaconvert.amazonaws.com"},
+                },
+            }
+        ),
+        tags=aws_config.tags,
+    )
+    # A managed policy plus an attachment: the deploy role has no
+    # iam:PutRolePolicy for inline role policies.
+    edxapp_mediaconvert_policy = iam.Policy(
+        "edxapp-mediaconvert-role-policy",
+        name_prefix="edxapp-mediaconvert-",
+        path=mediaconvert_iam_path,
+        description="MediaConvert access for edxapp video dubbing",
+        policy=lint_iam_policy(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": [
+                    {
+                        # Reads the dubbed WAV track, writes public-read renditions.
+                        "Effect": "Allow",
+                        "Action": ["s3:GetObject", "s3:PutObject", "s3:PutObjectAcl"],
+                        "Resource": dubbed_videos_arn,
+                    },
+                ],
+            },
+            stringify=True,
+            parliament_config=parliament_config,
+        ),
+        tags=aws_config.tags,
+    )
+    iam.RolePolicyAttachment(
+        "edxapp-mediaconvert-role-policy-attachment",
+        role=edxapp_mediaconvert_role.name,
+        policy_arn=edxapp_mediaconvert_policy.arn,
+    )
+    edxapp_mediaconvert_statements.extend(
+        [
+            {
+                "Effect": "Allow",
+                "Action": "mediaconvert:DescribeEndpoints",
+                "Resource": "*",
+            },
+            {
+                "Effect": "Allow",
+                # No GetJob: it is authorized per job ARN, which cannot be
+                # limited to this queue and would expose other apps' jobs in
+                # the account. The plugin polls with ListJobs on its queue.
+                "Action": ["mediaconvert:CreateJob", "mediaconvert:ListJobs"],
+                "Resource": mediaconvert_queue_arn,
+            },
+            {
+                "Effect": "Allow",
+                "Action": "iam:PassRole",
+                "Resource": mediaconvert_role_arn,
+                "Condition": {
+                    "StringEquals": {
+                        "iam:PassedToService": "mediaconvert.amazonaws.com"
+                    }
+                },
+            },
+        ]
+    )
+    course_dubbing_mediaconvert = {
+        "mediaconvert_region": mediaconvert_region,
+        "mediaconvert_queue_arn": mediaconvert_queue_arn,
+        "mediaconvert_role_arn": mediaconvert_role_arn,
+    }
+
 edxapp_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
@@ -509,6 +645,7 @@ edxapp_policy_document = {
             "Action": ["ses:GetSendQuota"],
             "Resource": "*",
         },
+        *edxapp_mediaconvert_statements,
     ],
 }
 
@@ -1025,6 +1162,22 @@ edxapp_fastly_service = fastly.ServiceVcl(
             first_byte_timeout=600000,
             between_bytes_timeout=15000,
         ),
+        *(
+            [
+                fastly.ServiceVclBackendArgs(
+                    address=edxapp_storage_bucket.bucket_v2.bucket_domain_name,
+                    name="Storage S3 Bucket",
+                    override_host=edxapp_storage_bucket.bucket_v2.bucket_domain_name,
+                    port=DEFAULT_HTTPS_PORT,
+                    request_condition="Dubbed Videos Path",
+                    ssl_cert_hostname=edxapp_storage_bucket.bucket_v2.bucket_domain_name,
+                    ssl_sni_hostname=edxapp_storage_bucket.bucket_v2.bucket_domain_name,
+                    use_ssl=True,
+                )
+            ]
+            if video_dubbing_enabled
+            else []
+        ),
     ],
     cache_settings=[
         fastly.ServiceVclCacheSettingArgs(
@@ -1059,6 +1212,20 @@ edxapp_fastly_service = fastly.ServiceVcl(
             name="MFE Path",
             statement=_mfe_path_condition,
             type="REQUEST",
+        ),
+        *(
+            [
+                fastly.ServiceVclConditionArgs(
+                    name="Dubbed Videos Path",
+                    statement=f'req.url.path ~ "{DUBBED_VIDEOS_PATH_REGEX}"',
+                    type="REQUEST",
+                    # Conditions run in priority order and the last backend set
+                    # wins, so this runs after "studio host" (default 10).
+                    priority=20,
+                )
+            ]
+            if video_dubbing_enabled
+            else []
         ),
     ],
     dictionaries=[
@@ -1101,7 +1268,10 @@ edxapp_fastly_service = fastly.ServiceVcl(
                 content=snippet.content,
                 priority=snippet.priority,
             )
-            for snippet in [*_site_project_snippets, *edxapp_snippets(mfe_regex)]
+            for snippet in [
+                *_site_project_snippets,
+                *edxapp_snippets(mfe_regex, serve_dubbed_videos=video_dubbing_enabled),
+            ]
         ),
     ],
     **fastly_logging_args(
@@ -1167,6 +1337,7 @@ k8s_resources = create_k8s_resources(
     vault_config=Config("vault"),
     vault_policy=edxapp_vault_policy,
     azure_openai_stack=azure_openai_stack,
+    course_dubbing_mediaconvert=course_dubbing_mediaconvert,
 )
 
 export_dict = {

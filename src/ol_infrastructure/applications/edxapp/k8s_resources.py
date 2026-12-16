@@ -29,13 +29,16 @@ from ol_infrastructure.applications.edxapp.k8s_autoscaling import (
     build_cms_webapp_keda_config,
     build_lms_webapp_keda_config,
     create_celery_autoscaling_resources,
+    create_cms_dubbing_celery_autoscaling,
     create_cms_export_celery_autoscaling,
     create_webapp_trigger_auth,
 )
 from ol_infrastructure.applications.edxapp.k8s_configmaps import (
+    CMS_DUBBING_CELERY_QUEUE,
     CMS_EXPORT_CELERY_QUEUE,
     browser_origins,
     create_k8s_configmaps,
+    uses_cms_dubbing_queue,
     uses_cms_export_queue,
 )
 from ol_infrastructure.applications.edxapp.k8s_secrets import create_k8s_secrets
@@ -125,6 +128,11 @@ DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 # it is redelivered. A warm shutdown exits as soon as running tasks finish, so an
 # idle pod still stops at once.
 CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
+
+# The CMS dubbing worker runs AI dubbing tasks (hq#14431), whose hard time
+# limit is 60 minutes; a shorter grace period would SIGKILL a dub mid-TTS on every
+# KEDA scale-down or deploy. 65 minutes lets the in-flight dub finish.
+DUBBING_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 65 * 60
 
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
 # (LMS, CMS, all celery-family deployments).  These are process-environment
@@ -231,6 +239,7 @@ def create_k8s_resources(  # noqa: C901
     vault_config: Config,
     vault_policy: vault.Policy,
     azure_openai_stack: StackReference | None = None,
+    course_dubbing_mediaconvert: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create all Kubernetes resources for the edxapp LMS and CMS deployments."""
     env_name = f"{stack_info.env_prefix}-{stack_info.env_suffix}"
@@ -244,6 +253,7 @@ def create_k8s_resources(  # noqa: C901
     lms_high_mem_celery_deployment_name = f"{env_name}-edxapp-lms-high-mem-celery"
     cms_celery_deployment_name = f"{env_name}-edxapp-cms-celery"
     cms_export_celery_deployment_name = f"{env_name}-edxapp-cms-export-celery"
+    cms_dubbing_celery_deployment_name = f"{env_name}-edxapp-cms-dubbing-celery"
     lms_beat_deployment_name = f"{env_name}-edxapp-lms-beat"
 
     # All deployments that consume MariaDB credentials and need to restart on rotation.
@@ -259,6 +269,8 @@ def create_k8s_resources(  # noqa: C901
     ]
     if uses_cms_export_queue(stack_info):
         edxapp_db_restart_deployment_names.append(cms_export_celery_deployment_name)
+    if uses_cms_dubbing_queue(stack_info):
+        edxapp_db_restart_deployment_names.append(cms_dubbing_celery_deployment_name)
 
     aws_account = aws.get_caller_identity()
 
@@ -538,6 +550,7 @@ def create_k8s_resources(  # noqa: C901
         notes_stack=notes_stack,
         opensearch_hostname=opensearch_hostname,
         azure_openai_stack=azure_openai_stack,
+        course_dubbing_mediaconvert=course_dubbing_mediaconvert,
     )
 
     openedx_data_pvc = kubernetes.core.v1.PersistentVolumeClaim(
@@ -2507,6 +2520,191 @@ def create_k8s_resources(  # noqa: C901
             cms_export_celery_deployment_name=cms_export_celery_deployment_name,
             stack_info=stack_info,
             cms_export_celery_deployment=cms_export_celery_deployment,
+        )
+
+    if uses_cms_dubbing_queue(stack_info):
+        ############################################
+        # Dedicated CMS dubbing celery deployment
+        #
+        # Serves only CMS_DUBBING_CELERY_QUEUE, apart from the export worker so a
+        # bulk dub never takes export slots, export memory sizing stays as is, and
+        # dubbing's /tmp usage cannot get an export pod evicted. No VPA, for the
+        # same reason as the export worker: it idles between bursts.
+        ############################################
+        # Fall back to the CMS celery sizing when a stack has not been given explicit
+        # cms_dubbing values.
+        cms_dubbing_resources = resources_dict["celery"].get(
+            "cms_dubbing", resources_dict["celery"]["cms"]
+        )
+        # TTS clips and WAV tracks go to /tmp, the container's writable layer, so
+        # declare ephemeral-storage where set to avoid disk-pressure eviction.
+        cms_dubbing_ephemeral = {
+            "requests": {
+                "ephemeral-storage": cms_dubbing_resources["ephemeral_storage_request"]
+            }
+            if "ephemeral_storage_request" in cms_dubbing_resources
+            else {},
+            "limits": {
+                "ephemeral-storage": cms_dubbing_resources["ephemeral_storage_limit"]
+            }
+            if "ephemeral_storage_limit" in cms_dubbing_resources
+            else {},
+        }
+        # Four dubs hitting ffmpeg at once use ~4 cores; a CPU limit keeps them
+        # from starving web pods on the same node (a 60-minute dub still needs
+        # only ~7 minutes of ffmpeg time at 1 core).
+        cms_dubbing_cpu_limit = (
+            {"cpu": cms_dubbing_resources["cpu_limit"]}
+            if "cpu_limit" in cms_dubbing_resources
+            else {}
+        )
+        cms_dubbing_celery_selector_labels = k8s_global_labels | {
+            "ol.mit.edu/component": "edxapp-cms-dubbing-celery",
+            "ol.mit.edu/pod-security-group": edxapp_k8s_app_security_group.id,
+        }
+        cms_dubbing_celery_labels = cms_dubbing_celery_selector_labels | {
+            "ol.mit.edu/edxapp-celery-sg": "true",
+        }
+        cms_dubbing_celery_deployment = kubernetes.apps.v1.Deployment(
+            f"ol-{stack_info.env_prefix}-edxapp-cms-dubbing-celery-deployment-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=cms_dubbing_celery_deployment_name,
+                namespace=namespace,
+                labels=cms_dubbing_celery_labels | celery_alert_tier_label,
+            ),
+            spec=kubernetes.apps.v1.DeploymentSpecArgs(
+                selector=kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels=cms_dubbing_celery_selector_labels
+                ),
+                # Surge rather than drain-first, as for the export worker: it idles
+                # at one replica.
+                strategy=kubernetes.apps.v1.DeploymentStrategyArgs(
+                    type="RollingUpdate",
+                    rolling_update=kubernetes.apps.v1.RollingUpdateDeploymentArgs(
+                        max_surge=1,
+                        max_unavailable=0,
+                    ),
+                ),
+                template=kubernetes.core.v1.PodTemplateSpecArgs(
+                    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                        labels=cms_dubbing_celery_labels | celery_alert_tier_label,
+                        # A dub can run for an hour; keep node consolidation from
+                        # evicting it, as for the high_mem worker.
+                        annotations=cms_config_hash_annotations
+                        | {"karpenter.sh/do-not-disrupt": "true"},
+                    ),
+                    spec=kubernetes.core.v1.PodSpecArgs(
+                        termination_grace_period_seconds=DUBBING_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                        affinity=kubernetes.core.v1.AffinityArgs(
+                            pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
+                                preferred_during_scheduling_ignored_during_execution=[
+                                    kubernetes.core.v1.WeightedPodAffinityTermArgs(
+                                        weight=100,
+                                        pod_affinity_term=kubernetes.core.v1.PodAffinityTermArgs(
+                                            label_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                                match_labels=cms_dubbing_celery_selector_labels,
+                                            ),
+                                            topology_key="kubernetes.io/hostname",
+                                        ),
+                                    ),
+                                ]
+                            )
+                        ),
+                        service_account_name=vault_k8s_resources.service_account_name,
+                        security_context=pod_security_context,
+                        volumes=cms_edxapp_volumes,
+                        init_containers=[
+                            kubernetes.core.v1.ContainerArgs(
+                                name="config-aggregator",
+                                image=cached_image_uri("busybox:1.35"),
+                                command=["/bin/sh", "-c"],
+                                args=[
+                                    "cat /openedx/config-sources/*/*.yaml > /openedx/config/cms.env.yml"
+                                ],
+                                volume_mounts=[
+                                    *cms_edxapp_init_volume_mounts,
+                                    kubernetes.core.v1.VolumeMountArgs(
+                                        name="edxapp-config",
+                                        mount_path="/openedx/config",
+                                    ),
+                                ],
+                            ),
+                        ],
+                        containers=[
+                            kubernetes.core.v1.ContainerArgs(
+                                name="cms-edxapp",
+                                image=cached_image_uri(
+                                    f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
+                                ),
+                                command=["opentelemetry-instrument", "celery"],
+                                args=[
+                                    "--app=cms.celery",
+                                    "worker",
+                                    "-E",
+                                    "--without-gossip",
+                                    "--loglevel=info",
+                                    f"--hostname={CMS_DUBBING_CELERY_QUEUE}.%h",
+                                    "--max-tasks-per-child",
+                                    "100",
+                                    f"--queues={CMS_DUBBING_CELERY_QUEUE}",
+                                    "--prefetch-multiplier=1",
+                                    # Dubbing tasks mostly wait on TTS, so
+                                    # they get more slots than exports.
+                                    "--concurrency=4",
+                                    *celery_prefetch_args,
+                                ],
+                                env=[
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="SERVICE_VARIANT", value="cms"
+                                    ),
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="DJANGO_SETTINGS_MODULE",
+                                        value="cms.envs.mitol.production",
+                                    ),
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="OTEL_SERVICE_NAME",
+                                        value=cms_dubbing_celery_deployment_name,
+                                    ),
+                                    *[
+                                        kubernetes.core.v1.EnvVarArgs(name=k, value=v)
+                                        for k, v in _OTEL_SDK_ENV.items()
+                                    ],
+                                    *azure_identity_env_vars,
+                                ],
+                                resources=kubernetes.core.v1.ResourceRequirementsArgs(
+                                    requests={
+                                        "cpu": cms_dubbing_resources["cpu_request"],
+                                        "memory": cms_dubbing_resources[
+                                            "memory_request"
+                                        ],
+                                        **cms_dubbing_ephemeral["requests"],
+                                    },
+                                    limits={
+                                        "memory": cms_dubbing_resources["memory_limit"],
+                                        **cms_dubbing_cpu_limit,
+                                        **cms_dubbing_ephemeral["limits"],
+                                    },
+                                ),
+                                volume_mounts=celery_volume_mounts,
+                            )
+                        ],
+                    ),
+                ),
+            ),
+            opts=pulumi.ResourceOptions(
+                depends_on=[
+                    v for v in cms_edxapp_config_sources.values() if v is not None
+                ]
+            ),
+        )
+        create_cms_dubbing_celery_autoscaling(
+            edxapp_cache=edxapp_cache,
+            replicas_dict=replicas_dict,
+            namespace=namespace,
+            cms_dubbing_celery_labels=cms_dubbing_celery_labels,
+            cms_dubbing_celery_deployment_name=cms_dubbing_celery_deployment_name,
+            stack_info=stack_info,
+            cms_dubbing_celery_deployment=cms_dubbing_celery_deployment,
         )
 
     # Create celery autoscaling resources (ScaledObjects for Redis-based scaling).
