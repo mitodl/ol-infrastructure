@@ -38,6 +38,7 @@ from ol_infrastructure.substructure.aws.eks.clickhouse_operator import (
 )
 from ol_infrastructure.substructure.aws.eks.grafana import setup_grafana
 from ol_infrastructure.substructure.aws.eks.karpenter import (
+    KarpenterSettings,
     StarRocksCnNodePoolConfig,
     setup_karpenter,
 )
@@ -352,6 +353,7 @@ setup_grafana(
 
 # Setup Karpenter
 _starrocks_cn_nodepool = Config("starrocks").get_object("cn_nodepool")
+karpenter_config = Config("karpenter")
 setup_karpenter(
     cluster_name=cluster_name,
     cluster_stack=cluster_stack,
@@ -365,6 +367,14 @@ setup_karpenter(
         StarRocksCnNodePoolConfig.model_validate(_starrocks_cn_nodepool)
         if _starrocks_cn_nodepool is not None
         else None
+    ),
+    karpenter_settings=KarpenterSettings.model_validate(
+        {
+            "preference_policy": karpenter_config.get("preference_policy"),
+            "default_nodepool_instance_sizes": karpenter_config.get_object(
+                "default_nodepool_instance_sizes"
+            ),
+        }
     ),
 )
 

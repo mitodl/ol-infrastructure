@@ -1,7 +1,7 @@
 # ruff: noqa: E501
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 import pulumi
 import pulumi_aws as aws
@@ -37,6 +37,25 @@ class DisruptionWindow(BaseModel):
     schedule: str
     # A Go duration, e.g. 8h.
     duration: str
+
+
+class KarpenterSettings(BaseModel):
+    """Per-stack overrides for the Karpenter controller and its default NodePool.
+
+    Unset fields keep the chart's and the NodePool's defaults.
+    """
+
+    # How the provisioner treats preferred (anti-)affinities and ScheduleAnyway
+    # spread constraints. Under the chart default, Respect, it provisions as if
+    # they were required, so a Deployment with preferred hostname anti-affinity
+    # gets one new node per replica on a scale-out. Ignore lets it pack them;
+    # kube-scheduler still honors the preferences when it places pods.
+    preference_policy: Literal["Respect", "Ignore"] | None = None
+    # Sizes the default NodePool may launch. Unset, it may launch any size
+    # except nano through medium.
+    default_nodepool_instance_sizes: list[str] | None = Field(
+        default=None, min_length=1
+    )
 
 
 class StarRocksCnNodePoolConfig(BaseModel):
@@ -79,6 +98,7 @@ def setup_karpenter(  # noqa: PLR0913
     k8s_global_labels: dict[str, str],
     stack_info: StackInfo,
     starrocks_cn_nodepool: StarRocksCnNodePoolConfig | None = None,
+    karpenter_settings: KarpenterSettings | None = None,
 ):
     """
     Set up Karpenter resources including SQS queue, EventBridge rules, IAM roles/policies,
@@ -96,7 +116,22 @@ def setup_karpenter(  # noqa: PLR0913
         aws_account: The AWS caller identity result.
         k8s_global_labels: A dictionary of global labels to apply to Kubernetes resources.
         stack_info: Information about the current Pulumi stack.
+        karpenter_settings: Per-stack overrides for the controller's preference
+            policy and the default NodePool's instance sizes.
     """
+    karpenter_settings = karpenter_settings or KarpenterSettings()
+    if karpenter_settings.default_nodepool_instance_sizes:
+        default_nodepool_size_requirement = {
+            "key": "karpenter.k8s.aws/instance-size",
+            "operator": "In",
+            "values": karpenter_settings.default_nodepool_instance_sizes,
+        }
+    else:
+        default_nodepool_size_requirement = {
+            "key": "karpenter.k8s.aws/instance-size",
+            "operator": "NotIn",
+            "values": ["nano", "micro", "small", "medium"],
+        }
     karpenter_labels = cluster_addon_labels(
         base_labels=k8s_global_labels,
         stack_info=stack_info,
@@ -348,6 +383,11 @@ def setup_karpenter(  # noqa: PLR0913
                         "nodeRepair": True,
                         "terminateFirstRepair": True,
                     },
+                    **(
+                        {"preferencePolicy": karpenter_settings.preference_policy}
+                        if karpenter_settings.preference_policy
+                        else {}
+                    ),
                 },
             },
         ),
@@ -517,12 +557,7 @@ def setup_karpenter(  # noqa: PLR0913
                                 InstanceClasses.compute_optimized_intel,
                             ],
                         },
-                        # Keep out the smallest instance sizes
-                        {
-                            "key": "karpenter.k8s.aws/instance-size",
-                            "operator": "NotIn",
-                            "values": ["nano", "micro", "small", "medium"],
-                        },
+                        default_nodepool_size_requirement,
                         {
                             "key": "kubernetes.io/arch",
                             "operator": "In",

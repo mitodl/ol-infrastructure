@@ -4,4 +4,15 @@ encryptedkey: AQICAHjmo6C0sCNz3fdkFlhbu0tdBZxnHmPYSnqtmocvGiuNygEdjF8s8jSZbbvOJ0
 config:
   environment:business_unit: operations
   environment:target_vpc: applications_vpc
+  # On 2026-12-16, 36 of the default pool's 37 nodes were 2-vCPU .large. Most
+  # app replicas had a node to themselves, because under Respect the
+  # provisioner treats preferred hostname anti-affinity as required, and each
+  # node's DaemonSets requested ~0.48 CPU / 1.07 GiB (17.7 CPU and 39 GiB in
+  # all, 24% of the pool's CPU). Ignore lets it pack replicas, xlarge keeps
+  # the DaemonSet share down, and the 2xlarge cap bounds how many replicas a
+  # single spot reclaim can take.
+  karpenter:preference_policy: Ignore
+  karpenter:default_nodepool_instance_sizes:
+  - xlarge
+  - 2xlarge
   typesense:enable_operator: true
