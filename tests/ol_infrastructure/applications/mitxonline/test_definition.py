@@ -468,7 +468,7 @@ def test_deployed_routes_read_oidc_credentials_from_the_mitlearn_vault_client():
 
 
 def test_both_route_groups_forward_the_id_token_and_not_the_access_token():
-    """ApisixRemoteUserOrgBackend reads auth_time from X-ID-Token to skip stale
+    """Mitxonline reads the session's auth_time from X-ID-Token to skip stale
     org data.  Without the header nothing errors; reconcile_user_orgs just
     loses that guard, so it is pinned here.
     """
