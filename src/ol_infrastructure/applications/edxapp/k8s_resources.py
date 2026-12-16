@@ -2504,11 +2504,36 @@ def create_k8s_resources(  # noqa: C901
         cms_celery_deployment=cms_celery_deployment,
     )
 
+    # Meilisearch and Typesense are pinned to the core nodegroup, and their PVCs
+    # are zone-locked, so each pod can only run on a core node in its PVC's zone.
+    # Those nodes also run well over a hundred unpinned pods that could run
+    # anywhere. When a core node is replaced, the evicted pinned pod competes
+    # with them for the space left on the other core node in its zone, and at
+    # equal priority it can lose and sit Pending until the replacement joins.
+    # Ranking it above the default 0 lets it preempt an unpinned pod, which
+    # Karpenter then reschedules. One class per stack, because several edxapp
+    # stacks share a cluster.
+    core_pinned_priority_class = kubernetes.scheduling.v1.PriorityClass(
+        f"ol-{stack_info.env_prefix}-edxapp-core-pinned-priority-class-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{stack_info.env_prefix}-{stack_info.env_suffix}-edxapp-core-pinned",
+            labels=k8s_global_labels,
+        ),
+        value=1000,
+        preemption_policy="PreemptLowerPriority",
+        global_default=False,
+        description=(
+            "edxapp pods pinned to the core nodegroup by a zone-locked PVC "
+            "(Meilisearch, Typesense): may preempt unpinned pods there."
+        ),
+    )
+
     # Meilisearch
     _meilisearch_helm_release = create_meilisearch_resources(
         stack_info=stack_info,
         namespace=namespace,
         k8s_global_labels=k8s_global_labels,
+        priority_class=core_pinned_priority_class,
     )
 
     # Typesense
@@ -2516,6 +2541,7 @@ def create_k8s_resources(  # noqa: C901
         stack_info=stack_info,
         namespace=namespace,
         k8s_global_labels=k8s_global_labels,
+        priority_class=core_pinned_priority_class,
     )
 
     # APISIX ingress configuration and setup
