@@ -167,6 +167,15 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                 password="((dockerhub.password))",  # noqa: S106
             )
 
+            # Proctortrack v2 compiles its public key into the proctoring worker
+            # JS at build time. Only MITx Online uses Proctortrack.
+            js_env_args = (
+                " --js-env-extra-config"
+                """ '{"PROCTORTRACK_PUBLIC_KEY":"((proctortrack.public_key))"}'"""
+                if deployment_name == "mitxonline"
+                else ""
+            )
+
             # Each build requires several inputs, build that list pre-emptively
             edxapp_build_job = Job(
                 name=f"build-{release_name}-{deployment_name}-edxapp-image",
@@ -225,7 +234,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                     THEME_DIR="../{theme_git_resource.name}"
                                     PYTHON_VERSION="{edx_platform.runtime_version}"
                                     NODE_VERSION="((.:node_version))"
-                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION export --path ../artifacts/image.tar;""",
+                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION{js_env_args} export --path ../artifacts/image.tar;""",
                                 ],
                             ),
                         ),
