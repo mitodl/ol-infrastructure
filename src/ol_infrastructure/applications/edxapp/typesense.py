@@ -14,6 +14,7 @@ def create_typesense_resources(
     stack_info: StackInfo,
     namespace: str,
     k8s_global_labels: dict[str, str],
+    priority_class: kubernetes.scheduling.v1.PriorityClass,
 ) -> kubernetes.apiextensions.CustomResource | None:
     """Create Typesense resources in Kubernetes.
     Args:
@@ -23,6 +24,9 @@ def create_typesense_resources(
         resources should be created.
         k8s_global_labels (dict[str, str]): A dictionary of global
         labels to apply to all created Kubernetes resources.
+        priority_class (kubernetes.scheduling.v1.PriorityClass): The class
+        that lets the pinned Typesense pods preempt unpinned pods on the core
+        nodegroup.
     Returns:
         kubernetes.apiextensions.v1.CustomResource: The created Typesense Custom
         Resource, or None if creation failed / was not called for.
@@ -102,6 +106,7 @@ def create_typesense_resources(
             "nodeSelector": {
                 "ol.mit.edu/core_node": "true",
             },
+            "priorityClassName": priority_class.metadata.name,
             "topologySpreadConstraints": [
                 {
                     "maxSkew": 1,

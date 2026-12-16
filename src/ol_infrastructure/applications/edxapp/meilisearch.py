@@ -239,12 +239,15 @@ def create_meilisearch_resources(
     stack_info: StackInfo,
     namespace: str,
     k8s_global_labels: dict[str, str],
+    priority_class: kubernetes.scheduling.v1.PriorityClass,
 ) -> kubernetes.helm.v3.Release | None:
     """Create Meilisearch Helm release if enabled in configuration.
 
     Args:
         stack_info: Stack information with environment details
         namespace: Kubernetes namespace where Meilisearch will be deployed
+        priority_class: The class that lets the pinned Meilisearch pod preempt
+            unpinned pods on the core nodegroup
 
     Returns:
         Meilisearch Helm release resource, or None if not enabled
@@ -386,6 +389,7 @@ def create_meilisearch_resources(
         "nodeSelector": {
             "ol.mit.edu/core_node": "true",
         },
+        "priorityClassName": priority_class.metadata.name,
     }
 
     # Meilisearch sizes its indexing buffer at two thirds of the machine's total
