@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["cyclopts>=4.4.0"]
 # ///
-"""Serve a mit-learn worktree's frontend at https://wtN.learn.<root domain>.
+"""Serve a mit-learn worktree's frontend at `https://wtN.learn.<root domain>`.
 
 Run from inside a mit-learn worktree:
 
