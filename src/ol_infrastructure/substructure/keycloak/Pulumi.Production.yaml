@@ -42,8 +42,6 @@ config:
   - "https://learn.mit.edu/*"
   - "https://api-learn-ai.ol.mit.edu/*"
   - "https://learn-ai.ol.mit.edu/*"
-  - "https://api-pay.ol.mit.edu/*"
-  - "https://pay.ol.mit.edu/*"
   - "https://mitxonline.mit.edu/*"
   - "https://api.mitxonline.mit.edu/*"
   - "https://nb.learn.mit.edu/*"
@@ -53,7 +51,6 @@ config:
   keycloak_realm:olapps-mitlearn-client-roles:
   - "https://learn.mit.edu/*"
   - "https://learn-ai.ol.mit.edu/*"
-  - "https://pay.ol.mit.edu/*"
   - "https://mitxonline.mit.edu/*"
   - "https://nb.learn.mit.edu/*"
   - "https://authoring.nb.learn.mit.edu/*"
