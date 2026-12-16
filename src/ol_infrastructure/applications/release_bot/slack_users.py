@@ -256,9 +256,10 @@ async def mention(client: Any, author: str) -> str:
 
 
 async def display_name(client: Any, user_id: str) -> str:
-    """Return *user_id*'s Slack name for text read outside Slack, else the id.
+    r"""Return ``\`Name\` (U…)`` for text read outside Slack, else the bare id.
 
     GitHub shows ``<@U…>`` as raw text, so a comment there needs the name.
+    The id stays beside it because a Slack name is self-chosen and not unique.
     """
     try:
         response = await client.users_info(user=user_id)
@@ -272,8 +273,14 @@ async def display_name(client: Any, user_id: str) -> str:
     )
     profile = user.get("profile") or {}
     name = profile.get("real_name") or profile.get("display_name") or user.get("name")
-    # A Slack user picks their own name; an "@" in it must not ping anyone on GitHub.
-    return name.replace("@", "") if name else user_id
+    # A code span keeps Markdown, links and @mentions in a self-chosen name
+    # inert on GitHub; backticks and control characters could break out of it.
+    name = " ".join(
+        "".join(c if c.isprintable() else " " for c in (name or ""))
+        .replace("`", "")
+        .split()
+    )
+    return f"`{name}` ({user_id})" if name else user_id
 
 
 async def format_authors(client: Any, authors: Iterable[str]) -> str:

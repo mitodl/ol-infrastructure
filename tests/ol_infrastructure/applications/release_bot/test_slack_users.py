@@ -385,20 +385,32 @@ async def test_unusable_overrides_does_not_complain_without_the_scope():
 
 
 async def test_display_name_uses_the_real_name_for_github_comments():
-    """GitHub shows <@U…> as raw text, so the comment gets the person's name."""
+    """GitHub shows <@U…> as raw text; the id stays since names aren't unique."""
     client = _FakeUsersInfoClient(
         {"UTESTUSER01": {"id": "UTESTUSER01", "profile": {"real_name": "Test User"}}}
     )
 
-    assert await slack_users.display_name(client, "UTESTUSER01") == "Test User"
-
-
-async def test_display_name_strips_at_signs_so_github_pings_nobody():
-    client = _FakeUsersInfoClient(
-        {"UTESTUSER01": {"id": "UTESTUSER01", "profile": {"real_name": "@octocat"}}}
+    assert (
+        await slack_users.display_name(client, "UTESTUSER01")
+        == "`Test User` (UTESTUSER01)"
     )
 
-    assert await slack_users.display_name(client, "UTESTUSER01") == "octocat"
+
+async def test_display_name_cannot_break_out_of_its_code_span():
+    """A self-chosen name must not inject Markdown or ping anyone on GitHub."""
+    client = _FakeUsersInfoClient(
+        {
+            "UTESTUSER01": {
+                "id": "UTESTUSER01",
+                "profile": {"real_name": "x` [click](http://evil) @octocat\n# hi"},
+            }
+        }
+    )
+
+    assert (
+        await slack_users.display_name(client, "UTESTUSER01")
+        == "`x [click](http://evil) @octocat # hi` (UTESTUSER01)"
+    )
 
 
 async def test_display_name_falls_back_to_the_id_when_slack_fails():
