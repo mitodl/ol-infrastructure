@@ -51,7 +51,6 @@ def mocks():
             hosts=HOSTS,
             keycloak_url=KEYCLOAK_URL,
             session_secret_for=lambda path: f"derived:{path}",
-            fetch_realm_public_key=lambda realm: f"key:{realm}",
             resource_options=pulumi.ResourceOptions(),
         )
 
@@ -101,31 +100,7 @@ def test_vault_path_carries_its_own_session_key(mocks):
         "secret": f"derived:{path}",
         "realm_id": "olapps",
         "realm_name": "olapps",
-        "realm_public_key": "key:olapps",
     }
-
-
-def test_realm_key_waits_for_the_realm():
-    # The key is fetched over HTTP, so a lookup made while the program is still
-    # registering resources fails on a fresh Keycloak, whose realm doesn't
-    # exist yet.
-    lookups: list[str] = []
-    pulumi.runtime.set_mocks(KeycloakRecordingMocks(), preview=False)
-
-    @pulumi.runtime.test
-    def register():
-        create_jupyterhub_client(
-            realm_id="olapps",
-            hosts=HOSTS,
-            keycloak_url=KEYCLOAK_URL,
-            session_secret_for=str,
-            fetch_realm_public_key=lambda realm: lookups.append(realm) or "key",
-            resource_options=pulumi.ResourceOptions(),
-        )
-        assert lookups == []
-
-    register()
-    assert lookups == ["olapps"]
 
 
 def test_no_hosts_is_refused():
@@ -135,6 +110,5 @@ def test_no_hosts_is_refused():
             hosts=[],
             keycloak_url=KEYCLOAK_URL,
             session_secret_for=str,
-            fetch_realm_public_key=str,
             resource_options=pulumi.ResourceOptions(),
         )

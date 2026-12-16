@@ -179,7 +179,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mit_email_host: str,
     mit_touchstone_cert: str,
     session_secret_for: Callable[[str], str],
-    fetch_realm_public_key_partial,
 ):
     """Create the OL Data Platform realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -404,9 +403,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_secret=ol_data_platform_superset_client.client_secret,
             realm_id=ol_data_platform_superset_client.realm_id,
             realm_name="ol-data-platform",
-            realm_public_key=ol_data_platform_superset_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
 
@@ -622,9 +618,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_secret=ol_data_platform_openmetadata_client.client_secret,
             realm_id=ol_data_platform_openmetadata_client.realm_id,
             realm_name="ol-data-platform",
-            realm_public_key=ol_data_platform_openmetadata_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # OPENMETADATA [END] # noqa: ERA001
@@ -769,9 +762,6 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_secret=ol_data_platform_starrocks_client.client_secret,
             realm_id=ol_data_platform_starrocks_client.realm_id,
             realm_name="ol-data-platform",
-            realm_public_key=ol_data_platform_starrocks_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
 

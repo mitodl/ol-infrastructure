@@ -54,7 +54,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
     mit_email_username: str,
     mit_email_host: str,
     mit_ldap_bind_password: str,
-    fetch_realm_public_key_partial,
 ):
     """Create the OL MIT realm for MIT-internal applications.
 
@@ -736,17 +735,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
             client_secret=ol_mit_ovs_client.client_secret,
             realm_id=ol_mit_ovs_client.realm_id,
             realm_name="ol-mit",
-            realm_public_key=ol_mit_ovs_client.realm_id.apply(
-                # social_core.backends.keycloak.KeycloakOAuth2 expects raw base64
-                # key material without PEM headers — it wraps the key itself in
-                # public_key(). fetch_realm_public_key returns a full PEM string,
-                # so strip the headers here.
-                lambda realm_id: (
-                    fetch_realm_public_key_partial(realm_id)
-                    .removeprefix("-----BEGIN PUBLIC KEY-----\n")
-                    .removesuffix("\n-----END PUBLIC KEY-----")
-                )
-            ),
         ).apply(json.dumps),
     )
     # ODL VIDEO SERVICE [END]
@@ -796,13 +784,6 @@ def create_ol_mit_realm(  # noqa: PLR0913
             client_secret=ol_mit_ocw_studio_client.client_secret,
             realm_id=ol_mit_ocw_studio_client.realm_id,
             realm_name="ol-mit",
-            realm_public_key=ol_mit_ocw_studio_client.realm_id.apply(
-                lambda realm_id: (
-                    fetch_realm_public_key_partial(realm_id)
-                    .removeprefix("-----BEGIN PUBLIC KEY-----\n")
-                    .removesuffix("\n-----END PUBLIC KEY-----")
-                )
-            ),
         ).apply(json.dumps),
     )
     # OCW STUDIO [END]

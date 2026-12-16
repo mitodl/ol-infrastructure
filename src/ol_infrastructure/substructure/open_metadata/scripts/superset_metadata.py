@@ -5,8 +5,8 @@ local DB users, so the standard OM SupersetAuth (username/password via
 /api/v1/security/login) cannot be used.  Instead we patch
 SupersetAuthenticationProvider.get_access_token to perform an OIDC
 client_credentials grant and return the resulting JWT directly.  Superset
-validates incoming Bearer tokens via JWT_PUBLIC_KEY (the Keycloak realm public
-key), so no additional FAB login step is needed.
+validates incoming Bearer tokens against the Keycloak realm JWKS, so no
+additional FAB login step is needed.
 
 The patch is applied at class level before MetadataWorkflow instantiates the
 connector, so all downstream OM logic (dashboard/chart/dataset extraction and

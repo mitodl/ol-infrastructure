@@ -1,7 +1,5 @@
 """Keycloak substructure definition."""
 
-import json
-import urllib.request
 from functools import partial
 
 import pulumi_keycloak as keycloak
@@ -40,23 +38,6 @@ keycloak_realm_config = Config("keycloak_realm")
 setup_vault_provider()
 
 
-def fetch_realm_public_key(keycloak_url: str, realm_id: str) -> str:
-    """Fetch the public key for a given Keycloak realm."""
-    with urllib.request.urlopen(f"{keycloak_url}/realms/{realm_id}/") as response:  # noqa: S310
-        public_key_url_response = json.load(response)
-    public_key = public_key_url_response["public_key"]
-    if public_key:
-        pem_lines = [
-            "-----BEGIN PUBLIC KEY-----",
-            public_key,
-            "-----END PUBLIC KEY-----",
-        ]
-        cert_pem = "\n".join(pem_lines)
-    else:
-        cert_pem = "No public key found"
-    return cert_pem
-
-
 # Create a Keycloak provider cause we ran into an issue with pulumi reading
 # config from stack definition.
 keycloak_url = keycloak_config.require("url")
@@ -84,11 +65,6 @@ session_secret_for = partial(
     gateway_session_secret, keycloak_realm_config.require("session_secret")
 )
 
-fetch_realm_public_key_partial = partial(
-    fetch_realm_public_key,
-    keycloak_url,
-)
-
 create_ol_platform_engineering_realm(
     keycloak_provider,
     keycloak_url,
@@ -98,7 +74,6 @@ create_ol_platform_engineering_realm(
     mit_email_username,
     mit_email_host,
     session_secret_for,
-    fetch_realm_public_key_partial,
 )
 ol_data_platform_realm = create_ol_data_platform_realm(
     keycloak_provider,
@@ -110,7 +85,6 @@ ol_data_platform_realm = create_ol_data_platform_realm(
     mit_email_host,
     mit_touchstone_cert,
     session_secret_for,
-    fetch_realm_public_key_partial,
 )
 create_openmetadata_team_sync_resources(
     keycloak_provider, keycloak_url, ol_data_platform_realm
@@ -132,7 +106,6 @@ create_olapps_realm(
     mailgun_email_host,
     mit_touchstone_cert,
     session_secret_for,
-    fetch_realm_public_key_partial,
 )
 mit_ldap_bind_password = keycloak_realm_config.require_secret(
     "ol-mit-ldap-bind-password"
@@ -146,6 +119,5 @@ create_ol_mit_realm(
     mit_email_username,
     mit_email_host,
     mit_ldap_bind_password,
-    fetch_realm_public_key_partial,
 )
 create_scim_resources(keycloak_provider, keycloak_url)

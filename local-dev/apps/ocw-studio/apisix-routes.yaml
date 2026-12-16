@@ -60,8 +60,8 @@ spec:
 # No openid-connect plugin here, unlike mit-learn and mitxonline: ocw-studio
 # authenticates in Django with python-social-auth's KeycloakOAuth2 backend and
 # handles the whole OIDC exchange itself. APISIX just terminates TLS and
-# forwards. Its Keycloak client and the realm public key arrive through the
-# ol-ocw-studio-oidc Secret instead.
+# forwards. Its Keycloak client arrives through the ol-ocw-studio-oidc Secret
+# instead.
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
 metadata:

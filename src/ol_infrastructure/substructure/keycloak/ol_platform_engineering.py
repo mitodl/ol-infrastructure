@@ -30,7 +30,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
     mit_email_username: str,
     mit_email_host: str,
     session_secret_for: Callable[[str], str],
-    fetch_realm_public_key_partial,
 ):
     """Create the OL Platform Engineering realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -185,9 +184,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             secret=session_secret_for("secret-operations/sso/airbyte"),
             realm_id=ol_platform_engineering_airbyte_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_airbyte_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # AIRBYTE [END] # noqa: ERA001
@@ -230,9 +226,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             secret=session_secret_for("secret-operations/sso/opik"),
             realm_id=ol_platform_engineering_opik_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_opik_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
         # This secret was previously created by the ol-data-platform realm
         # module at the same Vault path. Alias it so Pulumi performs an in-place
@@ -469,8 +462,8 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
     # clients: the consumer is witan's own provisioning plumbing, and the
     # omnigraph stack's VSO reads it alongside witan/actor-tokens and
     # witan/ci-token. Only the two fields the job actually uses — it talks to
-    # the Admin API, not to a login endpoint, so there is no realm public key
-    # or session secret to publish.
+    # the Admin API, not to a login endpoint, so there is no session secret to
+    # publish.
     vault.generic.Secret(
         "ol-platform-engineering-witan-token-sync-vault-oidc-credentials",
         path="secret-operations/witan/token-sync-oidc",
@@ -714,9 +707,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             client_secret=ol_platform_engineering_jupyterhub_client.client_secret,
             realm_id=ol_platform_engineering_jupyterhub_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_jupyterhub_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # JUPYTERHUB [END] # noqa: ERA001
@@ -752,9 +742,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             secret=session_secret_for("secret-operations/sso/dagster"),
             realm_id=ol_platform_engineering_dagster_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_dagster_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # DAGSTER [END] # noqa: ERA001
@@ -789,9 +776,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             client_secret=ol_platform_engineering_concourse_client.client_secret,
             realm_id=ol_platform_engineering_concourse_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_concourse_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # Map realm roles (e.g. admin, developer) into the "groups" claim so that
@@ -841,9 +825,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             secret=session_secret_for("secret-operations/sso/leek"),
             realm_id=ol_platform_engineering_leek_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_leek_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # LEEK [END] # noqa: ERA001
@@ -934,9 +915,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
                 secret=session_secret_for("secret-operations/sso/gwarek"),
                 realm_id=ol_platform_engineering_gwarek_client.realm_id,
                 realm_name="ol-platform-engineering",
-                realm_public_key=ol_platform_engineering_gwarek_client.realm_id.apply(
-                    fetch_realm_public_key_partial
-                ),
             ).apply(json.dumps),
         )
     # GWAREK [END] # noqa: ERA001
@@ -971,9 +949,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             client_secret=ol_platform_engineering_vault_client.client_secret,
             realm_id=ol_platform_engineering_vault_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_vault_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
 
@@ -1090,9 +1065,6 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
             client_secret=ol_platform_engineering_grafana_client.client_secret,
             realm_id=ol_platform_engineering_grafana_client.realm_id,
             realm_name="ol-platform-engineering",
-            realm_public_key=ol_platform_engineering_grafana_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # GRAFANA [END] # noqa: ERA001
