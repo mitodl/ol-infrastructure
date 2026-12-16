@@ -151,6 +151,14 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="verawood",
+                # release/verawood plus
+                # https://github.com/openedx/openedx-platform/pull/39514 and a
+                # follow-up of ours, which repoint course file links at the new
+                # run after a rerun or import. Upstream release/verawood commits
+                # don't reach this branch until it is rebased. Drop both
+                # overrides once release/verawood has the fix.
+                branch_override="xpro/verawood",
+                origin_override="https://github.com/mitodl/edx-platform",
             ),
             OpenEdxApplicationVersion(
                 application="edxapp_theme",
