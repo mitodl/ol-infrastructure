@@ -321,13 +321,19 @@ def test_the_route_shares_mit_learns_session_and_never_redirects(tmp_path, monke
     assert "organization:*" in config["scope"].split()
 
 
-def test_shared_plugins_allow_learn_and_omit_opentelemetry(tmp_path, monkeypatch):
+def test_shared_plugins_allow_learn_and_its_slots_and_omit_opentelemetry(
+    tmp_path, monkeypatch
+):
     mocks = _render(tmp_path, monkeypatch)
     config = _one(mocks, PLUGIN_CONFIG, "ol-analytics-api-ol-shared-plugins")
     plugins = {p["name"]: p for p in config["spec"]["plugins"]}
     assert "opentelemetry" not in plugins
     assert {"redirect", "cors", "prometheus"} <= set(plugins)
-    assert plugins["cors"]["config"]["allow_origins"] == "https://learn.mit.test"
+    assert plugins["cors"]["config"]["allow_origins"] == (
+        "https://learn.mit.test,https://wt1.learn.mit.test,"
+        "https://wt2.learn.mit.test,https://wt3.learn.mit.test,"
+        "https://wt4.learn.mit.test"
+    )
     assert _rule(mocks)["plugin_config_name"] == "ol-analytics-api-ol-shared-plugins"
 
 

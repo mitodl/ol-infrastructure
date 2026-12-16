@@ -14,6 +14,7 @@ this through local-dev/scripts/pulumi-app-apply.sh.
 """
 
 import hashlib
+import json
 import os
 import sys
 from collections.abc import Mapping
@@ -47,6 +48,7 @@ from ol_infrastructure.lib.local_dev_program import (
     ca_bundle_env,
     ca_bundle_mount,
     ca_bundle_volume,
+    frontend_slot_origins,
     image_reference,
     k3d_provider,
     manifest,
@@ -186,16 +188,30 @@ LOCAL_ENV_DEFAULTS = {
     "SESSION_COOKIE_NAME": "session_learn_ai",
     "CSRF_COOKIE_NAME": "learn_ai_csrftoken",
     "CSRF_COOKIE_DOMAIN": f".learn.{root_domain}",
-    "CSRF_TRUSTED_ORIGINS": (
-        f'["https://ai.learn.{root_domain}","https://learn.{root_domain}",'
-        f'"https://api.learn.{root_domain}","https://ai-sandbox.learn.{root_domain}"]'
+    "CSRF_TRUSTED_ORIGINS": json.dumps(
+        [
+            f"https://ai.learn.{root_domain}",
+            f"https://learn.{root_domain}",
+            f"https://api.learn.{root_domain}",
+            f"https://ai-sandbox.learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
     ),
     # Hosts /http/login/?next= may return to; the setting's default is the
     # production hosts. The local counterparts of QA's list (sandbox, Learn, Open
-    # edX, MITx Online), plus ai.learn itself.
-    "LOGIN_REDIRECT_ALLOWED_HOSTS": (
-        f'["ai.learn.{root_domain}","ai-sandbox.learn.{root_domain}",'
-        f'"learn.{root_domain}","lms.{root_domain}","mitxonline.{root_domain}"]'
+    # edX, MITx Online), plus ai.learn itself and Learn's worktree slots.
+    "LOGIN_REDIRECT_ALLOWED_HOSTS": json.dumps(
+        [
+            f"ai.learn.{root_domain}",
+            f"ai-sandbox.learn.{root_domain}",
+            f"learn.{root_domain}",
+            f"lms.{root_domain}",
+            f"mitxonline.{root_domain}",
+            *(
+                origin.removeprefix("https://")
+                for origin in frontend_slot_origins(root_domain)
+            ),
+        ]
     ),
     **backend_env,
 }
@@ -355,6 +371,7 @@ bindings = definition.LearnAiBindings(
     cors_frontend_origins=[
         f"https://learn.{root_domain}",
         f"https://lms.{root_domain}",
+        *frontend_slot_origins(root_domain),
     ],
     k8s_labels=LABELS,
     secret_names=[SECRET_NAME],

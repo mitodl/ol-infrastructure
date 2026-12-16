@@ -47,6 +47,7 @@ from ol_infrastructure.lib.local_dev_program import (
     ca_bundle_env,
     ca_bundle_mount,
     ca_bundle_volume,
+    frontend_slot_origins,
     image_reference,
     k3d_provider,
     manifest,
@@ -178,8 +179,11 @@ bindings = definition.OlAnalyticsApiBindings(
     ),
     environment_variables=env_vars,
     # The MIT Learn frontend, as cors_frontend_origins names it in the deployed
-    # stacks.
-    cors_frontend_origins=[f"https://learn.{root_domain}"],
+    # stacks, and its worktree slots.
+    cors_frontend_origins=[
+        f"https://learn.{root_domain}",
+        *frontend_slot_origins(root_domain),
+    ],
     k8s_labels=LABELS,
     secret_names=[SECRET_NAME],
     # The shared mit-learn client, as deployed (sso/mitlearn); apps-infra writes

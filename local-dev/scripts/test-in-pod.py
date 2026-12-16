@@ -43,14 +43,14 @@ import re
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
-from typing import IO, Annotated, Any, NamedTuple, cast
+from typing import Annotated, Any, NamedTuple
 
 import cyclopts
+from worktree_pod import KUBECTL, copy_worktree, kubectl
 
 DB_HOST = "local-pg-rw.local-infra.svc.cluster.local"
 # pragma: allowlist nextline secret
@@ -60,12 +60,10 @@ DB_URL = "postgres://app:localdev@" + DB_HOST + ":5432/{name}"
 PSQL_URL = (
     "postgresql://app:localdev@127.0.0.1:5432/postgres"  # pragma: allowlist secret
 )
-KUBECTL = ["kubectl", "--context", "local-dev"]
 # Each pod's own Valkey sidecar, so concurrent runs of one app share no cache
 # keys, locks or Celery queues.
 VALKEY = "redis://localhost:6379/0"
 LABEL = "ol-local-dev/test-in-pod"
-UNTAR = ("tar", "-x", "-C", "/work")
 # `kubectl exec` arguments that pick the tests container over the Valkey one.
 IN_TESTS = ("-c", "tests", "--")
 # What `kubectl exec` returns when the kernel's OOM killer ends pytest.
@@ -255,14 +253,7 @@ def _reason(error: Exception) -> str:
 
 
 def _kubectl(*args: str, stdin: str | None = None) -> str:
-    return subprocess.run(  # noqa: S603
-        [*KUBECTL, *args],
-        input=stdin,
-        stdin=None if stdin is not None else subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    return kubectl(*args, stdin=stdin).strip()
 
 
 def _psql(sql: str) -> str:
@@ -358,24 +349,6 @@ def _valkey_image() -> str:
     )
 
 
-def _copy_source(worktree: Path, app: App, pod: str) -> None:
-    """Stream the worktree's tracked and untracked, non-ignored files into /work."""
-    listed = _git("-C", str(worktree), "ls-files", "-z", "-co", "--exclude-standard")
-    copy = subprocess.Popen(  # noqa: S603
-        [*KUBECTL, "-n", app.namespace, "exec", "-i", pod, *IN_TESTS, *UNTAR],
-        stdin=subprocess.PIPE,
-    )
-    pipe = cast(IO[bytes], copy.stdin)  # set by stdin=PIPE
-    with tarfile.open(fileobj=pipe, mode="w|") as tar:
-        for path in filter(None, (listed or "").split("\0")):
-            # Files deleted from the working tree are still listed as tracked.
-            if os.path.lexists(worktree / path):
-                tar.add(worktree / path, arcname=path, recursive=False)
-    pipe.close()
-    if copy.wait():
-        raise subprocess.CalledProcessError(copy.returncode, copy.args)
-
-
 def _raise_exit(signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)
 
@@ -421,7 +394,7 @@ def _run_in_pod(
                 return 1
             _kubectl(*ns, "create", "-f", "-", stdin=json.dumps(manifest))
         _kubectl(*ns, "wait", "--for=condition=Ready", f"pod/{pod}", "--timeout=180s")
-        _copy_source(worktree, app, pod)
+        copy_worktree(worktree, app.namespace, pod, "/work", container="tests")
         run = [*KUBECTL, *ns, "exec", pod, *IN_TESTS, "sh", "-c", POD_SCRIPT, "sh"]
         code = subprocess.run(  # noqa: S603
             [*run, *pytest_args], stdin=subprocess.DEVNULL, check=False
