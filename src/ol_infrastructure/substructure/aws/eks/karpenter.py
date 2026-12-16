@@ -30,6 +30,15 @@ from ol_infrastructure.substructure.aws.eks.karpenter_iam import (
 CN_ROOT_VOLUME_SIZE = "50Gi"
 
 
+class DisruptionWindow(BaseModel):
+    """A daily stretch in which Karpenter replaces no node of a NodePool."""
+
+    # Cron, in UTC.
+    schedule: str
+    # A Go duration, e.g. 8h.
+    duration: str
+
+
 class StarRocksCnNodePoolConfig(BaseModel):
     """A dedicated Karpenter NodePool for StarRocks compute nodes.
 
@@ -41,9 +50,8 @@ class StarRocksCnNodePoolConfig(BaseModel):
     instance_types: list[str] = Field(min_length=1)
     cpu_limit: int = Field(gt=0)
     memory_limit: str
-    # Karpenter disrupts no CN node while this window is open (cron, UTC).
-    build_window_schedule: str
-    build_window_duration: str
+    # Karpenter disrupts no CN node while any of these windows is open.
+    build_windows: list[DisruptionWindow] = Field(min_length=1)
 
 
 def extract_version(ami_name: str) -> str:
@@ -768,12 +776,15 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                     # close. Repair (Unhealthy) does not: a frozen CN is already
                     # failing its queries, and an unscoped budget would hold it
                     # Ready=Unknown until the window ends.
-                    {
-                        "nodes": "0",
-                        "reasons": ["Drifted", "Empty"],
-                        "schedule": nodepool_config.build_window_schedule,
-                        "duration": nodepool_config.build_window_duration,
-                    },
+                    *(
+                        {
+                            "nodes": "0",
+                            "reasons": ["Drifted", "Empty"],
+                            "schedule": window.schedule,
+                            "duration": window.duration,
+                        }
+                        for window in nodepool_config.build_windows
+                    ),
                     {"nodes": "1"},
                 ],
             },

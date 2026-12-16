@@ -20,7 +20,14 @@ config:
     - i4i.4xlarge
     cpu_limit: 96
     memory_limit: 768Gi
+    build_windows:
     # The nightly ingest starts at 00:00 UTC and the dbt layer and the b2b
     # MVs build after it, through about 07:00 UTC.
-    build_window_schedule: "0 0 * * *"
-    build_window_duration: 8h
+    - schedule: "0 0 * * *"
+      duration: 8h
+    # ol-data-platform's StarRocks parallel build (starrocks_parallel_build_daily)
+    # starts at 13:00 UTC. On 2026-12-16 it ran until 16:25, and drift
+    # replaced CN nodes one after another during it, and two of its longest
+    # queries failed with their CN gone.
+    - schedule: "0 13 * * *"
+      duration: 5h
