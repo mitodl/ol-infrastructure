@@ -28,6 +28,9 @@ config:
     # ol-data-platform's StarRocks parallel build (starrocks_parallel_build_daily)
     # starts at 13:00 UTC. On 2026-12-16 it ran until 16:25, and drift
     # replaced CN nodes one after another during it, and two of its longest
-    # queries failed with their CN gone.
-    - schedule: "0 13 * * *"
-      duration: 5h
+    # queries failed with their CN gone. A budget only stops new disruptions,
+    # and a CN drains for up to its 30-minute graceful exit, so the window
+    # opens an hour early, and stays open to 19:00 for the build's node-loss
+    # retry.
+    - schedule: "0 12 * * *"
+      duration: 7h
