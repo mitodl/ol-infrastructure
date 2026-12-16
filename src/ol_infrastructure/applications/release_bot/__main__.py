@@ -236,10 +236,14 @@ security_fix_owners_settings = {
             "SECURITY_FIX_OWNERS_CRITICAL_FOLLOW_UP_DAYS",
         ),
         ("security_fix_owners_alert_days", "SECURITY_FIX_OWNERS_ALERT_DAYS"),
+        ("security_fix_owners_health_weekday", "SECURITY_FIX_OWNERS_HEALTH_WEEKDAY"),
+        ("security_fix_owners_stale_days", "SECURITY_FIX_OWNERS_STALE_DAYS"),
+        ("security_fix_owners_health_post", "SECURITY_FIX_OWNERS_HEALTH_POST"),
+        ("security_fix_owners_health_channel", "SECURITY_FIX_OWNERS_HEALTH_CHANNEL"),
     )
     if (value := bot_config.get(key))
 }
-for _switch in ("ASSIGN", "POST"):
+for _switch in ("ASSIGN", "POST", "HEALTH_POST"):
     if security_fix_owners_settings.get(
         f"SECURITY_FIX_OWNERS_{_switch}", "false"
     ).lower() not in {"true", "false"}:
@@ -254,9 +258,16 @@ if "SECURITY_FIX_OWNERS_RUN_AT" in security_fix_owners_settings:
     if len(_run_at) != len("HH:MM") or time.fromisoformat(_run_at) >= time(23, 0):
         msg = "release_bot:security_fix_owners_run_at must be HH:MM, before 23:00"
         raise ValueError(msg)
+# Same rule as security_fix_owners.parse_weekday: Monday to Friday. Repeated
+# because the bot's image holds only release_bot/*.py and this runs outside it.
+if security_fix_owners_settings.get(
+    "SECURITY_FIX_OWNERS_HEALTH_WEEKDAY", "monday"
+).lower() not in {"monday", "tuesday", "wednesday", "thursday", "friday"}:
+    msg = "release_bot:security_fix_owners_health_weekday must be Monday to Friday"
+    raise ValueError(msg)
 if "SECURITY_FIX_OWNERS_TIMEZONE" in security_fix_owners_settings:
     ZoneInfo(security_fix_owners_settings["SECURITY_FIX_OWNERS_TIMEZONE"])
-for _days in ("COMMITTER", "FOLLOW_UP", "CRITICAL_FOLLOW_UP", "ALERT"):
+for _days in ("COMMITTER", "FOLLOW_UP", "CRITICAL_FOLLOW_UP", "ALERT", "STALE"):
     _value = security_fix_owners_settings.get(f"SECURITY_FIX_OWNERS_{_days}_DAYS", "1")
     if not _value.isdigit() or int(_value) < 1:
         msg = (

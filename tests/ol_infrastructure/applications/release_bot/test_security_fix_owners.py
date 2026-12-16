@@ -370,6 +370,8 @@ def test_load_settings_defaults(monkeypatch):
         "FOLLOW_UP_DAYS",
         "CRITICAL_FOLLOW_UP_DAYS",
         "ALERT_DAYS",
+        "HEALTH_WEEKDAY",
+        "STALE_DAYS",
     ):
         monkeypatch.delenv(f"SECURITY_FIX_OWNERS_{name}", raising=False)
     assert so.load_settings() == so.Settings()
@@ -399,6 +401,8 @@ def test_load_settings_reads_each_env_var(monkeypatch):
         ("FOLLOW_UP_DAYS", "0"),
         ("CRITICAL_FOLLOW_UP_DAYS", "two"),
         ("ALERT_DAYS", "-1"),
+        ("HEALTH_WEEKDAY", "saturday"),
+        ("STALE_DAYS", "0"),
     ],
 )
 def test_load_settings_falls_back_on_a_bad_value(monkeypatch, name, value):
@@ -1402,6 +1406,16 @@ def test_a_critical_fix_still_counts_from_its_first_owner_or_report(repo):
 
     (follow_up,) = so.repo_owners("mitodl/repo", NOW, DRY).follow_ups
     assert follow_up.severity == "critical"
+
+
+def test_load_settings_reads_the_health_settings(monkeypatch):
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_WEEKDAY", "Thursday")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_STALE_DAYS", "10")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_POST", "true")
+    monkeypatch.setenv("SECURITY_FIX_OWNERS_HEALTH_CHANNEL", "infra-alerts")
+    assert so.load_settings() == so.Settings(
+        health_weekday=3, stale_days=10, health_post=True, health_channel="infra-alerts"
+    )
 
 
 def test_discussion_text_lists_a_fix_with_no_history_under_primary_unknown():
