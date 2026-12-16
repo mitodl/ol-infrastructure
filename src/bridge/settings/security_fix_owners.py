@@ -34,6 +34,7 @@ NON_DEVELOPER_GITHUB_LOGINS: tuple[str, ...] = (
     "cachob",
     "Ferdi",
     "ichuang",
+    "mbilalmughal",
     "pdpinch",
     "salihabekiroglu",
     "skurchak",
