@@ -31,7 +31,7 @@ CN_ROOT_VOLUME_SIZE = "50Gi"
 
 
 class DisruptionWindow(BaseModel):
-    """A daily stretch in which Karpenter replaces no node of a NodePool."""
+    """A recurring stretch in which a disruption budget holds a NodePool's nodes."""
 
     # Cron, in UTC.
     schedule: str
