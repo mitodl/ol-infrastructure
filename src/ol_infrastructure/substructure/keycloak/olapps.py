@@ -41,6 +41,9 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
 from ol_infrastructure.substructure.keycloak.registration_flow import (
     create_recaptcha_registration_flow,
 )
+from ol_infrastructure.substructure.keycloak.required_actions import (
+    create_required_actions,
+)
 
 # Saved copies of partner IdPs' SAML metadata and OIDC discovery documents. An
 # IdP with a URL is built from the live document; its copy is the fallback that
@@ -205,40 +208,8 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
-    keycloak.RequiredAction(
-        "ol-apps-configure-totp",
-        realm_id=ol_apps_realm.realm,
-        alias="CONFIGURE_TOTP",
-        default_action=False,
-        enabled=True,
-        opts=resource_options,
-    )
-
-    keycloak.RequiredAction(
-        "ol-apps-verify-email",
-        realm_id=ol_apps_realm.realm,
-        alias="VERIFY_EMAIL",
-        default_action=True,
-        enabled=True,
-        opts=resource_options,
-    )
-
-    keycloak.RequiredAction(
-        "ol-apps-update-email",
-        realm_id=ol_apps_realm.realm,
-        alias="UPDATE_EMAIL",
-        default_action=False,
-        enabled=True,
-        opts=resource_options,
-    )
-
-    keycloak.RequiredAction(
-        "ol-apps-update-password",
-        realm_id=ol_apps_realm.realm,
-        alias="UPDATE_PASSWORD",
-        default_action=False,
-        enabled=True,
-        opts=resource_options,
+    create_required_actions(
+        "ol-apps", ol_apps_realm.realm, verify_email=True, opts=resource_options
     )
 
     create_client_policies(ol_apps_realm.id, "olapps", resource_options)
