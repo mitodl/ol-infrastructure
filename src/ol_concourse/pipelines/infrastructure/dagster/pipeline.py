@@ -269,7 +269,8 @@ def build_dagster_docker_pipeline() -> Pipeline:
                 ),
                 PutStep(
                     put=image.name,
-                    inputs="all",
+                    # Only what the push reads, so the ml job's key file stays out of it
+                    inputs=["image", "tags"],
                     params={
                         "image": "image/image.tar",
                         "additional_tags": "tags/collected_tags",
