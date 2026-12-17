@@ -169,14 +169,19 @@ mitxonline_bucket_name = f"ol-mitxonline-app-{stack_info.env_suffix}"
 # They are staged on Production so that signing is live before the bucket is
 # restricted, which avoids a window where cache misses fail:
 #   1. signing, the /media/ custom domain and blocked public ACLs (this stage);
-#   2. a follow-up PR restricts the bucket policy, keeping `original_images/*`
-#      and `documents/*` public for the issued verifiable credentials.
+#   2. the bucket policy is restricted to the signer, keeping `original_images/*`
+#      and `documents/*` public for the issued verifiable credentials, which embed
+#      unsigned S3 URLs (this stage).
 _mitxonline_fastly_signs_s3_requests = stack_info.env_suffix in {
     "ci",
     "qa",
     "production",
 }
+# Fully private: no public policy statement at all, so every public-access flag is on.
 _mitxonline_bucket_is_private = stack_info.env_suffix in {"ci", "qa"}
+# Reads go through the signer. Production still has a public statement for the
+# credential prefixes, so it cannot set block_public_policy / restrict_public_buckets.
+_mitxonline_bucket_restricts_reads = _mitxonline_fastly_signs_s3_requests
 # Production's bucket ACL grants AllUsers READ, which lets anyone list its keys.
 # Blocking public ACLs closes that without touching the policy Fastly reads through.
 _mitxonline_bucket_blocks_public_acls = _mitxonline_fastly_signs_s3_requests
@@ -262,26 +267,38 @@ if _mitxonline_fastly_signs_s3_requests:
     )
     # The durable Vault copy of this key is created further down -- search for
     # "fastly-s3-signer-vault-secret".
-if _mitxonline_bucket_is_private and mitxonline_fastly_s3_signer_access_key:
+if _mitxonline_bucket_restricts_reads and mitxonline_fastly_s3_signer_access_key:
+
+    def _bucket_policy(args: dict[str, str]) -> str:
+        statements = [
+            {
+                "Sid": "FastlySigV4Read",
+                "Effect": "Allow",
+                "Principal": {"AWS": args["signer_arn"]},
+                "Action": "s3:GetObject",
+                "Resource": f"{args['arn']}/*",
+            }
+        ]
+        if not _mitxonline_bucket_is_private:
+            # Issued verifiable credentials embed unsigned S3 URLs for these prefixes.
+            statements.append(
+                {
+                    "Sid": "PublicReadCredentialAssets",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": [
+                        f"{args['arn']}/original_images/*",
+                        f"{args['arn']}/documents/*",
+                    ],
+                }
+            )
+        return json.dumps({"Version": "2012-10-17", "Statement": statements})
+
     mitxonline_bucket_policy_document = Output.all(
         arn=mitxonline_bucket.bucket_v2.arn,
         signer_arn=mitxonline_fastly_s3_signer_user.arn,
-    ).apply(
-        lambda args: json.dumps(
-            {
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "FastlySigV4Read",
-                        "Effect": "Allow",
-                        "Principal": {"AWS": args["signer_arn"]},
-                        "Action": "s3:GetObject",
-                        "Resource": f"{args['arn']}/*",
-                    }
-                ],
-            }
-        )
-    )
+    ).apply(_bucket_policy)
 else:
     mitxonline_bucket_policy_document = iam.get_policy_document(
         statements=[
