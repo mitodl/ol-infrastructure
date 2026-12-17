@@ -127,8 +127,9 @@ DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
 
 # Longer than the git export task's 30 minute limit (EXPORT_TIME_LIMIT in
-# ol-openedx-git-auto-export 0.15.1) and its 31 minute lock. An export killed at the
-# grace limit leaves that lock behind, which holds up the course's next exports.
+# ol-openedx-git-auto-export 0.15.1). A shorter grace period would kill an export
+# mid-run and leave its 31 minute lock behind, which holds up the course's next
+# exports.
 CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
 
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
