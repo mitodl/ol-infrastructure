@@ -20,17 +20,30 @@ config:
     - i4i.4xlarge
     cpu_limit: 96
     memory_limit: 768Gi
+    # Empty nodes stay up through the scheduled builds, for the CN autoscaler's
+    # next scale-out.
     build_windows:
     # The nightly ingest starts at 00:00 UTC and the dbt layer and the b2b
     # MVs build after it, through about 07:00 UTC.
     - schedule: "0 0 * * *"
       duration: 8h
     # ol-data-platform's StarRocks parallel build (starrocks_parallel_build_daily)
-    # starts at 13:00 UTC. On 2026-12-16 it ran until 16:25, and drift
-    # replaced CN nodes one after another during it, and two of its longest
-    # queries failed with their CN gone. A budget only stops new disruptions,
-    # and a CN drains for up to its 30-minute graceful exit, so the window
-    # opens an hour early, and stays open to 19:00 for the build's node-loss
-    # retry.
+    # starts at 13:00 UTC; the window opens an hour early and stays open to
+    # 19:00 for the build's node-loss retry.
     - schedule: "0 12 * * *"
       duration: 7h
+    # Drift (AMI updates) replaces CN nodes only Sunday 08:00-12:00 UTC, after
+    # the nightly ingest and before the parallel build. Heavy StarRocks work
+    # runs at any hour (rebuilds from raw, parity diffs, the parallel build up
+    # to 23:00), and on 2026-12-16 drift replaced CN nodes one after another
+    # during the parallel build, failing two of its longest queries with their
+    # CN gone. A budget only stops new disruptions, and a CN drains for up to
+    # its 30-minute graceful exit, so work started in the slot can still lose a
+    # node.
+    drift_hold_windows:
+    - schedule: "0 0 * * 1-6"
+      duration: 24h
+    - schedule: "0 0 * * 0"
+      duration: 8h
+    - schedule: "0 12 * * 0"
+      duration: 12h
