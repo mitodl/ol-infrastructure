@@ -1004,8 +1004,7 @@ async def _close_for_promote(  # noqa: PLR0913, PLR0911, C901
         comment = _override_comment(name, reason, unchecked)
     if block and block_override:
         comment += (
-            f"\n\nPromoted past a release block ({block.describe_plain()}) "
-            f"by {name}."
+            f"\n\nPromoted past a release block ({block.describe_plain()}) by {name}."
         )
     try:
         if override:
