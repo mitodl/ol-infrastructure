@@ -6277,6 +6277,7 @@ async def test_block_posts_a_message_and_stores_only_its_link(
         {"user_id": "U1"},
     )
     # The reason is in the Slack message, and nowhere that is stored or public.
+    assert app.client.chat_postMessage.await_args is not None
     assert "secret reason" in app.client.chat_postMessage.await_args.kwargs["text"]
     assert "secret reason" not in release_block_store["my-app"]
     assert "U1" not in release_block_store["my-app"]

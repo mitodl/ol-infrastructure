@@ -1790,20 +1790,27 @@ def test_build_auth_reads_the_env_vars_named_by_prefix(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+class _BlockRef(_FakeRef):
+    """A ref that also knows what it points at and can be moved."""
+
+    def __init__(self, repo, ref, kind):
+        super().__init__(repo, ref)
+        self.object = SimpleNamespace(type=kind, sha=f"sha-{ref}")
+        self.edit = Mock()
+
+
 class _BlockRefsRepo(_RefsRepo):
     """Refs plus the annotated tags that carry a block's message."""
 
     def __init__(self, *names, tag_messages=None):
-        super().__init__(*names)
+        super().__init__()
         self.tag_messages = tag_messages or {}
         self.created_tags: list[tuple[str, str, str]] = []
         self.created_refs: list[tuple[str, str]] = []
-        for ref in self.refs:
-            ref.object = SimpleNamespace(
-                type="tag" if ref.ref in self.tag_messages else "commit",
-                sha=f"sha-{ref.ref}",
-            )
-            ref.edit = Mock()
+        self.refs.extend(
+            _BlockRef(self, name, "tag" if name in self.tag_messages else "commit")
+            for name in names
+        )
 
     def get_commits(self):
         return [SimpleNamespace(sha="head-sha")]
