@@ -24,3 +24,10 @@ def test_every_aggregation_keys_on_cluster_and_graph_only(expr: str) -> None:
     assert expr.count("max by (") == expr.count("max by (cluster, graph) (")
     assert expr.count("max by (cluster, graph) (") >= 1
     assert "incarnation" not in expr
+
+
+def test_the_budget_leaves_out_the_manifests_cleanup_never_deletes() -> None:
+    """Counting them would fire on every graph in the end, cleaned or not."""
+    expr = omnigraph_versions._plan_budget_expr(omnigraph_versions._PROD_CLUSTERS)
+    assert "unwrap table_versions [" in expr
+    assert "unwrap versions [" not in expr

@@ -1,13 +1,11 @@
 """Per-graph growth of the version objects omnigraph cleanup has to plan.
 
-Written 2026-10-28. omnigraph 0.13's ``cleanup`` reads every object under a
-graph's ``_versions/`` directories before it deletes anything, 0.16 to 0.22s
-each on S3, and it never deletes a ``__manifest`` version
-(ModernRelay/omnigraph#644, #1095). A cleanup whose plan outlasts its command
-timeout deletes nothing. QA and Production set
-``omnigraph:cleanup_iso_weekdays: []`` (ol-infrastructure #6520, #6522), so
-nothing cleans them on a schedule and nothing else reports how far behind
-they are.
+Written 2026-10-28, rescaled 2026-12-17 for omnigraph 0.18. ``cleanup --keep 1``
+opens every table version a graph holds before it deletes anything, and a
+cleanup whose plan outlasts its command timeout deletes nothing. Production
+sets ``omnigraph:cleanup_iso_weekdays: []``, so nothing cleans it on a schedule
+and nothing else reports how far behind it is. QA cleans up every night, so
+there a growing count means its cleanups are not finishing.
 
 The counts come from the ``omnigraph-version-census`` CronJob
 (applications/omnigraph/version_census.py), which lists the store hourly and
@@ -33,25 +31,29 @@ a day over 2026-10-24 to 10-27.
 
 Thresholds
 ----------
-``OmnigraphCleanupPlanOverBudget*``: a graph whose projected cleanup plan,
-``versions`` x 0.22s, passes an hour. 0.22s is the slow end of the measured
-range (Production's 2026-10-20 backlog run; QA's 2026-10-21 nightly), so the
-projection errs long. An hour is 16,364 versions. Cleanup stops the whole data
-tier, so this is one graph keeping every witan user offline for an hour in a
-planned run, and twice the runbook's 1,800s per-command timeout for clearing
-a backlog. Past it a long run stops being a reasonable way to clean that graph,
-and the choice is between rebuilding it and waiting for upstream
-(tk-decide-how-to-bound-omnigraph-cleanup-planning-w-d9fa8f). Decided
-2026-10-28: rebuild a derived graph, and leave council for upstream. The
-runbook section ``_RUNBOOK_URL`` links has the procedure. On the
-2026-10-28 numbers council is at 2,050s and gained about 800 versions a day
-averaged over 2026-10-22 to 10-27, so at that rate it fires in Production
-around 2026-11-06, and ol-data-platform (about 770 a day) around 11-08. That firing is the signal this
-exists to give, not noise to tune away.
+``OmnigraphCleanupPlanOverBudget*``: a graph whose projected ``--keep 1``
+cleanup, ``table_versions`` x 0.15s, passes an hour. An hour is 24,000 table
+versions. Cleanup stops the whole data tier, so this is one graph keeping every
+witan user offline for an hour in a planned run, and twice the runbook's 1,800s
+per-command timeout for clearing a backlog. The runbook section
+``_RUNBOOK_URL`` links has the choices.
 
-``OmnigraphVersionGrowth*``: a graph that added more than 5,000 versions in 24
-hours, about 1,100s of cleanup plan in a day. That is 1.8x the largest
-single-graph day measured, and 3.4x council's largest. It catches a writer
+0.15s rounds up the 0.14s measured on 0.18.0 in CI's nightly windows,
+2026-12-11 to 12-17 (applications/omnigraph/maintenance.py below
+``DEFAULT_CLEANUP_OLDER_THAN``), on graphs of up to 621 table versions, so a
+projection at the threshold is an extrapolation. ``manifest_versions`` is left
+out because it did not move the time: code-bridge's cleanup took 98 to 106s
+while its manifests grew from 904 to 2,527. Cleanup never deletes them
+(ModernRelay/omnigraph#644), so a rule that counted them would fire in the end
+on every graph however often it is cleaned. The first version of this rule did
+(``versions`` x 0.22s, from 0.13's ``--older-than``, which read them all).
+
+On 2026-12-17 the largest graph was Production's code-bridge, with 8,014 table
+versions, about 1,200s.
+
+``OmnigraphVersionGrowth*``: a graph that added more than 5,000 versions of
+either kind in 24 hours. That is 1.8x the largest single-graph day measured
+through 2026-10-27, and 3.4x council's largest. It catches a writer
 committing in a loop, which would otherwise show only as the budget rule
 firing days early.
 
@@ -108,8 +110,8 @@ _PROD_CLUSTERS = ".*-(production)"
 _CENSUS_STREAM = 'namespace="omnigraph", container="count-versions"'
 _CENSUS_EVENT = "event=omnigraph_versions"
 
-# The slow end of the measured per-object plan cost on S3.
-_PLAN_SECONDS_PER_VERSION = 0.22
+# The measured cost of `cleanup --keep 1` per table version on S3, rounded up.
+_PLAN_SECONDS_PER_TABLE_VERSION = 0.15
 _PLAN_BUDGET_SECONDS = 3600
 _DAILY_GROWTH_VERSIONS = 5000
 
@@ -125,24 +127,21 @@ _RUNBOOK_URL = (
 
 _BUDGET_SUMMARY = (
     "omnigraph graph {{ $labels.graph }} in {{ $labels.cluster }} would take"
-    " over an hour to plan a cleanup"
+    " over an hour to clean up"
 )
 
 _BUDGET_DESCRIPTION = (
     "Graph {{ $labels.graph }} in cluster {{ $labels.cluster }} has enough"
-    " `_versions/` objects that `omnigraph cleanup` would spend about"
-    " {{ $values.B.Value }}s planning before it deleted anything (0.22s per object,"
-    " the slow end of what Production and QA measured). The server is stopped"
-    " for that whole time, and a plan that outlasts its command timeout"
-    " deletes nothing. Nothing schedules cleanup in QA or Production"
-    " (omnigraph:cleanup_iso_weekdays: []), and omnigraph never deletes"
-    " `__manifest` versions (ModernRelay/omnigraph#644), so this only grows."
-    " Read the counts with"
+    " table versions that `omnigraph cleanup --keep 1` would take about"
+    " {{ $values.B.Value }}s (0.15s each, from CI's nightly windows). The"
+    " server is stopped for that whole time, and a cleanup that outlasts its"
+    " command timeout while planning deletes nothing. Production schedules no"
+    " cleanup (omnigraph:cleanup_iso_weekdays: []). QA cleans up every night,"
+    " so there this means its cleanups are not finishing: read the last"
+    " omnigraph-maintenance Job's log. Read the counts with"
     ' `{namespace="omnigraph", container="count-versions"} |='
-    ' "graph={{ $labels.graph }} "`: manifest_versions cannot be reduced by any'
-    " cleanup, table_versions can. Until upstream bounds cleanup planning, a"
-    " derived graph (code-bridge, code-<repo>) is rebuilt and reindexed rather"
-    " than cleaned, and council waits for upstream. Procedure, downtime and"
+    ' "graph={{ $labels.graph }} "`: cleanup reduces table_versions and never'
+    " manifest_versions, which this rule does not count. Choices, downtime and"
     f" how to confirm the reset: {_RUNBOOK_URL}"
 )
 
@@ -153,8 +152,7 @@ _GROWTH_SUMMARY = (
 
 _GROWTH_DESCRIPTION = (
     "Graph {{ $labels.graph }} in cluster {{ $labels.cluster }} gained"
-    " {{ $values.B.Value }} `_versions/` objects in the last 24 hours, about 1,100s of"
-    " cleanup planning in one day. The largest single-graph day measured"
+    " {{ $values.B.Value }} `_versions/` objects in the last 24 hours. The largest single-graph day measured"
     " before this rule was 2,739 (open-edx-plugins in Production,"
     " 2026-10-27). Every graph commit adds one manifest version plus one per"
     " table it touched, so this is a writer committing far more often than"
@@ -168,25 +166,25 @@ _GROWTH_DESCRIPTION = (
 )
 
 
-def _recent_max_versions(cluster_filter: str, offset: str = "") -> str:
-    """Return the highest ``versions`` count per graph over the sample window."""
+def _recent_max(field: str, cluster_filter: str, offset: str = "") -> str:
+    """Return the highest count of ``field`` per graph over the sample window."""
     offset_clause = f" offset {offset}" if offset else ""
     return (
         "max by (cluster, graph) (\n"
         "  max_over_time(\n"
         f'    {{{_CENSUS_STREAM}, cluster=~"{cluster_filter}"}}\n'
         f'    |= "{_CENSUS_EVENT}" | logfmt | __error__=""\n'
-        f"    | unwrap versions [{_SAMPLE_WINDOW}]{offset_clause}\n"
+        f"    | unwrap {field} [{_SAMPLE_WINDOW}]{offset_clause}\n"
         "  )\n"
         ")"
     )
 
 
 def _plan_budget_expr(cluster_filter: str) -> str:
-    """Projected cleanup plan seconds per graph, where over budget."""
+    """Projected cleanup seconds per graph, where over budget."""
     return (
-        f"{_recent_max_versions(cluster_filter)}\n"
-        f"* {_PLAN_SECONDS_PER_VERSION} > {_PLAN_BUDGET_SECONDS}"
+        f"{_recent_max('table_versions', cluster_filter)}\n"
+        f"* {_PLAN_SECONDS_PER_TABLE_VERSION} > {_PLAN_BUDGET_SECONDS}"
     )
 
 
@@ -194,9 +192,9 @@ def _daily_growth_expr(cluster_filter: str) -> str:
     """Versions added per graph over 24h, where above the growth threshold."""
     return (
         "(\n"
-        f"{_recent_max_versions(cluster_filter)}\n"
+        f"{_recent_max('versions', cluster_filter)}\n"
         "-\n"
-        f"{_recent_max_versions(cluster_filter, offset='1d')}\n"
+        f"{_recent_max('versions', cluster_filter, offset='1d')}\n"
         f") > {_DAILY_GROWTH_VERSIONS}"
     )
 

@@ -682,16 +682,17 @@ refuses `council`.
 
 `OmnigraphCleanupPlanOverBudgetWarning` (QA) and
 `OmnigraphCleanupPlanOverBudgetProdWarning` (Production) fire when the hourly
-census puts one graph past 16,364 `_versions/` objects, which at 0.22s each is
-over an hour of cleanup planning with the data tier stopped
+census puts one graph past 24,000 table versions, which at 0.15s each is an
+hour of `cleanup --keep 1` with the data tier stopped
 (`src/ol_infrastructure/infrastructure/grafana_alerting/log_rules/omnigraph_versions.py`).
-A [backlog run](#clearing-a-cleanup-backlog) at that size keeps every witan
-user offline for more than an hour and leaves `manifest_versions` where it was,
-because 0.13's cleanup never deletes them. So until upstream bounds cleanup
-planning (ModernRelay/omnigraph#644), we rebuild the graph instead of cleaning
-it (decided 2026-10-28). A rebuild deletes every version the graph has and
-refills it from source, which only works for a derived graph. council is not
-derived and waits for upstream.
+A [backlog run](#clearing-a-cleanup-backlog) clears them, council's included,
+but at that size it keeps every witan user offline for more than an hour. The
+alternative for a derived graph is the rebuild below, which deletes every
+version the graph has and refills it from source. council is not derived.
+
+Until 2026-12-17 the alert counted the manifest versions too, at 0.13's 0.22s,
+so the thresholds and dates below that are older than that are against 16,364
+versions of both kinds.
 
 ### Is the graph derived
 
