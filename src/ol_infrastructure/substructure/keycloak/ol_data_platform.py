@@ -141,6 +141,29 @@ def _starrocks_role_keys_mapper(
     )
 
 
+def _openmetadata_roles_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.UserClientRoleProtocolMapper:
+    """Add the user's ol-open_metadata-client roles to the client's tokens."""
+    return keycloak.openid.UserClientRoleProtocolMapper(
+        f"{resource_prefix}-openmetadata-roles-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-roles",
+        claim_name="roles",
+        claim_value_type="String",
+        client_id_for_role_mappings="ol-open_metadata-client",
+        multivalued=True,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=True,
+        opts=opts,
+    )
+
+
 def _gravitino_audience_mapper(
     resource_prefix: str,
     realm_id: Output[str],
@@ -573,22 +596,14 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # the login callback (AuthenticationCodeFlowHandler.syncRolesFromProvider),
     # and from the access token when a provider token is presented directly
     # (JwtFilter). Keycloak omits the claim for a user with none of these
-    # client roles, and OpenMetadata then leaves their roles alone, which is
-    # why every user holds DataConsumer (below). Team membership is not part
-    # of this claim.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-openmetadata-roles-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_openmetadata_client.id,
-        name="openmetadata-roles",
-        claim_name="roles",
-        claim_value_type="String",
-        client_id_for_role_mappings="ol-open_metadata-client",
-        multivalued=True,
-        add_to_id_token=True,
-        add_to_access_token=True,
-        add_to_userinfo=True,
-        opts=resource_options,
+    # client roles, and OpenMetadata reads that as no roles and removes theirs,
+    # which is why every user holds DataConsumer (below). Team membership is not
+    # part of this claim.
+    _openmetadata_roles_mapper(
+        "ol-data-platform",
+        ol_data_platform_realm.id,
+        ol_data_platform_openmetadata_client.id,
+        resource_options,
     )
     # Every user holds DataConsumer through the realm's default roles, so the
     # claim is never omitted and losing a realm role takes its OpenMetadata
@@ -1162,6 +1177,35 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ol_data_platform_marimo_client.id,
         ol_data_platform_gravitino_catalog_client.client_id,
         resource_options,
+    )
+
+    # marimo's AI assistant calls OpenMetadata's MCP endpoint with the hub's ID
+    # token (ol-data-platform packages/ol-notebook openmetadata_mcp.py).
+    # OpenMetadata takes a Keycloak token only if its audience names
+    # ol-open_metadata-client, and reads the user's roles from its `roles` claim,
+    # taking a missing claim as no roles. So the two mappers go together, and the
+    # claim has to match the one ol-open_metadata-client sends.
+    keycloak.openid.AudienceProtocolMapper(
+        "ol-data-platform-marimo-client-openmetadata-audience-mapper",
+        realm_id=ol_data_platform_realm.id,
+        client_id=ol_data_platform_marimo_client.id,
+        name="openmetadata-audience",
+        included_client_audience=ol_data_platform_openmetadata_client.client_id,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        # The claim first, so no ID token has the audience without it.
+        opts=resource_options.merge(
+            ResourceOptions(
+                depends_on=[
+                    _openmetadata_roles_mapper(
+                        "ol-data-platform-marimo-client",
+                        ol_data_platform_realm.id,
+                        ol_data_platform_marimo_client.id,
+                        resource_options,
+                    )
+                ]
+            )
+        ),
     )
 
     # ol-marimo-app-client: the APISIX openid-connect client for the published
