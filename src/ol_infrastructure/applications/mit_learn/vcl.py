@@ -214,8 +214,8 @@ def mit_learn_snippets(
             name="Fetch large OCW course files in segments",
             content=_snippet_file("ocw_segmented_caching.vcl"),
             type="recv",
-            # After "Route OCW courses to S3" rewrites /courses/o/ to
-            # /ocw-course-v3/.
+            # Runs after "Route OCW courses to S3" (priority 200), which rewrites
+            # /courses/o/ to the /ocw-course-v3/ path this snippet checks.
             priority=210,
         ),
         VclSnippet(
