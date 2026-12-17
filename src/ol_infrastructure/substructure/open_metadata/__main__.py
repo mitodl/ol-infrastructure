@@ -1015,6 +1015,32 @@ _make_cronjob(
     long_running=True,
 )
 
+# StarRocks data profiler: the same statistics for the lake tables, read through
+# StarRocks and written to the Data Lake service. It replaces the Trino profiler at
+# the Galaxy cutover. A stack gets it by setting starrocks_profiler_schema_pattern;
+# Production doesn't yet, because the load of a full pass on its cluster is unmeasured.
+# Runs weekly (Sunday 12:00 UTC).
+starrocks_profiler_schema_pattern = om_config.get("starrocks_profiler_schema_pattern")
+if starrocks_host_port and starrocks_profiler_schema_pattern:
+    _make_cronjob(
+        name="starrocks-profiler",
+        schedule="0 12 * * 0",
+        python_script=(
+            Path(__file__).parent / "scripts" / "starrocks_profiler.py"
+        ).read_text(),
+        extra_env=[
+            _plain_env("OM_SERVER_URL", OM_SERVER_URL),
+            _plain_env("OM_SERVICE_NAME", service_name_lake),
+            _plain_env("OM_LAKE_CATALOG", lake_database_name),
+            _plain_env("OM_PROFILER_SCHEMA_PATTERN", starrocks_profiler_schema_pattern),
+            _plain_env("OM_STARROCKS_HOST_PORT", starrocks_host_port),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
+        ],
+        bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
+        long_running=True,
+    )
+
 # There is no PII auto-classifier. ol-data-platform's `ol-dbt pii sync` declares
 # PII on the lake tables, and the classifier's suggestions were mostly false
 # positives.
