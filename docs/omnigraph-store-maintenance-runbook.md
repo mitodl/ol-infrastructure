@@ -41,11 +41,11 @@ finishes, for every witan user. The command is in the server image (agent-kit
    waits for its pods to exit;
 3. force-unlocks the `serve` lock the server left;
 4. runs `optimize` on every graph in `cluster.yaml`, then on the days in
-   `omnigraph:cleanup_iso_weekdays` (default every day; Production and QA set
-   `[]`, so their windows only optimize) also
+   `omnigraph:cleanup_iso_weekdays` (default every day; Production sets
+   `[]`, so its window only optimizes) also
    `cleanup --older-than <cleanup_older_than>` (or `cleanup --keep
-   <cleanup_keep>` where `omnigraph:cleanup_keep` is set, CI only), force-unlocking
-   after each;
+   <cleanup_keep>` where `omnigraph:cleanup_keep` is set, CI and QA),
+   force-unlocking after each;
 5. scales the Deployment back to the replica count it found and releases the
    Lease.
 
@@ -132,6 +132,12 @@ but never removes:
 aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<graph_dir>/ \
   | grep -c '/_versions/'
 ```
+
+That rate is for `--older-than` on 0.13. With `omnigraph:cleanup_keep` set on
+0.18 (CI and QA), the manifests cost nothing measurable: count about 20s per
+graph plus 0.14s per table version (CI's windows, 2026-12-11 to 12-17, on
+graphs of up to 621 table versions). One graph then passes the 10 minute
+timeout at about 4,100 table versions.
 
 The `omnigraph-version-census` CronJob runs the same listing every hour and
 logs one line per graph directory, split into the manifest versions cleanup cannot
@@ -253,16 +259,10 @@ branch) are planned too, and 0.13's cleanup never removes them: every delete
 marker under Production's council and ol-data-platform is a table version.
 They grow by one per commit. In Production on 2026-10-21 they were 11,800 of
 25,372 versions, about 2,240s of plan against a 1,500s window, and grew by
-about 1,500 a day, so no retention fits Production's window and its
-`omnigraph:cleanup_iso_weekdays` is `[]`. QA's is `[]` for the same reason on
-one graph: its code-bridge cleanup took 413s for 2,559 versions on 2026-10-21
-(0.16s each), the first night after a backlog run. With about 1,200 table
-versions retained at 2d its 2026-10-22 plan is about 3,150 versions (510s),
-and the indexer adds about 255 manifests a day, about 40s a night, so it would
-pass the 600s timeout around 2026-10-25. CI still has the nightly default,
-and its code-bridge had 4,744 versions on 2026-10-21, over the timeout
-already, so CI's window fails every night (and `WorkloadJobFailed*` fires)
-until CI gets a backlog run or `[]` too. Upstream: ModernRelay/omnigraph#1095.
+about 1,500 a day, so no age fits Production's window and its
+`omnigraph:cleanup_iso_weekdays` is `[]`. CI and QA clean up every night with
+[`omnigraph:cleanup_keep`](#omnigraphcleanup_keep---keep-1) instead, which
+does not read the manifests of commits it drops.
 
 witan's own code needs no older versions. Every live branch head is kept
 regardless of age, which covers witan-code's per-writer WIP views, and witan

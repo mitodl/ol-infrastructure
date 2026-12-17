@@ -153,9 +153,7 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 # retention fits that in the window (MAINTENANCE_WINDOW_SECONDS), so
 # Production sets omnigraph:cleanup_iso_weekdays to [] and cleans up only in a
 # planned long run (the store-maintenance runbook's "Clearing a cleanup
-# backlog"). QA sets [] too: its code-bridge took 413s for 2,559 versions on
-# 2026-10-21 and gains about 255 manifests a day, so it would pass
-# COMMAND_TIMEOUT_SECONDS around 2026-10-25.
+# backlog"). CI and QA set omnigraph:cleanup_keep instead, below.
 #
 # witan's own code needs no older versions. The current head of every live
 # branch is always retained whatever its age, as is a named branch's oldest
@@ -180,6 +178,13 @@ DEFAULT_CLEANUP_OLDER_THAN = "2d"
 # so that set grows by one per commit. The two are never passed together: a cutoff makes
 # cleanup read every version below the newest N, so the pair's plan grows with
 # history as `--older-than` alone does, and the image refuses it.
+#
+# Measured on 0.18.0 (fmt20) from the S3 object and delete-marker times of CI's
+# windows, 2026-12-11 to 12-17: about 20s per graph plus 0.14s per table
+# version present. code-bridge took 98 to 106s at about 600 table versions while
+# its manifests grew from 904 to 2,527, so the manifests no longer set the time.
+# The largest graph measured had 621 table versions. At that rate a graph passes
+# COMMAND_TIMEOUT_SECONDS at about 4,100, and needs a backlog run first.
 #
 # Leaving `--keep 1` has a cost. It deletes the table versions only older
 # commits pin, and those commits stay listed. A later run whose policy retains
@@ -480,9 +485,7 @@ DEFAULT_MAINTENANCE_SCHEDULE = DEFAULT_OPTIMIZE_SCHEDULE
 
 # Every night. A cleanup's time grows with the versions written since the last
 # one, so a weekly run plans a week of writes on top of the retained ones (see
-# DEFAULT_CLEANUP_OLDER_THAN). That holds while the commit manifests cleanup
-# never removes are small. Production's and QA's are not, and they set [] to
-# only optimize.
+# DEFAULT_CLEANUP_OLDER_THAN). Production sets [] to only optimize.
 DEFAULT_CLEANUP_ISO_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 
 # THE TIME BUDGET, from the 03:20 start:

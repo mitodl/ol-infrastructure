@@ -1261,9 +1261,9 @@ if MIGRATE_FROM_IMAGE:
 #   Per-graph version census                  #
 ##############################################
 # Hourly per-graph counts of the `_versions/` objects cleanup has to plan,
-# read by log_rules/omnigraph_versions.py in the grafana_alerting stack. QA and
-# Production schedule no cleanup (omnigraph:cleanup_iso_weekdays: []), so
-# nothing else reports how far behind they are. See version_census.py.
+# read by log_rules/omnigraph_versions.py in the grafana_alerting stack.
+# Production schedules no cleanup (omnigraph:cleanup_iso_weekdays: []), so
+# nothing else reports how far behind it is. See version_census.py.
 create_version_census(
     stack_info=stack_info,
     namespace=NAMESPACE,
