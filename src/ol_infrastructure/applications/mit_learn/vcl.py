@@ -211,6 +211,19 @@ def mit_learn_snippets(
             type="recv",
         ),
         VclSnippet(
+            name="Fetch large OCW course files in segments",
+            content=_snippet_file("ocw_segmented_caching.vcl"),
+            type="recv",
+            # Runs after "Route OCW courses to S3" (priority 200), which rewrites
+            # /courses/o/ to the /ocw-course-v3/ path this snippet checks.
+            priority=210,
+        ),
+        VclSnippet(
+            name="Stream OCW course videos",
+            content=_snippet_file("ocw_mp4_streaming.vcl"),
+            type="fetch",
+        ),
+        VclSnippet(
             name="Build cache key from whitelisted query params",
             content=cache_key_snippet_content(CACHE_KEY_QUERY_PARAM_WHITELIST),
             type="recv",
