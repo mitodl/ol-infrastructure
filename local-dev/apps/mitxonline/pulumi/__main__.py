@@ -114,6 +114,9 @@ LOCAL_ENV_DEFAULTS = {
             *frontend_slot_origins(root_domain),
         ]
     ),
+    "MITOL_APIGATEWAY_ALLOWED_REDIRECT_HOSTS": (
+        f"mitxonline.{root_domain},learn.{root_domain}"
+    ),
     # The trailing "&" is deliberate: the view appends "?redirect_url=..." to this
     # value, and it keeps no_redirect parsing as exactly "1".
     # With the openedx app enabled, the deployed envs' https://lms.<root domain>/logout
