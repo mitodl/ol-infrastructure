@@ -126,10 +126,11 @@ DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 # idle pod still stops at once.
 CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
 
-# Longer than the git export task's 30 minute limit (EXPORT_TIME_LIMIT in
-# ol-openedx-git-auto-export 0.15.1). A shorter grace period would kill an export
-# mid-run and leave its 31 minute lock behind, which holds up the course's next
-# exports.
+# Longer than the 30 minute git export limit we will set through
+# GIT_AUTO_EXPORT_TIME_LIMIT once every pod runs ol-openedx-git-auto-export
+# 0.15.1 (the plugin default is 10 minutes). A shorter grace period would kill an
+# export mid-run and leave its lock (the limit plus a minute) behind, which holds
+# up the course's next exports.
 CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
 
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
