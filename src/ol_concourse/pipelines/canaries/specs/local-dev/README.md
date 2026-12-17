@@ -42,10 +42,15 @@ tilt trigger edxapp-demo-course
 
 The LMS also needs an OAuth2 application for MITx Online's
 `OPENEDX_API_CLIENT_ID`. MITx Online creates each learner's LMS account through
-it on their first enrollment, and lehrer's provisioning doesn't declare it yet,
-so without it the enrollment fails with `OpenEdxUserMissingError` (the LMS
-answers 400 on `/oauth2/authorize`) and Learn shows "There was a problem
-processing your enrollment". Create it once per stack:
+it on their first enrollment, so without it the enrollment fails with
+`OpenEdxUserMissingError` (the LMS answers 400 on `/oauth2/authorize`) and
+Learn shows "There was a problem processing your enrollment".
+`edxapp-provision` registers it from `MITXONLINE_OAUTH_REDIRECT_URIS` in
+`local-dev/apps/openedx/configmaps/lms-config.yaml`, given a sibling `lehrer`
+checkout that includes
+[mitodl/lehrer#516](https://github.com/mitodl/lehrer/pull/516). On a stack that
+already ran provisioning, run `tilt trigger edxapp-provision` once. With an
+older lehrer, create it by hand instead:
 
 ```bash
 kubectl --context local-dev -n openedx exec deploy/lms -- python manage.py lms shell -c "
@@ -61,8 +66,7 @@ get_application_model().objects.update_or_create(
 ```
 
 The client id and secret are the local-dev stubs in
-`local-dev/apps/mitxonline/secrets.yaml`. The lasting fix is an
-`oauth_applications` entry in lehrer's `deployments/mit-ol/provision/bootstrap.yaml`.
+`local-dev/apps/mitxonline/secrets.yaml`.
 
 `seed-mitxonline-instance` skips a course that already exists, so it never
 repairs one. If the course page says no sessions are open for enrollment, the
