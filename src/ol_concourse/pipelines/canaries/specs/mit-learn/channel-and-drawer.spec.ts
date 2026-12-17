@@ -69,7 +69,10 @@ test.describe("MIT Learn channel browse", () => {
       await expect(page).toHaveURL(/[?&]resource=\d+/, { timeout: 5_000 })
     }).toPass({ timeout: 30_000 })
 
-    const drawer = page.getByRole("dialog")
+    // By name, because the drawer is two nested dialogs on the page: Learn puts
+    // the role and the resource's name on the outer element, and the panel
+    // inside it has the role without a name.
+    const drawer = page.getByRole("dialog", { name: literal(resourceName) })
     await expect(drawer).toBeVisible()
     // `level: 2` is the drawer's own title. Without it the name also matches
     // the level-4 card headings in the drawer's "Similar Learning Resources"
@@ -96,8 +99,6 @@ test.describe("MIT Learn channel browse", () => {
     // below on purpose: together they say whether a failure was the server
     // fetch or the client render, which is the first question triage asks.
     await expect(page).toHaveTitle(literal(resourceName))
-    await expect(
-      page.getByRole("dialog").getByRole("heading", { level: 2, name: literal(resourceName) }),
-    ).toBeVisible()
+    await expect(drawer.getByRole("heading", { level: 2, name: literal(resourceName) })).toBeVisible()
   })
 })

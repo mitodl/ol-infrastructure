@@ -69,16 +69,14 @@ test("resource drawer", async ({ page }) => {
     await cardLink.click()
     await expect(page).toHaveURL(/[?&]resource=\d+/, { timeout: 5_000 })
   }).toPass({ timeout: 30_000 })
-  const drawer = page.getByRole("dialog")
+  const drawer = page.getByRole("dialog", { name: literal(resourceName) })
   await expect(drawer).toBeVisible()
   await expect(drawer.getByRole("heading", { level: 2, name: literal(resourceName) })).toBeVisible()
   await shot(page, "channel-and-drawer/03-drawer-client-side")
 
   await page.goto(page.url())
   await expect(page).toHaveTitle(literal(resourceName))
-  await expect(
-    page.getByRole("dialog").getByRole("heading", { level: 2, name: literal(resourceName) }),
-  ).toBeVisible()
+  await expect(drawer.getByRole("heading", { level: 2, name: literal(resourceName) })).toBeVisible()
   await shot(page, "channel-and-drawer/04-drawer-cold-load")
 })
 
