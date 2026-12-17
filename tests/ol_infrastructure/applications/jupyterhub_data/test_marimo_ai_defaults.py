@@ -123,3 +123,38 @@ def test_a_server_the_user_disabled_or_deleted_stays_that_way(
     config.write_text(seeded[: seeded.index("[mcp")])
     after = seed(_defaults("bedrock/c"))
     assert "openmetadata" not in after.get("mcp", {}).get("mcpServers", {})
+
+
+def test_a_model_is_seeded_when_the_ai_tables_are_out_of_order(
+    config: Path, seed: Callable[..., dict[str, Any]]
+) -> None:
+    config.write_text(
+        '[ai]\nmax_tokens = 1\n\n[display]\ntheme = "dark"\n\n'
+        '[ai.open_ai]\nbase_url = "https://example.com"\n'
+    )
+    assert seed(_defaults("bedrock/a")) == {
+        **_defaults("bedrock/a"),
+        "ai": {
+            "max_tokens": 1,
+            "open_ai": {"base_url": "https://example.com"},
+            **_defaults("bedrock/a")["ai"],
+        },
+        "display": {"theme": "dark"},
+    }
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        'mcp.presets = ["context7"]\ndisplay.theme = "dark"\n\n[ai.models]\n',
+        '[mcp]\nmcpServers.docs.url = "https://example.com/mcp"\n',
+    ],
+)
+def test_a_config_tomlkit_would_damage_is_left_alone(
+    config: Path, seed: Callable[..., dict[str, Any]], existing: str
+) -> None:
+    config.write_text(existing)
+    with pytest.raises(ValueError, match="without damaging it"):
+        seed(_defaults("bedrock/a"))
+    assert config.read_text() == existing
+    assert [path.name for path in config.parent.iterdir()] == [config.name]
