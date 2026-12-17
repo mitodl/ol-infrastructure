@@ -1,10 +1,9 @@
 """Count each graph's version objects and print one logfmt line per graph.
 
-omnigraph 0.13's ``cleanup`` plans every object under a graph's ``_versions/``
-directories before it deletes anything, at 0.16 to 0.22s each on S3, and it
-never deletes a ``__manifest`` version (ModernRelay/omnigraph#644). QA and
-Production run no scheduled cleanup, so these counts only grow, and nothing
-else in the stack reports them. The Loki rules in
+omnigraph's ``cleanup`` opens every table version of a graph before it deletes
+anything, and it never deletes a ``__manifest`` version
+(ModernRelay/omnigraph#644). Production runs no scheduled cleanup, so its
+counts only grow, and nothing else in the stack reports them. The Loki rules in
 ``infrastructure/grafana_alerting/log_rules/omnigraph_versions.py`` read the
 lines this prints.
 
@@ -27,10 +26,9 @@ land there (omnigraph v0.18.0 release notes). The rules fold incarnations with
 ``max by (cluster, graph)``, so the alert labels do not change with it.
 
 ``manifest_versions`` is ``__manifest/_versions/`` plus every
-``__manifest/tree/<branch>/_versions/``: cleanup reads all of them and removes
-none. ``table_versions`` is every node and edge table's ``_versions/``, which
-cleanup can remove. ``versions`` is their sum, the count a cleanup plan pays
-for.
+``__manifest/tree/<branch>/_versions/``: cleanup removes none of them.
+``table_versions`` is every node and edge table's ``_versions/``, which cleanup
+can remove and which set how long ``--keep`` takes. ``versions`` is their sum.
 
 Runs in the ``amazon/aws-cli`` image, whose system ``python3`` (3.9 on
 Amazon Linux 2023) runs this and whose CLI lists the bucket with the pod's

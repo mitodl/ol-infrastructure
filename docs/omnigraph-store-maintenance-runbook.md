@@ -41,11 +41,11 @@ finishes, for every witan user. The command is in the server image (agent-kit
    waits for its pods to exit;
 3. force-unlocks the `serve` lock the server left;
 4. runs `optimize` on every graph in `cluster.yaml`, then on the days in
-   `omnigraph:cleanup_iso_weekdays` (default every day; Production and QA set
-   `[]`, so their windows only optimize) also
+   `omnigraph:cleanup_iso_weekdays` (default every day; Production sets
+   `[]`, so its window only optimizes) also
    `cleanup --older-than <cleanup_older_than>` (or `cleanup --keep
-   <cleanup_keep>` where `omnigraph:cleanup_keep` is set, CI only), force-unlocking
-   after each;
+   <cleanup_keep>` where `omnigraph:cleanup_keep` is set, CI and QA),
+   force-unlocking after each;
 5. scales the Deployment back to the replica count it found and releases the
    Lease.
 
@@ -122,15 +122,16 @@ heal on its own.
 
 A graph whose cleanup log says `` `omnigraph cleanup ... --graph <id> ...` did
 not finish in 600s `` night after night has more versions than one command can
-plan. Size it before you schedule the run. A cleanup costs 0.16 to 0.22s per
-object under the graph's `_versions/` directories, 0.19s on average
-(Production, 2026-10-20: 4,026s over 21,021 versions on six graphs). The
-count includes the commit manifests under `__manifest/`, which cleanup reads
-but never removes:
+plan. Size it before you schedule the run. On 0.18 `cleanup --keep 1` costs
+about 20s per graph plus 0.14s per table version (CI's windows, 2026-12-11 to
+12-17, on graphs of up to 621 table versions, so a larger graph is an
+extrapolation). One graph passes the 10 minute timeout at about 4,100 table
+versions. The commit manifests under `__manifest/` add nothing measurable, and
+cleanup never removes them. To count a graph's table versions:
 
 ```bash
 aws s3 ls --recursive s3://ol-data-witan-<env>/<storage_prefix>/graphs/<graph_dir>/ \
-  | grep -c '/_versions/'
+  | grep '/_versions/' | grep -vc '/__manifest/'
 ```
 
 The `omnigraph-version-census` CronJob runs the same listing every hour and
@@ -144,7 +145,16 @@ for every witan user until it ends. Announce it, and keep it clear of the
 03:20 window and the CI indexer's runs. Create a one-off Job from the CronJob
 with the window's limits raised. `activeDeadlineSeconds` has to stay above the
 window plus one command's timeout, or the deadline fires before the command
-closes its own window:
+closes its own window. The command runs `--keep 1` in every environment,
+whatever the stack sets: a graph's first `--older-than` cleanup also reads
+every commit manifest, and its cost on 0.18 is unmeasured. Where the stack
+sets no `cleanup_keep` (Production on 2026-12-17), the run ends the
+`query --snapshot` undelete for every earlier commit.
+
+Run it before deploying a change that turns nightly cleanup on, if any graph
+holds more than about 4,000 table versions. The window's 600s command timeout
+would stop that graph's cleanup every night with nothing deleted. It needs
+nothing from that change, because it sets its own retention.
 
 ```bash
 kubectl -n omnigraph create job omnigraph-backlog-cleanup \
@@ -154,18 +164,21 @@ kubectl -n omnigraph create job omnigraph-backlog-cleanup \
             if .name == "OMNIGRAPH_WINDOW_SECONDS" then .value = "5400"
             elif .name == "OMNIGRAPH_COMMAND_TIMEOUT_SECONDS" then .value = "1800"
             elif .name == "OMNIGRAPH_CLEANUP_ISO_WEEKDAY" then .value = "1,2,3,4,5,6,7"
-            elif .name == "OMNIGRAPH_CLEANUP_OLDER_THAN" then .value = "2d"
-            else . end)' \
+            else . end
+            | select(.name != "OMNIGRAPH_CLEANUP_OLDER_THAN"
+                     and .name != "OMNIGRAPH_CLEANUP_KEEP"))
+        | .spec.template.spec.containers[0].env
+            += [{"name": "OMNIGRAPH_CLEANUP_KEEP", "value": "1"}]' \
   | kubectl apply -f -
 kubectl -n omnigraph logs -f job/omnigraph-backlog-cleanup
 ```
 
-Size the command timeout at 0.22s per version plus headroom: 1800s covers
-about 8,000 versions on one graph, and the window has to hold the sum over
-every graph (all of Production was about 25,000 on 2026-10-21, about 90
-minutes at 0.22s). The example's 5400s window is too short for all of
-Production, so compute the window from the count summed over every graph, plus
-about a minute for the optimize pass, and raise the timeout, the window and
+Size the command timeout from the largest graph, with headroom: 1800s covers
+about 12,000 table versions. The window has to hold the sum over every graph
+plus the optimize pass, which took 7 to 9 minutes in QA and Production in
+December 2026. On 2026-12-17 that was about 40 minutes for QA (8,596 table
+versions on 28 graphs) and 105 for Production (36,815). The example's 5400s
+window is too short for all of Production, so raise the timeout, the window and
 `activeDeadlineSeconds` together: a deadline that fires mid-plan stops the run
 with nothing deleted. An image that predates
 comma lists in `OMNIGRAPH_CLEANUP_ISO_WEEKDAY` refuses `1,2,3,4,5,6,7` before
@@ -240,8 +253,9 @@ the graph.
 
 `cleanup` accepts `--keep <N>` and `--older-than <duration>`, and a graph
 commit either one retains survives. `--keep` counts commits per live branch,
-and the code graphs carry a branch per writer, so the window passes
-`--older-than` alone.
+and the code graphs carry a branch per writer, so the window's default is
+`--older-than` alone. CI and QA replace it with `--keep 1`, for the cost
+reasons below.
 
 The default, 2d, run every night, was chosen to fit the stop window in CI and
 QA, where commits are few. It no longer fits there. On format 14
@@ -253,16 +267,10 @@ branch) are planned too, and 0.13's cleanup never removes them: every delete
 marker under Production's council and ol-data-platform is a table version.
 They grow by one per commit. In Production on 2026-10-21 they were 11,800 of
 25,372 versions, about 2,240s of plan against a 1,500s window, and grew by
-about 1,500 a day, so no retention fits Production's window and its
-`omnigraph:cleanup_iso_weekdays` is `[]`. QA's is `[]` for the same reason on
-one graph: its code-bridge cleanup took 413s for 2,559 versions on 2026-10-21
-(0.16s each), the first night after a backlog run. With about 1,200 table
-versions retained at 2d its 2026-10-22 plan is about 3,150 versions (510s),
-and the indexer adds about 255 manifests a day, about 40s a night, so it would
-pass the 600s timeout around 2026-10-25. CI still has the nightly default,
-and its code-bridge had 4,744 versions on 2026-10-21, over the timeout
-already, so CI's window fails every night (and `WorkloadJobFailed*` fires)
-until CI gets a backlog run or `[]` too. Upstream: ModernRelay/omnigraph#1095.
+about 1,500 a day, so no age fit Production's window on 0.13 and its
+`omnigraph:cleanup_iso_weekdays` is `[]`. CI and QA clean up every night with
+[`omnigraph:cleanup_keep`](#omnigraphcleanup_keep---keep-1) instead, which
+does not read the manifests of commits it drops.
 
 witan's own code needs no older versions. Every live branch head is kept
 regardless of age, which covers witan-code's per-writer WIP views, and witan
@@ -275,26 +283,23 @@ Query latency is driven by fragment count, which the nightly optimize handles.
 
 ### `omnigraph:cleanup_keep` (`--keep 1`)
 
-The image's CLI carries a backport of ModernRelay/omnigraph#1188, so `cleanup
+Since 0.15 (ModernRelay/omnigraph#1188), `cleanup
 --keep N` with no `--older-than` takes each branch's commit numbers from the
 `_versions/` listing and reads only the commits it retains (each branch head,
 a non-main branch's base, merge bases and tags). The listing still grows with
 commits, but it reads no manifest for an older commit it drops, while
-`--older-than` reads one per older commit. Setting
+`--older-than` reads one per older commit. On a graph created at format 20
+that is only the commits since its last completed cleanup. Setting
 `omnigraph:cleanup_keep` switches the window to `--keep` alone; the stack
 refuses it together with `omnigraph:cleanup_older_than`, and the image refuses
 both env vars together, because with both cleanup reads every commit below
 the newest N and its plan grows as `--older-than`'s does.
 
-Moving off it has a cost. A `--keep 1` run deletes the table versions that
-only older commits pin, and those commits stay listed (#644). A later run that
-retains one of them refuses that table's sweep, and one refused table stops
-data-file deletion for every table in the graph on that run. Removing
-`omnigraph:cleanup_keep` (back to `cleanup_older_than`) refuses until the last
-`--keep 1` night is older than that age, about 2 nights at the default.
-Raising it refuses until each branch has that many newer commits, which on a
-quiet writer branch may be never. It also keeps no history between cleanup
-nights, so the `query --snapshot` undelete above lasts only until the next one.
+It keeps no history between cleanup nights, so the `query --snapshot` undelete
+above lasts only until the next one. Changing it later does not bring those
+commits back. On a graph created at format 20 a later `--older-than` or larger
+`--keep` runs normally and keeps commits from that point on. Before format 20
+it refused the table's sweep instead (#644).
 
 ## Reading a failed run
 
@@ -682,16 +687,17 @@ refuses `council`.
 
 `OmnigraphCleanupPlanOverBudgetWarning` (QA) and
 `OmnigraphCleanupPlanOverBudgetProdWarning` (Production) fire when the hourly
-census puts one graph past 16,364 `_versions/` objects, which at 0.22s each is
-over an hour of cleanup planning with the data tier stopped
+census puts one graph past 24,000 table versions, which at 0.15s each is an
+hour of `cleanup --keep 1` with the data tier stopped
 (`src/ol_infrastructure/infrastructure/grafana_alerting/log_rules/omnigraph_versions.py`).
-A [backlog run](#clearing-a-cleanup-backlog) at that size keeps every witan
-user offline for more than an hour and leaves `manifest_versions` where it was,
-because 0.13's cleanup never deletes them. So until upstream bounds cleanup
-planning (ModernRelay/omnigraph#644), we rebuild the graph instead of cleaning
-it (decided 2026-10-28). A rebuild deletes every version the graph has and
-refills it from source, which only works for a derived graph. council is not
-derived and waits for upstream.
+A [backlog run](#clearing-a-cleanup-backlog) clears them, council's included,
+but at that size it keeps every witan user offline for more than an hour. The
+alternative for a derived graph is the rebuild below, which deletes every
+version the graph has and refills it from source. council is not derived.
+
+Before the 0.18 rescale (December 2026) the alert counted the manifest versions
+too, at 0.13's 0.22s. Figures below dated October 2026 are versions of both
+kinds, against a threshold of 16,364.
 
 ### Is the graph derived
 
@@ -814,34 +820,26 @@ loaded at `version=1` at 00:19:13Z on 10-24.
 
 A rebuild resets the count, not the rate. Production's code-bridge was
 recreated at 00:36Z on 2026-10-24, and the census read 6,186 versions at
-19:41Z on 10-28, about 1,290 a day. If it keeps that average it crosses the
-threshold again around 2026-11-05, so expect to repeat this for a fast-growing
-graph until upstream ships.
+19:41Z on 10-28, about 1,290 a day. Expect a fast-growing graph to come back
+until scheduled cleanup is on there.
 
 ### If council fires
 
 Do not rebuild it. `omnigraph:withheld_graphs` refuses `council` at preview,
-because a rebuild would delete data nothing can put back. Per the 2026-10-28
-decision, council waits for upstream. [#6697](https://github.com/mitodl/ol-infrastructure/pull/6697) projected it would fire in
-Production around 2026-11-06, from its average of about 800 versions a day over
-2026-10-22 to 10-27. The census read 9,908 (4,906 of them manifest versions) at
-19:41Z on 10-28.
+because a rebuild would delete data nothing can put back. Clean it with a
+[backlog run](#clearing-a-cleanup-backlog) instead.
 
 1. Check that it is steady growth and not a writer in a loop. A loop shows as
    `OmnigraphVersionGrowthProdWarning` for council, or as a jump between census
    lines a day apart, and that alert's description says where to look.
 2. Leave it serving. The alert prices a cleanup; it does not report a serving
    failure.
-3. Check ModernRelay/omnigraph#644 and #1095 for a release. Upgrading to one
-   that bounds planning is the fix.
-4. While waiting, silence only that graph: a Grafana silence matching
+3. Plan the backlog run's outage, at least `table_versions` x 0.15s, over an
+   hour by then. The count drops to what the branch heads pin.
+4. Until then, silence only that graph: a Grafana silence matching
    `alertname=OmnigraphCleanupPlanOverBudgetProdWarning` and `graph=council`,
-   ending on the date someone will next check upstream. Do not raise the
-   threshold, because it covers every graph.
-5. If council has to be cleaned before upstream ships, the only way is
-   [a backlog run](#clearing-a-cleanup-backlog) with a planned outage of at
-   least `versions` x 0.22s, over an hour by then. It removes table versions
-   only, so the next plan never costs less than `manifest_versions` x 0.22s.
+   ending on the date of the run. Do not raise the threshold, because it covers
+   every graph.
 
 ## What this does not cover
 
