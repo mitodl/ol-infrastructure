@@ -16,6 +16,9 @@ changed the seeded value, while leaving users who picked their own model alone:
 - In a list, previously seeded entries the new defaults no longer contain are
   removed, and new ones are added. A default the user removed stays removed
   until the defaults change.
+- An MCP server is seeded, updated and left alone as a whole. Merging into one
+  the user wrote, or changed, would mix two servers' settings. One the user
+  deleted stays deleted.
 
 ``tomlkit`` is a marimo dependency, so it is present wherever marimo is.
 """
@@ -30,6 +33,7 @@ from typing import Any
 import tomlkit
 
 MARKER_NAME = ".ol-ai-defaults-applied.json"
+MCP_SERVERS_KEY = "mcpServers"
 
 
 def user_config_path() -> Path:
@@ -68,8 +72,9 @@ def apply_defaults(
         seeded = previous.get(key)
         if isinstance(value, dict):
             if key not in target:
-                target[key] = tomlkit.table()
-            apply_defaults(target[key], value, seeded or {})
+                target[key] = {}
+            merge = apply_mcp_servers if key == MCP_SERVERS_KEY else apply_defaults
+            merge(target[key], value, seeded or {})
         elif key not in target:
             target[key] = value
         elif isinstance(value, list):
@@ -80,6 +85,26 @@ def apply_defaults(
             current.extend(item for item in value if item not in current)
         elif seeded is not None and target[key] == seeded:
             target[key] = value
+
+
+def apply_mcp_servers(
+    target: Any, defaults: dict[str, Any], previous: dict[str, Any]
+) -> None:
+    """Seed the default MCP servers the user hasn't written, changed or deleted.
+
+    :param target: The config's ``mcpServers`` table, updated in place.
+    :type target: Any
+
+    :param defaults: The default servers, by name.
+    :type defaults: dict[str, Any]
+
+    :param previous: The default servers applied last time, by name.
+    :type previous: dict[str, Any]
+    """
+    for name, server in defaults.items():
+        # None on both sides for a server that is new here and to the user.
+        if target.get(name) == previous.get(name):
+            target[name] = server
 
 
 def write_atomically(path: Path, content: str) -> None:
