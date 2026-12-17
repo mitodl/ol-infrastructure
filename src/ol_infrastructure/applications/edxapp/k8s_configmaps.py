@@ -26,6 +26,13 @@ from ol_infrastructure.lib.pulumi_helper import StackInfo
 # edx.cms.core.default they held up Studio's short publish tasks.
 CMS_EXPORT_CELERY_QUEUE = "edx.cms.core.export"
 
+# The plugin's default of 10 minutes kills git exports of courses with thousands of
+# video transcripts, which are fetched from storage one at a time. Only raise this
+# once every CMS pod runs ol-openedx-git-auto-export 0.15.1 or later: older
+# releases lock a course's clone for 11 minutes whatever the limit, so a longer
+# export there can overlap the next export of the same course.
+GIT_AUTO_EXPORT_TIME_LIMIT_SECONDS = 30 * 60
+
 
 def uses_cms_export_queue(stack_info: StackInfo) -> bool:
     """Whether this stack routes exports to CMS_EXPORT_CELERY_QUEUE.
@@ -719,6 +726,10 @@ def create_k8s_configmaps(  # noqa: PLR0915
     if uses_cms_export_queue(stack_info):
         cms_general_config_content["GIT_AUTO_EXPORT_CELERY_QUEUE"] = (
             CMS_EXPORT_CELERY_QUEUE
+        )
+        # Only the dedicated export worker has a grace period long enough for it.
+        cms_general_config_content["GIT_AUTO_EXPORT_TIME_LIMIT"] = (
+            GIT_AUTO_EXPORT_TIME_LIMIT_SECONDS
         )
         cms_general_config_content["COURSE_EXPORT_CELERY_QUEUE"] = (
             CMS_EXPORT_CELERY_QUEUE
