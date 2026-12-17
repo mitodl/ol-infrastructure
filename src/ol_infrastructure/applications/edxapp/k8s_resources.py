@@ -22,6 +22,9 @@ from bridge.settings.openedx.types import (
     OpenEdxSupportedRelease,
 )
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
+from ol_infrastructure.applications.edxapp.e2e_course_cleanup import (
+    e2e_course_cleanup_jobs,
+)
 from ol_infrastructure.applications.edxapp.k8s_autoscaling import (
     build_cms_webapp_keda_config,
     build_lms_webapp_keda_config,
@@ -845,6 +848,19 @@ def create_k8s_resources(  # noqa: C901
             )
         )
 
+    # Daily deletion of the courses the end-to-end test job creates, on a stage
+    # that sets edxapp:e2e_course_cleanup (mitxonline QA). Same CMS-image pod as
+    # the reindex sweep, and the CMS celery sizing that sweep uses by default
+    # (its courseware_reindex_memory_* overrides don't apply here).
+    e2e_cleanup_jobs = e2e_course_cleanup_jobs(
+        edxapp_config,
+        resource_requests={
+            "cpu": resources_dict["celery"]["cms"]["cpu_request"],
+            "memory": resources_dict["celery"]["cms"]["memory_request"],
+        },
+        resource_limits={"memory": resources_dict["celery"]["cms"]["memory_limit"]},
+    )
+
     ############################################
     # lms deployment resources
     ############################################
@@ -1509,7 +1525,7 @@ def create_k8s_resources(  # noqa: C901
                     ["python", "manage.py", "cms", "migrate", "--noinput"],
                 ),
             ],
-            scheduled_jobs=courseware_reindex_jobs,
+            scheduled_jobs=[*courseware_reindex_jobs, *e2e_cleanup_jobs],
             webapp_keda_config=cms_webapp_keda_config,
             webapp_deployment_aliases=[
                 pulumi.Alias(
