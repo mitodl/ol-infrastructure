@@ -54,8 +54,8 @@ versions, about 1,200s.
 ``OmnigraphVersionGrowth*``: a graph that added more than 5,000 versions of
 either kind in 24 hours. That is 1.8x the largest single-graph day measured
 through 2026-10-27, and 3.4x council's largest. It catches a writer
-committing in a loop, which would otherwise show only as the budget rule
-firing days early.
+committing in a loop, which the budget rule shows late where nothing cleans up,
+and not at all where a nightly cleanup resets the count.
 
 The two compare different things: one the level, the other the slope. A graph
 can trip the growth rule long before the budget rule, and the budget rule

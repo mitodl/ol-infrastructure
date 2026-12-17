@@ -167,9 +167,7 @@ config:
   # takes about 20s per graph plus 0.14s per table version present, and the
   # commit manifests it never removes add nothing measurable (CI's fmt20
   # windows, 2026-12-11 to 12-17; maintenance.py below
-  # DEFAULT_CLEANUP_OLDER_THAN). Read that comment before changing this:
-  # removing it refuses cleanup's sweep for about 2 nights, and raising it can
-  # refuse indefinitely on a quiet branch.
+  # DEFAULT_CLEANUP_OLDER_THAN).
   omnigraph:cleanup_keep: 1
 secretsprovider: awskms://alias/infrastructure-secrets-qa
 encryptedkey: AQICAHjE+jMY5DL7M1LMYX6YgtMueHEDNg05lsdN5Z0zeGHyJgHdah3681q3jIoMB6EquY0xAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMQkBOIyzkj00xRzZ9AgEQgDvOaikBeNnKV3FG4ZgMGvt3MOO4WsufLhs1b/FFH28hvQEuaZnfrQ1oLOS4NHXINUEJweVvuqaQUVj9gg==
