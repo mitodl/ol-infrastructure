@@ -81,7 +81,7 @@ class Block:
     def describe(self) -> str:
         """Render the block as a short Slack line, with the reason escaped."""
         if self.source == "weekday":
-            return "no releases are finished on the last workday of the week"
+            return "no releases are finished on the days of the automatic block"
         parts = []
         if self.reason:
             parts.append(slack_text.escape(self.reason))
@@ -176,7 +176,16 @@ def decode(app: str, message: str) -> Block | None:
     """Deserialize a stored manual block, or None if it cannot be read."""
     try:
         data: Any = json.loads(message)
-        until = parse_until(data["until"]) if data.get("until") else None
+        raw_until = data["until"]
+        until = None
+        # Only an explicit null is an indefinite block; a date that cannot be
+        # read makes the whole record unreadable rather than open-ended.
+        if raw_until is not None:
+            if not isinstance(raw_until, str):
+                return None
+            until = parse_until(raw_until)
+            if until is None:
+                return None
         return Block(
             app,
             "",

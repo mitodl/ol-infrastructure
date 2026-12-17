@@ -119,4 +119,25 @@ def test_the_token_survives_storage_and_is_fresh_each_time():
 
 def test_a_stored_token_that_is_not_hex_is_ignored():
     stored = json.dumps({"until": None, "link": "", "token": "<!channel>"})
-    assert blocks.decode("a", stored).token == ""
+    block = blocks.decode("a", stored)
+    assert block is not None
+    assert block.token == ""
+
+
+@pytest.mark.parametrize(
+    "until", ["2026-02-30", "soon", "", 5, True, ["2026-12-20"], {"d": 1}]
+)
+def test_a_stored_date_that_cannot_be_read_makes_the_record_unreadable(until):
+    stored = json.dumps({"until": until, "link": "", "token": ""})
+    assert blocks.decode("a", stored) is None
+
+
+def test_a_record_without_an_until_key_is_unreadable():
+    assert blocks.decode("a", json.dumps({"link": ""})) is None
+
+
+def test_only_an_explicit_null_until_is_an_indefinite_block():
+    stored = json.dumps({"until": None, "link": "", "token": ""})
+    block = blocks.decode("a", stored)
+    assert block is not None
+    assert block.until is None

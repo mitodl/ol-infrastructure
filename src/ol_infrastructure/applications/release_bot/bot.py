@@ -733,7 +733,7 @@ async def _current_block(app_name, cfg) -> tuple[blocks.Block | None, str | None
             return None, (
                 f"❌ Not promoting `{app_name}`: its block record could not be "
                 f"read. Nothing promoted; `/doof unblock {app_name}` clears it "
-                "or `/doof block` replaces it."
+                f"or `/doof block {app_name}` replaces it."
             )
     return blocks.active_block(app_name, manual, blocks.today()), None
 
@@ -893,7 +893,7 @@ async def _cmd_unblock(repos, ack, respond, command, _context):
         await respond(f"✅ `{app_name}` is no longer blocked.")
     if blocks.weekday_block(app_name, blocks.today()):
         await respond(
-            "ℹ️ The automatic block for the last workday of the week still "  # noqa: RUF001
+            "ℹ️ The automatic weekday block still "  # noqa: RUF001
             "applies today."
         )
 
@@ -911,7 +911,7 @@ async def _list_blocks(repos, respond) -> None:
             lines.append(f"• `{app_name}`: {block.describe()}")
     if blocks.weekday_block("", blocks.today()):
         lines.append(
-            "• *All apps:* today is blocked from promotion (last workday of the week)."
+            "• *All apps:* today is blocked from promotion (automatic weekday block)."
         )
     await respond("\n".join(lines) if lines else "No release blocks are in force.")
 
