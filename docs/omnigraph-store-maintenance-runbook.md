@@ -146,8 +146,8 @@ for every witan user until it ends. Announce it, and keep it clear of the
 with the window's limits raised. `activeDeadlineSeconds` has to stay above the
 window plus one command's timeout, or the deadline fires before the command
 closes its own window. The command runs `--keep 1` in every environment,
-whatever the stack sets: `--older-than` also reads every commit manifest, and
-its cost on 0.18 is unmeasured. Where the stack sets no `cleanup_keep`
+whatever the stack sets: a graph's first `--older-than` cleanup also reads
+every commit manifest, and its cost on 0.18 is unmeasured. Where the stack sets no `cleanup_keep`
 (Production), the run ends the `query --snapshot` undelete for every earlier
 commit.
 
@@ -262,7 +262,7 @@ branch) are planned too, and 0.13's cleanup never removes them: every delete
 marker under Production's council and ol-data-platform is a table version.
 They grow by one per commit. In Production on 2026-10-21 they were 11,800 of
 25,372 versions, about 2,240s of plan against a 1,500s window, and grew by
-about 1,500 a day, so no age fits Production's window and its
+about 1,500 a day, so no age fit Production's window on 0.13 and its
 `omnigraph:cleanup_iso_weekdays` is `[]`. CI and QA clean up every night with
 [`omnigraph:cleanup_keep`](#omnigraphcleanup_keep---keep-1) instead, which
 does not read the manifests of commits it drops.
@@ -283,7 +283,8 @@ Since 0.15 (ModernRelay/omnigraph#1188), `cleanup
 `_versions/` listing and reads only the commits it retains (each branch head,
 a non-main branch's base, merge bases and tags). The listing still grows with
 commits, but it reads no manifest for an older commit it drops, while
-`--older-than` reads one per older commit. Setting
+`--older-than` reads one per older commit. On a graph created at format 20
+that is only the commits since its last completed cleanup. Setting
 `omnigraph:cleanup_keep` switches the window to `--keep` alone; the stack
 refuses it together with `omnigraph:cleanup_older_than`, and the image refuses
 both env vars together, because with both cleanup reads every commit below

@@ -152,7 +152,7 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 # table versions, and the plan grows by every commit, every night. In
 # Production on 2026-10-21 the manifests were 11,800 of 25,372 versions, about
 # 2,240s of plan before any table version, and grew by about 1,500 a day. No
-# retention fits that in the window (MAINTENANCE_WINDOW_SECONDS), so
+# age fit that in the window (MAINTENANCE_WINDOW_SECONDS) on 0.13, so
 # Production sets omnigraph:cleanup_iso_weekdays to [] and cleans up only in a
 # planned long run (the store-maintenance runbook's "Clearing a cleanup
 # backlog"). CI and QA set omnigraph:cleanup_keep instead, below.
@@ -169,16 +169,19 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 DEFAULT_CLEANUP_OLDER_THAN = "2d"
 
 # `omnigraph:cleanup_keep` replaces the age with a count, passed as `--keep N`
-# alone. Since 0.15 (ModernRelay/omnigraph#1188)
-# cleanup takes each branch's `__manifest` version numbers from the
-# `_versions/` listing. `--keep 1` then reads only what it retains (each
-# branch head, a non-main branch's base, merge bases and tags) and no manifest
-# for an older commit it drops. The listing still grows with commits, but the
-# per-commit manifest reads stop. `--older-than` still reads the commit time of
+# alone. Since 0.15 (ModernRelay/omnigraph#1188) cleanup takes each branch's
+# `__manifest` version numbers from the `_versions/` listing. `--keep 1` then
+# reads only what it retains (each branch head, a non-main branch's base, merge
+# bases and tags) and no manifest for an older commit it drops. The listing
+# still grows with commits, but the per-commit manifest reads stop.
+# `--older-than` still reads the commit time of
 # every other version, and cleanup never removes `__manifest` versions (#644),
-# so that set grows by one per commit. The two are never passed together: a cutoff makes
-# cleanup read every version below the newest N, so the pair's plan grows with
-# history as `--older-than` alone does, and the image refuses it.
+# so that set grows by one per commit. On a graph created at format 20 it is
+# only the commits since the last completed cleanup (omnigraph v0.18.0
+# collector.rs released_versions), so after one `--keep 1` run an age may fit
+# too. Nobody has measured that. The two are never passed together: a cutoff
+# makes cleanup read the versions below the newest N as `--older-than` alone
+# does, and the image refuses it.
 #
 # Measured on 0.18.0 (fmt20) from the S3 object and delete-marker times of CI's
 # windows, 2026-12-11 to 12-17: about 20s per graph plus 0.14s per table
@@ -502,7 +505,9 @@ DEFAULT_CLEANUP_ISO_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 # optimize took 50s (QA) and 57s (Production) for all 18 graphs. QA's cleanup
 # took 880s. Production's ran out: three graphs hit COMMAND_TIMEOUT_SECONDS and
 # four were never reached, on a weekly cleanup at 30d. What a cleanup costs is
-# set by how many versions are present, see DEFAULT_CLEANUP_OLDER_THAN. Graphs
+# set by how many versions are present, see DEFAULT_CLEANUP_OLDER_THAN. On 0.18
+# with 28 graphs, optimize-only windows took 7 to 9 minutes in QA and Production
+# over the 10 days to 2026-12-17, and CI's windows with cleanup 18 to 23. Graphs
 # a window did not reach are logged and fail the Job, and nothing is left
 # locked. The command optimizes every graph first and starts the cleanup pass
 # at a different graph each night, so a short window delays a graph's cleanup.

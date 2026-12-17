@@ -26,10 +26,9 @@ land there (omnigraph v0.18.0 release notes). The rules fold incarnations with
 ``max by (cluster, graph)``, so the alert labels do not change with it.
 
 ``manifest_versions`` is ``__manifest/_versions/`` plus every
-``__manifest/tree/<branch>/_versions/``: cleanup removes none of them, and only
-``--older-than`` reads the ones it drops. ``table_versions`` is every node and
-edge table's ``_versions/``, which cleanup can remove and which set how long
-``--keep`` takes. ``versions`` is their sum.
+``__manifest/tree/<branch>/_versions/``: cleanup removes none of them.
+``table_versions`` is every node and edge table's ``_versions/``, which cleanup
+can remove and which set how long ``--keep`` takes. ``versions`` is their sum.
 
 Runs in the ``amazon/aws-cli`` image, whose system ``python3`` (3.9 on
 Amazon Linux 2023) runs this and whose CLI lists the bucket with the pod's
