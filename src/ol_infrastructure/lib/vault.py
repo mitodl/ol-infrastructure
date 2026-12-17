@@ -321,9 +321,21 @@ def postgres_redacted_role_statements(
 
     `allowlist` maps public-schema table names to the columns the role may read.
     Grants go straight onto each per-credential user, with no shared group role,
-    so a column dropped from the allowlist is gone from the next credential. An
-    allowlisted column that no longer exists makes issuance fail, which fails
-    closed. Column grants, unlike views, don't block Django's DROP COLUMN.
+    so a column dropped from the allowlist is gone from credentials issued after
+    the change. Credentials already issued keep their grants until the lease
+    expires, which with the backend's default TTLs is months. An allowlisted
+    column that no longer exists makes issuance fail, which fails closed. Column
+    grants, unlike views, don't block Django's DROP COLUMN.
+
+    The read-only and timeout settings are role defaults that a session can
+    override with SET, so they don't enforce read-only access. PUBLIC can still
+    execute the large-object functions (lo_create, lo_from_bytea), CONNECT to
+    every other database on the instance, and on databases upgraded from before
+    PG15, CREATE in their public schema. DROP OWNED only cleans up the database
+    Vault is connected to. Revoking those PUBLIC privileges and shortening the
+    lease TTL have to ship with whatever wires this role into a database
+    backend. So does removing the developer policy's access to that backend's
+    readonly role, which reads every column.
     """
     if not allowlist:
         msg = "allowlist must name at least one table"
