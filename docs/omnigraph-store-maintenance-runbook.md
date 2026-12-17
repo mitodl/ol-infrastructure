@@ -147,9 +147,14 @@ with the window's limits raised. `activeDeadlineSeconds` has to stay above the
 window plus one command's timeout, or the deadline fires before the command
 closes its own window. The command runs `--keep 1` in every environment,
 whatever the stack sets: a graph's first `--older-than` cleanup also reads
-every commit manifest, and its cost on 0.18 is unmeasured. Where the stack sets no `cleanup_keep`
-(Production), the run ends the `query --snapshot` undelete for every earlier
-commit.
+every commit manifest, and its cost on 0.18 is unmeasured. Where the stack
+sets no `cleanup_keep` (Production on 2026-12-17), the run ends the
+`query --snapshot` undelete for every earlier commit.
+
+Run it before deploying a change that turns nightly cleanup on, if any graph
+holds more than about 4,000 table versions. The window's 600s command timeout
+would stop that graph's cleanup every night with nothing deleted. It needs
+nothing from that change, because it sets its own retention.
 
 ```bash
 kubectl -n omnigraph create job omnigraph-backlog-cleanup \

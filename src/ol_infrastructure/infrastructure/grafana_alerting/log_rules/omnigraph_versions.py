@@ -4,8 +4,10 @@ Written 2026-10-28, rescaled 2026-12-17 for omnigraph 0.18. ``cleanup --keep 1``
 opens every table version a graph holds before it deletes anything, and a
 cleanup whose plan outlasts its command timeout deletes nothing. Production
 sets ``omnigraph:cleanup_iso_weekdays: []``, so nothing cleans it on a schedule
-and nothing else reports how far behind it is. QA cleans up every night, so
-there a growing count means its cleanups are not finishing.
+and nothing else reports how far behind it is. QA cleans up every night. A
+cleanup that does not finish there fails the maintenance Job, so
+``WorkloadJobFailed*`` is the first signal, at about 4,100 table versions, and
+this rule only backs it up.
 
 The counts come from the ``omnigraph-version-census`` CronJob
 (applications/omnigraph/version_census.py), which lists the store hourly and
@@ -69,13 +71,14 @@ carries one series per distinct value set, and the outer ``max by`` folds them
 back to one per graph. That includes a 0.18 root's ``incarnation`` field, which
 changes on a cutover and on a remove-and-redeclare, so ``graph`` and the alert
 identity do not; with two roots of one graph listed, the rules read the larger
-rather than the sum. The 2h range keeps a sample through one missed hourly
-run. It is the highest count in the window, not the newest, so after a cleanup
-the budget rule reads the pre-cleanup count for up to 2h. The growth rule subtracts the same expression ``offset 1d``. A
-graph with no sample a day earlier has no match on the right and stays silent,
-and a cleanup makes the difference negative. Both comparisons leave the
-positive left-hand value on the row, which is what base.py's ``last(A) > 0``
-needs: the projected seconds for one, the versions added for the other.
+rather than the sum. The 2h range keeps a sample through one missed hourly run.
+It is the highest count in the window, not the newest, so after a cleanup the
+budget rule reads the pre-cleanup count for up to 2h. The growth rule subtracts
+the same expression ``offset 1d``. A graph with no sample a day earlier has no
+match on the right and stays silent, and a cleanup makes the difference
+negative. Both comparisons leave the positive left-hand value on the row, which
+is what base.py's ``last(A) > 0`` needs: the projected seconds for one, the
+versions added for the other.
 
 Both shapes were evaluated against the production Loki tenant on 2026-10-28
 with the CI indexer's ``scanned=`` count standing in for ``versions`` (no
@@ -137,8 +140,8 @@ _BUDGET_DESCRIPTION = (
     " server is stopped for that whole time, and a cleanup that outlasts its"
     " command timeout while planning deletes nothing. Production schedules no"
     " cleanup (omnigraph:cleanup_iso_weekdays: []). QA cleans up every night,"
-    " so there this means its cleanups are not finishing: read the last"
-    " omnigraph-maintenance Job's log. Read the counts with"
+    " so there this means its omnigraph-maintenance Job is not finishing that"
+    " graph: read the Job's log. Read the counts with"
     ' `{namespace="omnigraph", container="count-versions"} |='
     ' "graph={{ $labels.graph }} "`: cleanup reduces table_versions and never'
     " manifest_versions, which this rule does not count. Choices, downtime and"
@@ -152,9 +155,10 @@ _GROWTH_SUMMARY = (
 
 _GROWTH_DESCRIPTION = (
     "Graph {{ $labels.graph }} in cluster {{ $labels.cluster }} gained"
-    " {{ $values.B.Value }} `_versions/` objects in the last 24 hours. The largest single-graph day measured"
-    " before this rule was 2,739 (open-edx-plugins in Production,"
-    " 2026-10-27). Every graph commit adds one manifest version plus one per"
+    " {{ $values.B.Value }} `_versions/` objects in the last 24 hours. The"
+    " largest single-graph day measured before this rule was 2,739"
+    " (open-edx-plugins in Production, 2026-10-27). Every graph commit adds"
+    " one manifest version plus one per"
     " table it touched, so this is a writer committing far more often than"
     " usual: a CI indexer loop, a witan-code client re-indexing on every"
     " save, or a script. Compare the hourly counts with"
