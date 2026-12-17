@@ -146,6 +146,8 @@ def _openmetadata_roles_mapper(
     realm_id: Output[str],
     client_id: Output[str],
     opts: ResourceOptions,
+    *,
+    add_to_userinfo: bool,
 ) -> keycloak.openid.UserClientRoleProtocolMapper:
     """Add the user's ol-open_metadata-client roles to the client's tokens."""
     return keycloak.openid.UserClientRoleProtocolMapper(
@@ -159,8 +161,39 @@ def _openmetadata_roles_mapper(
         multivalued=True,
         add_to_id_token=True,
         add_to_access_token=True,
-        add_to_userinfo=True,
+        add_to_userinfo=add_to_userinfo,
         opts=opts,
+    )
+
+
+def _openmetadata_api_mappers(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    audience: Output[str],
+    opts: ResourceOptions,
+) -> None:
+    """Let the client's ID token be used on OpenMetadata's API as the user.
+
+    OpenMetadata takes a Keycloak token only if its audience names
+    ol-open_metadata-client, and reads the user's roles from its `roles` claim,
+    taking a missing claim as no roles. So no token should have the audience
+    without the claim. Only the ID token gets the audience here, but the claim
+    goes in both: Keycloak's default `roles` scope already puts the audience in
+    the access token of anyone with an ol-open_metadata-client role.
+    """
+    roles_mapper = _openmetadata_roles_mapper(
+        resource_prefix, realm_id, client_id, opts, add_to_userinfo=False
+    )
+    keycloak.openid.AudienceProtocolMapper(
+        f"{resource_prefix}-openmetadata-audience-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-audience",
+        included_client_audience=audience,
+        add_to_id_token=True,
+        add_to_access_token=False,
+        opts=opts.merge(ResourceOptions(depends_on=[roles_mapper])),
     )
 
 
@@ -604,6 +637,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ol_data_platform_realm.id,
         ol_data_platform_openmetadata_client.id,
         resource_options,
+        add_to_userinfo=True,
     )
     # Every user holds DataConsumer through the realm's default roles, so the
     # claim is never omitted and losing a realm role takes its OpenMetadata
@@ -1181,38 +1215,20 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
 
     # marimo's AI assistant calls OpenMetadata's MCP endpoint with the hub's ID
     # token (ol-data-platform packages/ol-notebook openmetadata_mcp.py).
-    # OpenMetadata takes a Keycloak token only if its audience names
-    # ol-open_metadata-client, and reads the user's roles from its `roles` claim,
-    # taking a missing claim as no roles. So the two mappers go together, and the
-    # claim has to match the one ol-open_metadata-client sends.
-    keycloak.openid.AudienceProtocolMapper(
-        "ol-data-platform-marimo-client-openmetadata-audience-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_client.id,
-        name="openmetadata-audience",
-        included_client_audience=ol_data_platform_openmetadata_client.client_id,
-        add_to_id_token=True,
-        add_to_access_token=True,
-        # The claim first, so no ID token has the audience without it.
-        opts=resource_options.merge(
-            ResourceOptions(
-                depends_on=[
-                    _openmetadata_roles_mapper(
-                        "ol-data-platform-marimo-client",
-                        ol_data_platform_realm.id,
-                        ol_data_platform_marimo_client.id,
-                        resource_options,
-                    )
-                ]
-            )
-        ),
+    _openmetadata_api_mappers(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        ol_data_platform_openmetadata_client.client_id,
+        resource_options,
     )
 
     # ol-marimo-app-client: the APISIX openid-connect client for the published
     # apps host (applications/marimo_data). APISIX forwards the viewer's access
     # token to the app, which logs in to StarRocks with it as the viewer, and
-    # StarRocks passes it on to Gravitino, so it carries the same claims as
-    # ol-marimo-client.
+    # StarRocks passes it on to Gravitino, so it carries the same StarRocks and
+    # Gravitino claims as ol-marimo-client. It has none for OpenMetadata, which
+    # published apps don't call.
     ol_data_platform_marimo_app_client = keycloak.openid.Client(
         "ol-data-platform-marimo-app-client",
         name="ol-data-platform-marimo-app-client",
