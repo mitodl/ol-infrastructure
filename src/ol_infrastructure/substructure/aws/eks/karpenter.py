@@ -31,7 +31,7 @@ CN_ROOT_VOLUME_SIZE = "50Gi"
 
 
 class DisruptionWindow(BaseModel):
-    """A daily stretch in which Karpenter replaces no node of a NodePool."""
+    """A recurring stretch in which a disruption budget holds a NodePool's nodes."""
 
     # Cron, in UTC.
     schedule: str
@@ -77,8 +77,13 @@ class StarRocksCnNodePoolConfig(BaseModel):
     instance_types: list[str] = Field(min_length=1)
     cpu_limit: int = Field(gt=0)
     memory_limit: str
-    # Karpenter disrupts no CN node while any of these windows is open.
+    # Karpenter removes no empty CN node while any of these windows is open, so
+    # the nodes the CN autoscaler frees mid-build stay up for its next scale-out.
     build_windows: list[DisruptionWindow] = Field(min_length=1)
+    # Karpenter replaces no drifted CN node while any of these windows is open.
+    # Heavy StarRocks work runs at any hour, so these cover the whole week but
+    # a maintenance slot, which is when AMI updates reach the CN nodes.
+    drift_hold_windows: list[DisruptionWindow] = Field(min_length=1)
 
 
 def extract_version(ami_name: str) -> str:
@@ -778,7 +783,8 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                     # Expiry ignores disruption budgets (Karpenter deletes the
                     # NodeClaim once expireAfter passes), so a timed expiry could
                     # land mid-build. AMI updates still replace these nodes, as
-                    # drift, which the budget below holds outside the window.
+                    # drift, which the budget below holds outside the
+                    # maintenance slot.
                     "expireAfter": "Never",
                     # A CN stops gracefully within its pod's grace period, so an
                     # hour is only the backstop for a drain that never finishes.
@@ -814,15 +820,25 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                 "consolidateAfter": "10m",
                 "budgets": [
                     # StarRocks places a query's fragments when it schedules the
-                    # query, so replacing a node mid-build fails every query
-                    # running on it. Drift and emptiness wait for the window to
-                    # close. Repair (Unhealthy) does not: a frozen CN is already
-                    # failing its queries, and an unscoped budget would hold it
-                    # Ready=Unknown until the window ends.
+                    # query, so replacing a node fails every query running on
+                    # it. Drift waits for the maintenance slot the drift hold
+                    # windows leave open, and emptiness for the build windows to
+                    # close. Repair (Unhealthy) does not wait: a frozen CN is
+                    # already failing its queries, and an unscoped budget would
+                    # hold it Ready=Unknown until the window ends.
                     *(
                         {
                             "nodes": "0",
-                            "reasons": ["Drifted", "Empty"],
+                            "reasons": ["Drifted"],
+                            "schedule": window.schedule,
+                            "duration": window.duration,
+                        }
+                        for window in nodepool_config.drift_hold_windows
+                    ),
+                    *(
+                        {
+                            "nodes": "0",
+                            "reasons": ["Empty"],
                             "schedule": window.schedule,
                             "duration": window.duration,
                         }
