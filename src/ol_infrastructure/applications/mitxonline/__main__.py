@@ -168,7 +168,7 @@ mitxonline_bucket_name = f"ol-mitxonline-app-{stack_info.env_suffix}"
 # public-read (hq#13287 item 1; mit-learn and learn-ai run the same pattern).
 # They are staged on Production so that signing is live before the bucket is
 # restricted, which avoids a window where cache misses fail:
-#   1. signing, the /media/ custom domain and blocked public ACLs (this stage);
+#   1. signing, the /media/ custom domain and blocked public ACLs (done, #7515);
 #   2. the bucket policy is restricted to the signer, keeping `original_images/*`
 #      and `documents/*` public for the issued verifiable credentials, which embed
 #      unsigned S3 URLs (this stage).
