@@ -65,6 +65,14 @@ async function signUp(page: Page, email: string, password: string): Promise<void
   // context's localStorage, and that is what lets the enrollment resume.
   await page.goto(link as string)
 
+  // Keycloak can interpose an explicit email-validation confirmation page
+  // after the action-token link. Continue to the pending required action when
+  // that confirmation is shown; some flows go straight to the password form.
+  const proceed = page.getByRole("link", { name: /Click here to proceed/i })
+  if (await proceed.isVisible()) {
+    await proceed.click()
+  }
+
   await expect(page.getByRole("heading", { name: "Create a new password" })).toBeVisible()
   await page.getByLabel(/^New Password/i).fill(password)
   await page.getByLabel(/^Confirm password/i).fill(password)
