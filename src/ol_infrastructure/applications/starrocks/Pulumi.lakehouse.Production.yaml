@@ -23,9 +23,6 @@ config:
     # constant G1GC mark cycles that stole CPU and timed out the 1s liveness
     # probe. Ref: https://docs.starrocks.io/docs/faq/fe_mem_faq/
     jvm_heap_mb: 18432
-    # Raise optimizer timeout to tolerate slow AWS Glue metadata responses.
-    # StarRocks default is 3000 ms.
-    planner_optimize_timeout_ms: 30000
     storage: 100Gi
     log_storage: 100Gi
   starrocks:use_be: "false"

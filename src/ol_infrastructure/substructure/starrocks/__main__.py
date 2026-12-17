@@ -153,9 +153,10 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     does not exist, StarRocks turns remote spill off and
 #     disable_spill_to_local_disk with it, so spill goes local again.
 SPILL_STORAGE_VOLUME = "spill_volume"
+PLANNER_OPTIMIZE_TIMEOUT_MS = 30_000
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
-    "session.new_planner_optimize_timeout": "30000",
+    "session.new_planner_optimize_timeout": str(PLANNER_OPTIMIZE_TIMEOUT_MS),
     "session.enable_spill_to_remote_storage": "true",
     "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
     "session.disable_spill_to_local_disk": "true",
@@ -529,6 +530,32 @@ mv_rewrite_globals_cmd = command.local.Command(
         "STARROCKS_SQL": "SET GLOBAL enable_materialized_view_rewrite = false;",
         # SessionVariable.java default on branch-4.1.
         "STARROCKS_DELETE_SQL": "SET GLOBAL enable_materialized_view_rewrite = true;",
+    },
+    # No triggers, for the reason on query_queue_cmd.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
+
+# The batch users' planner limit, for every other session too (Superset,
+# ol-analytics-api, OIDC logins). It is a session variable, so fe.conf can't set it.
+# With MV rewrite off, what still hits the 3 s default on production is a lookup in
+# information_schema.tables (mostly Superset's), which lists the Glue schema while
+# planning: 31 of those failed from 2026-12-14 to 2026-12-17, and nothing else did.
+# A connection opened before this runs keeps 3 s until it reconnects.
+planner_timeout_global_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-planner-timeout-global",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": (
+            f"SET GLOBAL new_planner_optimize_timeout = {PLANNER_OPTIMIZE_TIMEOUT_MS};"
+        ),
+        # SessionVariable.java default on branch-4.1.
+        "STARROCKS_DELETE_SQL": "SET GLOBAL new_planner_optimize_timeout = 3000;",
     },
     # No triggers, for the reason on query_queue_cmd.
     opts=ResourceOptions(
