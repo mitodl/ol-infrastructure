@@ -6307,3 +6307,126 @@ async def test_a_release_ready_while_unblocked_gets_no_comment(repos, monkeypatc
     monkeypatch.setattr(bot.github, "comment_on_issue", comments)
     await bot._note_block_on_issue("my-app", repos["my-app"], _block_issue())
     comments.assert_not_called()
+
+
+async def test_block_modal_metadata_stays_small_for_a_long_unicode_reason(repos):
+    await bot._cmd_block(
+        repos, AsyncMock(), AsyncMock(), _command("my-app " + "漢" * 500), {}
+    )
+    body = _promote_body()
+    body["trigger_id"] = "T1"
+    client = AsyncMock()
+    await bot._handle_promote_button(repos, AsyncMock(), body, AsyncMock(), client)
+    view = client.views_open.await_args.kwargs["view"]
+    assert len(view["private_metadata"]) < 3000
+
+
+async def test_modal_submit_refuses_a_replacement_block_with_the_same_date(
+    repos, promotable
+):
+    cmd = "my-app until 2026-12-20 "
+    await bot._cmd_block(
+        repos, AsyncMock(), AsyncMock(), _command(cmd + "first reason"), {}
+    )
+    client = AsyncMock()
+    await bot._handle_promote_button(
+        repos, AsyncMock(), dict(_promote_body(), trigger_id="T1"), AsyncMock(), client
+    )
+    view = client.views_open.await_args.kwargs["view"]
+    await bot._cmd_block(
+        repos, AsyncMock(), AsyncMock(), _command(cmd + "second reason"), {}
+    )
+    submitted = {
+        "private_metadata": view["private_metadata"],
+        "state": {"values": {"override_phrase": {"phrase": {"value": "I'm sure"}}}},
+    }
+    await bot._handle_block_override(
+        repos, AsyncMock(), {"user": {"id": "U1"}}, client, submitted
+    )
+    promotable.assert_not_called()
+    assert "changed while you were confirming" in str(
+        client.chat_postMessage.await_args.kwargs["text"]
+    )
+
+
+@pytest.mark.parametrize("change", ["unblock", "replace"])
+async def test_the_link_is_not_saved_over_a_block_changed_meanwhile(
+    repos, monkeypatch, release_block_store, change
+):
+    link = "https://mit.slack.com/archives/C123/p12"
+    comments = AsyncMock()
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_block_issue()])
+    )
+
+    async def post(_channel, _text):
+        # What lands while the Slack request is in flight.
+        if change == "unblock":
+            release_block_store.pop("my-app")
+        else:
+            release_block_store["my-app"] = json.dumps(
+                {"until": None, "link": "", "token": "ab" * 8}
+            )
+        return link
+
+    monkeypatch.setattr(bot, "_post_with_permalink", post)
+    await bot._cmd_block(
+        repos,
+        AsyncMock(),
+        AsyncMock(),
+        dict(_command("my-app hold"), channel_id="C"),
+        {},
+    )
+    if change == "unblock":
+        assert release_block_store == {}
+    else:
+        assert json.loads(release_block_store["my-app"])["link"] == ""
+    comments.assert_not_called()
+
+
+async def test_one_failing_block_comment_does_not_stop_the_rest(repos, monkeypatch):
+    issues = [dict(_block_issue(), number=n) for n in (7, 8)]
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=issues)
+    )
+    comments = AsyncMock(side_effect=[RuntimeError("boom"), None])
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    block = bot.blocks.Block("my-app", "", None, "", "manual", "ab" * 8)
+    await bot._comment_block_on_release_issues("my-app", repos["my-app"], block)
+    assert [c.args[1] for c in comments.await_args_list] == [7, 8]
+
+
+def _ready_issue():
+    return {
+        "number": 1,
+        "title": "Release my-app",
+        "url": "https://github.com/mitodl/my-app/issues/1",
+        "body": "## Release 2026.9.1.1\n\n- [x] **A** (#1) by alice@example.com",
+        "labels": ["release"],
+    }
+
+
+@pytest.mark.parametrize(("label_fails", "commented"), [(False, True), (True, False)])
+async def test_the_block_comment_waits_for_the_ready_label(
+    repos, monkeypatch, release_block_store, label_fails, commented
+):
+    release_block_store["my-app"] = json.dumps(
+        {"until": None, "link": "", "token": "ab" * 8}
+    )
+    monkeypatch.setattr(
+        bot.github, "open_release_issues", AsyncMock(return_value=[_ready_issue()])
+    )
+    monkeypatch.setattr(
+        bot.github,
+        "add_issue_label",
+        AsyncMock(side_effect=RuntimeError("boom") if label_fails else None),
+    )
+    comments = AsyncMock()
+    monkeypatch.setattr(bot.github, "comment_on_issue", comments)
+    app = MagicMock()
+    app.client.chat_postMessage = AsyncMock()
+
+    await bot._notify_ready_to_promote(app, repos)
+
+    assert bool(comments.await_count) is commented

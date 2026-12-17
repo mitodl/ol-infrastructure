@@ -69,10 +69,16 @@ def test_github_rendering_has_the_link_but_not_the_reason():
     assert block.describe_plain() == f"no end date; details: {link}"
 
 
-def test_stored_block_holds_only_the_date_and_link():
+def test_stored_block_holds_only_the_date_link_and_token():
     link = "https://mit.slack.com/archives/C1/p2"
-    block = blocks.Block("a", "secret reason", dt.date(2026, 12, 20), link, "manual")
-    assert json.loads(blocks.encode(block)) == {"until": "2026-12-20", "link": link}
+    block = blocks.Block(
+        "a", "secret reason", dt.date(2026, 12, 20), link, "manual", "ab" * 8
+    )
+    assert json.loads(blocks.encode(block)) == {
+        "until": "2026-12-20",
+        "link": link,
+        "token": "ab" * 8,
+    }
 
 
 @pytest.mark.parametrize(
@@ -87,3 +93,30 @@ def test_only_a_slack_link_is_read_from_a_stored_block(link):
 def test_invalid_weekdays_keep_the_friday_block(monkeypatch, value):
     monkeypatch.setenv("BLOCK_WEEKDAYS", value)
     assert blocks.weekday_block("a", dt.date(2026, 12, 11)) is not None
+
+
+def test_blocks_with_the_same_date_and_link_have_different_fingerprints():
+    link = "https://mit.slack.com/archives/C1/p1"
+    first = blocks.Block("a", "x", dt.date(2026, 12, 20), link, "manual", "aa" * 8)
+    second = blocks.Block("a", "y", dt.date(2026, 12, 20), link, "manual", "bb" * 8)
+    assert blocks.fingerprint(first) != blocks.fingerprint(second)
+
+
+def test_fingerprint_has_a_fixed_length():
+    link = "https://mit.slack.com/archives/C1/p1"
+    short = blocks.Block("a", "", None, "", "manual", blocks.new_token())
+    long = blocks.Block(
+        "a", "漢" * 500, dt.date(2026, 12, 20), link, "manual", "a" * 32
+    )
+    assert len(blocks.fingerprint(short)) == len(blocks.fingerprint(long)) == 16
+
+
+def test_the_token_survives_storage_and_is_fresh_each_time():
+    block = blocks.Block("a", "", None, "", "manual", blocks.new_token())
+    assert blocks.decode("a", blocks.encode(block)).token == block.token
+    assert blocks.new_token() != blocks.new_token()
+
+
+def test_a_stored_token_that_is_not_hex_is_ignored():
+    stored = json.dumps({"until": None, "link": "", "token": "<!channel>"})
+    assert blocks.decode("a", stored).token == ""

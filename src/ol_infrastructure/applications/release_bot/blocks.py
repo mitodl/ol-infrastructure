@@ -7,10 +7,12 @@ one on the last workday of the week (Friday), which covers every app.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -24,6 +26,7 @@ OVERRIDE_PHRASE = "I'm sure"
 log = logging.getLogger(__name__)
 _TIMEZONE = ZoneInfo("America/New_York")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TOKEN_RE = re.compile(r"^[0-9a-f]{0,32}$")
 # A tag in a public repo is writable by anyone with push access, so only a
 # plain Slack URL is ever rendered from one.
 _SLACK_LINK_RE = re.compile(r"^https://[A-Za-z0-9.-]+\.slack\.com/[A-Za-z0-9/_?=&.-]+$")
@@ -62,6 +65,9 @@ class Block:
     until: date | None
     link: str
     source: Literal["manual", "weekday"]
+    # Random and opaque, fresh for every `/doof block`: tells one block from
+    # its replacement even when the date and link match.
+    token: str = ""
 
     def describe_plain(self) -> str:
         """Render the block for GitHub: the date and the Slack link, no reason."""
@@ -141,19 +147,29 @@ def active_block(app: str, manual: Block | None, on: date) -> Block | None:
     return weekday_block(app, on)
 
 
+def new_token() -> str:
+    """Return a fresh opaque ID for a newly set block."""
+    return secrets.token_hex(8)
+
+
 def encode(block: Block) -> str:
     """Serialize a manual block for storage."""
     return json.dumps(
         {
             "until": block.until.isoformat() if block.until else None,
             "link": block.link,
+            "token": block.token,
         }
     )
 
 
 def fingerprint(block: Block) -> str:
-    """Identify a block by what it says, so a replaced one can be told apart."""
-    return f"{block.source}:{encode(block)}"
+    """Identify a block with a fixed-length digest, so a replaced one is told apart.
+
+    Fixed length because it travels in Slack's 3000-character private_metadata.
+    """
+    digest = hashlib.sha256(f"{block.source}:{encode(block)}".encode()).hexdigest()
+    return digest[:16]
 
 
 def decode(app: str, message: str) -> Block | None:
@@ -167,6 +183,7 @@ def decode(app: str, message: str) -> Block | None:
             until,
             link if _SLACK_LINK_RE.match(link := str(data.get("link", ""))) else "",
             "manual",
+            token if _TOKEN_RE.match(token := str(data.get("token", ""))) else "",
         )
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

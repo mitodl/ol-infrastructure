@@ -763,7 +763,7 @@ async def _cmd_block(repos, ack, respond, command, context):
     if until is not None and until < blocks.today():
         await _refuse(respond, f"`{until.isoformat()}` is already past.")
         return
-    block = blocks.Block(app_name, reason, until, "", "manual")
+    block = blocks.Block(app_name, reason, until, "", "manual", blocks.new_token())
     async with _app_lock(app_name):
         try:
             await github.set_release_block(cfg.repo, app_name, blocks.encode(block))
@@ -785,12 +785,28 @@ async def _cmd_block(repos, ack, respond, command, context):
         await respond(message)
         return
     block = replace(block, link=link)
+    if await _save_block_link(app_name, cfg, block):
+        await _comment_block_on_release_issues(app_name, cfg, block)
+
+
+async def _save_block_link(app_name, cfg, block) -> bool:
+    """Store *block* with its Slack link; False if it was lifted or replaced.
+
+    The Slack post took time: an `/doof unblock` or a newer `/doof block` may
+    have landed since, and the link must not resurrect or overwrite it.
+    """
     async with _app_lock(app_name):
         try:
+            stored = await github.get_release_block(cfg.repo, app_name)
+            current = blocks.decode(app_name, stored) if stored else None
+            if current is None or current.token != block.token:
+                log.info("Block of %s changed before its link was saved", app_name)
+                return False
             await github.set_release_block(cfg.repo, app_name, blocks.encode(block))
         except Exception:
             log.exception("Failed to record the Slack link of %s's block", app_name)
-    await _comment_block_on_release_issues(app_name, cfg, block)
+            return False
+    return True
 
 
 async def _post_with_permalink(channel: str | None, text: str) -> str | None:
@@ -839,12 +855,21 @@ async def _comment_block_on_release_issues(app_name, cfg, block) -> None:
     what Doof governs.
     """
     try:
-        for issue in await github.open_release_issues(cfg.repo):
+        issues = await github.open_release_issues(cfg.repo)
+    except Exception:
+        log.exception("Failed to list %s's release issues for its block", app_name)
+        return
+    for issue in issues:
+        try:
             await github.comment_on_issue(
                 cfg.repo, issue["number"], _block_issue_comment(block)
             )
-    except Exception:
-        log.exception("Failed to note %s's block on its release issue", app_name)
+        except Exception:
+            log.exception(
+                "Failed to note %s's block on release issue #%s",
+                app_name,
+                issue["number"],
+            )
 
 
 async def _cmd_unblock(repos, ack, respond, command, _context):
@@ -874,7 +899,9 @@ async def _cmd_unblock(repos, ack, respond, command, _context):
 
 async def _list_blocks(repos, respond) -> None:
     apps = sorted((name, cfg) for name, cfg in repos.items() if cfg.release_workflow)
-    results = await asyncio.gather(*(_current_block(name, cfg) for name, cfg in apps))
+    # One at a time: every call shares the one PyGithub client, which is not
+    # promised to be safe under concurrent use.
+    results = [await _current_block(name, cfg) for name, cfg in apps]
     lines = []
     for (app_name, _), (block, error) in zip(apps, results, strict=True):
         if error:
@@ -2778,7 +2805,7 @@ def _ready_to_promote_blocks(
     ]
 
 
-async def _notify_ready_to_promote(app, repos) -> bool:
+async def _notify_ready_to_promote(app, repos) -> bool:  # noqa: C901
     """Notify Slack for any open release issue whose checklist is now fully checked.
 
     Marks each notified issue with `github.PROMOTE_READY_LABEL` so repeated
@@ -2843,7 +2870,6 @@ async def _notify_ready_to_promote(app, repos) -> bool:
                     "Failed to send ready-to-promote notification for %s", app_name
                 )
                 continue
-            await _note_block_on_issue(app_name, cfg, issue)
             # The mention has been delivered. Dropping it here keeps a failed
             # add_issue_label below -- which leaves the issue eligible on
             # every 120s poll -- from re-pinging the same person on each
@@ -2868,6 +2894,10 @@ async def _notify_ready_to_promote(app, repos) -> bool:
                     github.PROMOTE_READY_LABEL,
                     issue["number"],
                 )
+            else:
+                # After the label sticks, so a label that keeps failing cannot
+                # add a block comment to the issue on every poll.
+                await _note_block_on_issue(app_name, cfg, issue)
     return ok
 
 

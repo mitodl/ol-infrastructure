@@ -1783,3 +1783,85 @@ def test_build_auth_reads_the_env_vars_named_by_prefix(monkeypatch):
     monkeypatch.setenv("SECURITY_FIXES_GITHUB_APP_INSTALLATION_ID", "2")
     with pytest.raises(RuntimeError, match="SECURITY_FIXES_GITHUB_APP_PRIVATE_KEY"):
         github._build_auth("SECURITY_FIXES_GITHUB_APP")
+
+
+# ---------------------------------------------------------------------------
+# Release blocks
+# ---------------------------------------------------------------------------
+
+
+class _BlockRefsRepo(_RefsRepo):
+    """Refs plus the annotated tags that carry a block's message."""
+
+    def __init__(self, *names, tag_messages=None):
+        super().__init__(*names)
+        self.tag_messages = tag_messages or {}
+        self.created_tags: list[tuple[str, str, str]] = []
+        self.created_refs: list[tuple[str, str]] = []
+        for ref in self.refs:
+            ref.object = SimpleNamespace(
+                type="tag" if ref.ref in self.tag_messages else "commit",
+                sha=f"sha-{ref.ref}",
+            )
+            ref.edit = Mock()
+
+    def get_commits(self):
+        return [SimpleNamespace(sha="head-sha")]
+
+    def get_git_tag(self, sha):
+        return SimpleNamespace(message=self.tag_messages[sha.removeprefix("sha-")])
+
+    def create_git_tag(self, name, message, sha, kind):
+        assert kind == "commit"
+        self.created_tags.append((name, message, sha))
+        return SimpleNamespace(sha="new-tag-sha")
+
+    def create_git_ref(self, ref, sha):
+        self.created_refs.append((ref, sha))
+
+
+def test_get_release_block_returns_the_tag_message(fake_repo):
+    name = "refs/tags/release-block/app"
+    fake_repo(_BlockRefsRepo(name, tag_messages={name: '{"until": null}'}))
+    assert github._get_release_block_sync("mitodl/thing", "app") == '{"until": null}'
+
+
+def test_get_release_block_is_none_when_unblocked(fake_repo):
+    fake_repo(_BlockRefsRepo("refs/tags/2026.9.1.1"))
+    assert github._get_release_block_sync("mitodl/thing", "app") is None
+
+
+def test_get_release_block_matches_the_exact_app_name(fake_repo):
+    """`app` must not pick up the block of `app-two`, which shares its prefix."""
+    name = "refs/tags/release-block/app-two"
+    fake_repo(_BlockRefsRepo(name, tag_messages={name: "{}"}))
+    assert github._get_release_block_sync("mitodl/thing", "app") is None
+
+
+def test_a_lightweight_block_tag_reads_as_an_empty_message(fake_repo):
+    """The bot treats this as an unreadable block, which still blocks."""
+    fake_repo(_BlockRefsRepo("refs/tags/release-block/app"))
+    assert github._get_release_block_sync("mitodl/thing", "app") == ""
+
+
+def test_set_release_block_creates_the_tag_when_none_exists(fake_repo):
+    repo = fake_repo(_BlockRefsRepo())
+    github._set_release_block_sync("mitodl/thing", "app", "{}")
+    assert repo.created_tags == [("release-block/app", "{}", "head-sha")]
+    assert repo.created_refs == [("refs/tags/release-block/app", "new-tag-sha")]
+
+
+def test_set_release_block_moves_an_existing_tag_in_place(fake_repo):
+    repo = fake_repo(_BlockRefsRepo("refs/tags/release-block/app"))
+    github._set_release_block_sync("mitodl/thing", "app", "{}")
+    repo.refs[0].edit.assert_called_once_with("new-tag-sha", force=True)
+    assert repo.created_refs == []
+
+
+def test_clear_release_block_deletes_only_that_apps_tag(fake_repo):
+    repo = fake_repo(
+        _BlockRefsRepo("refs/tags/release-block/app", "refs/tags/release-block/other")
+    )
+    assert github._clear_release_block_sync("mitodl/thing", "app") is True
+    assert [r.ref for r in repo.refs] == ["refs/tags/release-block/other"]
+    assert github._clear_release_block_sync("mitodl/thing", "app") is False
