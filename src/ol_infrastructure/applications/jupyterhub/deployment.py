@@ -225,13 +225,27 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
+    # Once the public name resolves to Fastly, APISIX needs no certificate for
+    # it: Fastly connects with SNI <origin name>.  Nor could one renew, since
+    # Fastly validates its own certificate with a CNAME at
+    # _acme-challenge.<public name>, where cert-manager's DNS-01 needs a TXT
+    # record.  Rolling back the cutover brings this certificate back, and it
+    # will only issue once that CNAME is gone.
+    if not (origin_domain and jupyterhub_deployment_config.get("fastly_cutover")):
+        OLCertManagerCert(
+            f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
+            cert_config=OLCertManagerCertConfig(
+                application_name=base_name,
+                k8s_namespace=namespace,
+                k8s_labels=application_labels,
+                create_apisixtls_resource=True,
+                apisixtls_ingress_class=apisix_ingress_class,
+                dest_secret_name=f"api-{base_name}-tls-pair",
+                dns_names=[domain_name],
+            ),
+        )
     if origin_domain:
-        # Only the origin name gets a certificate.  Fastly validates its own
-        # certificate for the public name with a CNAME at
-        # _acme-challenge.<public name>, where cert-manager's DNS-01 needs a
-        # TXT record, so a public-name certificate here can never renew.
-        # Nothing needs one: Fastly connects with SNI <origin name> and the
-        # public name resolves to Fastly.
+        # What Fastly verifies, so it has to keep renewing.
         OLCertManagerCert(
             f"ol-{base_name}-origin-cert-manager-certificate-{stack_info.env_suffix}",
             cert_config=OLCertManagerCertConfig(
@@ -243,19 +257,6 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 apisixtls_ingress_class=apisix_ingress_class,
                 dest_secret_name=f"origin-{base_name}-tls-pair",
                 dns_names=[origin_domain],
-            ),
-        )
-    else:
-        OLCertManagerCert(
-            f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
-            cert_config=OLCertManagerCertConfig(
-                application_name=base_name,
-                k8s_namespace=namespace,
-                k8s_labels=application_labels,
-                create_apisixtls_resource=True,
-                apisixtls_ingress_class=apisix_ingress_class,
-                dest_secret_name=f"api-{base_name}-tls-pair",
-                dns_names=[domain_name],
             ),
         )
 
