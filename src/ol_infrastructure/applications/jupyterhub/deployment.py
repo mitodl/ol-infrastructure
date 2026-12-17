@@ -229,8 +229,11 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     # it: Fastly connects with SNI <origin name>.  Nor could one renew, since
     # Fastly validates its own certificate with a CNAME at
     # _acme-challenge.<public name>, where cert-manager's DNS-01 needs a TXT
-    # record.  Rolling back the cutover brings this certificate back, and it
-    # will only issue once that CNAME is gone.
+    # record.  That CNAME belongs to the Fastly TLS subscription, which stays
+    # until fastly_enabled is false, so setting only fastly_cutover to false
+    # sends learners to APISIX with no certificate that can ever issue.  Roll
+    # back with fastly_enabled: false instead, and expect HTTPS errors on the
+    # public name until this certificate issues.
     if not (origin_domain and jupyterhub_deployment_config.get("fastly_cutover")):
         OLCertManagerCert(
             f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
