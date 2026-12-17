@@ -126,6 +126,11 @@ DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 # idle pod still stops at once.
 CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
 
+# Longer than the git export task's 30 minute limit (EXPORT_TIME_LIMIT in
+# ol-openedx-git-auto-export 0.15.1) and its 31 minute lock. An export killed at the
+# grace limit leaves that lock behind, which holds up the course's next exports.
+CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
+
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
 # (LMS, CMS, all celery-family deployments).  These are process-environment
 # variables consumed by the auto-instrumentation agent *before* Django loads any
@@ -2367,7 +2372,7 @@ def create_k8s_resources(  # noqa: C901
                         annotations=cms_config_hash_annotations,
                     ),
                     spec=kubernetes.core.v1.PodSpecArgs(
-                        termination_grace_period_seconds=DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                        termination_grace_period_seconds=CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
                         affinity=kubernetes.core.v1.AffinityArgs(
                             pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
                                 preferred_during_scheduling_ignored_during_execution=[
