@@ -725,15 +725,16 @@ async def _current_block(app_name, cfg) -> tuple[blocks.Block | None, str | None
         )
     manual = None
     if message is not None:
-        # A record that exists but cannot be read still blocks: failing open
-        # would let a garbled tag lift a block with no warning.
-        manual = blocks.decode(app_name, message) or blocks.Block(
-            app_name,
-            "its block record could not be read; `/doof unblock` clears it",
-            None,
-            "",
-            "manual",
-        )
+        # A record that exists but cannot be read refuses every promotion,
+        # override included: failing open would let a garbled tag lift a block
+        # with no warning, and an override would waive one nobody can read.
+        manual = blocks.decode(app_name, message)
+        if manual is None:
+            return None, (
+                f"❌ Not promoting `{app_name}`: its block record could not be "
+                f"read. Nothing promoted; `/doof unblock {app_name}` clears it "
+                "or `/doof block` replaces it."
+            )
     return blocks.active_block(app_name, manual, blocks.today()), None
 
 
@@ -898,7 +899,7 @@ async def _cmd_unblock(repos, ack, respond, command, _context):
 
 
 async def _list_blocks(repos, respond) -> None:
-    apps = sorted((name, cfg) for name, cfg in repos.items() if cfg.release_workflow)
+    apps = sorted(config.release_workflow_apps(repos).items())
     # One at a time: every call shares the one PyGithub client, which is not
     # promised to be safe under concurrent use.
     results = [await _current_block(name, cfg) for name, cfg in apps]

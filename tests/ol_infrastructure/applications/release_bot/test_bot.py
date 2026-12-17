@@ -6207,6 +6207,22 @@ async def test_an_unreadable_block_record_still_blocks(
     promotable.assert_not_called()
 
 
+async def test_an_unreadable_block_record_cannot_be_overridden(
+    repos, slack, promotable, release_block_store
+):
+    release_block_store["my-app"] = "not json"
+    await bot._cmd_promote(
+        repos,
+        slack.ack,
+        slack.respond,
+        _command("my-app override-block I'm sure"),
+        {"user_id": "U1"},
+    )
+    assert "could not be read" in slack.said
+    assert "/doof unblock my-app" in slack.said
+    promotable.assert_not_called()
+
+
 async def test_button_opens_the_modal_before_other_github_calls(repos, monkeypatch):
     await bot._cmd_block(repos, AsyncMock(), AsyncMock(), _command("my-app hold"), {})
     issues = AsyncMock()
