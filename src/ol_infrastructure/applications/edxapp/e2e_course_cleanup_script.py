@@ -37,6 +37,13 @@ structures). Split modulestore deletion drops the course index only: the
 course's structures stay in Mongo, and ``HistoricalSplitModulestoreCourseIndex``
 keeps the index row, so a deleted course can be restored by hand. Its staff and
 instructor roles are removed too and have to be granted again.
+
+``delete_course`` also leaves rows keyed by the course behind: enrollments
+(``student_courseenrollment``), course modes, ``learning_sequences_*``,
+``bookmarks_xblockcache``, ``course_apps_courseappstatus``, the discussion role
+and id-mapping tables and ``experiments_experimentdata``, plus documents in the
+legacy ``tutor_courseware_content`` search index. This job does not clean them
+up, so they grow with every course it deletes.
 """
 
 import json
