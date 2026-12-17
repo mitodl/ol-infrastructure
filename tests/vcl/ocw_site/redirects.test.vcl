@@ -7,7 +7,7 @@ sub test_dictionary_redirect {
   set req.http.host = "ocw.mit.edu";
   set req.url = "/6-006S20";
   testing.call_subroutine("vcl_recv");
-  assert.error(307, "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
+  assert.error(301, "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
 }
 
 // @scope: recv
@@ -16,7 +16,7 @@ sub test_dictionary_short_links {
   set req.http.host = "ocw.mit.edu";
   set req.url = "/18-01sc";
   testing.call_subroutine("vcl_recv");
-  assert.error(307, "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/");
+  assert.error(301, "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/");
 
   set req.url = "/18065videos";
   testing.call_subroutine("vcl_recv");
@@ -38,7 +38,7 @@ sub test_dictionary_discards_query {
   set req.http.host = "ocw.mit.edu";
   set req.url = "/6-006S20?utm_source=x";
   testing.call_subroutine("vcl_recv");
-  assert.error(307, "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
+  assert.error(301, "https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
 }
 
 // @scope: recv
@@ -66,7 +66,7 @@ sub test_dictionary_keeps_host {
   set req.http.host = "www.ocw.mit.edu";
   set req.url = "/6-006S20";
   testing.call_subroutine("vcl_recv");
-  assert.error(307, "https://www.ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
+  assert.error(301, "https://www.ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/");
 }
 
 // @scope: recv
