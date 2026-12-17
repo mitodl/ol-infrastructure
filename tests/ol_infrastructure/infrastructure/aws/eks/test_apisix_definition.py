@@ -151,6 +151,8 @@ def test_fleet_settings():
     values = apisix_helm_values(_fleet())
 
     assert values["autoscaling"]["minReplicas"] == 3
+    # Any truthy value makes the chart add a memory metric to the HPA.
+    assert not values["autoscaling"]["targetMemoryUtilizationPercentage"]
     assert "replicaCount" not in values
     assert values.keys() >= FLEET_ONLY_KEYS
     assert values["service"]["labelsOverride"] == {
