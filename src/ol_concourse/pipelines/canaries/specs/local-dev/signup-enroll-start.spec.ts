@@ -59,21 +59,19 @@ async function signUp(page: Page, email: string, password: string): Promise<void
 
   await expect(page.getByText(`A verification email has been sent to: ${email}`)).toBeVisible()
   const body = await waitForMessage(email, /Verify Your Email/i)
-  const link = body.match(VERIFY_LINK)?.[0]
+  // The theme's plain-text part HTML-escapes the query string. Left as
+  // `&amp;`, Keycloak sees only `key` and drops client_id, tab_id and
+  // client_data, so it cannot tie the link to the sign-up's login session:
+  // it asks to confirm the address, then strands the learner on "Account
+  // updated" instead of returning to Learn.
+  const link = body.match(VERIFY_LINK)?.[0]?.replaceAll("&amp;", "&")
   expect(link, "the verification email carries no action-token link").toBeDefined()
   // Same tab, not a new one: mit-learn remembers the enroll click in this
   // context's localStorage, and that is what lets the enrollment resume.
   await page.goto(link as string)
 
-  // Keycloak can interpose an explicit email-validation confirmation page
-  // after the action-token link. Continue to the pending required action when
-  // that confirmation is shown; some flows go straight to the password form.
-  const proceed = page.getByRole("link", { name: /Click here to proceed/i })
-  if (await proceed.isVisible()) {
-    await proceed.click()
-  }
-
-  await expect(page.getByRole("heading", { name: "Create a new password" })).toBeVisible()
+  // The theme renders the page title as banner text, not a heading.
+  await expect(page.getByText("Create a new password", { exact: true })).toBeVisible()
   await page.getByLabel(/^New Password/i).fill(password)
   await page.getByLabel(/^Confirm password/i).fill(password)
   await page.getByRole("button", { name: "Next", exact: true }).click()
@@ -155,10 +153,15 @@ test.describe("local-dev new learner", () => {
     )
     await completeComplianceProfile(page)
 
-    await expect(page).toHaveURL(/\/dashboard.*enrollment_status=success/, {
-      timeout: REDIRECT_TIMEOUT,
-    })
-    const continueCourse = page.getByRole("link", { name: `Continue course: ${courseTitle}` }).first()
+    // The dashboard drops its enrollment_status=success query once it has
+    // shown the alert, so assert on the alert rather than the URL.
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: REDIRECT_TIMEOUT })
+    await expect(
+      page.getByRole("alert").filter({ hasText: `You've been enrolled in "${courseTitle}"` }),
+    ).toBeVisible()
+    // The card is titled from the LMS's run, which can differ from the course
+    // page's title, and a new learner has exactly one enrollment.
+    const continueCourse = page.getByRole("link", { name: /^Continue course: / })
     await expect(continueCourse).toBeVisible()
 
     // Into the LMS. Its first visit logs in through MITx Online's OAuth, so
@@ -166,6 +169,13 @@ test.describe("local-dev new learner", () => {
     await continueCourse.click()
     await page.waitForURL((url) => url.origin !== learnOrigin, { timeout: REDIRECT_TIMEOUT })
     const startCourse = page.getByRole("link", { name: /^(Start|Resume) Course$/i })
+    // A first visit opens the course-home tour as a modal, a moment after the
+    // page renders, and it blocks every click until dismissed. A locator
+    // handler dismisses it whenever it shows up, however late.
+    const tourPrompt = page.getByRole("dialog", { name: "New user course home prompt" })
+    await page.addLocatorHandler(tourPrompt, async () => {
+      await tourPrompt.getByRole("button", { name: "Skip for now" }).click()
+    })
     await expect(startCourse).toBeVisible({ timeout: 60_000 })
     await startCourse.click()
     await expect(page).toHaveURL(/\/learn\/course\/[^/]+\/block-v1:/)

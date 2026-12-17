@@ -40,6 +40,36 @@ tilt trigger seed-mitxonline-instance
 tilt trigger edxapp-demo-course
 ```
 
+The LMS also needs an OAuth2 application for MITx Online's
+`OPENEDX_API_CLIENT_ID`. MITx Online creates each learner's LMS account through
+it on their first enrollment, and lehrer's provisioning doesn't declare it yet,
+so without it the enrollment fails with `OpenEdxUserMissingError` (the LMS
+answers 400 on `/oauth2/authorize`) and Learn shows "There was a problem
+processing your enrollment". Create it once per stack:
+
+```bash
+kubectl --context local-dev -n openedx exec deploy/lms -- python manage.py lms shell -c "
+from django.contrib.auth import get_user_model
+from oauth2_provider.models import get_application_model
+get_application_model().objects.update_or_create(
+    client_id='local-dev-openedx-client-id',
+    defaults=dict(name='mitxonline-api', user=get_user_model().objects.get(username='edx'),
+        client_secret='local-dev-openedx-client-secret',  # pragma: allowlist secret
+        client_type='confidential', authorization_grant_type='authorization-code',
+        redirect_uris='https://mitxonline.mit.test/_/auth/complete', skip_authorization=True))
+"
+```
+
+The client id and secret are the local-dev stubs in
+`local-dev/apps/mitxonline/secrets.yaml`. The lasting fix is an
+`oauth_applications` entry in lehrer's `deployments/mit-ol/provision/bootstrap.yaml`.
+
+`seed-mitxonline-instance` skips a course that already exists, so it never
+repairs one. If the course page says no sessions are open for enrollment, the
+run was created by an older seed without enrollment dates; start from an empty
+`mitxonline` database, or give the `DemoCourse` run current start and
+enrollment dates.
+
 Then, from `src/ol_concourse/pipelines/canaries`:
 
 ```bash
