@@ -1,7 +1,7 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: [
-    'local>mitodl/.github:renovate-config',
+    'local>mitodl/.github:renovate-pilot',
   ],
   // The org config's :rebaseStalePrs rebases every open Renovate PR whenever
   // main moves. With ~40 open PRs and five workflows per push, each merge to main
