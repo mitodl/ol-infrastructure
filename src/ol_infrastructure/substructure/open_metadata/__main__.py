@@ -365,6 +365,10 @@ _POD_RESOURCES = {
     "requests": {"cpu": "500m", "memory": "1Gi"},
     "limits": {"cpu": "2", "memory": "4Gi"},
 }
+_PROFILER_POD_RESOURCES: dict[str, object] = {
+    "requests": {"cpu": "500m", "memory": "2Gi"},
+    "limits": {"cpu": "2", "memory": "8Gi"},
+}
 _POD_SECURITY_CONTEXT = {
     "runAsUser": 1000,
     "runAsGroup": 1000,
@@ -1006,14 +1010,38 @@ _make_cronjob(
     bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
     # Production profiles every warehouse schema with a 10% sample; increase memory
     # above default 4Gi to avoid OOM kills observed in recent runs (exit 137).
-    resources={
-        "requests": {"cpu": "500m", "memory": "2Gi"},
-        "limits": {"cpu": "2", "memory": "8Gi"},
-    },
+    resources=_PROFILER_POD_RESOURCES,
     # A full pass takes about 28h. The scheduled runs on 2026-09-27, 10-04 and
     # 10-11 were all lost to spot interruptions.
     long_running=True,
 )
+
+# StarRocks data profiler: the same statistics for the lake tables, read through
+# StarRocks and written to the Data Lake service. It replaces the Trino profiler at
+# the Galaxy cutover. A stack gets it by setting starrocks_profiler_schema_pattern;
+# Production doesn't yet, because the load of a full pass on its cluster is unmeasured.
+# Runs weekly (Sunday 12:00 UTC).
+starrocks_profiler_schema_pattern = om_config.get("starrocks_profiler_schema_pattern")
+if starrocks_host_port and starrocks_profiler_schema_pattern:
+    _make_cronjob(
+        name="starrocks-profiler",
+        schedule="0 12 * * 0",
+        python_script=(
+            Path(__file__).parent / "scripts" / "starrocks_profiler.py"
+        ).read_text(),
+        extra_env=[
+            _plain_env("OM_SERVER_URL", OM_SERVER_URL),
+            _plain_env("OM_SERVICE_NAME", service_name_lake),
+            _plain_env("OM_LAKE_CATALOG", lake_database_name),
+            _plain_env("OM_PROFILER_SCHEMA_PATTERN", starrocks_profiler_schema_pattern),
+            _plain_env("OM_STARROCKS_HOST_PORT", starrocks_host_port),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
+        ],
+        bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
+        resources=_PROFILER_POD_RESOURCES,
+        long_running=True,
+    )
 
 # There is no PII auto-classifier. ol-data-platform's `ol-dbt pii sync` declares
 # PII on the lake tables, and the classifier's suggestions were mostly false
