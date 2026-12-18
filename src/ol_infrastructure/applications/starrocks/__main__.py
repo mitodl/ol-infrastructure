@@ -1973,6 +1973,11 @@ developer_port_forward_role = kubernetes.rbac.v1.Role(
             api_groups=[""],
             resources=["pods/portforward"],
             verbs=["get", "create"],
+            # FE pods only, not the CNs or the operator in this namespace.
+            resource_names=[
+                f"{starrocks_cluster_name}-fe-{ordinal}"
+                for ordinal in range(fe_config.get("replicas", 3))
+            ],
         )
     ],
 )
