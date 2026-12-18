@@ -43,20 +43,16 @@ def provision_jupyterhub_fastly(
     stack_info: StackInfo,
     domain_name: str,
     origin_domain: str,
-    *,
-    cutover: bool,
 ) -> fastly.ServiceVcl:
-    """Create the Fastly service, its certificate and its bucket credentials.
+    """Create the Fastly service, its certificate, its DNS record and its bucket
+    credentials.
 
-    The service answers for ``domain_name`` as soon as it exists, so it can be
-    tested by resolving that name to Fastly by hand. Learners only reach it
-    once ``cutover`` points the DNS record at Fastly.
+    ``domain_name`` must stay out of ``eks:apisix_domains``, or external-dns
+    points the record back at APISIX.
 
     :param stack_info: The stack being deployed.
     :param domain_name: The hub's public hostname.
     :param origin_domain: The hostname that only Fastly uses to reach APISIX.
-    :param cutover: Whether DNS for ``domain_name`` points at Fastly. The name
-        must leave ``eks:apisix_domains`` first, or external-dns reverts it.
     :returns: The Fastly service.
     :rtype: fastly.ServiceVcl
     """
@@ -202,9 +198,7 @@ def provision_jupyterhub_fastly(
                     domain=domain_name,
                     zone_id=require_zone_id_from_domain(domain_name),
                 )
-            ]
-            if cutover
-            else [],
+            ],
         ),
         opts=fastly_provider,
     )
