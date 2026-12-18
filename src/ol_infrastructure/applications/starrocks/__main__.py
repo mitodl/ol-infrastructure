@@ -1462,13 +1462,17 @@ starrocks_release = kubernetes.helm.v3.Release(
 # (2026-12-18 04:07Z in production: KEDA dropped cn-5 an hour into a
 # studentmodule rebuild chunk whose batch memory had dipped, and the query died
 # at the end of cn-5's 31-minute drain). The stabilization window takes the
-# largest recommendation in it, so one poll that sees a running batch query
-# blocks scale-in for the whole window, and a CN leaves only after
+# largest recommendation in it, so one 60-second sample that sees a running
+# batch query blocks scale-in for the whole window, and a CN leaves only after
 # scale_down_stabilization_seconds with no batch query seen. What remains is a
-# batch query that starts in the minute or two between the last poll and the
-# scale-in and outlasts the drain. The count comes from the StatefulSet's spec,
-# not from the CNs reporting metrics, because a draining CN keeps reporting for
-# up to graceful_exit_seconds and counting it would scale straight back up.
+# batch query that starts in the minute or two between the last sample Grafana
+# Cloud has and the scale-in, and outlasts the drain. The dbt build, its
+# REFRESH MATERIALIZED VIEW (ol-data-platform sets the b2b MVs'
+# resource_group to batch) and the batch_readonly jobs all run in batch; root
+# sessions in default_wg and interactive SELECTs do not hold. The count comes
+# from the StatefulSet's spec, not from the CNs reporting metrics, because a
+# draining CN keeps reporting for up to graceful_exit_seconds and counting it
+# would scale straight back up.
 # If the metric is missing the query returns nothing, which KEDA reads as 0:
 # scaling then falls back to the triggers above.
 #
