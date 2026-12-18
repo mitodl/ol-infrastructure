@@ -204,6 +204,7 @@ def _build_interpolated_config_dict(
         ),
         "CELERY_BROKER_HOSTNAME": runtime_config["redis_hostname"],
         "CMS_BASE": domains["studio"],
+        "CMS_BASE_URL": f"https://{domains['studio']}",
         "CONTACT_EMAIL": edxapp_config.require("sender_email_address"),
         # Page origins come from browser_origins(), which the APISIX cors
         # plugin in k8s_resources.py reads too so the two stay in step.  The two
@@ -277,6 +278,7 @@ def _build_interpolated_config_dict(
         ),
         "LEARNING_MICROFRONTEND_URL": f"https://{domains['lms']}/learn",
         "LMS_BASE": domains["lms"],
+        "LMS_BASE_URL": f"https://{domains['lms']}",
         "LMS_INTERNAL_ROOT_URL": f"https://{domains['lms']}",
         "LMS_ROOT_URL": f"https://{domains['lms']}",
         "LOGIN_REDIRECT_WHITELIST": [
@@ -639,6 +641,14 @@ class EdxappConfigMaps:
     azure_openai_config_name: str | None
 
 
+def _apply_shared_beat_schedule(
+    config: dict[str, Any], schedule: dict[str, Any] | None
+) -> None:
+    """Inherit the shared schedule unless the service already replaces it."""
+    if schedule is not None:
+        config.setdefault("CELERYBEAT_SCHEDULE", schedule)
+
+
 def create_k8s_configmaps(  # noqa: PLR0915
     stack_info: StackInfo,
     namespace: str,
@@ -677,6 +687,8 @@ def create_k8s_configmaps(  # noqa: PLR0915
         enable_courseware_index=edxapp_config.get_bool("enable_courseware_index")
         or False,
     )
+    base_features: dict[str, Any] = general_config_dict.pop("FEATURES")
+    base_beat_schedule = general_config_dict.pop("CELERYBEAT_SCHEDULE", None)
     general_config_yaml = render_yaml(general_config_dict)
 
     general_config_map = kubernetes.core.v1.ConfigMap(
@@ -697,9 +709,6 @@ def create_k8s_configmaps(  # noqa: PLR0915
     grades_bucket_name = f"{env_name}-edxapp-grades"
     storage_bucket_name = f"{env_name}-edxapp-storage"
     ses_configuration_set = f"edxapp-{env_name}"
-
-    # Extract base features early for use in both CMS and LMS configs
-    base_features: dict[str, Any] = general_config_dict["FEATURES"]
 
     # Load interpolated configuration from dictionary
     interpolated_config_name = "60-interpolated-config-yaml"
@@ -786,6 +795,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
     )
 
     cms_general_config_content["FEATURES"] = cms_features
+    _apply_shared_beat_schedule(cms_general_config_content, base_beat_schedule)
 
     cms_general_config_map = kubernetes.core.v1.ConfigMap(
         f"ol-{stack_info.env_prefix}-edxapp-cms-general-config-{stack_info.env_suffix}",
@@ -861,7 +871,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
         "HTTPS": "on",
         "LTI_AGGREGATE_SCORE_PASSBACK_DELAY": 60,
         "LTI_USER_EMAIL_DOMAIN": "lti.example.com",
-        "MAILCHIMP_NEW_USER_LIST_ID": None,
+        "MAILCHIMP_NEW_USER_LIST_ID": "",
         "OAUTH_DELETE_EXPIRED": True,
         "OAUTH_ENFORCE_SECURE": True,
         "OAUTH_EXPIRE_CONFIDENTIAL_CLIENT_DAYS": 365,
@@ -979,6 +989,8 @@ def create_k8s_configmaps(  # noqa: PLR0915
                 "options": {"queue": "edx.cms.core.default"},
             },
         }
+
+    _apply_shared_beat_schedule(lms_general_config_content, base_beat_schedule)
 
     # Assign the deployment-specific FEATURES (already enriched with base config)
     lms_general_config_content["FEATURES"] = deployment_features
