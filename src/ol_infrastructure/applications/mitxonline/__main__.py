@@ -31,6 +31,7 @@ from bridge.lib.magic_numbers import (
 )
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.mitxonline import definition
+from ol_infrastructure.applications.mitxonline.bucket_policy import build_bucket_policy
 from ol_infrastructure.applications.mitxonline.k8s_secrets import (
     create_mitxonline_k8s_secrets,
 )
@@ -268,37 +269,16 @@ if _mitxonline_fastly_signs_s3_requests:
     # The durable Vault copy of this key is created further down -- search for
     # "fastly-s3-signer-vault-secret".
 if _mitxonline_bucket_restricts_reads and mitxonline_fastly_s3_signer_access_key:
-
-    def _bucket_policy(args: dict[str, str]) -> str:
-        statements = [
-            {
-                "Sid": "FastlySigV4Read",
-                "Effect": "Allow",
-                "Principal": {"AWS": args["signer_arn"]},
-                "Action": "s3:GetObject",
-                "Resource": f"{args['arn']}/*",
-            }
-        ]
-        if not _mitxonline_bucket_is_private:
-            # Issued verifiable credentials embed unsigned S3 URLs for these prefixes.
-            statements.append(
-                {
-                    "Sid": "PublicReadCredentialAssets",
-                    "Effect": "Allow",
-                    "Principal": "*",
-                    "Action": "s3:GetObject",
-                    "Resource": [
-                        f"{args['arn']}/original_images/*",
-                        f"{args['arn']}/documents/*",
-                    ],
-                }
-            )
-        return json.dumps({"Version": "2012-10-17", "Statement": statements})
-
     mitxonline_bucket_policy_document = Output.all(
         arn=mitxonline_bucket.bucket_v2.arn,
         signer_arn=mitxonline_fastly_s3_signer_user.arn,
-    ).apply(_bucket_policy)
+    ).apply(
+        lambda args: build_bucket_policy(
+            args["arn"],
+            args["signer_arn"],
+            public_credential_assets=not _mitxonline_bucket_is_private,
+        )
+    )
 else:
     mitxonline_bucket_policy_document = iam.get_policy_document(
         statements=[
