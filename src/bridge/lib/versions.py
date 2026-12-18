@@ -239,4 +239,4 @@ GRAFANA_VERSION = "13.4.0"
 HINDSIGHT_VERSION = "1.3.2-slim"
 # The stock uv image the Hindsight forget job runs its locked script on.
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
-UV_IMAGE_TAG = "0.13.15-python3.13-trixie-slim"
+UV_IMAGE_TAG = "0.14.0-python3.13-trixie-slim"
