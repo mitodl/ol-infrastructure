@@ -785,8 +785,8 @@ def create_k8s_configmaps(  # noqa: PLR0915
         )
     )
 
-    # cms/envs/production.py routes block structure and completion aggregation
-    # tasks to an LMS queue, but only finds one if this YAML key names lms. It
+    # cms/envs/production.py routes block structure cache updates to an LMS
+    # queue, but only finds one if this YAML key names lms. It
     # adds that queue to CMS CELERY_QUEUES, so every CMS worker needs --queues.
     cms_general_config_content["ALTERNATE_WORKER_QUEUES"] = "lms"
 
