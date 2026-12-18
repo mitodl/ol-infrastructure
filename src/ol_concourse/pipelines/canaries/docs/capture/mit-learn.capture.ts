@@ -17,6 +17,9 @@ import { signIn } from "../../specs/mit-learn/helpers/sign-in"
 // so a capture of a broken page fails instead of committing a picture of it.
 // The login itself is not mirrored: it is sign-in.ts's own signIn(), with its
 // lockout guard intact, and a hook that screenshots each Keycloak screen.
+//
+// logout.spec.ts and expired-session.spec.ts are not mirrored. They have no
+// pictures, and repeating them would cost four more logins per capture.
 
 const IMAGES = join(__dirname, "..", "images", "mit-learn")
 
