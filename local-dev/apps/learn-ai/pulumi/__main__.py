@@ -146,6 +146,11 @@ backend, backend_env = model_backend(developer_env)
 LOCAL_ENV_DEFAULTS = {
     "DJANGO_SETTINGS_MODULE": "main.settings",
     "MITOL_APP_BASE_URL": f"https://ai.learn.{root_domain}",
+    # learn-ai's system checks refuse to run, migrate included, without the
+    # keyring anonymous users' trace ids hash under. A local-only placeholder.
+    "OL_LLM_ANONYMOUS_ID_KEYRING": json.dumps(
+        {"current": "1", "keys": {"1": "local-dev-anonymous-id-key"}}
+    ),  # pragma: allowlist secret
     "MITOL_DB_DISABLE_SSL": "True",
     "MITOL_USE_S3": "False",
     "USE_X_FORWARDED_HOST": "True",
