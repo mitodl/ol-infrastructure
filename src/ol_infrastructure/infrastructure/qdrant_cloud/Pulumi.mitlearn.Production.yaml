@@ -6,5 +6,5 @@ config:
   qdrant-cloud:cloud_region: us-east-1
   qdrant-cloud:number_of_nodes: 3
   qdrant-cloud:enable_high_availability: "true"
-  qdrant-cloud:desired_package_name: mx2
-  qdrant-cloud:desired_disk_gib: "255"
+  qdrant-cloud:desired_package_name: core1
+  qdrant-cloud:desired_disk_gib: "351"
