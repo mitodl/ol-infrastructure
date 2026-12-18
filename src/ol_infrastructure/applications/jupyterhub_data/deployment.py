@@ -749,8 +749,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     },
                     "chp": {
                         "resources": {
-                            "requests": {"cpu": "100m", "memory": "64Mi"},
-                            "limits": {"memory": "64Mi"},
+                            "requests": {"cpu": "100m", "memory": "100Mi"},
+                            "limits": {"memory": "100Mi"},
                         },
                         "pdb": {"enabled": True},
                     },
