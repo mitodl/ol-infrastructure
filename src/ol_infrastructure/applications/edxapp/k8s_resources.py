@@ -2284,7 +2284,7 @@ def create_k8s_resources(  # noqa: C901
                                 "--max-tasks-per-child",
                                 "100",
                                 "--queues=edx.cms.core.default",
-                                "--exclude-queues=edx.lms.core.default,edx.lms.core.high,edx.lms.core.high_mem",
+                                f"--exclude-queues={','.join(LMS_DEFAULT_WORKER_CELERY_QUEUES)},edx.lms.core.high_mem",
                                 "--prefetch-multiplier=1",
                                 "--concurrency=2",
                                 *celery_prefetch_args,
