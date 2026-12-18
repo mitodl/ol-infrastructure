@@ -54,7 +54,7 @@ data:
   # --------------------------------------------------------------------------
 
   # The gate. Upstream lms/envs/common.py defaults it False, and
-  # _apply_structural_overrides only prepends THIRD_PARTY_AUTH_BACKENDS onto
+  # apply_production_settings only prepends THIRD_PARTY_AUTH_BACKENDS onto
   # AUTHENTICATION_BACKENDS when it is true. It is in aqueduct's
   # FEATURES_COMPAT_KEYS, so this one key also mirrors into
   # settings.FEATURES["ENABLE_THIRD_PARTY_AUTH"], which is what that code reads.
