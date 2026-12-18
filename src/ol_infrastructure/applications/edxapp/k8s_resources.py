@@ -129,6 +129,13 @@ DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
 # idle pod still stops at once.
 CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
 
+# Longer than the 30 minute git export limit we will set through
+# GIT_AUTO_EXPORT_TIME_LIMIT once every pod runs ol-openedx-git-auto-export
+# 0.15.1 (the plugin default is 10 minutes). A shorter grace period would kill an
+# export mid-run and leave its lock (the limit plus a minute) behind, which holds
+# up the course's next exports.
+CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
+
 # The CMS dubbing worker runs AI dubbing tasks (hq#14431), whose hard time
 # limit is 60 minutes; a shorter grace period would SIGKILL a dub mid-TTS on every
 # KEDA scale-down or deploy. 65 minutes lets the in-flight dub finish.
@@ -2380,7 +2387,7 @@ def create_k8s_resources(  # noqa: C901
                         annotations=cms_config_hash_annotations,
                     ),
                     spec=kubernetes.core.v1.PodSpecArgs(
-                        termination_grace_period_seconds=DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                        termination_grace_period_seconds=CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
                         affinity=kubernetes.core.v1.AffinityArgs(
                             pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
                                 preferred_during_scheduling_ignored_during_execution=[
