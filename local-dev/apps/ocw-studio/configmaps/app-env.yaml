@@ -188,7 +188,7 @@ data:
   WEBPACK_USE_DEV_SERVER: "False"
 
   # ── Keycloak (python-social-auth KeycloakOAuth2) ──────────────────────────
-  # Key, secret and realm public key come from the ol-ocw-studio-oidc Secret.
+  # Key and secret come from the ol-ocw-studio-oidc Secret.
   SOCIAL_AUTH_KEYCLOAK_AUTHORIZATION_URL: "https://sso.ol.mit.test/realms/olapps/protocol/openid-connect/auth"  # pragma: allowlist secret
   SOCIAL_AUTH_KEYCLOAK_ACCESS_TOKEN_URL: "https://sso.ol.mit.test/realms/olapps/protocol/openid-connect/token"  # pragma: allowlist secret
 

@@ -489,8 +489,8 @@ the earlier sections put on them.
   flags and `full_scope_allowed` as defaults so that section 2 becomes the default path.
 - Authorization representation (`c37238`): read the live Vault admin role binding first. The
   role binds a `roles` claim that nothing in Pulumi emits.
-- JWKS (`d80b95`): three consumers read `realm_public_key`. The other writes can be deleted
-  with no consumer change.
+- JWKS (`d80b95`): Superset, OCW Studio and OVS verify against the realm JWKS, and the
+  `realm_public_key` Vault field and its HTTP fetch are gone.
 - App-side tasks (`0a9b85`, `46d4fb`, `2dcd20`, `781fad`): independent of everything above
   except that `0a9b85` retires `mitlearn-admin-client` (D9).
 
@@ -512,7 +512,7 @@ the earlier sections put on them.
 8. 26.8 upgrade, when the SCIM jar exists. Steps 3 to 7 do not block it; steps 1 and 2 should
    be done first.
 9. Client factory and full scope, flows to built-ins for olapps and ol-mit, authorization
-   representation, JWKS.
+   representation.
 10. 26.8 feature trials, after the upgrade.
 
 ## 7. Still open

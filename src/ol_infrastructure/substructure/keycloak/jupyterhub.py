@@ -31,13 +31,12 @@ JUPYTERHUB_CLIENT_ID = "ol-learn-jupyterhub-client"
 JUPYTERHUB_DEFAULT_SCOPES = ["basic", "email"]
 
 
-def create_jupyterhub_client(  # noqa: PLR0913
+def create_jupyterhub_client(
     *,
     realm_id: Input[str],
     hosts: list[str],
     keycloak_url: str,
     session_secret_for: Callable[[str], str],
-    fetch_realm_public_key: Callable[[str], str],
     resource_options: ResourceOptions,
 ) -> keycloak.openid.Client:
     """Create JupyterHub's client and the Vault path its gateway reads.
@@ -47,7 +46,6 @@ def create_jupyterhub_client(  # noqa: PLR0913
     :param hosts: The JupyterHub hosts the gateway logs learners in on.
     :param keycloak_url: Keycloak's base URL.
     :param session_secret_for: Derives a Vault path's gateway session key.
-    :param fetch_realm_public_key: Returns the realm's public key.
     :param resource_options: Options carrying the Keycloak provider.
     :returns: The client.
     :rtype: keycloak.openid.Client
@@ -91,8 +89,6 @@ def create_jupyterhub_client(  # noqa: PLR0913
             secret=session_secret_for(vault_path),
             realm_id=client.realm_id,
             realm_name=client.realm_id,
-            # Fetched over HTTP, so it has to wait for the realm to exist.
-            realm_public_key=client.realm_id.apply(fetch_realm_public_key),
         ).apply(json.dumps),
     )
     return client

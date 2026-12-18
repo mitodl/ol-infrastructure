@@ -262,6 +262,8 @@ Log in at any app (or `https://sso.ol.mit.test` directly) with the seeded Keyclo
 
 odl-video-service derives Django permissions from Keycloak group membership: `admin@ol.test` is in the realm's `Admin` group, so it becomes a Django superuser on first login; the other two are plain users.
 
+odl-video-service and ocw-studio verify Keycloak tokens against the realm's JWKS, and local dev no longer provides a static `SOCIAL_AUTH_KEYCLOAK_PUBLIC_KEY`. Code from before odl-video-service#1642 (Oct 29, 2026) or ocw-studio#3286 (Oct 27, 2026) still needs that key, so login fails on an older checkout or a `prebuilt_tags` pin to an older image: pull the checkout or bump the pin.
+
 ### Editing code
 
 With an app repo checked out next to `ol-infrastructure`, Tilt live-syncs your edits into the running containers — no rebuild. (Curious how? See [Two transports](ARCHITECTURE.md#two-transports-how-your-code-reaches-a-pod) in ARCHITECTURE.md.) What to expect:

@@ -660,9 +660,8 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
 
     # --- ODL Video Service ---
     # OVS does OIDC inside Django (social-auth) rather than at APISIX, so its
-    # Secret carries the SOCIAL_AUTH_KEYCLOAK_* env names directly and includes
-    # the realm's RS256 public key that social-core verifies ID tokens with
-    # (prod gets the same key from Vault as realm_public_key).
+    # Secret carries the SOCIAL_AUTH_KEYCLOAK_* env names directly. Its backend
+    # verifies tokens against the realm JWKS, so no public key is passed.
     ovs_client = keycloak.openid.Client(
         "olapps-ovs-client",
         name="ol-ovs-client",
@@ -741,24 +740,16 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         add_to_access_token=True,
         opts=kc_opts,
     )
-    realm_keys = keycloak.get_realm_keys_output(
-        realm_id=realm.realm,
-        algorithms=["RS256"],
-        statuses=["ACTIVE"],
-        opts=InvokeOptions(provider=keycloak_provider),
-    )
     k8s.core.v1.Secret(
         "oidc-secret-ovs",
         metadata={"name": "ol-ovs-oidc", "namespace": "odl-video-service"},
         string_data=Output.all(
             client_id=ovs_client.client_id,
             client_secret=ovs_client_secret,
-            public_key=realm_keys.keys.apply(lambda keys: keys[0].public_key),
         ).apply(
             lambda a: {
                 "SOCIAL_AUTH_KEYCLOAK_KEY": a["client_id"],
                 "SOCIAL_AUTH_KEYCLOAK_SECRET": a["client_secret"],
-                "SOCIAL_AUTH_KEYCLOAK_PUBLIC_KEY": a["public_key"],
                 "SOCIAL_AUTH_KEYCLOAK_AUTHORIZATION_URL": (
                     f"{keycloak_url}/realms/olapps/protocol/openid-connect/auth"
                 ),
@@ -954,9 +945,7 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
     # python-social-auth's KeycloakOAuth2 backend rather than through the
     # APISIX openid-connect plugin, so its Secret carries SOCIAL_AUTH_KEYCLOAK_*
     # names that the app reads directly as env vars. That backend verifies the
-    # ID token signature itself and needs the realm's RS256 public key, which
-    # only exists once the realm does -- hence the get_realm_keys_output lookup
-    # rather than a literal.
+    # token signature itself against the realm JWKS.
     # -------------------------------------------------------------------------
     if "ocw-studio" in set(enabled_apps):
         ocw_studio_client = keycloak.openid.Client(
@@ -1013,14 +1002,10 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
             string_data=Output.all(
                 client_id=ocw_studio_client.client_id,
                 client_secret=ocw_studio_client_secret,
-                # get_realm_keys returns the full certificate list; the backend
-                # wants the bare base64 body of the active RS256 signing key.
-                public_key=realm_keys.keys.apply(lambda keys: keys[0].public_key),
             ).apply(
                 lambda args: {
                     "SOCIAL_AUTH_KEYCLOAK_KEY": args["client_id"],
                     "SOCIAL_AUTH_KEYCLOAK_SECRET": args["client_secret"],
-                    "SOCIAL_AUTH_KEYCLOAK_PUBLIC_KEY": args["public_key"],
                 }
             ),
             opts=ResourceOptions(provider=k8s_provider, parent=ocw_studio_client),

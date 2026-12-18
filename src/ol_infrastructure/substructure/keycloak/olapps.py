@@ -82,7 +82,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mailgun_email_host: str,
     mit_touchstone_cert: str,
     session_secret_for: Callable[[str], str],
-    fetch_realm_public_key_partial,
 ):
     """Create the OL Apps realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -523,9 +522,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             secret=session_secret_for(learn_ai_vault_path),
             realm_id=olapps_learn_ai_client.realm_id,
             realm_name="olapps",
-            realm_public_key=olapps_learn_ai_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # Learn AI [END]
@@ -535,7 +531,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         hosts=keycloak_realm_config.require_object("olapps-jupyterhub-hosts"),
         keycloak_url=keycloak_url,
         session_secret_for=session_secret_for,
-        fetch_realm_public_key=fetch_realm_public_key_partial,
         resource_options=resource_options,
     )
 
@@ -618,9 +613,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 secret=session_secret_for("secret-operations/sso/ol-analytics-api"),
                 realm_id=olapps_ol_analytics_api_client.realm_id,
                 realm_name="olapps",
-                realm_public_key=olapps_ol_analytics_api_client.realm_id.apply(
-                    fetch_realm_public_key_partial
-                ),
             ).apply(json.dumps),
         )
         # Machine-to-machine clients for the learner-records tenant, one per
@@ -719,9 +711,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 secret=session_secret_for("secret-operations/sso/mitlearn"),
                 realm_id=olapps_mitlearn_client.realm_id,
                 realm_name="olapps",
-                realm_public_key=olapps_mitlearn_client.realm_id.apply(
-                    fetch_realm_public_key_partial
-                ),
             ).apply(json.dumps),
         )
 
@@ -825,9 +814,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_secret=olapps_open_discussions_client.client_secret,
             realm_id=olapps_open_discussions_client.realm_id,
             realm_name="olapps",
-            realm_public_key=olapps_open_discussions_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
     # OPEN DISCUSSIONS [END]
@@ -860,9 +846,6 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             client_secret=olapps_mitxonline_client.client_secret,
             realm_id=olapps_mitxonline_client.realm_id,
             realm_name="olapps",
-            realm_public_key=olapps_mitxonline_client.realm_id.apply(
-                fetch_realm_public_key_partial
-            ),
         ).apply(json.dumps),
     )
 
