@@ -1958,8 +1958,9 @@ fe_mysql_nlb_service = kubernetes.core.v1.Service(
 
 # The NLB above does not admit laptops, so developers reach the FE with
 # `kubectl port-forward` (ol-data-platform bin/starrocks-auth --port-forward),
-# which the EKS view policy does not allow. "developer" is set in the EKS stack's
-# developer_role_kubernetes_groups.
+# which the EKS view policy does not allow. Only the data.Production EKS stack puts
+# anyone in "developer" (developer_role_kubernetes_groups), so CI and QA bind nobody;
+# their developers already have AmazonEKSAdminPolicy.
 developer_port_forward_role = kubernetes.rbac.v1.Role(
     f"starrocks-{stack_info.env_suffix}-developer-port-forward-role",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
