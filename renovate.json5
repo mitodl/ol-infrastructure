@@ -14,6 +14,15 @@
   rebaseWhen: 'conflicted',
   packageRules: [
     {
+      // The pilot preset automerges lock file refreshes. The canary specs'
+      // package-lock.json has no npm release-age cooldown like uv's
+      // exclude-newer or Yarn's npmMinimalAgeGate, so a refresh could bring in
+      // a package published that morning. Keep it for a person to merge.
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['lockFileMaintenance'],
+      automerge: false,
+    },
+    {
       groupName: 'pulumi-plugins',
       matchPackageNames: [
         'pulumi{/,}**',
