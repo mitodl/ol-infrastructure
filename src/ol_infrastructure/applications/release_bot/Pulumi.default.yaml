@@ -30,5 +30,8 @@ config:
   release_bot:security_fix_owners_stale_days: "8"
   release_bot:security_fix_owners_health_post: "true"
   release_bot:security_fix_owners_health_channel: devops-warnings
+  # Automatic Friday block is off while the team is introduced to it; set to
+  # "4" (or remove) to turn it on.
+  release_bot:block_weekdays: none
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHjksIVfl1VtAHpBda/1YYjj6tSeS2o4TXgvEEyBIXLjjwG8fw3M8Hlc3o1k8H6ZZVBIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMIZ4r8lx++C0NH8NsAgEQgDs/gJacFqyotzBvtEp4j4JpwUl4z0UNeikxGbVMJqRT5uGRWANdwOc6rNSRALNH0KUzqLBsWiBwikc9GQ==
