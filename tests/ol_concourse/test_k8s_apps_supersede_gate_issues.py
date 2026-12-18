@@ -23,9 +23,7 @@ import pytest
 from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     _SUPERSEDE_SCRIPT,
     SUPERSEDE_TASK_NAME,
-    _build_release_resource_app_pipeline,
     build_app_pipeline,
-    pipeline_params,
 )
 from ol_concourse.pipelines.infrastructure.k8s_apps.scripts import (
     assert_gate_names_deploy,
@@ -45,16 +43,12 @@ def _job(app_name: str, job_suffix: str) -> dict[str, Any]:
 
 
 def _nextjs_qa_plan() -> list[dict[str, Any]]:
-    """mit-learn-nextjs's QA plan as it will be once it moves to the new workflow.
+    """mit-learn-nextjs's QA plan.
 
-    Built directly rather than through ``build_app_pipeline``, which still
-    routes it to the legacy shape. It is the one app with both a Fastly purge
-    and a repository that is not ``mitodl/<app>``.
+    It is the one app with both a Fastly purge and a repository that is not
+    ``mitodl/<app>``.
     """
-    pipeline = _build_release_resource_app_pipeline(
-        "mit-learn-nextjs", pipeline_params["mit-learn-nextjs"]
-    )
-    jobs = json.loads(pipeline.model_dump_json())["jobs"]
+    jobs = json.loads(build_app_pipeline("mit-learn-nextjs").model_dump_json())["jobs"]
     (job,) = [j for j in jobs if j["name"].endswith("-qa")]
     return job["plan"]
 
@@ -99,9 +93,9 @@ def test_supersede_task_is_wired_to_the_posted_issue_and_the_app():
 
 
 def test_supersede_uses_the_app_registry_repo():
-    """mit-learn-nextjs lives in mitodl/mit-learn, not mitodl/mit-learn-nextjs."""
+    """mit-learn-nextjs lives in mitodl/learn-frontend, not mitodl/mit-learn-nextjs."""
     (task,) = [s for s in _nextjs_qa_plan() if s.get("task") == SUPERSEDE_TASK_NAME]
-    assert task["config"]["params"]["GITHUB_REPOSITORY"] == "mitodl/mit-learn"
+    assert task["config"]["params"]["GITHUB_REPOSITORY"] == "mitodl/learn-frontend"
 
 
 def test_production_and_legacy_pipelines_do_not_supersede():
@@ -150,7 +144,7 @@ def test_gate_title_agrees_with_the_production_assertion(title):
 
 
 def test_a_shared_repository_keeps_the_other_apps_issues():
-    """mit-learn and mit-learn-nextjs share a repo; each supersedes only its own."""
+    """Two apps sharing a repo (as mit-learn and mit-learn-nextjs did) keep apart."""
     issues = [
         _issue(1, "Release mit-learn 2026.10.1.1"),
         _issue(2, "Release mit-learn-nextjs 2026.10.1.1"),
