@@ -638,7 +638,7 @@ def _nginx_values(env_suffix: str) -> dict[str, Any]:
     return {
         # "auto" means one worker per NODE vCPU (the pod has no CPU limit), and
         # each worker carries a ~100MB baseline, so per-pod memory followed the
-        # instance type: 16 workers / ~1.2GB on a 16-vCPU node at <0.3 cores
+        # instance type: 16 workers / ~1.5GB on a 16-vCPU node at <0.3 cores
         # of use. Fixed so memory is the same wherever the pod lands; the CPU
         # HPA adds pods long before 4 workers saturate.
         "workerProcesses": "4",
