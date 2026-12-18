@@ -155,6 +155,7 @@ concourse_config_map = {
         ),
         oidc_user_name_key="preferred_username",
         main_team_config="/etc/concourse/teams/main.yaml",
+        tsa_team_authorized_keys_file=Path("/etc/concourse/team_authorized_keys.yaml"),
         default_build_logs_to_retain="10",
         default_days_to_retain_build_logs="10",
         enable_build_auditing=False,
@@ -245,6 +246,19 @@ vault_template_map = {
                 "{{ printf .Data.data.worker_public_key }}{{ end }}"
             ),
             destination=concourse_config.model_dump().get("authorized_keys_file"),
+        ),
+        # The worker keys of pools that register for one team only (see
+        # concourse-worker-vault-identity). The concourse stack writes the list;
+        # until it has, no team keys.
+        partial(
+            VaultTemplate,
+            contents=(
+                '{{ with secret "secret-concourse/web" }}'
+                '{{ or .Data.data.team_authorized_keys "[]" }}{{ end }}'
+            ),
+            destination=concourse_config.model_dump().get(
+                "tsa_team_authorized_keys_file"
+            ),
         ),
     ],
     CONCOURSE_WORKER_NODE_TYPE: [
@@ -430,6 +444,7 @@ if node_type == CONCOURSE_WORKER_NODE_TYPE:
         ("concourse-worker-spot-watch", "755"),
         ("concourse-worker-lifecycle-hook", "755"),
         ("concourse-worker-preflight", "755"),
+        ("concourse-worker-vault-identity", "755"),
     ]
     for script_name, script_mode in worker_scripts:
         files.put(
@@ -449,6 +464,7 @@ if node_type == CONCOURSE_WORKER_NODE_TYPE:
         "concourse-worker-spot-watch.service",
         "concourse-worker-lifecycle-hook.service",
         "concourse-worker-preflight.service",
+        "concourse-worker-vault-identity.service",
     ]
     for service_file in worker_service_files:
         result = files.put(
@@ -476,6 +492,7 @@ if host.get_fact(HasSystemd):
         watched_concourse_files.extend(
             [
                 concourse_config.authorized_keys_file,
+                concourse_config.tsa_team_authorized_keys_file,
                 concourse_config.session_signing_key_path,
                 concourse_config.tsa_host_key_path,
             ]
@@ -531,6 +548,7 @@ if host.get_fact(HasSystemd):
         for service_name in [
             "concourse-worker-spot-watch",
             "concourse-worker-lifecycle-hook",
+            "concourse-worker-vault-identity",
         ]:
             systemd.service(
                 name=f"Enable {service_name}",
