@@ -1450,9 +1450,27 @@ starrocks_release = kubernetes.helm.v3.Release(
 #               running, whose fragments were placed at plan time, but it
 #               spreads the queries that start after it
 #   cpu         the backstop the operator's HPA used to be
+#   prometheus  a hold: the CN StatefulSet's current replica count while the
+#               batch resource group has a query running on any CN, else 0
 # Scale-down waits out scale_down_stabilization_seconds of lower demand and
 # then sheds one CN per 5 minutes, so a lull between models does not drop
 # CNs a build is still using.
+#
+# The hold is what keeps scale-in from failing long queries outside the build
+# window. A query's fragments are placed when it starts, so a CN leaving fails
+# every query with fragments on it that outlasts graceful_exit_seconds
+# (2026-12-18 04:07Z in production: KEDA dropped cn-5 an hour into a
+# studentmodule rebuild chunk whose batch memory had dipped, and the query died
+# at the end of cn-5's 31-minute drain). The stabilization window takes the
+# largest recommendation in it, so one poll that sees a running batch query
+# blocks scale-in for the whole window, and a CN leaves only after
+# scale_down_stabilization_seconds with no batch query seen. What remains is a
+# batch query that starts in the minute or two between the last poll and the
+# scale-in and outlasts the drain. The count comes from the StatefulSet's spec,
+# not from the CNs reporting metrics, because a draining CN keeps reporting for
+# up to graceful_exit_seconds and counting it would scale straight back up.
+# If the metric is missing the query returns nothing, which KEDA reads as 0:
+# scaling then falls back to the triggers above.
 #
 # The KEDA webhook refuses a ScaledObject while another HPA targets the
 # StarRocksCluster. The operator deletes its own HPA once the upgraded release
@@ -1471,6 +1489,13 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
         k8s_global_labels=k8s_app_labels.model_dump(),
         stack_info=stack_info,
         vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
+    )
+    cn_batch_running_hold_query = (
+        f'max(kube_statefulset_replicas{{cluster="{starrocks_env}",'
+        f'namespace="{namespace}",statefulset="{starrocks_cluster_name}-cn"}})'
+        " * (sum(starrocks_be_resource_group_running_queries"
+        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+        'container="cn",name="batch"}) > bool 0)'
     )
     cn_build_window = cn_keda_config.get("build_window")
     cn_cron_triggers = (
@@ -1580,6 +1605,18 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                 },
                 *cn_spill_triggers,
                 {
+                    "type": "prometheus",
+                    "metadata": {
+                        "serverAddress": PROMETHEUS_SERVER,
+                        "query": cn_batch_running_hold_query,
+                        # Per CN under the default AverageValue target, so the
+                        # recommendation is the query's value: the current count.
+                        "threshold": "1",
+                        "authModes": "basic",
+                    },
+                    "authenticationRef": {"name": cn_trigger_auth_name},
+                },
+                {
                     "type": "cpu",
                     "metricType": "Utilization",
                     "metadata": {
@@ -1647,6 +1684,8 @@ STARROCKS_CN_KEEP_METRICS = [
     "starrocks_be_query_spill_bytes_(read|write)_total",
     "starrocks_be_spill_disk_bytes_used",
     "starrocks_be_resource_group_(cpu_use_ratio|inuse_cpu_cores|mem_inuse_bytes)",
+    # The CN ScaledObject's scale-in hold reads the batch group's count.
+    "starrocks_be_resource_group_running_queries",
     "starrocks_be_tablet_(base|cumulative|update)_max_compaction_score",
     "lake_aggregate_compaction_(failed|total)_tasks",
     "lake_(aggregate_)?publish_version_failed_tasks",
