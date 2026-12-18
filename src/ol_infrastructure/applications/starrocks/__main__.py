@@ -1956,6 +1956,45 @@ fe_mysql_nlb_service = kubernetes.core.v1.Service(
     opts=ResourceOptions(depends_on=[starrocks_release]),
 )
 
+# The NLB above does not admit laptops, so developers reach the FE with
+# `kubectl port-forward` (ol-data-platform bin/starrocks-auth --port-forward),
+# which the EKS view policy does not allow. "developer" is set in the EKS stack's
+# developer_role_kubernetes_groups.
+developer_port_forward_role = kubernetes.rbac.v1.Role(
+    f"starrocks-{stack_info.env_suffix}-developer-port-forward-role",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="developer-port-forward",
+        namespace=namespace,
+        labels=k8s_app_labels.model_dump(),
+    ),
+    rules=[
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            # get is the websocket upgrade, create the SPDY one.
+            api_groups=[""],
+            resources=["pods/portforward"],
+            verbs=["get", "create"],
+        )
+    ],
+)
+kubernetes.rbac.v1.RoleBinding(
+    f"starrocks-{stack_info.env_suffix}-developer-port-forward-role-binding",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="developer-port-forward",
+        namespace=namespace,
+        labels=k8s_app_labels.model_dump(),
+    ),
+    role_ref=kubernetes.rbac.v1.RoleRefArgs(
+        api_group="rbac.authorization.k8s.io",
+        kind="Role",
+        name=developer_port_forward_role.metadata.name,
+    ),
+    subjects=[
+        kubernetes.rbac.v1.SubjectArgs(
+            api_group="rbac.authorization.k8s.io", kind="Group", name="developer"
+        )
+    ],
+)
+
 export("fe_mysql_domain", fe_mysql_domain)
 
 # In-cluster endpoint for consumers on the data cluster. The FE certificate is

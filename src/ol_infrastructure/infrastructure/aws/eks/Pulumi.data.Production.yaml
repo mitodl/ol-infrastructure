@@ -10,6 +10,11 @@ config:
   - .learn.mit.edu
   - learn.mit.edu
   eks:backup: true
+  # "developer" is what namespaced RoleBindings target for grants beyond view.
+  # The read-only role is in "view" too, so binding there would include it.
+  eks:developer_role_kubernetes_groups:
+  - view
+  - developer
   eks:apisix_admin_key:
     secure: v1:+4IwDMDzHiVsfnbo:vr+qOCr5SVJhBDoy0N8JL0Mw+1nrcOWNktlN5AKPCCLtAVIJfFWo8m/UJcje8esGgzIql50D/Wj7n8AX3K9zVzh1A6IAws/iZ2GW7B5D0Rw=
   eks:apisix_domains:
