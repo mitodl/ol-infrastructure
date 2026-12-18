@@ -365,6 +365,10 @@ _POD_RESOURCES = {
     "requests": {"cpu": "500m", "memory": "1Gi"},
     "limits": {"cpu": "2", "memory": "4Gi"},
 }
+_PROFILER_POD_RESOURCES: dict[str, object] = {
+    "requests": {"cpu": "500m", "memory": "2Gi"},
+    "limits": {"cpu": "2", "memory": "8Gi"},
+}
 _POD_SECURITY_CONTEXT = {
     "runAsUser": 1000,
     "runAsGroup": 1000,
@@ -1006,10 +1010,7 @@ _make_cronjob(
     bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
     # Production profiles every warehouse schema with a 10% sample; increase memory
     # above default 4Gi to avoid OOM kills observed in recent runs (exit 137).
-    resources={
-        "requests": {"cpu": "500m", "memory": "2Gi"},
-        "limits": {"cpu": "2", "memory": "8Gi"},
-    },
+    resources=_PROFILER_POD_RESOURCES,
     # A full pass takes about 28h. The scheduled runs on 2026-09-27, 10-04 and
     # 10-11 were all lost to spot interruptions.
     long_running=True,
@@ -1038,6 +1039,7 @@ if starrocks_host_port and starrocks_profiler_schema_pattern:
             _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
         ],
         bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
+        resources=_PROFILER_POD_RESOURCES,
         long_running=True,
     )
 
