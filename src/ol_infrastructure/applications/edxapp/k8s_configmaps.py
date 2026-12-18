@@ -37,6 +37,58 @@ def uses_cms_export_queue(stack_info: StackInfo) -> bool:
     return stack_info.env_suffix == "production"
 
 
+# AI video dubbing (ol-openedx-course-translations) runs only on MITx Online.
+# Its tasks are long (TTS, ffmpeg; polls run on the default queue), so where the dedicated
+# CMS dubbing celery worker exists (k8s_resources.py) they get their own queue.
+CMS_DUBBING_CELERY_QUEUE = "edx.cms.core.dubbing"
+DUBBED_VIDEOS_PREFIX = "media/dubbed-videos"
+
+
+def uses_video_dubbing(stack_info: StackInfo) -> bool:
+    """Whether this stack provisions the MediaConvert, Fastly and settings for dubbing."""
+    return stack_info.env_prefix == "mitxonline"
+
+
+def uses_cms_dubbing_queue(stack_info: StackInfo) -> bool:
+    """Whether dubbing tasks go to CMS_DUBBING_CELERY_QUEUE on its own worker.
+
+    Production and QA, so QA exercises the same worker, grace period and
+    shutdown behaviour; CI keeps dubbing on edx.cms.core.default.
+    """
+    return uses_video_dubbing(stack_info) and stack_info.env_suffix in {
+        "production",
+        "qa",
+    }
+
+
+def course_dubbing_settings(
+    stack_info: StackInfo,
+    edxapp_config: Config,
+    storage_bucket_name: str,
+    mediaconvert: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Build the COURSE_DUBBING CMS setting read by ol-openedx-course-translations.
+
+    Empty where mediaconvert is None, i.e. the stack does not dub. The OpenRouter
+    key is delivered separately, as COURSE_DUBBING_OPENROUTER_API_KEY in the
+    translations providers secret, so COURSE_DUBBING is never emitted twice.
+    """
+    if mediaconvert is None:
+        return {}
+    return {
+        "COURSE_DUBBING": {
+            "queue": CMS_DUBBING_CELERY_QUEUE
+            if uses_cms_dubbing_queue(stack_info)
+            else "edx.cms.core.default",
+            "storage_bucket": storage_bucket_name,
+            "storage_prefix": DUBBED_VIDEOS_PREFIX,
+            # Served by the edxapp Fastly service from the storage bucket.
+            "public_base_url": f"https://{edxapp_config.require_object('domains')['lms']}",
+            **mediaconvert,
+        }
+    }
+
+
 def browser_origins(stack_info: StackInfo, edxapp_config: Config) -> list[str]:
     """Return the page origins that call edxapp cross-origin from a browser.
 
@@ -596,6 +648,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
     notes_stack: StackReference,
     opensearch_hostname: Output[str] | None,
     azure_openai_stack: StackReference | None = None,
+    course_dubbing_mediaconvert: dict[str, str] | None = None,
 ) -> EdxappConfigMaps:
     """Create all Kubernetes configmaps for EDXApp using dictionary-based configuration.
 
@@ -610,6 +663,8 @@ def create_k8s_configmaps(  # noqa: PLR0915
             environment's OpenSearch domain has been retired
         azure_openai_stack: StackReference on infrastructure/azure/openai, or None
             where Azure OpenAI is not wired up for this deployment
+        course_dubbing_mediaconvert: MediaConvert settings for video
+            dubbing, or None where uses_video_dubbing() is false
 
     Returns:
         EdxappConfigMaps dataclass containing all ConfigMap resources
@@ -723,6 +778,12 @@ def create_k8s_configmaps(  # noqa: PLR0915
         cms_general_config_content["COURSE_EXPORT_CELERY_QUEUE"] = (
             CMS_EXPORT_CELERY_QUEUE
         )
+
+    cms_general_config_content.update(
+        course_dubbing_settings(
+            stack_info, edxapp_config, storage_bucket_name, course_dubbing_mediaconvert
+        )
+    )
 
     cms_general_config_content["FEATURES"] = cms_features
 

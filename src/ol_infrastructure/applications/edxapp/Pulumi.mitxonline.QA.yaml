@@ -146,6 +146,9 @@ config:
       cms:
         max: 5
         min: 1
+      cms_dubbing:
+        max: 2
+        min: 1
   edxapp:k8s_resources:
     webapp:
       lms:
@@ -169,6 +172,14 @@ config:
         cpu_limit: "500m"
         memory_request: "2Gi"
         memory_limit: "4Gi"
+      # Dubbing writes TTS clips and WAV tracks to /tmp.
+      cms_dubbing:
+        cpu_request: "500m"
+        cpu_limit: "1"
+        memory_request: "2Gi"
+        memory_limit: "4Gi"
+        ephemeral_storage_request: "2Gi"
+        ephemeral_storage_limit: "8Gi"
   mongodb:atlas_project_id: 61a8fd80284fd30a660f2699
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa

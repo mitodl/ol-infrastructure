@@ -99,7 +99,7 @@ Model ids in deployed configuration:
 | OpenAI `gpt-5-nano-2025-08-07` | mit-learn OCR | `mit_learn/__main__.py:1583` |
 | OpenAI `gpt-5.2` | course translations | `edxapp/k8s_secrets.py:395-409` |
 | OpenAI `text-embedding-3-large` | mit-learn dense embeddings | `mit_learn/__main__.py:1573` |
-| Gemini `gemini-3-pro-preview` | course translations | `edxapp/k8s_secrets.py:395-409` |
+| Gemini `gemini-3.1-pro-preview` | course translations | `edxapp/k8s_secrets.py:395-409` |
 | Mistral `mistral-large-latest` | course translations (default provider) | `edxapp/k8s_secrets.py:395-409` |
 | Bedrock `global.anthropic.claude-haiku-4-5-20251001-v1:0` | Dagster feedback summaries, categories, sentiment | code default, `ml/lib/summarize.py:75-78` |
 | Bedrock `amazon.titan-embed-text-v2:0` | Dagster feedback embeddings | code default, `ml/lib/embed.py:62-64` |
@@ -154,7 +154,7 @@ in each app, which is slower than models change.
    reached the provider. A blocking evaluation gate needs no extra check for a model set in
    a use case's declaration, because the evaluation runs on the pull request that changes it
    (lifecycle spec §5.1 items 1 and 2) whether or not the model is cataloged.
-4. Floating aliases (`mistral-large-latest`) and preview models (`gemini-3-pro-preview`) are
+4. Floating aliases (`mistral-large-latest`) and preview models (`gemini-3.1-pro-preview`) are
    allowed for any use case. The catalog records that an id floats, because such a model can
    change behavior with no catalog change and no evaluation. Restricting them to
    advisory-gated use cases was the recommendation and was not adopted.

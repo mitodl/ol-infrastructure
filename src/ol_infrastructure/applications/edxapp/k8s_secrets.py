@@ -402,10 +402,11 @@ def create_k8s_secrets(
                         default_model: gpt-5.2
                       gemini:
                         api_key: {{ get .Secrets "gemini_api_key" }}
-                        default_model: gemini-3-pro-preview
+                        default_model: gemini-3.1-pro-preview
                       mistral:
                         api_key: {{ get .Secrets "mistral_api_key" }}
                         default_model: mistral-large-latest
+                    COURSE_DUBBING_OPENROUTER_API_KEY: {{ get .Secrets "openrouter_api_key" }}
                 """),
             },
         )
