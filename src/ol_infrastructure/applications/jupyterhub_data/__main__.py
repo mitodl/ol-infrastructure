@@ -76,6 +76,7 @@ cluster_stack = make_stack_reference(projects.EKS, f"data.{stack_info.name}")
 starrocks_stack = make_stack_reference(
     projects.STARROCKS_APP, f"lakehouse.{stack_info.name}"
 )
+open_metadata_stack = make_stack_reference(projects.OPEN_METADATA, stack_info.name)
 
 data_vpc = network_stack.require_output("data_vpc")
 k8s_pod_subnet_cidrs = data_vpc["k8s_pod_subnet_cidrs"]
@@ -229,6 +230,7 @@ provision_jupyterhub_data_deployment(
     stack_info=stack_info,
     domain_name=domain_name,
     starrocks_stack=starrocks_stack,
+    open_metadata_stack=open_metadata_stack,
     namespace=jupyterhub_data_namespace,
     vault_config=vault_config,
     jupyterhub_data_db=jupyterhub_data_db,

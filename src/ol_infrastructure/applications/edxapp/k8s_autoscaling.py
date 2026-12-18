@@ -8,6 +8,7 @@ import pulumi_kubernetes as kubernetes
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
 from ol_infrastructure.applications.edxapp.k8s_configmaps import (
+    CMS_DUBBING_CELERY_QUEUE,
     CMS_EXPORT_CELERY_QUEUE,
 )
 from ol_infrastructure.components.aws.cache import OLAmazonCache
@@ -508,4 +509,74 @@ def create_cms_export_celery_autoscaling(
             ],
         },
         opts=pulumi.ResourceOptions(depends_on=[cms_export_celery_deployment]),
+    )
+
+
+def create_cms_dubbing_celery_autoscaling(
+    edxapp_cache: OLAmazonCache,
+    replicas_dict: dict[str, Any],
+    namespace: str,
+    cms_dubbing_celery_labels: dict[str, str],
+    cms_dubbing_celery_deployment_name: str,
+    stack_info: StackInfo,
+    cms_dubbing_celery_deployment: kubernetes.apps.v1.Deployment,
+) -> kubernetes.apiextensions.CustomResource:
+    """Create the KEDA ScaledObject for the CMS dubbing celery worker.
+
+    Only exists where uses_cms_dubbing_queue() is true. As for exports, a running
+    task leaves the list, so the long scale-down window makes it less likely a pod
+    is removed mid-dub; the pod's 65-minute grace period covers the rest.
+    """
+    cms_dubbing_replicas = replicas_dict["celery"].get(
+        "cms_dubbing", {"min": 1, "max": 2}
+    )
+    return kubernetes.apiextensions.CustomResource(
+        f"ol-{stack_info.env_prefix}-edxapp-cms-dubbing-celery-scaledobject-{stack_info.env_suffix}",
+        api_version="keda.sh/v1alpha1",
+        kind="ScaledObject",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{cms_dubbing_celery_deployment_name}-scaledobject",
+            namespace=namespace,
+            labels=cms_dubbing_celery_labels,
+        ),
+        spec={
+            "scaleTargetRef": {
+                "kind": "Deployment",
+                "name": cms_dubbing_celery_deployment_name,
+            },
+            "pollingInterval": 60,
+            "minReplicaCount": cms_dubbing_replicas["min"],
+            "maxReplicaCount": cms_dubbing_replicas["max"],
+            "advanced": {
+                "horizontalPodAutoscalerConfig": {
+                    "behavior": {
+                        "scaleUp": {"stabilizationWindowSeconds": 60},
+                        "scaleDown": {
+                            "stabilizationWindowSeconds": 1800,
+                            "policies": [
+                                {"type": "Pods", "value": 1, "periodSeconds": 300},
+                            ],
+                        },
+                    }
+                }
+            },
+            "triggers": [
+                {
+                    "type": "redis",
+                    "metadata": {
+                        "address": edxapp_cache.address.apply(
+                            lambda addr: f"{addr}:{DEFAULT_REDIS_PORT}"
+                        ),
+                        "username": "default",
+                        "databaseIndex": "1",
+                        "password": edxapp_cache.cache_cluster.auth_token,
+                        "listName": CMS_DUBBING_CELERY_QUEUE,
+                        # One round of waiting tasks per pod at --concurrency=4.
+                        "listLength": "4",
+                        "enableTLS": "true",
+                    },
+                }
+            ],
+        },
+        opts=pulumi.ResourceOptions(depends_on=[cms_dubbing_celery_deployment]),
     )

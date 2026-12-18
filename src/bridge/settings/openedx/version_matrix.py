@@ -64,62 +64,6 @@ ReleaseMap: dict[
     str,
     dict[OpenEdxDeploymentName, list[OpenEdxApplicationVersion]],
 ] = {
-    "ulmo": {
-        "xpro": [
-            OpenEdxApplicationVersion(
-                application="codejail",
-                application_type="IDA",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="authoring",
-                application_type="MFE",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="communications",
-                application_type="MFE",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="discussions",
-                application_type="MFE",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="edx-platform",
-                application_type="IDA",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="edxapp_theme",
-                application_type="IDA",
-                release="ulmo",
-                branch_override="ulmo",
-                origin_override="https://github.com/mitodl/mitxpro-theme",
-            ),
-            OpenEdxApplicationVersion(
-                application="gradebook",
-                application_type="MFE",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="learning",
-                application_type="MFE",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="notes-api",
-                application_type="IDA",
-                release="ulmo",
-            ),
-            OpenEdxApplicationVersion(
-                application="ora-grading",
-                application_type="MFE",
-                release="ulmo",
-            ),
-        ],
-    },
     "verawood": {
         "xpro": [
             OpenEdxApplicationVersion(

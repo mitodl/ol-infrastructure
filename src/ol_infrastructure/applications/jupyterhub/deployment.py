@@ -225,26 +225,30 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
-    # Certificate
-    api_tls_secret_name = f"api-{base_name}-tls-pair"
-    OLCertManagerCert(
-        f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
-        cert_config=OLCertManagerCertConfig(
-            application_name=base_name,
-            k8s_namespace=namespace,
-            k8s_labels=application_labels,
-            create_apisixtls_resource=True,
-            apisixtls_ingress_class=apisix_ingress_class,
-            dest_secret_name=api_tls_secret_name,
-            dns_names=[domain_name],
-        ),
-    )
+    # Once the public name resolves to Fastly, APISIX needs no certificate for
+    # it: Fastly connects with SNI <origin name>.  Nor could one renew, since
+    # Fastly validates its own certificate with a CNAME at
+    # _acme-challenge.<public name>, where cert-manager's DNS-01 needs a TXT
+    # record.  That CNAME belongs to the Fastly TLS subscription, which stays
+    # until fastly_enabled is false, so setting only fastly_cutover to false
+    # sends learners to APISIX with no certificate that can ever issue.  Roll
+    # back with fastly_enabled: false instead, and expect HTTPS errors on the
+    # public name until this certificate issues.
+    if not (origin_domain and jupyterhub_deployment_config.get("fastly_cutover")):
+        OLCertManagerCert(
+            f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
+            cert_config=OLCertManagerCertConfig(
+                application_name=base_name,
+                k8s_namespace=namespace,
+                k8s_labels=application_labels,
+                create_apisixtls_resource=True,
+                apisixtls_ingress_class=apisix_ingress_class,
+                dest_secret_name=f"api-{base_name}-tls-pair",
+                dns_names=[domain_name],
+            ),
+        )
     if origin_domain:
-        # A certificate of its own rather than a second name on the one above.
-        # Fastly validates its certificate for the public name with a CNAME at
-        # _acme-challenge.<public name>, where cert-manager needs a TXT record,
-        # so the certificate above cannot be reissued while that CNAME exists.
-        # This one has to keep renewing: it is what Fastly verifies.
+        # What Fastly verifies, so it has to keep renewing.
         OLCertManagerCert(
             f"ol-{base_name}-origin-cert-manager-certificate-{stack_info.env_suffix}",
             cert_config=OLCertManagerCertConfig(

@@ -571,6 +571,16 @@ if ssl_enabled:
 
 # Ref: https://github.com/StarRocks/starrocks-kubernetes-operator/blob/main/helm-charts/charts/kube-starrocks/charts/starrocks/values.yaml
 fe_config = starrocks_config.get_object("fe_config") or {}
+# The FE's preStop hook (stop_fe.sh -g) makes it close idle connections and wait
+# this long for running statements before it exits. An INSERT that outlasts it dies
+# with the FE, and raising it wouldn't carry a build across: the idle connections
+# of dbt's other threads close at once. The hook waits for the FE process, whose exit
+# ends the container, so kubelet logs FailedPreStopHook for a clean exit too. Read
+# fe.log instead: "handle graceful exit successfully" or "graceful exit timeout". An
+# FE whose exit would leave less than a majority of followers alive (CI's single FE,
+# or one of three with another down) skips all this and exits at once, logging "can
+# only exit forcefully".
+fe_graceful_exit_seconds: int = fe_config.get("graceful_exit_seconds", 60)
 starrocks_cluster_name = f"{stack_info.env_prefix}-starrocks"
 # The operator names the FE ClusterIP Service after the cluster.
 fe_service_name = f"{starrocks_cluster_name}-fe-service"
@@ -597,6 +607,8 @@ starrocks_values: dict[str, Any] = {
         "runAsNonRoot": True,
         "nodeSelector": core_node_selector,
         "affinity": _starrocks_pod_anti_affinity("fe", required=True),
+        # A minute past the FE's own limit, for the rest of the shutdown.
+        "terminationGracePeriodSeconds": fe_graceful_exit_seconds + 60,
         "service": {
             "type": "ClusterIP",
         },
@@ -1072,15 +1084,6 @@ _fe_memory_limit_gi = int(str(fe_config.get("memory_limit", "16Gi")).rstrip("Gi"
 fe_jvm_heap_mb: int = fe_config.get(
     "jvm_heap_mb", int(_fe_memory_limit_gi * 1024 * 0.75)
 )
-# new_planner_optimize_timeout is the per-query optimizer time budget (ms).
-# StarRocks default is 3000 ms, which is often too short when the FE must
-# fetch Iceberg/Hive partition metadata from AWS Glue before it can finish
-# planning.  30 s is a reasonable ceiling for data-lake workloads; lower it
-# if you want fail-fast behaviour for purely local queries.
-# Configurable via starrocks:fe_config:planner_optimize_timeout_ms.
-fe_planner_optimize_timeout_ms: int = fe_config.get(
-    "planner_optimize_timeout_ms", 30000
-)
 # background_refresh_metadata_enable instructs the FE to continuously sync
 # all external catalog (Iceberg/Glue) metadata in the background so that
 # tables added or modified in Glue are visible to StarRocks without a manual
@@ -1125,7 +1128,7 @@ _FE_CONFIG_BASE = (
     "mysql_service_nio_enabled = true\n"
     "sys_log_level = INFO\n"
     "min_graceful_exit_time_second = 25\n"
-    f"new_planner_optimize_timeout = {fe_planner_optimize_timeout_ms}\n"
+    f"max_graceful_exit_time_second = {fe_graceful_exit_seconds}\n"
     f"tablet_create_timeout_second = {fe_tablet_create_timeout_second}\n"
     "background_refresh_metadata_enable = true\n"
     "background_refresh_metadata_interval_millis"
