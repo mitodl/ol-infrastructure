@@ -128,6 +128,21 @@ data:
   # account's old one), so change both files together and re-run it.
   OPENEDX_SERVICE_WORKER_API_TOKEN: "local-dev-stub-token" # pragma: allowlist secret
 
+  # Callback for the LMS OAuth2 application mitxonline creates each learner's
+  # LMS account through on their first enrollment (an authorization-code grant
+  # with its OPENEDX_API_CLIENT_ID). edxapp-provision registers the application
+  # (lehrer's mit-ol bootstrap.yaml, mitxonline-api) only when this is set,
+  # since the callback is on mitxonline's host and no LMS setting names it.
+  # The client id and secret come from lehrer's secret-defaults.yaml, which
+  # match apps/mitxonline/secrets.yaml.
+  #
+  # Without the application the LMS answers 400 on /oauth2/authorize,
+  # mitxonline raises OpenEdxUserMissingError, and every first enrollment
+  # fails. Needs a lehrer checkout with mitodl/lehrer#516; an older one ignores
+  # this key. Re-run edxapp-provision after changing it: the Job does not
+  # re-run on a ConfigMap change.
+  MITXONLINE_OAUTH_REDIRECT_URIS: "https://mitxonline.mit.test/_/auth/complete"
+
   # The authoring MFE runs on the Studio host and authenticates against this
   # LMS from there: its JavaScript reads the LMS's JWT and user-info cookies
   # and POSTs a credentialed cross-origin /login_refresh. Production sets
