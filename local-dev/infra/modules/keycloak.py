@@ -524,10 +524,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
 
     # --- Learn AI ---
     # ol-learn-ai-client mirrors the deployed realm, where learn-ai exchanges
-    # tokens as this client
-    # (src/ol_infrastructure/substructure/keycloak/ol_memory.py); nothing local
-    # signs in through it. learn-ai's gateway routes use the mit-learn client
-    # below.
+    # tokens as this client (see substructure/keycloak/ol_memory.py) and its own
+    # host signs in through it (sso/learn-ai). Locally both of learn-ai's route
+    # groups use the mit-learn client below.
     learn_ai_client = keycloak.openid.Client(
         "olapps-learn-ai-client",
         name="ol-learn-ai-client",
@@ -567,9 +566,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         valid_redirect_uris=[
             f"https://learn.{root_domain}/*",
             f"https://api.learn.{root_domain}/*",
-            # learn-ai's own host authenticates through this client, as deployed
-            # (both of its OIDC resources read sso/mitlearn), so its callback
-            # must be allowed here.
+            # learn-ai's own host authenticates through this client locally
+            # (deployed, it uses ol-learn-ai-client), so its callback must be
+            # allowed here.
             f"https://ai.learn.{root_domain}/*",
             # mitxonline's deployed gateway routes authenticate through this
             # client (sso/mitlearn), so rendering them locally needs its hosts.
@@ -597,8 +596,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         mitlearn_client_secret,
     )
     # The same mitlearn creds for the other apps whose gateway routes
-    # authenticate through this client, as deployed: both route groups of
-    # mitxonline and both of learn-ai. ol-analytics-api's analytics.learn route
+    # authenticate through this client: both route groups of mitxonline and,
+    # locally, both of learn-ai (deployed, learn-ai's own host uses
+    # ol-learn-ai-client). ol-analytics-api's analytics.learn route
     # reads the same session, as its deployed Learn-scoped OIDC resource does
     # (sso/mitlearn); its namespace only exists when the app is enabled.
     for namespace in (
