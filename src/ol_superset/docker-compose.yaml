@@ -27,7 +27,7 @@ x-superset-volumes: &superset-volumes
 version: "3.7"
 services:
   redis:
-    image: redis:8
+    image: redis:8@sha256:f0f308ce3b9a22a57e11df9e8d7fdfc48daf4351c3ca3d2c017a2fb0e9df071a
     container_name: superset_cache
     restart: unless-stopped
     volumes:
@@ -35,7 +35,7 @@ services:
 
   db:
     env_file: docker/.env-non-dev
-    image: postgres:18
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     container_name: superset_db
     restart: unless-stopped
     volumes:
