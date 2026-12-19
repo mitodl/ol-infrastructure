@@ -168,14 +168,16 @@ core_node_selector = {"ol.mit.edu/core_node": "true"}
 # fill a core node before an FE pod needs to reschedule onto it, leaving FE
 # Pending indefinitely with no automatic recovery.
 #
-# A PriorityClass was tried here (#5183) and silently did nothing: the
+# A PriorityClass set in the FE spec (#5183) silently did nothing: the
 # starrocksclusters.starrocks.com/v1 CRD's starRocksFeSpec has no
-# priorityClassName field, so the API server pruned it and FE kept running at
-# priority 0 with no ability to preempt anything. Incident 2026-08-05 (prod)
-# was the result — fe-2 sat Pending for 5 days behind ~21 Dagster run pods on
-# the only core node its anti-affinity rule allowed.
+# priorityClassName field (still true in operator 1.11.8, upstream issue
+# StarRocks/starrocks-kubernetes-operator#642), so the API server pruned it and
+# FE kept running at priority 0. Incident 2026-08-05 (prod) was the result:
+# fe-2 sat Pending for 5 days behind ~21 Dagster run pods on the only core node
+# its anti-affinity rule allowed. The FE pods now get their priority from an
+# admission policy instead (fe_priority_class below).
 #
-# The scheduling room now comes from capacity instead: the core nodegroup runs
+# Capacity is the other half: the core nodegroup runs
 # one more node than there are FE replicas, and FE's cpu_request is sized to
 # observed usage rather than the docs' sizing recommendation, so FE fits in the
 # gaps left by other workloads. That headroom is per zone, not cluster-wide:
@@ -1401,6 +1403,107 @@ if starrocks_config.get_bool("audit_loader_enabled"):
         {"zip_md5": _audit_loader_md5, "password": _audit_loader_password},
     )
 
+# Incident 2026-12-18 (prod): a core node-group rollout replaced every core
+# node, and fe-1 sat Pending for 90 minutes because the only core node in its
+# volumes' zone had 22.4 GB free against its 24Gi request, filled first by
+# Dagster code servers, Superset, APISIX and the like ("No preemption victims
+# found": everything there ran at priority 0, as FE did). With this class FE
+# outranks those pods, so the scheduler evicts enough of them to fit it.
+#
+# The operator can't set it (see the note at core_node_selector), so a
+# MutatingAdmissionPolicy stamps it onto FE pods as the StatefulSet creates
+# them. It has to set `priority` to the class value too: the Priority admission
+# plugin checks the pod after the policy and refuses one whose priority isn't the
+# value its class computes (checked on a k3s v1.37.1 cluster: naming only the
+# class failed with "the integer value of priority (0) must not be provided").
+# failurePolicy Ignore keeps FE schedulable at priority 0, today's behavior, if
+# the policy can't be evaluated. It does not cover a missing class: while the
+# policy names a class that doesn't exist, or stamps a priority that differs
+# from the class value, the Priority plugin refuses every FE pod. Changing
+# FE_PRIORITY replaces the class (its value is immutable) and renaming it does
+# the same, so do either only while no FE pod needs recreating.
+#
+# The policy reads the class name and the binding the policy name, so Pulumi
+# creates class, policy, binding in that order, and starrocks_release depends on
+# the binding so a fresh stack's first FE pods are admitted with the class.
+# Running FE pods keep priority 0 until they are next recreated; applying this
+# restarts nothing. The value sits above every ordinary workload class here
+# (jupyterhub 0, dagster-run -100) and below the guardduty-high and system
+# classes. The ClickHouse replicas on the core nodes also pin zonal volumes and
+# also run at 0, so FE can preempt one of them; giving them a class of their own
+# is a separate change.
+FE_PRIORITY = 100_000
+fe_priority_class = kubernetes.scheduling.v1.PriorityClass(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-class",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    value=FE_PRIORITY,
+    preemption_policy="PreemptLowerPriority",
+    global_default=False,
+    description=(
+        "StarRocks FE: pinned to a core node in its volumes' zone, so it "
+        "preempts ordinary pods there rather than wait for room."
+    ),
+)
+fe_priority_policy = kubernetes.admissionregistration.v1.MutatingAdmissionPolicy(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-policy",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe-priority",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    spec=kubernetes.admissionregistration.v1.MutatingAdmissionPolicySpecArgs(
+        failure_policy="Ignore",
+        reinvocation_policy="Never",
+        match_constraints=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+            resource_rules=[
+                kubernetes.admissionregistration.v1.NamedRuleWithOperationsArgs(
+                    api_groups=[""],
+                    api_versions=["v1"],
+                    operations=["CREATE"],
+                    resources=["pods"],
+                )
+            ],
+            namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={"kubernetes.io/metadata.name": namespace},
+            ),
+            object_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={
+                    "app.kubernetes.io/component": "fe",
+                    "app.starrocks.ownerreference/name": (
+                        f"{stack_info.env_prefix}-starrocks-fe"
+                    ),
+                },
+            ),
+        ),
+        mutations=[
+            kubernetes.admissionregistration.v1.MutationArgs(
+                patch_type="ApplyConfiguration",
+                apply_configuration=kubernetes.admissionregistration.v1.ApplyConfigurationArgs(
+                    expression=fe_priority_class.metadata.name.apply(
+                        lambda class_name: (
+                            "Object{spec: Object.spec{"
+                            f"priorityClassName: {json.dumps(class_name)}, "
+                            f"priority: {FE_PRIORITY}}}}}"
+                        )
+                    ),
+                ),
+            )
+        ],
+    ),
+)
+fe_class_binding = kubernetes.admissionregistration.v1.MutatingAdmissionPolicyBinding(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-binding",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe-priority",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    spec=kubernetes.admissionregistration.v1.MutatingAdmissionPolicyBindingSpecArgs(
+        policy_name=fe_priority_policy.metadata.name,
+    ),
+)
+
 starrocks_release = kubernetes.helm.v3.Release(
     f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-helm-release",
     kubernetes.helm.v3.ReleaseArgs(
@@ -1427,6 +1530,7 @@ starrocks_release = kubernetes.helm.v3.Release(
             *([ssl_keystore_password_secret] if ssl_keystore_password_secret else []),
             *gravitino_fe_configmaps,
             *audit_loader_secrets,
+            fe_class_binding,
         ],
     ),
 )
