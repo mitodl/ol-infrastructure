@@ -1017,14 +1017,18 @@ ML_USER_CODE_RELEASE = "dagster-ml"
 # k8s_job_executor: the run worker creates a Job per step. No other location
 # touches the Kubernetes API; run pods are created by the daemon, as "dagster".
 LAKEHOUSE_USER_CODE_RELEASE = "dagster-lakehouse"
+# BigQuery and the Google Analytics and Search Console APIs
+DATA_LOADING_USER_CODE_RELEASE = "dagster-data-loading"
 USER_CODE_RELEASE_BY_LOCATION = {
     "ml": ML_USER_CODE_RELEASE,
     "lakehouse": LAKEHOUSE_USER_CODE_RELEASE,
+    "data_loading": DATA_LOADING_USER_CODE_RELEASE,
 }
 USER_CODE_RELEASES = [
     DEFAULT_USER_CODE_RELEASE,
     ML_USER_CODE_RELEASE,
     LAKEHOUSE_USER_CODE_RELEASE,
+    DATA_LOADING_USER_CODE_RELEASE,
 ]
 
 # Dagster pipelines can run for several hours (e.g. bulk edxorg S3 loads).
@@ -1048,6 +1052,7 @@ dagster_auth_binding = OLEKSAuthBinding(
             "dagster",
             DEFAULT_USER_CODE_RELEASE,
             LAKEHOUSE_USER_CODE_RELEASE,
+            DATA_LOADING_USER_CODE_RELEASE,
         ],
         vault_sync_service_account_names=[
             "dagster",
@@ -1095,6 +1100,7 @@ dagster_ml_iam_policy_attachment = iam.RolePolicyAttachment(
 user_code_role_arns = {
     DEFAULT_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
     LAKEHOUSE_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
+    DATA_LOADING_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
     ML_USER_CODE_RELEASE: dagster_ml_trust_role.role.arn,
 }
 
@@ -4196,6 +4202,9 @@ dagster_user_code_releases = [
     dagster_user_code_helm_release(
         LAKEHOUSE_USER_CODE_RELEASE,
         depends_on=[dagster_user_code_release, *lakehouse_admission_policy_bindings],
+    ),
+    dagster_user_code_helm_release(
+        DATA_LOADING_USER_CODE_RELEASE, depends_on=[dagster_user_code_release]
     ),
 ]
 
