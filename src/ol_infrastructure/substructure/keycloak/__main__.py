@@ -25,6 +25,7 @@ from ol_infrastructure.substructure.keycloak.openmetadata_team_sync import (
     create_openmetadata_team_sync_resources,
 )
 from ol_infrastructure.substructure.keycloak.opik_sdk import create_opik_sdk_resources
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
 from ol_infrastructure.substructure.keycloak.scim import create_scim_resources
 
 # pulumi_keycloak defaults to 5s and the provider does not retry, so one slow
@@ -71,6 +72,11 @@ keycloak_provider = keycloak.Provider(
 )
 
 resource_options = ResourceOptions(provider=keycloak_provider)
+
+# Master holds the accounts that administer every other realm, including the
+# Pulumi and SCIM clients, so its logins and admin actions are recorded too.
+create_realm_events("master-realm-events", realm_id="master", opts=resource_options)
+
 mit_email_host = keycloak_realm_config.require("mit_email_host")
 mit_email_password = keycloak_realm_config.require("mit_email_password")
 mit_email_username = keycloak_realm_config.require("mit_email_username")

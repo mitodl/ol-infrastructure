@@ -19,6 +19,7 @@ from ol_infrastructure.substructure.keycloak.org_flows import (
 from ol_infrastructure.substructure.keycloak.passkey_flow import (
     create_passkey_browser_flow,
 )
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
 
 
 def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
@@ -122,15 +123,9 @@ def create_ol_platform_engineering_realm(  # noqa: PLR0913, PLR0915
         ),
     )
 
-    keycloak.RealmEvents(
+    create_realm_events(
         "ol-platform-engineering-realm-events",
         realm_id=ol_platform_engineering_realm.realm,
-        events_enabled=True,
-        events_expiration=604800,
-        admin_events_enabled=True,
-        admin_events_details_enabled=True,
-        enabled_event_types=[],
-        events_listeners=["jboss-logging"],
     )
 
     # Create realm roles for ol-platform-engineering

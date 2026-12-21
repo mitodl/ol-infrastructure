@@ -28,6 +28,7 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
     SamlIdpConfig,
     onboard_saml_idp,
 )
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
 
 SAVED_IDP_METADATA_DIR = Path(__file__).parent.joinpath("files/ol_mit")
 
@@ -148,15 +149,9 @@ def create_ol_mit_realm(  # noqa: PLR0913
         opts=resource_options,
     )
 
-    keycloak.RealmEvents(
+    create_realm_events(
         "ol-mit-realm-events",
         realm_id=ol_mit_realm.realm,
-        events_enabled=True,
-        events_expiration=604800,
-        admin_events_enabled=True,
-        admin_events_details_enabled=True,
-        enabled_event_types=[],
-        events_listeners=["jboss-logging"],
         opts=resource_options,
     )
 
