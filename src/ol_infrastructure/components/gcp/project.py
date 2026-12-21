@@ -44,6 +44,7 @@ provider at all; see the reCAPTCHA section of
 over.
 """
 
+import json
 import re
 from collections.abc import Sequence
 from enum import StrEnum
@@ -57,6 +58,12 @@ from ol_infrastructure.lib.ol_types import GCPBase
 
 RECAPTCHA_SERVICE = "recaptchaenterprise.googleapis.com"
 RECAPTCHA_ADMIN_ROLE = "roles/recaptchaenterprise.admin"
+# A principal from a pool whose provider maps google.subject to
+# "<provider_id>::" + assertion.sub. Groups: project number, pool, provider, sub.
+FEDERATED_SUBJECT_MEMBER = re.compile(
+    r"principal://iam\.googleapis\.com/projects/(\d+)/locations/global/"
+    r"workloadIdentityPools/([^/]+)/subject/([^:]+)::(.+)"
+)
 
 
 class APIKeyRestrictionType(StrEnum):
@@ -257,10 +264,27 @@ class OLGCPOIDCProviderConfig(BaseModel):
     display_name: str
     # An Output when resolved from another stack, e.g. an EKS cluster's issuer.
     issuer_uri: str | Output
+    # The `sub` claims (system:serviceaccount:<namespace>:<name>) this provider
+    # exchanges at all. Without a condition, any service account's token from
+    # the issuer gets a federated token, which reaches any grant made to the
+    # whole pool (principalSet) even though no account binding names it.
+    allowed_subjects: list[str] = Field(min_length=1)
+    # A disabled provider refuses every exchange but keeps its config, so
+    # re-enabling it is a one-line change rather than a recreate.
+    disabled: bool = False
 
     _validate_provider_id = field_validator("provider_id")(
         validate_workload_identity_id
     )
+
+    @property
+    def attribute_condition(self) -> str:
+        """CEL that admits only the allowed subjects.
+
+        :returns: e.g. ``assertion.sub in ["system:serviceaccount:a:b"]``.
+        :rtype: str
+        """
+        return f"assertion.sub in {json.dumps(sorted(self.allowed_subjects))}"
 
 
 class OLGCPWorkloadIdentityPoolConfig(BaseModel):
@@ -309,6 +333,55 @@ class OLGCPProjectConfig(GCPBase):
                 "--format='value(projectNumber)'`."
             )
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def require_bound_subjects_be_allowed(self) -> "OLGCPProjectConfig":
+        """Reject a binding to a federated subject its provider's condition refuses.
+
+        Such a binding creates cleanly and fails only at token exchange.
+        """
+        allowed = {
+            (pool.pool_id, provider.provider_id): set(provider.allowed_subjects)
+            for pool in self.workload_identity_pools
+            for provider in pool.oidc_providers
+        }
+        configured_pools = {pool.pool_id for pool in self.workload_identity_pools}
+        grants = [
+            (account.account_id, grant.member)
+            for account in self.service_accounts
+            for grant in account.iam_members
+        ] + [
+            ("project_iam_members", grant.member) for grant in self.project_iam_members
+        ]
+        for holder, member in grants:
+            match = FEDERATED_SUBJECT_MEMBER.fullmatch(member)
+            if not match:
+                continue
+            project_number, pool_id, provider_id, subject = match.groups()
+            if pool_id not in configured_pools:
+                # A pool in another project is not ours to check. One in this
+                # project that is not declared here is a typo.
+                if project_number == self.project_number:
+                    msg = (
+                        f"{holder} binds {subject} through pool {pool_id}, which "
+                        f"{self.project_id} does not declare"
+                    )
+                    raise ValueError(msg)
+                continue
+            if (pool_id, provider_id) not in allowed:
+                msg = (
+                    f"{holder} binds {subject} through provider "
+                    f"{provider_id}, which pool {pool_id} does not declare"
+                )
+                raise ValueError(msg)
+            if subject not in allowed[pool_id, provider_id]:
+                msg = (
+                    f"{holder} binds {subject} through "
+                    f"{pool_id}/{provider_id}, whose allowed_subjects are "
+                    f"{sorted(allowed[pool_id, provider_id])}"
+                )
+                raise ValueError(msg)
         return self
 
 
@@ -386,6 +459,8 @@ class OLGCPProject(ComponentResource):
                             f'"{provider_config.provider_id}::" + assertion.sub'
                         ),
                     },
+                    attribute_condition=provider_config.attribute_condition,
+                    disabled=provider_config.disabled,
                     oidc=gcp.iam.WorkloadIdentityPoolProviderOidcArgs(
                         issuer_uri=provider_config.issuer_uri,
                     ),

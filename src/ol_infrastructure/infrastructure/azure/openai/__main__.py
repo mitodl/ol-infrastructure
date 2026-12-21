@@ -91,6 +91,18 @@ oidc_issuers = {
 
 location = azure_config.get("location") or "eastus"
 
+# Consumers whose federated credential is withheld, so no token from their cluster can
+# become their identity. The identity, account and role assignment stay, so restoring
+# federation is removing the consumer from this list. Conditional Access for workload
+# identities cannot do this job: it does not cover managed identities.
+suspended_federations = set(azure_config.get_object("suspended_federations") or [])
+if unknown_suspended := suspended_federations - set(CONSUMER_SUBJECTS):
+    msg = (
+        f"azure_openai:suspended_federations has unknown consumers "
+        f"{sorted(unknown_suspended)}; expected a subset of {sorted(CONSUMER_SUBJECTS)}"
+    )
+    raise ValueError(msg)
+
 # Object id of the Entra group whose members call the accounts from a laptop after
 # az login. CI only: a developer's token reaching QA or Production data would make
 # every member's laptop a path into those environments.
@@ -481,16 +493,19 @@ for consumer, (cluster, namespace, service_account) in CONSUMER_SUBJECTS.items()
 
     # One credential per identity. Azure returns 409 on concurrent writes under the
     # same identity, which cannot bite at one apiece; a second would need depends_on.
-    azure_native.managedidentity.FederatedIdentityCredential(
-        f"{account_name}-federated-credential",
-        federated_identity_credential_resource_name="eks-workload-identity",
-        resource_name_=identity.name,
-        resource_group_name=resource_group.name,
-        issuer=oidc_issuers[cluster],
-        subject=f"system:serviceaccount:{namespace}:{service_account}",
-        audiences=[AZURE_TOKEN_EXCHANGE_AUDIENCE],
-        opts=azure_opts,
-    )
+    # Issuer, subject and audience must all match exactly, so only that ServiceAccount's
+    # tokens are accepted. A stolen one still works from anywhere until it expires.
+    if consumer not in suspended_federations:
+        azure_native.managedidentity.FederatedIdentityCredential(
+            f"{account_name}-federated-credential",
+            federated_identity_credential_resource_name="eks-workload-identity",
+            resource_name_=identity.name,
+            resource_group_name=resource_group.name,
+            issuer=oidc_issuers[cluster],
+            subject=f"system:serviceaccount:{namespace}:{service_account}",
+            audiences=[AZURE_TOKEN_EXCHANGE_AUDIENCE],
+            opts=azure_opts,
+        )
 
     # Account scope, not resource-group scope. This scoping is the whole reason each
     # consumer gets its own account: it is what stops one app's identity from reaching
