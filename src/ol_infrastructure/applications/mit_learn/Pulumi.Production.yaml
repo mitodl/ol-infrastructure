@@ -5,7 +5,8 @@ config:
 
   mitlearn:api_domain: "api.learn.mit.edu"
   # Qdrant key rotation, first apply: generation 2 goes live, generation 1 stays
-  # valid until Learn has rolled onto it. Remove the retiring line afterwards.
+  # valid until Learn (and Dagster, where it runs) has rolled onto it. Remove the
+  # retiring line afterwards.
   mitlearn:qdrant_key_generation: "2"
   mitlearn:qdrant_retiring_key_generation: "1"
   mitlearn:db_instance_size: db.m7g.2xlarge

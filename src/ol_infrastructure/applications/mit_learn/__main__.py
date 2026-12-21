@@ -241,8 +241,10 @@ def qdrant_api_keys(
 # mitopen Secret syncs from Vault on an interval. First raise
 # mitlearn:qdrant_key_generation and set mitlearn:qdrant_retiring_key_generation to
 # the old generation: the apply creates the new keys and points Vault at them, while
-# the old keys stay valid. Once the Deployments have rolled onto the new key, remove
-# qdrant_retiring_key_generation; the next apply deletes the old keys.
+# the old keys stay valid. Once the Learn Deployments have rolled onto the new key, and
+# Dagster (in qa and production) has re-read secret-data/pipelines/qdrant*, remove
+# qdrant_retiring_key_generation; the next apply deletes the old keys. Raising the
+# generation without setting the retiring one deletes the old keys in the same apply.
 _configured_qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation")
 qdrant_key_generation = (
     1
@@ -1862,7 +1864,8 @@ starrocks_vault_mount_path = (
     "database-starrocks" if env_vars.get("STARROCKS_HOST") else None
 )
 
-# The StarRocks and Opik credentials reach the app through env_from_secret_names,
+# The StarRocks and Opik credentials, and the app's own secret-mitlearn/secrets
+# (which holds the Qdrant key), reach the app through env_from_secret_names,
 # i.e. envFrom, so their values become pod environment variables fixed at pod
 # start. Re-rendering the Kubernetes Secret does not touch a running pod. Vault
 # rotates the StarRocks lease on its own (the StarRocks role's max TTL is six
