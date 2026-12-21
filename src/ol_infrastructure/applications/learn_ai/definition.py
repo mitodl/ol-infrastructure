@@ -466,6 +466,12 @@ def _canvas_route(
                     "header": "canvas_token",
                 },
             ),
+            # key-auth accepts the key of any consumer in the cluster, e.g.
+            # Tika's. APISIX names this one "<namespace>_<name>".
+            OLApisixPluginConfig(
+                name="consumer-restriction",
+                config={"whitelist": [f"{NAMESPACE}_{CANVAS_AGENT_CONSUMER_NAME}"]},
+            ),
         ],
         hosts=hosts,
         paths=[path],
