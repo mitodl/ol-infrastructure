@@ -168,51 +168,110 @@ qdrant_cluster_id = qdrant_cloud_stack.require_output("cluster_id")
 # Prefix of Learn's collections ({base}.content_files, ...): mitlearn-qa in QA,
 # not the -rc suffix Learn's bucket names use.
 qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
-# Rotation counter for every Qdrant database API key this stack manages. It is part of
-# both the Pulumi resource name and the key's name, so raising it makes the next
-# `pulumi up` create the new keys (and update the Vault secrets that hold them) before
-# the old keys are deleted. 2 is the baseline; stack config
-# `mitlearn:qdrant_key_generation` overrides it, so set it to 3 or higher to rotate.
+DAGSTER_QDRANT_ENVS = ("qa", "production")
+
+
+def qdrant_api_keys(
+    generation: int,
+) -> dict[str, qdrant_cloud.AccountsDatabaseApiKeyV2]:
+    """Declare one generation of the Qdrant database API keys this stack manages.
+
+    The generation is part of each key's Pulumi resource name and Qdrant name, so a
+    new generation is a new set of keys. Generation 1 is the keys made before
+    rotation was possible, whose names carry no generation tag.
+
+    :param generation: The key generation to declare.
+    :returns: The keys by role: ``manage`` for Learn, plus ``dagster_read_only``
+        and ``dagster_platform`` in the environments where Dagster runs.
+    """
+    tag = "" if generation == 1 else f"-g{generation}"
+    env = stack_info.env_suffix
+    opts = ResourceOptions(provider=qdrant_provider, additional_secret_outputs=["key"])
+    keys = {
+        "manage": qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"mitlearn-{env}{tag}",
+            global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
+                access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_MANAGE",
+            ),
+            opts=opts,
+        )
+    }
+    # Read-only key for ol-data-platform's ml code location, whose Learn embeddings
+    # smokecheck reads these collections. Created here rather than in the dagster
+    # stack because this stack already holds the Qdrant Cloud provider and Learn's
+    # cluster, and the key belongs to that cluster. Dagster runs Azure embeddings,
+    # and so the smokecheck, in qa and production only.
+    if env in DAGSTER_QDRANT_ENVS:
+        keys["dagster_read_only"] = qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-dagster-read-only-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"dagster-read-only-{env}{tag}",
+            global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
+                access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_READ_ONLY",
+            ),
+            opts=opts,
+        )
+        # Write key for the ml code location's projection of the platform's Learn
+        # embeddings. It can write the platform's own collections and nothing else,
+        # so the projection cannot touch the collections Learn serves from. The
+        # collections are created once by an admin with ol-data-platform's
+        # bin/qdrant-platform-collections.py
+        # (https://github.com/mitodl/ol-data-platform/pull/3715), since a
+        # collection-scoped key cannot create one. Same base as dagster's
+        # LEARN_QDRANT_COLLECTION_BASE.
+        keys["dagster_platform"] = qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-dagster-platform-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"dagster-platform-collections-{env}{tag}",
+            collection_access_rules=[
+                qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
+                    access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
+                    collection_name=f"{qdrant_collection_base}.{collection}",
+                )
+                for collection in ("platform_content_files", "platform_topics")
+            ],
+            opts=opts,
+        )
+    return keys
+
+
+# Rotating the keys takes two applies, because Learn reads its key from env and the
+# mitopen Secret syncs from Vault on an interval. First raise
+# mitlearn:qdrant_key_generation and set mitlearn:qdrant_retiring_key_generation to
+# the old generation: the apply creates the new keys and points Vault at them, while
+# the old keys stay valid. Once the Deployments have rolled onto the new key, remove
+# qdrant_retiring_key_generation; the next apply deletes the old keys.
 _configured_qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation")
 qdrant_key_generation = (
-    2
+    1
     if _configured_qdrant_key_generation is None
     else _configured_qdrant_key_generation
 )
-qdrant_key_tag = f"g{qdrant_key_generation}"
-qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-    f"mitlearn-qdrant-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
-    cluster_id=qdrant_cluster_id,
-    name=f"mitlearn-{stack_info.env_suffix}-{qdrant_key_tag}",
-    global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
-        access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_MANAGE",
-    ),
-    opts=ResourceOptions(
-        provider=qdrant_provider,
-        additional_secret_outputs=["key"],
-    ),
+qdrant_retiring_key_generation = mitlearn_config.get_int(
+    "qdrant_retiring_key_generation"
 )
-# Read-only key for ol-data-platform's ml code location, whose Learn embeddings
-# smokecheck reads these collections. Created here rather than in the dagster stack
-# because this stack already holds the Qdrant Cloud provider and Learn's cluster, and
-# the key belongs to that cluster. Dagster's policy has no access to secret-mitlearn,
-# which holds the manage key above, so this goes to secret-data/pipelines/*, the kv-v1
-# path its pipeline resources read: QdrantResource takes the cluster URL as `host`.
-# Dagster runs Azure embeddings, and so the smokecheck, in qa and production only,
-# as with its YouTube key in secret-data/pipelines.
-if stack_info.env_suffix in ("qa", "production"):
-    qdrant_dagster_read_only_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-        f"mitlearn-qdrant-dagster-read-only-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
-        cluster_id=qdrant_cluster_id,
-        name=f"dagster-read-only-{stack_info.env_suffix}-{qdrant_key_tag}",
-        global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
-            access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_READ_ONLY",
-        ),
-        opts=ResourceOptions(
-            provider=qdrant_provider,
-            additional_secret_outputs=["key"],
-        ),
+if qdrant_key_generation < 1 or (
+    qdrant_retiring_key_generation is not None and qdrant_retiring_key_generation < 1
+):
+    msg = "mitlearn Qdrant key generations start at 1"
+    raise ValueError(msg)
+if qdrant_retiring_key_generation == qdrant_key_generation:
+    msg = (
+        "mitlearn:qdrant_retiring_key_generation must differ from qdrant_key_generation"
     )
+    raise ValueError(msg)
+qdrant_keys = qdrant_api_keys(qdrant_key_generation)
+if qdrant_retiring_key_generation is not None:
+    qdrant_api_keys(qdrant_retiring_key_generation)
+qdrant_api_key = qdrant_keys["manage"]
+# Dagster's policy has no access to secret-mitlearn, which holds the manage key, so
+# its keys go to secret-data/pipelines/*, the kv-v1 path its pipeline resources read:
+# QdrantResource takes the cluster URL as `host`.
+if stack_info.env_suffix in DAGSTER_QDRANT_ENVS:
+    qdrant_dagster_read_only_api_key = qdrant_keys["dagster_read_only"]
+    qdrant_dagster_platform_api_key = qdrant_keys["dagster_platform"]
     vault.generic.Secret(
         f"mitlearn-qdrant-dagster-read-only-vault-secret-{stack_info.env_suffix}",
         path="secret-data/pipelines/qdrant",
@@ -223,30 +282,6 @@ if stack_info.env_suffix in ("qa", "production"):
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
-    )
-    # Write key for the ml code location's projection of the platform's Learn
-    # embeddings. It can write the platform's own collections and nothing else, so
-    # the projection cannot touch the collections Learn serves from. The collections
-    # are created once by an admin with ol-data-platform's
-    # bin/qdrant-platform-collections.py
-    # (https://github.com/mitodl/ol-data-platform/pull/3715), since a
-    # collection-scoped key cannot create one. Same base as dagster's
-    # LEARN_QDRANT_COLLECTION_BASE.
-    qdrant_dagster_platform_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
-        cluster_id=qdrant_cluster_id,
-        name=f"dagster-platform-collections-{stack_info.env_suffix}-{qdrant_key_tag}",
-        collection_access_rules=[
-            qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
-                access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
-                collection_name=f"{qdrant_collection_base}.{collection}",
-            )
-            for collection in ("platform_content_files", "platform_topics")
-        ],
-        opts=ResourceOptions(
-            provider=qdrant_provider,
-            additional_secret_outputs=["key"],
-        ),
     )
     vault.generic.Secret(
         f"mitlearn-qdrant-dagster-platform-vault-secret-{stack_info.env_suffix}",
