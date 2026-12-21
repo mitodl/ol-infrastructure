@@ -10,10 +10,11 @@ network being created, while also importing the remaining 3 subnets.  If only 3 
 were specified then one of the existing networks would not be managed with Pulumi.
 """
 
+import json
 from typing import Any
 
-from pulumi import Config, export
-from pulumi_aws import ec2
+from pulumi import Config, ResourceOptions, export
+from pulumi_aws import ec2, get_caller_identity, route53, s3
 from security_groups import default_group, public_ssh, public_web
 
 from ol_infrastructure.components.aws.olvpc import (
@@ -21,7 +22,9 @@ from ol_infrastructure.components.aws.olvpc import (
     OLVPCConfig,
     OLVPCPeeringConnection,
 )
+from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
+from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 
 
@@ -446,3 +449,150 @@ mitx_staging_to_mitx_peer = OLVPCPeeringConnection(
     residential_mitx_staging_vpc,
     residential_mitx_vpc,
 )
+
+# Flow logs and Resolver query logs for the VPCs that host an EKS cluster. In
+# the December 2026 compromise, pod-to-service connections and DNS lookups of
+# exfiltration hosts left no record anywhere.
+audit_logs_config = Config("vpc_audit_logs")
+if audit_logs_config.get_bool("enabled"):
+    aws_account_id = get_caller_identity().account_id
+    audit_logs_bucket_name = f"ol-vpc-audit-logs-{stack_info.env_suffix}"
+    # Delivery for both log types runs as delivery.logs.amazonaws.com. Declaring
+    # its grant here keeps the policy AWS would otherwise attach on its own out
+    # of drift. Flow logs write under AWSLogs/aws-account-id=<id>/ (Hive-style)
+    # and Resolver under AWSLogs/<id>/, so the grant covers AWSLogs/.
+    log_delivery_principal = {"Service": "delivery.logs.amazonaws.com"}
+    log_delivery_source_arn = {"aws:SourceArn": f"arn:aws:logs:*:{aws_account_id}:*"}
+    audit_logs_bucket_arn = f"arn:aws:s3:::{audit_logs_bucket_name}"
+    audit_logs_bucket = OLBucket(
+        audit_logs_bucket_name,
+        S3BucketConfig(
+            bucket_name=audit_logs_bucket_name,
+            server_side_encryption_enabled=True,
+            sse_algorithm="AES256",
+            bucket_key_enabled=True,
+            intelligent_tiering_enabled=False,
+            lifecycle_rules=[
+                s3.BucketLifecycleConfigurationRuleArgs(
+                    id="expire-audit-logs",
+                    status="Enabled",
+                    filter=s3.BucketLifecycleConfigurationRuleFilterArgs(prefix=""),
+                    expiration=s3.BucketLifecycleConfigurationRuleExpirationArgs(
+                        days=audit_logs_config.require_int("retention_days"),
+                    ),
+                )
+            ],
+            bucket_policy_document=json.dumps(
+                {
+                    "Version": IAM_POLICY_VERSION,
+                    "Statement": [
+                        {
+                            "Sid": "AWSLogDeliveryWrite",
+                            "Effect": "Allow",
+                            "Principal": log_delivery_principal,
+                            "Action": "s3:PutObject",
+                            "Resource": f"{audit_logs_bucket_arn}/AWSLogs/*",
+                            "Condition": {
+                                "StringEquals": {
+                                    "aws:SourceAccount": aws_account_id,
+                                    "s3:x-amz-acl": "bucket-owner-full-control",
+                                },
+                                "ArnLike": log_delivery_source_arn,
+                            },
+                        },
+                        {
+                            "Sid": "AWSLogDeliveryAclCheck",
+                            "Effect": "Allow",
+                            "Principal": log_delivery_principal,
+                            "Action": ["s3:GetBucketAcl", "s3:ListBucket"],
+                            "Resource": audit_logs_bucket_arn,
+                            "Condition": {
+                                "StringEquals": {"aws:SourceAccount": aws_account_id},
+                                "ArnLike": log_delivery_source_arn,
+                            },
+                        },
+                    ],
+                }
+            ),
+            tags={
+                "OU": "operations",
+                "Environment": f"operations-{stack_info.env_suffix}",
+                "business_unit": "operations",
+            },
+        ),
+    )
+
+    # The v5 fields that tell pod traffic apart: with prefix delegation a pod's
+    # address sits on its node's ENI, so pkt-srcaddr/pkt-dstaddr carry the pod
+    # IP where srcaddr/dstaddr would show the node.
+    flow_log_fields = [
+        "version",
+        "account-id",
+        "vpc-id",
+        "subnet-id",
+        "instance-id",
+        "interface-id",
+        "az-id",
+        "type",
+        "srcaddr",
+        "dstaddr",
+        "srcport",
+        "dstport",
+        "pkt-srcaddr",
+        "pkt-dstaddr",
+        "pkt-src-aws-service",
+        "pkt-dst-aws-service",
+        "protocol",
+        "tcp-flags",
+        "flow-direction",
+        "traffic-path",
+        "packets",
+        "bytes",
+        "start",
+        "end",
+        "action",
+        "log-status",
+    ]
+    resolver_query_log_config = route53.ResolverQueryLogConfig(
+        f"ol-vpc-dns-query-logs-{stack_info.env_suffix}",
+        name=f"ol-vpc-dns-query-logs-{stack_info.env_suffix}",
+        destination_arn=audit_logs_bucket.bucket_v2.arn,
+        tags={"OU": "operations", "Environment": f"operations-{stack_info.env_suffix}"},
+        opts=ResourceOptions(depends_on=[audit_logs_bucket]),
+    )
+    for audited_vpc in (
+        applications_vpc,
+        data_vpc,
+        operations_vpc,
+        residential_mitx_vpc,
+    ):
+        ec2.FlowLog(
+            f"{audited_vpc.vpc_config.vpc_name}-flow-log",
+            vpc_id=audited_vpc.olvpc.id,
+            traffic_type="ALL",
+            log_destination_type="s3",
+            log_destination=audit_logs_bucket.bucket_v2.arn,
+            log_format=" ".join(f"${{{field}}}" for field in flow_log_fields),
+            max_aggregation_interval=600,
+            destination_options=ec2.FlowLogDestinationOptionsArgs(
+                file_format="parquet",
+                hive_compatible_partitions=True,
+                per_hour_partition=True,
+            ),
+            tags=audited_vpc.vpc_config.merged_tags(
+                {"Name": f"{audited_vpc.vpc_config.vpc_name}-flow-log"}
+            ),
+            opts=ResourceOptions(depends_on=[audit_logs_bucket]),
+        )
+        route53.ResolverQueryLogConfigAssociation(
+            f"{audited_vpc.vpc_config.vpc_name}-dns-query-log-association",
+            resolver_query_log_config_id=resolver_query_log_config.id,
+            resource_id=audited_vpc.olvpc.id,
+        )
+    export(
+        "vpc_audit_logs",
+        {
+            "bucket_name": audit_logs_bucket.bucket_v2.bucket,
+            "bucket_arn": audit_logs_bucket.bucket_v2.arn,
+        },
+    )
