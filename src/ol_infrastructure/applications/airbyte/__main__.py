@@ -1036,12 +1036,22 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
 # NetworkPolicy always admits. Dagster reaches Airbyte through the gateway
 # (api_host_domain).
 #
+# This closes the path from other namespaces, not the path from a connector that
+# is already running. A connector runs whatever image its definition names, in
+# the same pod as the replication orchestrator, which calls the server's API, so
+# no NetworkPolicy can admit one and refuse the other. That connector can call
+# the server directly, past the gateway's deny routes below. Those routes are
+# what keep a new image from being added.
+#
 # OpenMetadata's Airbyte ingestion (substructure/open_metadata,
 # scripts/airbyte_metadata.py) calls the server Service directly, and it is left
 # out on purpose, as it is from the Dagster webserver policy: OpenMetadata runs
 # test-connection workflows that fetch URLs a user supplies, under the same
 # service account, so admitting its pods admits whoever can drive OpenMetadata.
-# That ingestion fails until it reads Airbyte through the gateway.
+# Nothing repoints it yet: its host_port in the open_metadata secrets is still
+# the cluster-local server URL, so that ingestion fails from the time this
+# policy applies until it reads Airbyte through the gateway with credentials of
+# its own.
 airbyte_server_port = 8001
 kubernetes.networking.v1.NetworkPolicy(
     f"airbyte-namespace-ingress-{stack_info.env_suffix}",
@@ -1096,7 +1106,11 @@ kubernetes.networking.v1.NetworkPolicy(
 # the tag, not the repository. actor_definitions/update takes a new image name,
 # so it is refused. notifications/try and try_webhook make the server POST to a
 # webhook URL the caller names, from inside the cluster, so they are refused
-# as well.
+# as well. The routes match every method, so reads under these paths are
+# refused too, on purpose: the config API takes POST for reads and writes
+# alike, so a method match could not tell them apart, and nothing we run reads
+# the public API's definition lists (Dagster calls /workspaces/{id},
+# /connections, /jobs and /destinations/{id}).
 airbyte_connector_definition_deny_plugin = OLApisixPluginConfig(
     name="fault-injection",
     config={
