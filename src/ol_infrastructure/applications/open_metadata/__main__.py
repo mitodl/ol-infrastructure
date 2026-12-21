@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -5,6 +6,7 @@ from string import Template
 from typing import Any
 
 import pulumi_kubernetes as kubernetes
+import pulumi_tls as tls
 import pulumi_vault as vault
 from pulumi import Config, Output, ResourceOptions, export
 from pulumi_aws import ec2, get_caller_identity, iam
@@ -988,6 +990,52 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
     ),
 )
 
+# The RSA key the server signs its own JWTs with: bot tokens, PATs and login
+# sessions. Without keysSecret the chart uses the keypair bundled in the image,
+# which every OpenMetadata install shares, so a token minted by any of them
+# would verify here. The key lives in this stack's state, encrypted with the
+# stack's KMS key. Replacing it invalidates every token the server has issued,
+# so the bot tokens in secret-openmetadata/<bot> have to be regenerated after.
+open_metadata_jwt_key = tls.PrivateKey(
+    f"open-metadata-{stack_info.name}-jwt-signing-key",
+    algorithm="RSA",
+    rsa_bits=2048,
+)
+
+
+def _pem_to_der_b64(pem: str) -> str:
+    """Return the base64 DER inside a PEM block, the form a Secret's data takes.
+
+    :param pem: A single PEM-armored key.
+    :returns: The base64 of the DER encoding, with no line breaks.
+    :rtype: str
+    """
+    return "".join(line for line in pem.strip().splitlines() if "-----" not in line)
+
+
+open_metadata_jwt_keys_secret = kubernetes.core.v1.Secret(
+    f"open-metadata-{stack_info.name}-jwt-keys-secret",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="openmetadata-jwt-keys",
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+    ),
+    type="Opaque",
+    # The server reads these with PKCS8EncodedKeySpec and X509EncodedKeySpec,
+    # which take the DER inside the PKCS#8 and PKIX PEM forms unchanged.
+    data={
+        "private_key.der": open_metadata_jwt_key.private_key_pem_pkcs8.apply(
+            _pem_to_der_b64
+        ),
+        "public_key.der": open_metadata_jwt_key.public_key_pem.apply(_pem_to_der_b64),
+    },
+)
+# Derived from the public key so it changes whenever the key does, and a token
+# signed by an earlier key fails on the key id before the signature is checked.
+open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
+    lambda pem: hashlib.sha256(base64.b64decode(_pem_to_der_b64(pem))).hexdigest()[:32]
+)
+
 # Install the openmetadata helm chart
 # https://github.com/mitodl/ol-infrastructure/issues/2680
 open_metadata_application = kubernetes.helm.v3.Release(
@@ -1066,6 +1114,13 @@ open_metadata_application = kubernetes.helm.v3.Release(
                             # later changes nothing.
                             "sessionExpiry": str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
                         },
+                    },
+                    "jwtTokenConfiguration": {
+                        "enabled": True,
+                        "keysSecret": {
+                            "secretRef": open_metadata_jwt_keys_secret.metadata.name,
+                        },
+                        "keyId": open_metadata_jwt_key_id,
                     },
                     "pipelineServiceClientConfig": {
                         "enabled": True,
@@ -1341,6 +1396,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             open_metadata_auth_config_job,
             oidc_config_secret,
             oidc_helm_secret,
+            open_metadata_jwt_keys_secret,
             open_metadata_irsa_role,
             open_metadata_glue_policy_attachment,
             open_metadata_bedrock_policy_attachment,
