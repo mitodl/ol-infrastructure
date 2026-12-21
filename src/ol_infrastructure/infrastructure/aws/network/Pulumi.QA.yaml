@@ -56,3 +56,5 @@ config:
   residential_vpc:k8s_service_subnet: 10.110.86.0/23
   residential_vpc:cidr_block: 10.5.0.0/16
   xpro_vpc:cidr_block: 10.6.0.0/16
+  vpc_audit_logs:enabled: "true"
+  vpc_audit_logs:retention_days: "90"
