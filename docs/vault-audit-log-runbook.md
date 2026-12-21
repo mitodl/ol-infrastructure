@@ -55,9 +55,16 @@ Which entry to trust depends on `request.remote_address`:
   the client sent, so ignore it.
 
 The queries below derive a `caller` label with that rule. Traefik trusts
-`X-Forwarded-For` from any sender in 10.0.0.0/8 or 172.16.0.0/12, so a host in
-those ranges that connects to a node's Traefik directly (not through the ALB)
-can still forge the header.
+`X-Forwarded-For` from any sender in 10.0.0.0/8 or 172.16.0.0/12. The node
+security group admits 443 only from the Vault ALB's security group, so only the
+ALB can reach Traefik and the second entry from the right is the caller it saw.
+That holds for a node only once it no longer carries the VPC's `public-web`
+group, which nodes launched before that change keep until they are replaced or
+it is detached. While a node still has `public-web`, a host in those ranges
+that connects to its Traefik directly could forge the header, so for events
+from such a node treat the caller as a lead, not proof. Check a node's groups
+with `aws ec2 describe-instances --instance-ids <id> --query
+'Reservations[].Instances[].SecurityGroups'`.
 
 ## Logins by role, optionally from one address
 
