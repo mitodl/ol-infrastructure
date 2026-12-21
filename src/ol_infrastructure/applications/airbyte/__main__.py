@@ -1,5 +1,6 @@
 """Create the resources needed to run a airbyte server.  # noqa: D200"""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -50,7 +51,6 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
     OLVaultK8SResourcesConfig,
     OLVaultK8SSecret,
-    OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
@@ -724,6 +724,58 @@ app_db_creds_dynamic_secret = OLVaultK8SSecret(
     resource_config=app_db_creds_dynamic_secret_config,
 )
 
+# Values for Airbyte's built-in auth. The bootloader copies them into
+# airbyte-auth-secrets, the Secret the server reads, on every install and
+# upgrade. Left to itself it keeps whatever that Secret already holds, and the
+# December 2026 attacker read it. Pods read these keys as env vars at start, so a
+# changed value takes effect only once each Airbyte pod restarts.
+airbyte_auth_config_secret_name = "airbyte-auth-config"  # noqa: S105  # pragma: allowlist secret
+airbyte_auth_config = {
+    "AB_INSTANCE_ADMIN_CLIENT_ID": airbyte_config.require_secret(
+        "instance_admin_client_id"
+    ),
+    "AB_INSTANCE_ADMIN_CLIENT_SECRET": airbyte_config.require_secret(
+        "instance_admin_client_secret"
+    ),
+    "AB_INSTANCE_ADMIN_PASSWORD": airbyte_config.require_secret(
+        "instance_admin_password"
+    ),
+    "AB_JWT_SIGNATURE_SECRET": airbyte_config.require_secret("jwt_signature_secret"),
+}
+airbyte_auth_config_secret = kubernetes.core.v1.Secret(
+    f"airbyte-auth-config-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=airbyte_auth_config_secret_name,
+        namespace=airbyte_namespace,
+        labels=k8s_global_labels,
+    ),
+    string_data=airbyte_auth_config,
+)
+# Unsecret so the Helm values stay readable in previews. The values hashed are
+# random, so the digest gives nothing away.
+airbyte_auth_config_digest = Output.unsecret(
+    Output.json_dumps(airbyte_auth_config).apply(
+        lambda config: hashlib.sha256(config.encode()).hexdigest()
+    )
+)
+
+# Airbyte's community edition has one API application, the instance admin, and
+# cannot create others. Dagster signs in as it, so this is a copy of the admin
+# client credential for Dagster's Vault policy to read.
+airbyte_dagster_api_client_secret = vault.kv.SecretV2(
+    f"airbyte-dagster-api-client-{stack_info.env_suffix}",
+    mount=airbyte_vault_mount.path,
+    name="dagster-api-client",
+    data_json=Output.json_dumps(
+        {
+            "client_id": airbyte_config.require_secret("instance_admin_client_id"),
+            "client_secret": airbyte_config.require_secret(
+                "instance_admin_client_secret"
+            ),
+        }
+    ),
+)
+
 default_resources_definition = {
     "requests": {
         "cpu": "200m",
@@ -778,9 +830,15 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 "extraEnv": [
                     {"name": "AWS_REGION", "value": aws_config.region},
                 ],
-                # Airbyte 2.1 enables auth by default; we handle auth via OIDC
-                # at the APISix ingress layer, so disable the built-in auth.
-                "auth": {"enabled": False},
+                # The gateway's OIDC login guards only the web host. The API
+                # host can't carry gateway auth, because Airbyte's own Bearer
+                # token needs the Authorization header, so Airbyte checks every
+                # API call itself. The web UI asks for the instance admin
+                # password after the OIDC login.
+                "auth": {
+                    "enabled": True,
+                    "secretName": airbyte_auth_config_secret_name,
+                },
                 "database": {
                     "type": "external",
                     "secretName": app_db_creds_secret_name,
@@ -915,6 +973,11 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 "enabled": True,
                 "serviceAccountName": airbyte_service_account_name,
                 "podLabels": k8s_global_labels,
+                # The bootloader is a Helm hook, so it only re-copies
+                # airbyte-auth-config when the release's values change.
+                "podAnnotations": {
+                    "ol.mit.edu/auth-config-sha256": airbyte_auth_config_digest,
+                },
                 "resources": default_resources_definition,
                 "log": {
                     "level": "DEBUG",
@@ -955,6 +1018,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
     opts=ResourceOptions(
         depends_on=[
             app_db_creds_dynamic_secret,
+            airbyte_auth_config_secret,
             airbyte_trust_role,
             *airbyte_jobs_policy_attachments,
             *airbyte_service_accounts,
@@ -1050,65 +1114,14 @@ cert_manager_certificate_api = OLCertManagerCert(
     ),
 )
 
-# Basic auth secret for API access (used by Dagster)
-# APISIX basic-auth requires username/password in separate keys
-basic_auth_secret_name = "airbyte-basic-auth"  # noqa: S105  # pragma: allowlist secret
-basic_auth_secret_config = OLVaultK8SStaticSecretConfig(
-    name="airbyte-basic-auth-config",
-    namespace=airbyte_namespace,
-    labels=k8s_global_labels,
-    dest_secret_name=basic_auth_secret_name,
-    dest_secret_labels=k8s_global_labels,
-    mount="secret-airbyte",
-    mount_type="kv-v2",
-    path="dagster",
-    templates={"username": "dagster", "password": '{{ get .Secrets "credentials" }}'},
-    vaultauth=vault_k8s_resources.auth_name,
-)
-basic_auth_secret = OLVaultK8SSecret(
-    name="airbyte-basic-auth",
-    resource_config=basic_auth_secret_config,
-    opts=ResourceOptions(
-        depends_on=[airbyte_helm_release],
-        delete_before_replace=True,
-    ),
-)
-
-# ApisixConsumer for basic-auth authentication
-# This links the consumer "dagster" to the credentials in the secret
-airbyte_basic_auth_consumer = kubernetes.apiextensions.CustomResource(
-    "airbyte-dagster-consumer",
-    api_version="apisix.apache.org/v2",
-    kind="ApisixConsumer",
-    metadata=kubernetes.meta.v1.ObjectMetaArgs(
-        name="dagster",
-        namespace=airbyte_namespace,
-        labels=k8s_global_labels,
-    ),
-    spec={
-        "ingressClassName": "apache-apisix",
-        "authParameter": {
-            "basicAuth": {
-                "secretRef": {
-                    "name": basic_auth_secret_name,
-                }
-            }
-        },
-    },
-    opts=ResourceOptions(
-        depends_on=[basic_auth_secret],
-        delete_before_replace=True,
-    ),
-)
-
 # Shared plugin config.  Both routes below predate OLApisixSharedPlugins and
 # referenced no plugin config at all, so neither emitted a prometheus series or
 # an OTLP span -- airbyte was simply absent from any gateway dashboard broken
 # down by route -- and both served every response uncompressed.
 #
 # enable_cors=False: airbyte is reached through its own two hosts, the web UI
-# behind an APISIX-managed session cookie and the API behind basic-auth for
-# Dagster.  Nothing calls either from another origin, so there is no reason to
+# behind an APISIX-managed session cookie and the API behind Airbyte's own
+# token auth.  Nothing calls either from another origin, so there is no reason to
 # take on the wildcard reflect-with-credentials CORS default.
 airbyte_shared_plugins = OLApisixSharedPlugins(
     f"airbyte-{stack_info.env_suffix}-ol-shared-plugins",
@@ -1121,12 +1134,11 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
     ),
 )
 
-# Airbyte's built-in auth is off, so its server answers every request it gets,
-# and APISIX was the only thing checking who asked. Without a NetworkPolicy any
-# pod in the cluster reaches airbyte-airbyte-server-svc:8001 directly: a
+# Without a NetworkPolicy any pod in the cluster reaches
+# airbyte-airbyte-server-svc:8001 directly, past the gateway's deny routes: a
 # Dagster run pod, or an OpenMetadata test-connection pod fetching a URL a user
-# supplied. Temporal, the workload API and the manifest server are just as
-# open. This admits traffic from Airbyte's own pods (server, worker, launcher,
+# supplied. Temporal, the workload API and the manifest server are reachable the
+# same way. This admits traffic from Airbyte's own pods (server, worker, launcher,
 # cron and the connector pods they start) and from the gateway to the server,
 # and refuses everything else. Kubelet probes come from the node, which
 # NetworkPolicy always admits. Dagster reaches Airbyte through the gateway
@@ -1219,6 +1231,23 @@ airbyte_connector_definition_deny_plugin = OLApisixPluginConfig(
 )
 airbyte_connector_definition_deny_priority = 20
 
+# The API host has no gateway login, and Airbyte answers these without a token:
+# instance_configuration/setup rewrites the default organization's email, which
+# is the UI login name; /api/login takes the admin password with no rate limit;
+# dataplanes/token and service_accounts/token trade a dataplane credential,
+# which the attacker read, for a token; SCIM checks a token of its own. Dagster
+# needs none of them, and Airbyte's own pods call the server inside the
+# namespace. The web host keeps them behind its OIDC login.
+airbyte_api_host_deny_plugin = OLApisixPluginConfig(
+    name="fault-injection",
+    config={
+        "abort": {
+            "http_status": 403,
+            "body": "This path is not served on the Airbyte API host.\n",
+        }
+    },
+)
+
 # APISix route configuration
 airbyte_apisix_route = OLApisixRoute(
     f"airbyte-apisix-route-{stack_info.env_suffix}",
@@ -1262,6 +1291,23 @@ airbyte_apisix_route = OLApisixRoute(
             backend_service_port=airbyte_server_port,
             plugins=[airbyte_connector_definition_deny_plugin],
         ),
+        OLApisixRouteConfig(
+            route_name="airbyte-api-deny-anonymous",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_api_domain],
+            paths=[
+                "/api/v1/instance_configuration/setup*",
+                "/api/login*",
+                "/api/oauth/access_token*",
+                "/api/v1/dataplanes/token*",
+                "/api/v1/service_accounts/token*",
+                "/scim/*",
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_api_host_deny_plugin],
+        ),
         # Web interface with OIDC authentication
         OLApisixRouteConfig(
             route_name="airbyte-web",
@@ -1279,7 +1325,7 @@ airbyte_apisix_route = OLApisixRoute(
                 ),
             ],
         ),
-        # API interface with basic auth (for Dagster)
+        # API interface. Airbyte checks the caller's Bearer token itself.
         OLApisixRouteConfig(
             route_name="airbyte-api",
             priority=10,
@@ -1288,15 +1334,6 @@ airbyte_apisix_route = OLApisixRoute(
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
             backend_service_port=airbyte_server_port,
-            plugins=[
-                OLApisixPluginConfig(
-                    name="basic-auth",
-                    enable=True,
-                    config={
-                        "hide_credentials": True,
-                    },
-                ),
-            ],
         ),
     ],
     k8s_namespace=airbyte_namespace,
@@ -1305,7 +1342,6 @@ airbyte_apisix_route = OLApisixRoute(
         depends_on=[
             airbyte_helm_release,
             airbyte_oidc_resources,
-            airbyte_basic_auth_consumer,
             airbyte_shared_plugins,
         ]
     ),

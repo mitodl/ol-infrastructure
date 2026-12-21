@@ -19,3 +19,11 @@ config:
   consul:address: https://consul-data-production.odl.mit.edu
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
+  airbyte:instance_admin_client_id:
+    secure: v1:NfMfebpYdSMPe+zB:egDmga5Gyq5waS61bGfuzWYHlj6zdvRPd8JvXBy4tP0ekhL2GdV68906/0SXaxmERSvWeA==
+  airbyte:instance_admin_client_secret:
+    secure: v1:+iy5QZsxRaRSKGOJ:QMV/rvNnOyAJDl6VOJ7y9XxDQsU5T3Lz9whCSclJdp8Xfvd1FQMO09oYFVI94+jjGLCr90VgYm9eIU9YAboZPA==
+  airbyte:instance_admin_password:
+    secure: v1:6/5QEnkJ27MVoqcl:6MTh+2HigqEvxgqyIZvLpiIJyu734iMFE6FtNSkQBTarFQquamKrEFal/hwb/kXE
+  airbyte:jwt_signature_secret:
+    secure: v1:UqbEYVFj9s4BieHq:dVXM7jxRvzIlgwbiS4ikeUN3zDYNFVe0QyZRmb7jEq03qNTb9Y6KXa506ZhWZlYxn/r3tZh+1ApefyR5mEMFrCdgG4OFQ/JS9GzSkrHS8vc=
