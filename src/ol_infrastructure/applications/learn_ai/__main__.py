@@ -35,7 +35,11 @@ from ol_infrastructure.applications.learn_ai.vault_secrets import (
 )
 from ol_infrastructure.applications.learn_ai.vcl import learn_ai_snippets
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
-from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.components.aws.eks import (
+    OLEKSTrustRole,
+    OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
+)
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services import appdb
 from ol_infrastructure.components.services.apisix import (
@@ -326,6 +330,7 @@ learn_ai_trust_role_config = OLEKSTrustRoleConfig(
     policy_operator="StringEquals",
     role_name="learn_ai",
     service_account_identifier=f"system:serviceaccount:{learn_ai_namespace}:{learn_ai_service_account_name}",
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 

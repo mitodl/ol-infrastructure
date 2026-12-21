@@ -1,3 +1,4 @@
+import json
 from typing import Any, ClassVar, Literal
 
 import pulumi
@@ -11,7 +12,11 @@ from pydantic import (
     model_validator,
 )
 
-from ol_infrastructure.lib.aws.iam_helper import oidc_trust_policy_template
+from ol_infrastructure.lib.aws.iam_helper import (
+    eks_network_perimeter_policy_arn,
+    eks_network_perimeter_policy_document,
+    oidc_trust_policy_template,
+)
 from ol_infrastructure.lib.ol_types import AWSBase
 
 
@@ -288,6 +293,50 @@ class OLEKSGateway(pulumi.ComponentResource):
         )
 
 
+def cluster_network_perimeter_policy_arn(
+    cluster_stack: pulumi.StackReference,
+) -> pulumi.Output[str]:
+    """Return the perimeter policy exported by an EKS cluster stack.
+
+    For a trust role whose ``cluster_name`` is not the real cluster name (it is
+    also the role name prefix, e.g. ``data-Production`` or a role in one cluster
+    named after another), so the policy ARN can't be derived from it.
+
+    :param cluster_stack: The EKS stack of the cluster the role trusts.
+    :returns: The policy ARN.
+    :rtype: pulumi.Output[str]
+    """
+    return cluster_stack.require_output("network_perimeter")["policy_arn"]
+
+
+def cluster_network_perimeter_policy_document(
+    cluster_stack: pulumi.StackReference,
+    presigned_s3_object_arns: list[str],
+) -> pulumi.Output[str]:
+    """Return a perimeter policy document for a role that presigns S3 URLs.
+
+    The cluster's shared perimeter policy denies every call from outside the
+    VPC, which breaks presigned URLs that browsers use. A role that hands them
+    out gets its own policy from this document instead, which leaves only those
+    objects readable and writable from outside.
+
+    :param cluster_stack: The EKS stack of the cluster the role trusts.
+    :param presigned_s3_object_arns: Objects the role presigns URLs for.
+    :returns: The policy document as JSON.
+    :rtype: pulumi.Output[str]
+    """
+    perimeter = cluster_stack.require_output("network_perimeter")
+    return pulumi.Output.all(perimeter["source_ips"], perimeter["vpc_id"]).apply(
+        lambda args: json.dumps(
+            eks_network_perimeter_policy_document(
+                source_ips=args[0],
+                vpc_id=args[1],
+                presigned_s3_object_arns=presigned_s3_object_arns,
+            )
+        )
+    )
+
+
 class OLEKSTrustRoleConfig(AWSBase):
     account_id: str | PositiveInt
     cluster_name: str | pulumi.Output[str]
@@ -303,6 +352,12 @@ class OLEKSTrustRoleConfig(AWSBase):
     # Long-running pipeline workloads (e.g. large S3 bulk-loads) may need more than
     # 1 hour.  Set this to 43200 for Dagster or similar batch-processing deployments.
     max_session_duration: int = 3600
+    # Set by the cluster's own EKS stack, which creates the perimeter policy in
+    # the same update, by roles whose cluster_name is not the real cluster name
+    # (see cluster_network_perimeter_policy_arn), and by roles with a perimeter
+    # of their own (see cluster_network_perimeter_policy_document). Otherwise the
+    # policy is looked up by the ARN derived from cluster_name.
+    network_perimeter_policy_arn: pulumi.Output[str] | None = None
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @model_validator(mode="after")
@@ -374,8 +429,10 @@ class OLEKSTrustRole(pulumi.ComponentResource):
                 for sa_name in service_account_names
             ]
 
-        self.role = pulumi.Output.from_input(role_config.cluster_name).apply(
-            lambda cluster_name: aws.iam.Role(
+        def create_role(
+            cluster_name: str,
+        ) -> tuple[aws.iam.Role, aws.iam.RolePolicyAttachment]:
+            role = aws.iam.Role(
                 f"{cluster_name}-{role_config.role_name}-trust-role",
                 name=f"{cluster_name}-{role_config.role_name}-trust-role"[:63],
                 path=f"/ol-infrastructure/eks/{cluster_name}/",
@@ -392,4 +449,29 @@ class OLEKSTrustRole(pulumi.ComponentResource):
                 tags=role_config.tags,
                 opts=pulumi.ResourceOptions(parent=self).merge(opts),
             )
+            # The cluster's EKS stack creates the perimeter policies. Looking the
+            # policy up fails the preview of a stack whose cluster stack has not
+            # created them yet, instead of failing partway through an update.
+            perimeter_policy_arn = (
+                role_config.network_perimeter_policy_arn
+                or aws.iam.get_policy_output(
+                    arn=eks_network_perimeter_policy_arn(
+                        str(role_config.account_id), cluster_name
+                    )
+                ).arn
+            )
+            perimeter_attachment = aws.iam.RolePolicyAttachment(
+                f"{cluster_name}-{role_config.role_name}-trust-role-network-perimeter",
+                policy_arn=perimeter_policy_arn,
+                role=role.name,
+                opts=pulumi.ResourceOptions(parent=role),
+            )
+            return role, perimeter_attachment
+
+        role_and_perimeter = pulumi.Output.from_input(role_config.cluster_name).apply(
+            create_role
+        )
+        self.role = role_and_perimeter.apply(lambda created: created[0])
+        self.network_perimeter_attachment = role_and_perimeter.apply(
+            lambda created: created[1]
         )

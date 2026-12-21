@@ -10,6 +10,7 @@ from bridge.lib.versions import STARROCKS_OPERATOR_CHART_VERSION
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import check_cluster_namespace
@@ -120,6 +121,9 @@ def setup_starrocks(
         policy_operator="StringEquals",
         role_name="starrocks",
         service_account_identifier=f"system:serviceaccount:{starrocks_namespace}:starrocks",
+        network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(
+            cluster_stack
+        ),
         tags=aws_config.tags,
     )
 

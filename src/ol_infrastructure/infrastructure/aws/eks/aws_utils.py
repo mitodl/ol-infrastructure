@@ -5,7 +5,7 @@ import json
 
 import pulumi_aws as aws
 import pulumi_kubernetes as kubernetes
-from pulumi import ResourceOptions
+from pulumi import Output, ResourceOptions
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
@@ -37,11 +37,14 @@ def setup_aws_integrations(
     versions,
     cert_manager,
     stack_info: StackInfo,
+    network_perimeter_policy_arn: Output[str],
 ):
     """
     Set up AWS integrations for EKS.
 
     This includes the AWS Load Balancer Controller and the AWS Node Termination Handler.
+
+    :param network_perimeter_policy_arn: The cluster's network perimeter policy.
     """
     lb_controller_labels = cluster_addon_labels(
         base_labels=k8s_global_labels,
@@ -307,6 +310,7 @@ def setup_aws_integrations(
         policy_operator="StringEquals",
         role_name=aws_lb_controller_service_account_name,
         service_account_identifier="system:serviceaccount:kube-system:aws-load-balancer-controller",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     aws_load_balancer_controller_role = OLEKSTrustRole(

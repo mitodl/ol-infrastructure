@@ -15,7 +15,11 @@ from ol_infrastructure.applications.jupyterhub.fastly_service import (
     provision_jupyterhub_fastly,
 )
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
-from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.components.aws.eks import (
+    OLEKSTrustRole,
+    OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
+)
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -164,6 +168,7 @@ jupyterhub_trust_role_config = OLEKSTrustRoleConfig(
     service_account_identifier=[
         f"system:serviceaccount:jupyter-authoring:{jupyterhub_service_account_name}",
     ],
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 

@@ -51,6 +51,7 @@ from ol_infrastructure.components.aws.database import OLAmazonDB
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.services.apisix import (
     OLApisixRoute,
@@ -441,6 +442,28 @@ def create_k8s_resources(  # noqa: C901
     # for the annotations on the service account created by OLVaultK8SResources.
     edxapp_service_account_name = f"{stack_info.env_prefix}-edxapp-vault"
 
+    # Instructor report downloads, course exports and openedx-learning media are
+    # presigned S3 URLs that browsers use directly, so objects in these buckets
+    # stay readable and writable from outside the cluster's VPC. The tracking
+    # log bucket and everything else the role can reach do not.
+    edxapp_network_perimeter_policy = iam.Policy(
+        f"ol-{stack_info.env_prefix}-edxapp-network-perimeter-{stack_info.env_suffix}",
+        name=f"{env_name}-edxapp-network-perimeter",
+        path=f"/ol-applications/edxapp/{stack_info.env_prefix}/{stack_info.env_suffix}/",
+        description=(
+            f"Deny calls by the {env_name} edxapp role from outside the cluster's "
+            "VPC, except on objects it presigns URLs for."
+        ),
+        policy=cluster_network_perimeter_policy_document(
+            cluster_stack,
+            presigned_s3_object_arns=[
+                f"arn:aws:s3:::{env_name}-edxapp-{bucket}/*"
+                for bucket in ("storage", "grades", "courses")
+            ],
+        ),
+        tags=aws_config.tags,
+    )
+
     edxapp_trust_role = OLEKSTrustRole(
         f"ol-{stack_info.env_prefix}-edxapp-trustrole-{stack_info.env_suffix}",
         role_config=OLEKSTrustRoleConfig(
@@ -454,6 +477,7 @@ def create_k8s_resources(  # noqa: C901
             service_account_identifier=(
                 f"system:serviceaccount:{namespace}:{edxapp_service_account_name}"
             ),
+            network_perimeter_policy_arn=edxapp_network_perimeter_policy.arn,
             tags=aws_config.tags,
         ),
     )
