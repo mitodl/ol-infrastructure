@@ -217,6 +217,9 @@ airbyte_app_policy_document = {
             "Action": "s3:ListBucket",
             "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
         },
+        # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>.
+        # It tags them with awsSecretManager.tags below (OU=data), which other
+        # secrets in the account can carry too, so scope by name, not by tag.
         {
             "Effect": "Allow",
             "Action": [
@@ -224,16 +227,13 @@ airbyte_app_policy_document = {
                 "secretsmanager:DeleteSecret",
                 "secretsmanager:DescribeSecret",
                 "secretsmanager:GetSecretValue",
-                "secretsmanager:ListSecrets",
                 "secretsmanager:TagResource",
                 "secretsmanager:UpdateSecret",
             ],
-            "Resource": ["*"],
-            "Condition": {
-                "ForAllValues:StringEquals": {
-                    "secretsmanager:ResourceTag/AirbyteManaged": "true"
-                }
-            },
+            "Resource": [
+                f"arn:aws:secretsmanager:{aws_config.region}:{aws_account.account_id}"
+                ":secret:airbyte_workspace_*"
+            ],
         },
     ],
 }
@@ -432,7 +432,10 @@ airbyte_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     "airbyte-vault-k8s-auth-backend-role",
     role_name="airbyte",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    # Only the Vault Secrets Operator's service account (OLVaultK8SResources
+    # names it <application_name>-vault). Connector pods run arbitrary images in
+    # this namespace and must not be able to log in to Vault.
+    bound_service_account_names=["airbyte-vault"],
     bound_service_account_namespaces=[airbyte_namespace],
     token_policies=[airbyte_server_vault_policy.name],
 )
@@ -730,7 +733,8 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                     "enabled": True,
                     "type": "AWS_SECRET_MANAGER",
                     "awsSecretManager": {
-                        "region": "us-east-1",
+                        # The policy scopes Secrets Manager ARNs to this region.
+                        "region": aws_config.region,
                         "authenticationType": "instanceProfile",
                         "tags": [{"key": "OU", "value": "data"}],
                     },
