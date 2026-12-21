@@ -900,6 +900,12 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             "workloadLauncher": {
                 "enabled": True,
                 "serviceAccountName": airbyte_service_account_name,
+                # The launcher reads the job pods' account from a ConfigMap at
+                # startup. Without a change to its own pod template, a running
+                # launcher keeps starting jobs under the previous account.
+                "podAnnotations": {
+                    "ol.mit.edu/job-service-account": airbyte_jobs_service_account_name
+                },
                 "hpa": {"enabled": True},
                 "podLabels": workload_labels(Component.controller),
                 "resources": {
