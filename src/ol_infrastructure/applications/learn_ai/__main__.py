@@ -71,6 +71,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     default_psg_egress_args,
     get_default_psg_ingress_args,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
@@ -350,9 +351,7 @@ learn_ai_service_account = kubernetes.core.v1.ServiceAccount(
         name=learn_ai_service_account_name,
         namespace=learn_ai_namespace,
         labels=k8s_global_labels,
-        annotations={
-            "eks.amazonaws.com/role-arn": learn_ai_trust_role.role.arn,
-        },
+        annotations=irsa_service_account_annotations(learn_ai_trust_role.role.arn),
     ),
     automount_service_account_token=False,
 )

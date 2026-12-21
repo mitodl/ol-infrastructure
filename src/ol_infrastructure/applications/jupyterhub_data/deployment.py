@@ -50,6 +50,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
@@ -700,9 +701,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             name=service_account_name,
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={
-                "eks.amazonaws.com/role-arn": service_trust_role.role.arn,
-            },
+            annotations=irsa_service_account_annotations(service_trust_role.role.arn),
         ),
         automount_service_account_token=False,
     )

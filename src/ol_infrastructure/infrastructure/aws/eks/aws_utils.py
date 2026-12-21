@@ -8,6 +8,7 @@ import pulumi_kubernetes as kubernetes
 from pulumi import Output, ResourceOptions
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 from ol_infrastructure.lib.k8s_crds import adopt_helm_chart_crds
 from ol_infrastructure.lib.ol_types import (
@@ -325,9 +326,9 @@ def setup_aws_integrations(
             name=aws_lb_controller_service_account_name,
             namespace="kube-system",
             labels=k8s_global_labels,
-            annotations={
-                "eks.amazonaws.com/role-arn": aws_load_balancer_controller_role.role.arn
-            },
+            annotations=irsa_service_account_annotations(
+                aws_load_balancer_controller_role.role.arn
+            ),
         ),
         automount_service_account_token=True,
         opts=ResourceOptions(
@@ -399,9 +400,9 @@ def setup_aws_integrations(
                 "serviceAccount": {
                     "create": False,
                     "name": aws_lb_controller_service_account_name,
-                    "annotations": {
-                        "eks.amazonaws.com/role-arn": aws_load_balancer_controller_role.role.arn,
-                    },
+                    "annotations": irsa_service_account_annotations(
+                        aws_load_balancer_controller_role.role.arn
+                    ),
                 },
                 "vpcId": target_vpc["id"],
                 "region": aws.get_region().name,

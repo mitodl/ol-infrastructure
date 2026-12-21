@@ -82,6 +82,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     default_psg_egress_args,
     get_default_psg_ingress_args,
+    irsa_service_account_annotations,
 )
 from ol_infrastructure.lib.azure_workload_identity import (
     azure_identity_env,
@@ -494,7 +495,7 @@ def create_k8s_resources(  # noqa: C901
             application_name=f"{stack_info.env_prefix}-edxapp",
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={"eks.amazonaws.com/role-arn": edxapp_trust_role.role.arn},
+            annotations=irsa_service_account_annotations(edxapp_trust_role.role.arn),
             vault_address=vault_config.require("address"),
             vault_auth_endpoint=cluster_stack.require_output("vault_auth_endpoint"),
             vault_auth_role_name=edxapp_k8s_vault_auth_backend_role.role_name,

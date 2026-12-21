@@ -6,6 +6,7 @@ from pulumi import Output, ResourceOptions, export
 from pulumi_eks import Cluster
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
@@ -192,12 +193,10 @@ def setup_cert_manager(
                 "serviceAccount": {
                     "create": True,
                     "name": "cert-manager",
-                    "annotations": {
-                        # Allows cert-manager to make aws API calls to route53
-                        "eks.amazonaws.com/role-arn": cert_manager_role.role.arn.apply(
-                            lambda arn: f"{arn}"
-                        ),
-                    },
+                    # Allows cert-manager to make aws API calls to route53
+                    "annotations": irsa_service_account_annotations(
+                        cert_manager_role.role.arn
+                    ),
                 },
             },
         ),
