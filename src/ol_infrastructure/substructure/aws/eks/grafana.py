@@ -533,7 +533,11 @@ def setup_grafana(
             version=grafana_k8s_monitoring_version,
             namespace=_GRAFANA_NAMESPACE,
             create_namespace=True,
-            cleanup_on_fail=True,
+            # Cleaning up after a failed upgrade deletes what that upgrade added.
+            # That can include the Role in extraObjects after the operator has
+            # already narrowed the Alloy ClusterRoles, leaving restarted
+            # collectors unable to read their credentials.
+            cleanup_on_fail=False,
             max_history=10,
             repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
                 repo="https://grafana.github.io/helm-charts",
