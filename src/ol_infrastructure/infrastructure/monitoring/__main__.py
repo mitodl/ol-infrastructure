@@ -271,22 +271,45 @@ guardduty_warning_rule = cloudwatch.EventRule(
 # Most of a credential thief's calls are reads, which CloudTrail delivers to
 # EventBridge only for rules in the ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
 # state.
+def vpc_ipv4_source_wildcard(cidr: str) -> str:
+    """Match the private source addresses of a VPC's /16 IPv4 block.
+
+    Calls through one of the VPC's interface endpoints carry the caller's
+    private address. Only our own VPCs' blocks are allowed: an endpoint in
+    someone else's VPC also logs a private address.
+
+    :param cidr: The VPC's IPv4 CIDR block.
+    :returns: An EventBridge wildcard pattern for addresses in the block.
+    :rtype: str
+    """
+    vpc_ipv4_prefix_length = 16
+    network = ipaddress.IPv4Network(cidr)
+    if network.prefixlen != vpc_ipv4_prefix_length:
+        msg = f"Can't express {cidr} as a source address wildcard"
+        raise ValueError(msg)
+    return ".".join(str(network.network_address).split(".")[:2]) + ".*"
+
+
 def vpc_ipv6_source_wildcard(cidr: str) -> str:
     """Match the source addresses of a VPC's /56 IPv6 block as CloudTrail writes them.
 
     CloudTrail writes addresses in compressed form, so the fourth group of an
     address in ``2600:1f18:6023:c300::/56`` reads ``c3xx``. The wildcard keeps
-    the block's high byte of that group and lets the low byte vary.
+    the block's high byte of that group and lets the low byte vary. It also
+    matches ``c3``-prefixed groups of other lengths, which lie in neighbouring
+    blocks of the same /48; a high byte below 0x10 would widen that to whole
+    ranges of blocks, so it is refused.
 
     :param cidr: The VPC's IPv6 CIDR block.
     :returns: An EventBridge wildcard pattern for addresses in the block.
     :rtype: str
     """
     vpc_ipv6_prefix_length = 56
+    min_two_digit_byte = 0x10
     network = ipaddress.IPv6Network(cidr)
     groups = network.network_address.exploded.split(":")
     high_byte = int(groups[3], 16) >> 8
-    if network.prefixlen != vpc_ipv6_prefix_length or not high_byte:
+    if network.prefixlen != vpc_ipv6_prefix_length or high_byte < min_two_digit_byte:
         msg = f"Can't express {cidr} as a source address wildcard"
         raise ValueError(msg)
     prefix = [format(int(group, 16), "x") for group in groups[:3]]
@@ -310,8 +333,8 @@ eks_vpcs = [
 in_vpc_or_aws_sources = Output.all(*eks_vpcs).apply(
     lambda vpcs: [
         *sorted({ip for vpc in vpcs for ip in vpc["k8s_nat_gateway_public_ips"]}),
+        *sorted({vpc_ipv4_source_wildcard(vpc["cidr"]) for vpc in vpcs}),
         *sorted({vpc_ipv6_source_wildcard(vpc["cidr_v6"]) for vpc in vpcs}),
-        "10.*",
         "*.amazonaws.com",
         "AWS Internal",
     ]
@@ -330,6 +353,9 @@ workload_role_session = {
         },
     }
 }
+# Node role names come from infrastructure/aws/eks: a name_prefix of
+# "<cluster>-eks-node-role-" cut to 32 characters, so a cluster name longer
+# than 23 characters would lose "-eks-node" and drop out of this match.
 node_role_session = {
     "userIdentity": {
         "type": ["AssumedRole"],
@@ -339,7 +365,9 @@ node_role_session = {
     }
 }
 # kubelet authenticates to the cluster API with a presigned GetCallerIdentity
-# that the EKS control plane sends from its own, AWS-owned addresses.
+# that the EKS control plane sends from its own, AWS-owned addresses. Callers
+# choose their user agent, so a thief probing node credentials with only
+# GetCallerIdentity under this agent goes unseen; any other call alerts.
 node_role_session_except_cluster_auth = [
     {**node_role_session, "eventName": [{"anything-but": "GetCallerIdentity"}]},
     {**node_role_session, "userAgent": [{"anything-but": "Go-http-client/1.1"}]},
