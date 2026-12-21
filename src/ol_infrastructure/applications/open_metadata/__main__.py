@@ -30,6 +30,7 @@ from ol_infrastructure.components.aws.eks import (
     OLEKSGatewayRouteConfig,
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services.vault import (
@@ -783,11 +784,16 @@ open_metadata_llm_iam_policy = iam.Policy(
 # GetObject and DeleteObject and nothing else. Context Center file downloads
 # default to a 307 to a presigned URL, but the UI requests redirect=false and
 # gets the bytes through the server, so no browser script reads the bucket and
-# it needs no CORS. API clients that follow the redirect need only GetObject.
+# it needs no CORS. API clients that follow the redirect need only GetObject,
+# from wherever they are, so the IRSA role's network perimeter leaves reads of
+# this bucket's objects open.
+open_metadata_assets_bucket_name = (
+    f"ol-data-open-metadata-assets-{stack_info.env_suffix}"
+)
 open_metadata_assets_bucket = OLBucket(
     f"open-metadata-assets-bucket-{stack_info.env_suffix}",
     S3BucketConfig(
-        bucket_name=f"ol-data-open-metadata-assets-{stack_info.env_suffix}",
+        bucket_name=open_metadata_assets_bucket_name,
         versioning_enabled=True,
         # A document deleted through the UI stays restorable by version id for
         # 30 days, then stops being billed.
@@ -837,6 +843,12 @@ open_metadata_irsa_role = OLEKSTrustRole(
         role_name="open-metadata",
         service_account_name=open_metadata_service_account_name,
         service_account_namespace=open_metadata_namespace,
+        network_perimeter_policy_document=cluster_network_perimeter_policy_document(
+            cluster_stack,
+            presigned_s3_object_arns=[
+                f"arn:aws:s3:::{open_metadata_assets_bucket_name}/*"
+            ],
+        ),
         tags=aws_config.tags,
     ),
 )

@@ -92,3 +92,28 @@ def test_explicit_arn_skips_the_lookup(mocks):
     return _attached_policy_arn(
         "explicit", network_perimeter_policy_arn=pulumi.Output.from_input(explicit)
     ).apply(check)
+
+
+@pulumi.runtime.test
+def test_own_document_creates_and_attaches_a_role_policy(mocks):
+    document = '{"Version": "2012-10-17", "Statement": []}'
+
+    def check(policy_arn):
+        assert mocks.policy_lookups == []
+        assert policy_arn == (
+            "arn:data-qa-presigner-trust-role-network-perimeter-policy"
+        )
+
+    return _attached_policy_arn(
+        "presigner",
+        network_perimeter_policy_document=pulumi.Output.from_input(document),
+    ).apply(check)
+
+
+def test_arn_and_document_are_exclusive():
+    with pytest.raises(ValueError, match="not both"):
+        _attached_policy_arn(
+            "both",
+            network_perimeter_policy_arn=pulumi.Output.from_input("arn:x"),
+            network_perimeter_policy_document=pulumi.Output.from_input("{}"),
+        )

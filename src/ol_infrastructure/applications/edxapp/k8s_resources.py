@@ -448,24 +448,6 @@ def create_k8s_resources(  # noqa: C901
     # do, including writes to these buckets, works from outside. Studio's
     # presigned video uploads would need s3:PutObject on VIDEO_UPLOAD_PIPELINE's
     # VEM_S3_BUCKET, which is not configured.
-    edxapp_network_perimeter_policy = iam.Policy(
-        f"ol-{stack_info.env_prefix}-edxapp-network-perimeter-{stack_info.env_suffix}",
-        name=f"{env_name}-edxapp-network-perimeter",
-        path=f"/ol-applications/edxapp/{stack_info.env_prefix}/{stack_info.env_suffix}/",
-        description=(
-            f"Deny calls by the {env_name} edxapp role from outside the cluster's "
-            "VPC, except on objects it presigns URLs for."
-        ),
-        policy=cluster_network_perimeter_policy_document(
-            cluster_stack,
-            presigned_s3_object_arns=[
-                f"arn:aws:s3:::{env_name}-edxapp-{bucket}/*"
-                for bucket in ("storage", "grades", "courses")
-            ],
-        ),
-        tags=aws_config.tags,
-    )
-
     edxapp_trust_role = OLEKSTrustRole(
         f"ol-{stack_info.env_prefix}-edxapp-trustrole-{stack_info.env_suffix}",
         role_config=OLEKSTrustRoleConfig(
@@ -479,7 +461,13 @@ def create_k8s_resources(  # noqa: C901
             service_account_identifier=(
                 f"system:serviceaccount:{namespace}:{edxapp_service_account_name}"
             ),
-            network_perimeter_policy_arn=edxapp_network_perimeter_policy.arn,
+            network_perimeter_policy_document=cluster_network_perimeter_policy_document(
+                cluster_stack,
+                presigned_s3_object_arns=[
+                    f"arn:aws:s3:::{env_name}-edxapp-{bucket}/*"
+                    for bucket in ("storage", "grades", "courses")
+                ],
+            ),
             tags=aws_config.tags,
         ),
     )
