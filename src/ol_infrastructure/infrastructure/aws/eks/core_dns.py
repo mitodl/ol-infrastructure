@@ -93,7 +93,10 @@ def create_core_dns_resources(
             ),
             data={"Corefile": QUERY_LOGGING_COREFILE},
             opts=ResourceOptions(
-                provider=k8s_provider, parent=cluster, retain_on_delete=True
+                provider=k8s_provider,
+                parent=cluster,
+                depends_on=[*node_groups],
+                retain_on_delete=True,
             ),
         )
 
