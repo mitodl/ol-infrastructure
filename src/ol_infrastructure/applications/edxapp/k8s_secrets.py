@@ -387,7 +387,6 @@ def create_k8s_secrets(
             path="edxapp",
             templates={
                 "15-meilisearch-secrets.yaml": textwrap.dedent("""
-                    MEILISEARCH_MASTER_KEY: {{ get .Secrets "meilisearch_master_key" }}
                     MEILISEARCH_API_KEY: {{ get .Secrets "meilisearch_api_key" }}
                 """),
             },

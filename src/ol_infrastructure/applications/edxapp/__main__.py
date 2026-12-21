@@ -716,9 +716,12 @@ edxapp_vault_mount = vault.Mount(
 edxapp_static_secrets = read_yaml_secrets(
     Path(f"edxapp/{stack_info.env_prefix}.{stack_info.env_suffix}.yaml")
 )
+# edxapp's pods can read everything written to secret-<deployment>/edxapp. They
+# need only the derived key, and the master key also derives edx-notes' key.
+meilisearch_master_key = edxapp_static_secrets.pop("meilisearch_master_key")
 if Config("meilisearch").get_bool("enabled"):
     edxapp_static_secrets["meilisearch_api_key"] = edxapp_meilisearch_api_key(
-        edxapp_static_secrets["meilisearch_master_key"]
+        meilisearch_master_key
     )
 edxapp_secrets = vault.generic.Secret(
     "edxapp-static-secrets",
@@ -1327,11 +1330,7 @@ if Config("meilisearch").get_bool("deploy"):
         {
             "url": "http://meilisearch:7700",
             "index": NOTES_MEILISEARCH_INDEX,
-            "api_key": Output.secret(
-                notes_meilisearch_api_key(
-                    edxapp_static_secrets["meilisearch_master_key"]
-                )
-            ),
+            "api_key": Output.secret(notes_meilisearch_api_key(meilisearch_master_key)),
         },
     )
 
