@@ -147,10 +147,17 @@ schedule_storage:
 # to launch a run whose tags set anything but resources, an allowed env var or a
 # node selector. Every process that loads this file needs an image with that
 # module, so roll the daemon, webserver and code location images first.
+#
+# It also refuses a run whose code location reports a service account other than
+# its own. The placeholder is substituted in __main__.py from the releases there.
+# An image without that option rejects this file, run workers included. Queued and
+# resumed runs keep the image they were created with, so a run created under an
+# older image fails when it starts or resumes.
 run_launcher:
   module: ol_orchestrate.lib.k8s_run_launcher
   class: TagRestrictedK8sRunLauncher
   config:
+    code_location_service_accounts: CODE_LOCATION_SERVICE_ACCOUNTS
     run_k8s_config:
       container_config:
         # OpenTelemetry on run workers: agent loaded everywhere, exporting only
@@ -494,6 +501,12 @@ run_coordinator:
   class: QueuedRunCoordinator
   config:
     max_concurrent_runs: MAX_CONCURRENT_RUNS
+    # The launcher asks a run's code location for its container context, so a run
+    # can't start while its code server is down. By default the daemon fails such a
+    # run at once. This puts it back in the queue and leaves that location's runs
+    # there for user_code_failure_retry_delay, for up to 15 minutes in all.
+    max_user_code_failure_retries: 15
+    user_code_failure_retry_delay: 60
     tag_concurrency_limits:
     - key: courseware/model_calls
       limit: 3

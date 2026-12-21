@@ -3679,6 +3679,18 @@ dagster_instance_yaml = (
     .replace("EVENT_LOG_POOL_SIZE", str(dagster_event_log_pool_size))
     .replace("EVENT_LOG_MAX_OVERFLOW", str(dagster_event_log_max_overflow))
     .replace("LEARN_EMBEDDINGS_RUN_LIMIT", str(dagster_learn_embeddings_run_limit))
+    .replace(
+        "CODE_LOCATION_SERVICE_ACCOUNTS",
+        # A location's workspace name is its deployment's name (dagsterWebserver's
+        # workspace.servers below), and a release's service account is the release's.
+        json.dumps(
+            {
+                deployment["name"]: release_name
+                for release_name, deployments in deployments_by_release.items()
+                for deployment in deployments
+            }
+        ),
+    )
 )
 # The daemon and webserver mount dagster.yaml from the dagster-instance
 # ConfigMap via subPath, which kubelet never live-refreshes, and the chart's
