@@ -82,6 +82,7 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    OLApplicationK8sWebappIngressConfig,
     application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
@@ -1869,6 +1870,7 @@ mitlearn_k8s_app = OLApplicationK8s(
         **docker_image_config_kwargs("MIT_LEARN"),
         application_cmd_array=["uwsgi"],
         application_arg_array=["/tmp/uwsgi.ini"],  # noqa: S108
+        webapp_ingress_config=OLApplicationK8sWebappIngressConfig(),
         granian_config=GranianConfig(
             workers=2,
             # Sized against the lowest limit a production pod can run under: the VPA

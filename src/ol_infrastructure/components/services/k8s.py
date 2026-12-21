@@ -449,6 +449,32 @@ class OLApplicationK8sDevShellConfig(BaseModel):
     )
 
 
+class OLApplicationK8sWebappIngressConfig(BaseModel):
+    """Restrict which pods can open connections to the webapp pods.
+
+    The component creates a NetworkPolicy on the webapp pods that admits the
+    application port only from the gateway pods, and the granian metrics port
+    (when the component creates a PodMonitor for it) only from the metrics
+    scraper's namespace. Apps that sign
+    users in from the ``X-Userinfo`` header APISIX sets cannot tell a header
+    APISIX wrote from one any other client wrote, so only APISIX should be
+    able to reach them.
+
+    Every other source is refused, including the app's own celery, dev shell
+    and deploy Job pods. Kubelet probes are not affected: the VPC CNI policy
+    agent admits the node's own address. Egress is not restricted.
+    """
+
+    gateway_namespace: str = "operations"
+    gateway_pod_labels: dict[str, str] = Field(
+        default={
+            "app.kubernetes.io/name": "apache-apisix",
+            "app.kubernetes.io/component": "gateway",
+        }
+    )
+    metrics_scraper_namespace: str = "grafana"
+
+
 class GranianConfig(BaseModel):
     """Configuration for running applications with the Granian ASGI/WSGI server.
 
@@ -1069,7 +1095,10 @@ class OLApplicationK8sConfig(BaseModel):
         description=(
             "Create the PodMonitor for the granian metrics port when "
             "granian_config.enable_metrics is set. Set False on a cluster without "
-            "the Prometheus operator CRDs. The metrics port itself stays exposed."
+            "the Prometheus operator CRDs. The metrics port itself stays on the "
+            "container. With webapp_ingress_config set, the NetworkPolicy admits "
+            "it from the metrics scraper's namespace only while this is True, "
+            "and from no pod otherwise."
         ),
     )
     manage_webapp_memory_vpa: bool = Field(
@@ -1190,6 +1219,14 @@ class OLApplicationK8sConfig(BaseModel):
         description=(
             "Create a long-lived, unrouted developer shell Deployment in the "
             "application image. None (the default) creates nothing."
+        ),
+    )
+    webapp_ingress_config: OLApplicationK8sWebappIngressConfig | None = Field(
+        default=None,
+        description=(
+            "Create a NetworkPolicy that admits traffic to the webapp pods only "
+            "from the gateway and the metrics scraper. None (the default) leaves "
+            "ingress open."
         ),
     )
 
@@ -2405,38 +2442,42 @@ class OLApplicationK8s(ComponentResource):
             _application_deployment
         )
 
-        if (
-            ol_app_k8s_config.manage_pod_monitor
-            and ol_app_k8s_config.granian_config is not None
+        # Deliberately a narrower selector than `application_labels`, used by the
+        # PodMonitor and the webapp ingress NetworkPolicy.
+        #
+        # Prometheus service discovery flattens a label name into a meta-label by
+        # replacing every non-alphanumeric character with `_`, so
+        # `ol.mit.edu/pod-security-group` and `ol.mit.edu/pod_security_group` both
+        # become `__meta_kubernetes_pod_label_ol_mit_edu_pod_security_group`. An app
+        # carrying both (the component always sets the hyphenated one; K8sAppLabels
+        # emits the underscored one when `pod_security_group` is set) generates two
+        # `keep` rules against that single meta-label demanding different values.
+        # Nothing can satisfy both, the scrape pool resolves to zero targets, and the
+        # app goes silently unmonitored -- no `up` series, no error, the PodMonitor
+        # looks healthy. mitxonline lost every granian_* metric this way.
+        #
+        # Namespace + application + component=webapp is enough to reach the webapp
+        # pods: celery and beat pods carry component=celery, and the pre/post-deploy
+        # Job pods component=deploy-job.
+        #
+        # Leaving the security group name out also stops a security group replacement
+        # from silently breaking the scrape.
+        webapp_selector_labels = {
+            "ol.mit.edu/application": ol_app_k8s_config.application_name,
+            "ol.mit.edu/component": "webapp",
+        }
+        webapp_metrics_config = (
+            ol_app_k8s_config.granian_config
+            if ol_app_k8s_config.granian_config is not None
             and ol_app_k8s_config.granian_config.enable_metrics
-        ):
-            gc = ol_app_k8s_config.granian_config
+            else None
+        )
+
+        if ol_app_k8s_config.manage_pod_monitor and webapp_metrics_config is not None:
+            gc = webapp_metrics_config
             _pod_monitor_name = truncate_k8s_metanames(
                 f"{ol_app_k8s_config.application_name}-webapp-pod-monitor"
             )
-            # Deliberately a narrower selector than `application_labels`.
-            #
-            # Prometheus service discovery flattens a label name into a meta-label by
-            # replacing every non-alphanumeric character with `_`, so
-            # `ol.mit.edu/pod-security-group` and `ol.mit.edu/pod_security_group` both
-            # become `__meta_kubernetes_pod_label_ol_mit_edu_pod_security_group`. An app
-            # carrying both (the component always sets the hyphenated one; K8sAppLabels
-            # emits the underscored one when `pod_security_group` is set) generates two
-            # `keep` rules against that single meta-label demanding different values.
-            # Nothing can satisfy both, the scrape pool resolves to zero targets, and the
-            # app goes silently unmonitored -- no `up` series, no error, the PodMonitor
-            # looks healthy. mitxonline lost every granian_* metric this way.
-            #
-            # Namespace + application + component=webapp is enough to reach the webapp
-            # pods: celery and beat pods carry component=celery, and the pre/post-deploy
-            # Job pods component=deploy-job.
-            #
-            # Leaving the security group name out also stops a security group replacement
-            # from silently breaking the scrape.
-            _pod_monitor_selector_labels = {
-                "ol.mit.edu/application": ol_app_k8s_config.application_name,
-                "ol.mit.edu/component": "webapp",
-            }
             self.webapp_pod_monitor = kubernetes.apiextensions.CustomResource(
                 _pod_monitor_name,
                 api_version="monitoring.coreos.com/v1",
@@ -2447,7 +2488,7 @@ class OLApplicationK8s(ComponentResource):
                     labels=ol_app_k8s_config.k8s_global_labels,
                 ),
                 spec={
-                    "selector": {"matchLabels": _pod_monitor_selector_labels},
+                    "selector": {"matchLabels": webapp_selector_labels},
                     "podMetricsEndpoints": [
                         {
                             "port": "metrics",
@@ -2757,6 +2798,72 @@ class OLApplicationK8s(ComponentResource):
             ),
         )
         self.application_service: kubernetes.core.v1.Service = _application_service
+
+        self.webapp_network_policy: kubernetes.networking.v1.NetworkPolicy | None = None
+        if ingress_config := ol_app_k8s_config.webapp_ingress_config:
+            ingress_rules = [
+                kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                    from_=[
+                        kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                            namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                match_labels={
+                                    "kubernetes.io/metadata.name": ingress_config.gateway_namespace
+                                }
+                            ),
+                            pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                match_labels=ingress_config.gateway_pod_labels
+                            ),
+                        )
+                    ],
+                    ports=[
+                        kubernetes.networking.v1.NetworkPolicyPortArgs(
+                            port=application_port, protocol="TCP"
+                        )
+                    ],
+                )
+            ]
+            if (
+                ol_app_k8s_config.manage_pod_monitor
+                and webapp_metrics_config is not None
+            ):
+                ingress_rules.append(
+                    kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                        from_=[
+                            kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                                namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                    match_labels={
+                                        "kubernetes.io/metadata.name": ingress_config.metrics_scraper_namespace
+                                    }
+                                )
+                            )
+                        ],
+                        ports=[
+                            kubernetes.networking.v1.NetworkPolicyPortArgs(
+                                port=webapp_metrics_config.metrics_port,
+                                protocol="TCP",
+                            )
+                        ],
+                    )
+                )
+            _network_policy_name = truncate_k8s_metanames(
+                f"{ol_app_k8s_config.application_name}-webapp-ingress"
+            )
+            self.webapp_network_policy = kubernetes.networking.v1.NetworkPolicy(
+                _network_policy_name,
+                metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                    name=_network_policy_name,
+                    namespace=ol_app_k8s_config.application_namespace,
+                    labels=ol_app_k8s_config.k8s_global_labels,
+                ),
+                spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+                    pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                        match_labels=webapp_selector_labels
+                    ),
+                    policy_types=["Ingress"],
+                    ingress=ingress_rules,
+                ),
+                opts=resource_options,
+            )
 
         # The Redis trigger every worker ScaledObject shares, less its per-worker
         # list. None when manage_celery_autoscalers is False; the config validator

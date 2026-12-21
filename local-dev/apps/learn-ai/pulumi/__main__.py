@@ -385,7 +385,10 @@ bindings = definition.LearnAiBindings(
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
-        registry="direct", autoscalers=False, pod_monitors=False
+        registry="direct",
+        autoscalers=False,
+        pod_monitors=False,
+        webapp_ingress=None,
     ),
     image_repository=repository,
     min_replicas=1,
