@@ -67,6 +67,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     access_entry_opts,
     get_cluster_version,
     get_eks_addon_version,
+    require_node_metadata_options,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
     EKS_ADMIN_USERNAMES,
@@ -796,7 +797,11 @@ for ng_name, ng_config in configured_node_groups.items():
         max_size=ng_config["scaling"]["max"] or 5,
         min_size=ng_config["scaling"]["min"] or 2,
         taints=taint_list,
-        opts=ResourceOptions(parent=cluster, depends_on=cluster),
+        opts=ResourceOptions(
+            parent=cluster,
+            depends_on=cluster,
+            transforms=[require_node_metadata_options],
+        ),
     )
     node_groups.append(node_group)
 
