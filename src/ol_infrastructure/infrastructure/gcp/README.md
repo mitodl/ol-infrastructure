@@ -532,7 +532,7 @@ copy them into the lake. A fourth, `ga4_api`, reads GA4 history from the Data
 API for MIT Learn and for OCW, which has no export (step 4). This stack enables the BigQuery, BigQuery Storage,
 Search Console and GA4 Data and Admin APIs, creates `dagster-loading-production` and
 `dagster-loading-qa` (federated from the data clusters' `dagster-user-code`
-service account, like `dagster-ml-*`), and grants Search Console's export
+service account), and grants Search Console's export
 account the roles its setup asks for. The links themselves are made by hand,
 after this stack is deployed, by people who hold the Google-side roles:
 
