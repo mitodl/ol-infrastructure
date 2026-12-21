@@ -192,7 +192,7 @@ PROJECT_SECRETS: dict[str, list[str]] = {
     "saas/github/repositories/": [],
     "saas/rootly/": ["rootly/"],
     # ---- substructure/ ----------------------------------------------------
-    "substructure/aws/eks/": ["alloy/", "observability_archive/"],
+    "substructure/aws/eks/": ["observability_archive/", "vector/"],
     "substructure/consul/": [],
     "substructure/keycloak/": [],
     "substructure/open_metadata/": ["open_metadata/"],
@@ -200,7 +200,7 @@ PROJECT_SECRETS: dict[str, list[str]] = {
     "substructure/vault/auth/": [],
     "substructure/vault/encryption_mounts/": [],
     "substructure/vault/pki/": [],
-    "substructure/vault/secrets/": ["alloy/", "mitopen/", "vault/"],
+    "substructure/vault/secrets/": ["mitopen/", "vault/", "vector/"],
     "substructure/vault/setup/": [],
     "substructure/vault/static_mounts/": [],
     "substructure/xpro_partner_dns/": [],

@@ -1588,7 +1588,7 @@ starrocks_release = kubernetes.helm.v3.Release(
 if starrocks_config.get_bool("use_cn") and cn_keda_config:
     # Grafana Cloud serves every stack from the same Prometheus host and picks
     # the stack from the basic-auth user. secret-global/grafana holds each
-    # environment's own stack credentials (alloy/grafana.<env>.yaml), so the
+    # environment's own stack credentials (vector/grafana.<env>.yaml), so the
     # query reads this environment's metrics.
     cn_trigger_auth, cn_trigger_auth_name = create_webapp_prometheus_trigger_auth(
         application_name="starrocks",

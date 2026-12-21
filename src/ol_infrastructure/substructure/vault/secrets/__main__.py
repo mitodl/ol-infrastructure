@@ -13,7 +13,7 @@ global_vault_secrets = read_yaml_secrets(
     Path(f"vault/secrets.{stack_info.env_suffix}.yaml")
 )
 grafana_vault_secrets = read_yaml_secrets(
-    Path(f"alloy/grafana.{stack_info.env_suffix}.yaml")
+    Path(f"vector/grafana.{stack_info.env_suffix}.yaml")
 )
 if Config("vault_server").get("env_namespace"):
     setup_vault_provider()
