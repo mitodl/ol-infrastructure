@@ -82,6 +82,7 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    OLApplicationK8sWebappIngressConfig,
     application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
@@ -182,9 +183,9 @@ qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
 # Read-only key for ol-data-platform's ml code location, whose Learn embeddings
 # smokecheck reads these collections. Created here rather than in the dagster stack
 # because this stack already holds the Qdrant Cloud provider and Learn's cluster, and
-# the key belongs to that cluster. Dagster's policy can read secret-mitlearn, but that
-# holds the manage key above, so this goes to secret-data/pipelines/*, the kv-v1 path
-# its pipeline resources read: QdrantResource takes the cluster URL as `host`.
+# the key belongs to that cluster. Dagster's policy has no access to secret-mitlearn,
+# which holds the manage key above, so this goes to secret-data/pipelines/*, the kv-v1
+# path its pipeline resources read: QdrantResource takes the cluster URL as `host`.
 # Dagster runs Azure embeddings, and so the smokecheck, in qa and production only,
 # as with its YouTube key in secret-data/pipelines.
 if stack_info.env_suffix in ("qa", "production"):
@@ -1869,6 +1870,7 @@ mitlearn_k8s_app = OLApplicationK8s(
         **docker_image_config_kwargs("MIT_LEARN"),
         application_cmd_array=["uwsgi"],
         application_arg_array=["/tmp/uwsgi.ini"],  # noqa: S108
+        webapp_ingress_config=OLApplicationK8sWebappIngressConfig(),
         granian_config=GranianConfig(
             workers=2,
             # Sized against the lowest limit a production pod can run under: the VPA

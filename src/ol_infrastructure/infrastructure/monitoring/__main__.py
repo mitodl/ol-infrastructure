@@ -192,8 +192,8 @@ guardduty_finding_input_paths = {
 }
 guardduty_finding_as_alarm = json.dumps(
     {
-        # The Rootly CloudWatch sources key alerts on the alarm name, so it
-        # carries the finding id: one alert per finding, not one per type.
+        # The Rootly CloudWatch sources key alerts on the alarm ARN, which is
+        # the finding's ARN here: one alert per finding, not one per type.
         "AlarmName": "GuardDuty <type> <id>",
         "AlarmArn": "<arn>",
         "AlarmDescription": "<title>",
@@ -355,15 +355,33 @@ node_role_session_except_cluster_auth = [
 # A call through a VPC endpoint logs the caller's private address, which a VPC
 # in another account can share. The account that owns the endpoint tells ours
 # apart, and the caller can't set it.
-not_through_our_endpoint = [
-    {"vpcEndpointAccountId": [{"exists": False}]},
-    {"vpcEndpointAccountId": [{"anything-but": aws_account_id}]},
-]
+not_through_our_endpoint = [{"exists": False}, {"anything-but": aws_account_id}]
 service_account_token_exchange = {
     "eventSource": ["sts.amazonaws.com"],
     "eventName": ["AssumeRoleWithWebIdentity"],
     "userIdentity": {"identityProvider": [{"prefix": eks_oidc_provider_prefix}]},
 }
+
+
+def event_pattern_json(pattern: dict[str, Any]) -> str:
+    """Serialize an event pattern, refusing one PutRule would reject.
+
+    ``aws events test-event-pattern`` accepts patterns past PutRule's length
+    limit, so only a deploy would otherwise find out.
+
+    :param pattern: The event pattern.
+    :returns: The compact JSON pattern.
+    :rtype: str
+    """
+    max_event_pattern_length = 2048
+    serialized = json.dumps(pattern, separators=(",", ":"))
+    if len(serialized) > max_event_pattern_length:
+        msg = (
+            f"Event pattern is {len(serialized)} characters, over EventBridge's"
+            f" {max_event_pattern_length}"
+        )
+        raise ValueError(msg)
+    return serialized
 
 
 def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
@@ -373,18 +391,16 @@ def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
     :returns: The JSON event pattern.
     :rtype: Output[str]
     """
-    callers = [
-        {**session, **endpoint}
-        for session in sessions
-        for endpoint in not_through_our_endpoint
-    ]
+    # EventBridge rejects an $or with fewer than two branches.
+    callers = {"$or": list(sessions)} if len(sessions) > 1 else sessions[0]
     return in_vpc_or_aws_sources.apply(
-        lambda sources: json.dumps(
+        lambda sources: event_pattern_json(
             {
                 **cloudtrail_api_call,
                 "detail": {
                     "sourceIPAddress": [{"anything-but": {"wildcard": sources}}],
-                    "$or": callers,
+                    "vpcEndpointAccountId": not_through_our_endpoint,
+                    **callers,
                 },
             }
         )
@@ -417,6 +433,7 @@ for region in get_regions().names:
     )
 
 role_call_input_paths = {
+    "access_key": "$.detail.userIdentity.accessKeyId",
     "account": "$.account",
     "event_name": "$.detail.eventName",
     "event_source": "$.detail.eventSource",
@@ -428,16 +445,25 @@ role_call_input_paths = {
 }
 
 
-def role_call_as_alarm(alarm_name: str, description: str) -> str:
+def role_call_as_alarm(
+    rule_name: str, alarm_name: str, alarm_key: str, description: str
+) -> str:
     """Shape a CloudTrail API call as a CloudWatch alarm for Rootly.
 
-    The Rootly CloudWatch sources key alerts on the alarm name, so the name
-    should hold what identifies one incident (e.g. the role session and the
-    address it called from), not anything that differs per call. Values are
-    substituted unescaped, so the template leaves out fields the caller
-    chooses freely, such as the user agent, that could break the JSON.
+    Rootly keys CloudWatch alerts on the alarm ARN, so the ARN carries what
+    identifies one incident (e.g. the credential and the address it called
+    from) and repeat calls update the same alert instead of paging again. The
+    access key, not the role session name, identifies a credential: a node's
+    session name is its instance ID, which stays the same across the
+    credentials it is issued. The
+    name stays fixed per rule: the CloudWatch sources demote alarms whose name
+    contains "-qa-" or "-ci-", and a stolen QA credential is not less urgent.
+    Values are substituted unescaped, so the template leaves out fields the
+    caller chooses freely, such as the user agent, that could break the JSON.
 
-    :param alarm_name: The alarm name template.
+    :param rule_name: The EventBridge rule's name.
+    :param alarm_name: The alarm name.
+    :param alarm_key: The input template that identifies one incident.
     :param description: The alarm description.
     :returns: The input template.
     :rtype: str
@@ -445,7 +471,9 @@ def role_call_as_alarm(alarm_name: str, description: str) -> str:
     return json.dumps(
         {
             "AlarmName": alarm_name,
-            "AlarmArn": "arn:aws:cloudtrail:<region>:<account>:event/<id>",
+            "AlarmArn": (
+                f"arn:aws:events:{home_region}:<account>:rule/{rule_name}/{alarm_key}"
+            ),
             "AlarmDescription": description,
             "AWSAccountId": "<account>",
             "NewStateValue": "ALARM",
@@ -479,7 +507,9 @@ cloudtrail_page_rules = [
         ),
         role_call_input_paths,
         role_call_as_alarm(
-            "Workload credentials used outside our VPCs: <principal> from <source>",
+            "workload-credentials-outside-vpc",
+            "Workload credentials used outside our VPCs",
+            "<principal>/<access_key>/<source>",
             "An EKS workload or node role session called AWS from outside our VPCs",
         ),
     ),
@@ -493,12 +523,17 @@ cloudtrail_page_rules = [
             state="ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
             tags=aws_config.tags,
         ),
+        # A service account name is unique only within its cluster, so the key
+        # also carries the cluster's OIDC provider.
         {
             **role_call_input_paths,
+            "issuer": "$.detail.userIdentity.identityProvider",
             "principal": "$.detail.userIdentity.userName",
         },
         role_call_as_alarm(
-            "Service account token used outside our VPCs: <principal> from <source>",
+            "service-account-token-outside-vpc",
+            "Service account token used outside our VPCs",
+            "<issuer>/<principal>/<source>",
             "An EKS service account token was exchanged for AWS credentials "
             "from outside our VPCs",
         ),
@@ -509,7 +544,7 @@ cloudtrail_page_rules = [
             "monitoring-workload-role-iam-change",
             name="workload-role-iam-change",
             description="Page on IAM changes attempted by EKS workload or node roles",
-            event_pattern=json.dumps(
+            event_pattern=event_pattern_json(
                 {
                     **cloudtrail_api_call,
                     "detail": {
@@ -523,7 +558,9 @@ cloudtrail_page_rules = [
         ),
         role_call_input_paths,
         role_call_as_alarm(
-            "Workload role attempted an IAM change: <principal>",
+            "workload-role-iam-change",
+            "Workload role attempted an IAM change",
+            "<principal>/<access_key>",
             "An EKS workload or node role session called a mutating IAM API",
         ),
     ),

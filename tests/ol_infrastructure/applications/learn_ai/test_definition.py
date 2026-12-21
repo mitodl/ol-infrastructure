@@ -349,7 +349,15 @@ def test_direct_routes_are_the_deployed_six():
         ]
         for r in direct
     }
-    assert plugin_names["canvas_syllabus_agent"] == ["key-auth"]
+    assert plugin_names["canvas_syllabus_agent"] == [
+        "key-auth",
+        "consumer-restriction",
+    ]
+    canvas = next(r for r in direct if r.route_name == "canvas_syllabus_agent")
+    restriction = next(
+        p for p in canvas.plugins if _plugin_name(p) == "consumer-restriction"
+    )
+    assert _plugin_config(restriction) == {"whitelist": ["learn-ai_canvas-agent"]}
     assert plugin_names["logout-redirect"] == ["redirect"]
     assert plugin_names["dnt-policy"] == ["mocking"]
     assert all(r.hosts == ["ai.learn.mit.test"] for r in direct)

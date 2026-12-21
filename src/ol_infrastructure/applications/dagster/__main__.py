@@ -70,6 +70,7 @@ from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     ecr_image_uri,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
@@ -3179,10 +3180,8 @@ for location in code_locations:
             "failureThreshold": 3,
             "initialDelaySeconds": 60,
         },
-        "annotations": dagster_auth_binding.irsa_role.arn.apply(
-            lambda arn: {
-                "eks.amazonaws.com/role-arn": arn,
-            }
+        "annotations": irsa_service_account_annotations(
+            dagster_auth_binding.irsa_role.arn
         ),
         "resources": {
             "requests": {
@@ -3660,9 +3659,9 @@ dagster_helm_values = {
     "serviceAccount": {
         "create": True,
         "name": "dagster",
-        "annotations": {
-            "eks.amazonaws.com/role-arn": dagster_auth_binding.irsa_role.arn,
-        },
+        "annotations": irsa_service_account_annotations(
+            dagster_auth_binding.irsa_role.arn
+        ),
     },
     # Dagster webserver (UI)
     "dagsterWebserver": {
@@ -3969,9 +3968,9 @@ dagster_user_code_service_account = kubernetes.core.v1.ServiceAccount(
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
         name="dagster-user-code",
         namespace=dagster_namespace,
-        annotations={
-            "eks.amazonaws.com/role-arn": dagster_auth_binding.irsa_role.arn,
-        },
+        annotations=irsa_service_account_annotations(
+            dagster_auth_binding.irsa_role.arn
+        ),
         labels=k8s_global_labels.model_dump(),
     ),
 )

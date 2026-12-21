@@ -126,6 +126,16 @@ vault_file_audit = vault.Audit(
     opts=vault_provider,
 )
 
+# Vault sits behind Traefik on the same host, so request.remote_address in the
+# audit log is ::1 for every call that comes through the ALB. The client's
+# address only survives in X-Forwarded-For.
+vault_audit_forwarded_for_header = vault.AuditRequestHeader(
+    "vault-audit-request-header-x-forwarded-for",
+    name="X-Forwarded-For",
+    hmac=False,
+    opts=vault_provider,
+)
+
 vault_pulumi_policy = vault.Policy(
     "vault-policy-for-pulumi",
     name=PULUMI,

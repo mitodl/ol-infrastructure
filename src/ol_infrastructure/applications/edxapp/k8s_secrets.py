@@ -18,7 +18,6 @@ from ol_infrastructure.applications.edxapp.secrets_builder import (
     get_database_credentials_template,
     get_general_secrets_yaml,
     get_mongodb_credentials_template,
-    get_mongodb_forum_template,
 )
 from ol_infrastructure.applications.edxapp.secrets_factory import VaultSecretBuilder
 from ol_infrastructure.components.aws.cache import OLAmazonCache
@@ -40,7 +39,6 @@ class EdxappSecrets:
     db_creds: Output
     db_connections: Output
     mongo_db_creds: OLVaultK8SSecret
-    mongo_db_forum: OLVaultK8SSecret
     general: Output
     xqueue: OLVaultK8SSecret | None
     forum: OLVaultK8SSecret
@@ -56,7 +54,6 @@ class EdxappSecrets:
     db_creds_secret_name: str
     db_connections_secret_name: str
     mongo_db_creds_secret_name: str
-    mongo_db_forum_secret_name: str
     general_secrets_name: str
     xqueue_secret_name: str | None
     forum_secret_name: str
@@ -116,9 +113,6 @@ def create_k8s_secrets(
     )
     mongo_db_creds_secret_name = (
         "02-mongodb-credentials-yaml"  # pragma: allowlist secret
-    )
-    mongo_db_forum_secret_name = (
-        "03-mongodb-forum-credentials-yaml"  # pragma: allowlist secret
     )
     general_secrets_name = "10-general-secrets-yaml"  # pragma: allowlist secret
     xqueue_secret_name = "11-xqueue-secrets-yaml"  # pragma: allowlist secret
@@ -218,36 +212,6 @@ def create_k8s_secrets(
                 path="mongodb-edxapp",
                 templates={
                     "02-mongo-db-credentials.yaml": get_mongodb_credentials_template(
-                        replica_set=mongodb["replica_set"],
-                        host_string=mongodb["host_string"],
-                    )[0],
-                },
-                vaultauth=vault_k8s_resources.auth_name,
-            ),
-            opts=builder.get_common_options(),
-        )
-    )
-
-    # MongoDB forum secret (dynamic - depends on MongoDB Atlas)
-    mongo_db_forum_secret = Output.all(
-        replica_set=mongodb_atlas_stack.require_output("atlas_cluster")["replica_set"],
-        host_string=mongodb_atlas_stack.require_output("atlas_cluster")[
-            "public_host_string"
-        ],
-    ).apply(
-        lambda mongodb: OLVaultK8SSecret(
-            builder.get_resource_name("mongo-forum-creds-secret"),
-            OLVaultK8SStaticSecretConfig(
-                name=mongo_db_forum_secret_name,
-                namespace=namespace,
-                dest_secret_labels=k8s_global_labels,
-                dest_secret_name=mongo_db_forum_secret_name,
-                labels=k8s_global_labels,
-                mount=f"secret-{stack_info.env_prefix}",
-                mount_type="kv-v1",
-                path="mongodb-forum",
-                templates={
-                    "03-mongo-db-forum-credentials.yaml": get_mongodb_forum_template(
                         replica_set=mongodb["replica_set"],
                         host_string=mongodb["host_string"],
                     )[0],
@@ -474,7 +438,6 @@ def create_k8s_secrets(
         db_creds=db_creds_secret,
         db_connections=db_connections_secret,
         mongo_db_creds=mongo_db_creds_secret,
-        mongo_db_forum=mongo_db_forum_secret,
         general=general_secrets_secret,
         xqueue=xqueue_secret_secret,
         forum=forum_secret_secret,
@@ -489,7 +452,6 @@ def create_k8s_secrets(
         db_creds_secret_name=db_creds_secret_name,
         db_connections_secret_name=db_connections_secret_name,
         mongo_db_creds_secret_name=mongo_db_creds_secret_name,
-        mongo_db_forum_secret_name=mongo_db_forum_secret_name,
         general_secrets_name=general_secrets_name,
         xqueue_secret_name=xqueue_secret_name,
         forum_secret_name=forum_secret_name,

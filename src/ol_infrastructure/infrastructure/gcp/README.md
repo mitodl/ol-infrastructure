@@ -355,6 +355,17 @@ projected Kubernetes token, so there is no key material at rest.
   Principals are pool-scoped, and every cluster issues the same `sub` for the
   same namespace and service account, so without the prefix a grant meant for
   production would also admit CI.
+- Each provider lists `allowed_subjects`, which becomes its attribute
+  condition (`assertion.sub in [...]`). A token for any other service account
+  on the cluster is refused at the exchange, so it cannot reach a grant made to
+  the whole pool either. Add a subject here before binding it below; the
+  stack refuses a binding to a subject its provider does not allow.
+  Attribute conditions see only the token's claims, so they cannot restrict
+  where an exchange comes from: a stolen token for an allowed subject still
+  works until it expires.
+- `disabled: true` refuses every exchange through a provider and keeps its
+  config. `data-production` is disabled after the December 2026 data platform
+  compromise until Dagster is restored.
 - Grant `roles/iam.workloadIdentityUser` on a Google service account to
   `principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/<provider_id>::system:serviceaccount:<namespace>:<name>`.
 - The pod projects a token whose audience is

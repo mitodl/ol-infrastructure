@@ -20,7 +20,10 @@ from ol_infrastructure.applications.observability_archive.storage import (
     MIMIR_BLOCKS_STORAGE_PREFIX,
     MIMIR_RULER_STORAGE_PREFIX,
 )
-from ol_infrastructure.lib.aws.eks_helper import ecr_dockerhub_registry
+from ol_infrastructure.lib.aws.eks_helper import (
+    ecr_dockerhub_registry,
+    irsa_service_account_annotations,
+)
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
     AWSBase,
@@ -265,7 +268,7 @@ def build(  # noqa: PLR0913
         "serviceAccount": {
             "create": True,
             "name": service_account,
-            "annotations": {"eks.amazonaws.com/role-arn": irsa_role_arn},
+            "annotations": irsa_service_account_annotations(irsa_role_arn),
         },
         # Classic architecture (plan D6). The chart's default is Kafka-backed
         # ingest storage with a bundled single-node Kafka, a third stateful

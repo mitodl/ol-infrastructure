@@ -39,6 +39,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.ol_types import StackInfo
 from ol_infrastructure.lib.stack_defaults import defaults
@@ -65,6 +66,13 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     env_name = f"{stack_info.name}"
     db_name_normalized = base_name.replace("-", "_")
     proxy_port = jupyterhub_deployment_config["proxy_port"]
+    # The learner hub in Production ignores ?tag= and ?needs_gpu=; course
+    # authors on the authoring hub still use them there.
+    allow_image_override = jupyterhub_deployment_config.get(
+        "allow_image_override", stack_info.env_suffix != "production"
+    )
+    # Set only on the tmp-authenticator hub, which fails to start without it.
+    olapps_issuer = jupyterhub_deployment_config.get("olapps_issuer")
     # The name Fastly reaches APISIX by, once the deployment has a Fastly service.
     origin_domain = (
         jupyterhub_deployment_config["origin_domain"]
@@ -286,9 +294,10 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             ),
             oidc_session_idling_timeout=0,
             oidc_session_rolling_timeout=0,
-            # The tmp and shared-password authenticators read no gateway
+            # The tmp authenticator reads only the access token (forwarded on
+            # /hub/* below) and the shared-password one reads no gateway
             # headers, so the session keeps only access_token (with its
-            # refresh token) for renewal and enc_id_token, which gateway
+            # refresh token) and enc_id_token, which gateway
             # logout sends as id_token_hint.  Leaving out user and id_token
             # keeps them, and X-Userinfo/X-ID-Token, out of sessions created
             # after this change.  An authenticator that reads X-Userinfo
@@ -304,6 +313,27 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
+    route_hosts = [domain_name, *([origin_domain] if origin_domain else [])]
+    hub_routes = []
+    if olapps_issuer:
+        # The tmp authenticator reads the access token to tell olapps accounts
+        # apart. Only /hub/* gets it: the rest goes to learners' notebook pods.
+        hub_oidc_plugin = oidc.get_full_oidc_plugin_config(unauth_action="auth")
+        hub_oidc_plugin["config"]["set_access_token_header"] = True
+        hub_routes.append(
+            OLApisixRouteConfig(
+                route_name=f"{base_name}-hub",
+                priority=1,
+                shared_plugin_config_name=shared_plugins.resource_name,
+                plugins=[hub_oidc_plugin],
+                hosts=route_hosts,
+                paths=["/hub/*"],
+                backend_service_name="proxy-public",
+                backend_service_port="http",
+                websocket=True,
+            )
+        )
+
     # APISIX Route
     OLApisixRoute(
         name=f"ol-{base_name}-k8s-apisix-route-{stack_info.env_suffix}",
@@ -311,6 +341,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         k8s_labels=application_labels,
         ingress_class_name=apisix_ingress_class,
         route_configs=[
+            *hub_routes,
             OLApisixRouteConfig(
                 route_name=base_name,
                 priority=0,
@@ -318,7 +349,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 plugins=[
                     oidc.get_full_oidc_plugin_config(unauth_action="auth"),
                 ],
-                hosts=[domain_name, *([origin_domain] if origin_domain else [])],
+                hosts=route_hosts,
                 paths=["/*"],
                 backend_service_name="proxy-public",
                 backend_service_port="http",
@@ -336,9 +367,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             name=service_account_name,
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={
-                "eks.amazonaws.com/role-arn": service_trust_role.role.arn,
-            },
+            annotations=irsa_service_account_annotations(service_trust_role.role.arn),
         ),
         automount_service_account_token=False,
     )
@@ -436,7 +465,20 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                                     "key": "DATABASE_URL",
                                 }
                             },
-                        }
+                        },
+                        # The tag and needs_gpu query parameters pick any image
+                        # in the registry and a GPU node, for any logged-in user.
+                        {
+                            "name": "ALLOW_IMAGE_OVERRIDE",
+                            "value": str(allow_image_override).lower(),
+                        },
+                        # The tmp authenticator checks the gateway's access token
+                        # against this realm.
+                        *(
+                            [{"name": "OLAPPS_ISSUER", "value": olapps_issuer}]
+                            if olapps_issuer
+                            else []
+                        ),
                     ],
                     "extraFiles": {
                         "mit_learn_svg": {
@@ -521,7 +563,10 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                             "effect": "NoSchedule",
                         }
                     ],
-                    "allowPrivilegeEscalation": True,
+                    # Notebooks run learner code. The course images build on
+                    # docker-stacks, which installs sudo but grants it to no one,
+                    # and run as uid 1000, so nothing needs setuid.
+                    "allowPrivilegeEscalation": False,
                     "cmd": [
                         "jupyterhub-singleuser",
                     ],

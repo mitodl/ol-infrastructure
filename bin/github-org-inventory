@@ -50,12 +50,14 @@ from ol_infrastructure.lib.tls import CERTIFI_SSL_CONTEXT
 from ol_infrastructure.saas.github.repositories.archetypes import (
     COPILOT_REVIEW_KEY,
     PATH_REVIEWERS_KEY,
+    PRE_CUTOVER_FREEZE_KEY,
     STRICT_REQUIRED_CHECKS_KEY,
     TEAM_IDS,
 )
 from ol_infrastructure.saas.github.repositories.rulesets import (
     COPILOT_REVIEW_RULESET_NAME,
     PATH_REVIEWERS_RULESET_NAME,
+    PRE_CUTOVER_FREEZE_RULESET_NAME,
     RELEASE_BRANCHES_RULESET_NAME,
     REQUIRED_CHECKS_RULESET_NAME,
 )
@@ -427,6 +429,20 @@ def _copilot_review(
     return None
 
 
+def _pre_cutover_freeze(rulesets: list[dict[str, Any]]) -> bool:
+    """Whether the repo carries our pre-cutover freeze ruleset.
+
+    Same reasoning as `_copilot_review`: without this, the next `crawl` drops
+    `pre_cutover_freeze` from the repo YAML and Pulumi deletes the freeze. Presence of
+    a repo-sourced ruleset with our name is enough; its only rule is `update`.
+    """
+    return any(
+        listed.get("source_type") == "Repository"
+        and listed.get("name") == PRE_CUTOVER_FREEZE_RULESET_NAME
+        for listed in rulesets
+    )
+
+
 def _path_reviewers(
     client: httpx2.Client,
     name: str,
@@ -627,6 +643,7 @@ def _crawl_repo(token: str, listed: dict[str, Any]) -> dict[str, Any]:
             "required_status_checks_strict": strict_required_checks,
             "protected_release_branches": release_branches,
             "copilot_code_review": copilot_review,
+            "pre_cutover_freeze": _pre_cutover_freeze(rulesets),
             "path_reviewers": path_reviewers,
             "ruleset_count": len(rulesets),
             "rulesets": [
@@ -700,6 +717,7 @@ _EXPECTED_REPO_KEYS = frozenset(
         "required_status_checks_strict",
         "protected_release_branches",
         "copilot_code_review",
+        "pre_cutover_freeze",
         "path_reviewers",
         "secret_scanning",
         "secret_scanning_push_protection",
@@ -1410,6 +1428,8 @@ def crawl(
         # Same again for Copilot review. See `_copilot_review`.
         if repo["copilot_code_review"]:
             doc[COPILOT_REVIEW_KEY] = repo["copilot_code_review"]
+        if repo["pre_cutover_freeze"]:
+            doc[PRE_CUTOVER_FREEZE_KEY] = True
         # And for per-path required reviewers. See `_path_reviewers`.
         if repo["path_reviewers"]:
             doc[PATH_REVIEWERS_KEY] = repo["path_reviewers"]

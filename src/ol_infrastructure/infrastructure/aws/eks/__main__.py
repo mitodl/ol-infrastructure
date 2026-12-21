@@ -64,6 +64,7 @@ from ol_infrastructure.infrastructure.aws.eks.vpa import setup_vpa
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     DISABLE_SCTP_USER_DATA,
+    IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
     access_entry_opts,
     get_cluster_version,
     get_eks_addon_version,
@@ -72,6 +73,8 @@ from ol_infrastructure.lib.aws.eks_helper import (
 from ol_infrastructure.lib.aws.iam_helper import (
     EKS_ADMIN_USERNAMES,
     IAM_POLICY_VERSION,
+    eks_network_perimeter_policy_document,
+    eks_network_perimeter_policy_name,
     lint_iam_policy,
 )
 from ol_infrastructure.lib.fastly import get_fastly_provider
@@ -444,6 +447,10 @@ def csi_driver_configuration(
                 component=Component.controller,
                 alert_tier=AlertTier.notify,
             ),
+            # The add-on binds the controller's IRSA role through
+            # service_account_role_arn and manages that service account, so the
+            # shorter token lifetime goes on the controller pods instead.
+            "podAnnotations": IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
         },
     }
 
@@ -581,6 +588,50 @@ Output.all(ca=cluster_certificate_authority, address=cluster_address).apply(
 )
 
 ############################################################
+# Network perimeter for the cluster's node and workload roles
+############################################################
+# AWS API calls with credentials taken from a node or a pod work only from inside
+# this VPC: out through its NAT gateways, or through a VPC endpoint in this VPC.
+# The node role gets the policy here; OLEKSTrustRole attaches it to every IRSA
+# role, and stacks other than this one find it by its ARN.
+#
+# The policy only follows a NAT gateway address change when this stack is next
+# applied. Roles with a perimeter policy of their own (edxapp, OpenMetadata;
+# see network_perimeter_policy_document in OLEKSTrustRoleConfig) copy the
+# addresses from this stack's network_perimeter output, so after a NAT address
+# change their stacks have to be applied too, or those roles' calls are denied.
+network_perimeter_source_ips = Output.all(
+    target_vpc["k8s_nat_gateway_public_ips"], target_vpc["cidr_v6"]
+).apply(
+    lambda args: [f"{nat_ip}/32" for nat_ip in args[0]] + ([args[1]] if args[1] else [])
+)
+network_perimeter_policy_name = eks_network_perimeter_policy_name(cluster_name)
+network_perimeter_policy = aws.iam.Policy(
+    network_perimeter_policy_name,
+    name=network_perimeter_policy_name,
+    path=f"/ol-infrastructure/eks/{cluster_name}/",
+    description=(
+        f"Deny calls by {cluster_name} node and workload roles from outside "
+        "the cluster's VPC."
+    ),
+    policy=Output.all(network_perimeter_source_ips, target_vpc["id"]).apply(
+        lambda args: json.dumps(
+            eks_network_perimeter_policy_document(source_ips=args[0], vpc_id=args[1])
+        )
+    ),
+    tags=aws_config.tags,
+)
+network_perimeter_policy_arn = network_perimeter_policy.arn
+export(
+    "network_perimeter",
+    {
+        "policy_arn": network_perimeter_policy_arn,
+        "source_ips": network_perimeter_source_ips,
+        "vpc_id": target_vpc["id"],
+    },
+)
+
+############################################################
 # Configure node groups
 ############################################################
 # At least one node group must be defined.
@@ -617,6 +668,16 @@ for i, policy_arn in enumerate(managed_node_policy_arns):
         role=node_role.id,
         opts=ResourceOptions(parent=node_role),
     )
+# Covers AWS API calls only. The node role's EC2_LINUX access entry still lets
+# its credentials authenticate to the cluster's public endpoint from anywhere,
+# because EKS authenticates through sts:GetCallerIdentity and an explicit deny
+# does not block that call.
+aws.iam.RolePolicyAttachment(
+    f"{cluster_name}-eks-node-role-network-perimeter",
+    policy_arn=network_perimeter_policy_arn,
+    role=node_role.id,
+    opts=ResourceOptions(parent=node_role),
+)
 node_instance_profile = aws.iam.InstanceProfile(
     f"{cluster_name}-eks-node-instance-profile",
     role=node_role.name,
@@ -915,6 +976,7 @@ if eks_config.get_bool("ebs_csi_provisioner"):
         policy_operator="StringEquals",
         role_name="ebs-csi-driver",
         service_account_identifier="system:serviceaccount:kube-system:ebs-csi-controller-sa",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     ebs_csi_driver_role = OLEKSTrustRole(
@@ -1211,6 +1273,7 @@ if eks_config.get_bool("efs_csi_provisioner"):
         policy_operator="StringLike",
         role_name="efs-csi-driver",
         service_account_identifier="system:serviceaccount:kube-system:efs-csi-*",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     efs_csi_driver_role = OLEKSTrustRole(
@@ -1377,6 +1440,7 @@ setup_external_dns(
     operations_tolerations=operations_tolerations,
     versions=VERSIONS,
     eks_config=eks_config,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 cert_manager_release = setup_cert_manager(
@@ -1392,6 +1456,7 @@ cert_manager_release = setup_cert_manager(
     k8s_global_labels=k8s_global_labels,
     operations_tolerations=operations_tolerations,
     versions=VERSIONS,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 create_core_dns_resources(
@@ -1425,6 +1490,7 @@ lb_controller = setup_aws_integrations(
     node_groups=node_groups,
     versions=VERSIONS,
     cert_manager=cert_manager_release,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 ############################################################

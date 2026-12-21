@@ -13,7 +13,6 @@ from ol_infrastructure.applications.edxapp.secrets_builder import (
     get_database_credentials_template,
     get_general_secrets_yaml,
     get_mongodb_credentials_template,
-    get_mongodb_forum_template,
     secrets_dict_to_yaml_template,
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
@@ -279,16 +278,6 @@ class TestTemplateGeneration:
         assert "rs0" in template
         assert "mongodb1.example.com:27017" in template
         assert "mongodb_settings" in template
-
-    def test_mongodb_forum_template(self):
-        """Test MongoDB forum template generation."""
-        template, name = get_mongodb_forum_template(
-            replica_set="rs0", host_string="mongodb1.example.com:27017"
-        )
-
-        assert name == "03-mongo-db-forum-credentials.yaml"
-        assert "FORUM_MONGODB_CLIENT_PARAMETERS:" in template
-        assert "rs0" in template
 
 
 class TestSecretsDictToYamlTemplate:

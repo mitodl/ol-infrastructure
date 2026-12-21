@@ -33,7 +33,10 @@ from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib import pulumi_projects as projects
-from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
+from ol_infrastructure.lib.aws.eks_helper import (
+    irsa_service_account_annotations,
+    setup_k8s_provider,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
@@ -220,9 +223,7 @@ ingestion_service_account = kubernetes.core.v1.ServiceAccount(
         name=ingestion_sa_name,
         namespace=open_metadata_namespace,
         labels={"app.kubernetes.io/component": "ingestion"},
-        annotations={
-            "eks.amazonaws.com/role-arn": ingestion_irsa_role.role.arn,
-        },
+        annotations=irsa_service_account_annotations(ingestion_irsa_role.role.arn),
     ),
     opts=ResourceOptions(depends_on=[ingestion_irsa_role]),
 )

@@ -155,16 +155,30 @@ config:
       # cluster's service-account token issuer, read from its EKS stack.
     - pool_id: eks-workloads
       display_name: EKS workloads
+      # allowed_subjects becomes each provider's attribute condition, so a
+      # token for any other service account on the cluster is refused at the
+      # exchange. It must list every subject an iam_members binding above
+      # names for that provider.
       oidc_providers:
       - provider_id: data-production
         display_name: EKS data Production
         eks_stack: data.Production
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-user-code
+        # Disabled by hand 2026-12-21 during the December 2026 data platform
+        # compromise, after dagster-user-code tokens were replayed from outside
+        # AWS. Re-enabling it is part of restoring Dagster, a human decision.
+        disabled: true
       - provider_id: data-qa
         display_name: EKS data QA
         eks_stack: data.QA
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-user-code
       - provider_id: data-ci
         display_name: EKS data CI
         eks_stack: data.CI
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-user-code
       # The tier a credential serves is carried in its own name and restrictions,
       # not in the stack it is declared from. See README.md -- splitting these
       # across CI/QA/Production stacks would buy naming, not isolation, because

@@ -27,6 +27,7 @@ from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBCo
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services.apisix import (
@@ -54,7 +55,10 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
-from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
+from ol_infrastructure.lib.aws.eks_helper import (
+    irsa_service_account_annotations,
+    setup_k8s_provider,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
@@ -217,6 +221,9 @@ airbyte_app_policy_document = {
             "Action": "s3:ListBucket",
             "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
         },
+        # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>.
+        # It tags them with awsSecretManager.tags below (OU=data), which other
+        # secrets in the account can carry too, so scope by name, not by tag.
         {
             "Effect": "Allow",
             "Action": [
@@ -224,16 +231,13 @@ airbyte_app_policy_document = {
                 "secretsmanager:DeleteSecret",
                 "secretsmanager:DescribeSecret",
                 "secretsmanager:GetSecretValue",
-                "secretsmanager:ListSecrets",
                 "secretsmanager:TagResource",
                 "secretsmanager:UpdateSecret",
             ],
-            "Resource": ["*"],
-            "Condition": {
-                "ForAllValues:StringEquals": {
-                    "secretsmanager:ResourceTag/AirbyteManaged": "true"
-                }
-            },
+            "Resource": [
+                f"arn:aws:secretsmanager:{aws_config.region}:{aws_account.account_id}"
+                ":secret:airbyte_workspace_*"
+            ],
         },
     ],
 }
@@ -432,7 +436,10 @@ airbyte_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     "airbyte-vault-k8s-auth-backend-role",
     role_name="airbyte",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    # Only the Vault Secrets Operator's service account (OLVaultK8SResources
+    # names it <application_name>-vault). Connector pods run arbitrary images in
+    # this namespace and must not be able to log in to Vault.
+    bound_service_account_names=["airbyte-vault"],
     bound_service_account_namespaces=[airbyte_namespace],
     token_policies=[airbyte_server_vault_policy.name],
 )
@@ -580,6 +587,7 @@ airbyte_trust_role_config = OLEKSTrustRoleConfig(
     policy_operator="StringEquals",
     role_name="airbyte",
     service_account_identifier=f"system:serviceaccount:{airbyte_namespace}:{airbyte_service_account_name}",
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 
@@ -730,7 +738,8 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                     "enabled": True,
                     "type": "AWS_SECRET_MANAGER",
                     "awsSecretManager": {
-                        "region": "us-east-1",
+                        # The policy scopes Secrets Manager ARNs to this region.
+                        "region": aws_config.region,
                         "authenticationType": "instanceProfile",
                         "tags": [{"key": "OU", "value": "data"}],
                     },
@@ -770,11 +779,9 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             "serviceAccount": {
                 "create": True,
                 "name": airbyte_service_account_name,
-                "annotations": {
-                    "eks.amazonaws.com/role-arn": airbyte_trust_role.role.arn.apply(
-                        lambda arn: f"{arn}"
-                    ),
-                },
+                "annotations": irsa_service_account_annotations(
+                    airbyte_trust_role.role.arn
+                ),
             },
             "webapp": {
                 "enabled": False,
@@ -1019,10 +1026,147 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
     ),
 )
 
+# Airbyte's built-in auth is off, so its server answers every request it gets,
+# and APISIX was the only thing checking who asked. Without a NetworkPolicy any
+# pod in the cluster reaches airbyte-airbyte-server-svc:8001 directly: a
+# Dagster run pod, or an OpenMetadata test-connection pod fetching a URL a user
+# supplied. Temporal, the workload API and the manifest server are just as
+# open. This admits traffic from Airbyte's own pods (server, worker, launcher,
+# cron and the connector pods they start) and from the gateway to the server,
+# and refuses everything else. Kubelet probes come from the node, which
+# NetworkPolicy always admits. Dagster reaches Airbyte through the gateway
+# (api_host_domain).
+#
+# This closes the path from other namespaces, not the path from a connector that
+# is already running. A connector runs whatever image its definition names, in
+# the same pod as the replication orchestrator, which calls the server's API, so
+# no NetworkPolicy can admit one and refuse the other. That connector can call
+# the server directly, past the gateway's deny routes below. Those routes are
+# what keep a new image from being added.
+#
+# OpenMetadata's Airbyte ingestion (substructure/open_metadata,
+# scripts/airbyte_metadata.py) calls the server Service directly, and it is left
+# out on purpose, as it is from the Dagster webserver policy: OpenMetadata runs
+# test-connection workflows that fetch URLs a user supplies, under the same
+# service account, so admitting its pods admits whoever can drive OpenMetadata.
+# Nothing repoints it yet: its host_port in the open_metadata secrets is still
+# the cluster-local server URL, so that ingestion fails from the time this
+# policy applies until it reads Airbyte through the gateway with credentials of
+# its own.
+airbyte_server_port = 8001
+kubernetes.networking.v1.NetworkPolicy(
+    f"airbyte-namespace-ingress-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="airbyte-namespace-ingress",
+        namespace=airbyte_namespace,
+        labels=k8s_global_labels,
+    ),
+    spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(),
+        policy_types=["Ingress"],
+        ingress=[
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs()
+                    )
+                ],
+            ),
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"kubernetes.io/metadata.name": "operations"}
+                        ),
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={
+                                "app.kubernetes.io/name": "apache-apisix",
+                                "app.kubernetes.io/component": "gateway",
+                            }
+                        ),
+                    )
+                ],
+                ports=[
+                    kubernetes.networking.v1.NetworkPolicyPortArgs(
+                        port=airbyte_server_port
+                    )
+                ],
+            ),
+        ],
+    ),
+)
+
+# A custom connector definition names any image, and Airbyte runs it as a
+# connector pod with whatever entrypoint the image has. The December 2026
+# attacker used that to run alpine with a shell and read the connector configs.
+# The connector builder runs a user-written manifest that fetches any URL from
+# inside the cluster. The gateway refuses both on either host. Definitions that
+# already exist keep syncing, because the worker calls the server inside the
+# namespace, not through the gateway. Updating a definition's version stays
+# allowed: SourceDefinitionUpdate and DestinationDefinitionUpdate change only
+# the tag, not the repository. actor_definitions/update takes a new image name,
+# so it is refused. notifications/try and try_webhook make the server POST to a
+# webhook URL the caller names, from inside the cluster, so they are refused
+# as well. The routes match every method, so reads under these paths are
+# refused too, on purpose: the config API takes POST for reads and writes
+# alike, so a method match could not tell them apart, and nothing we run reads
+# the public API's definition lists (Dagster calls /workspaces/{id},
+# /connections, /jobs and /destinations/{id}).
+airbyte_connector_definition_deny_plugin = OLApisixPluginConfig(
+    name="fault-injection",
+    config={
+        "abort": {
+            "http_status": 403,
+            "body": "Custom connector definitions and the connector builder "
+            "are disabled on this Airbyte instance.\n",
+        }
+    },
+)
+airbyte_connector_definition_deny_priority = 20
+
 # APISix route configuration
 airbyte_apisix_route = OLApisixRoute(
     f"airbyte-apisix-route-{stack_info.env_suffix}",
     route_configs=[
+        OLApisixRouteConfig(
+            route_name="airbyte-deny-connector-definitions",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_web_domain, airbyte_api_domain],
+            paths=[
+                "/api/v1/source_definitions/create_custom*",
+                "/api/v1/destination_definitions/create_custom*",
+                "/api/v1/actor_definitions/*",
+                "/api/v1/declarative_source_definitions/*",
+                "/api/v1/connector_builder_projects/*",
+                "/api/v1/connector_builder_assist/*",
+                "/api/v1/notifications/try*",
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_connector_definition_deny_plugin],
+        ),
+        # The public API creates custom definitions under
+        # /workspaces/{workspaceId}/definitions/{sources,destinations,
+        # declarative_sources}. A path can only end in a wildcard, so the
+        # workspace id segment is matched by expression.
+        OLApisixRouteConfig(
+            route_name="airbyte-deny-public-api-definitions",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_web_domain, airbyte_api_domain],
+            paths=["/api/public/v1/workspaces/*"],
+            exprs=[
+                {
+                    "subject": {"scope": "Path"},
+                    "op": "RegexMatch",
+                    "value": "^/api/public/v1/workspaces/[^/]+/definitions(/|$)",
+                }
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_connector_definition_deny_plugin],
+        ),
         # Web interface with OIDC authentication
         OLApisixRouteConfig(
             route_name="airbyte-web",
@@ -1031,7 +1175,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_web_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=8001,
+            backend_service_port=airbyte_server_port,
             plugins=[
                 OLApisixPluginConfig(
                     **airbyte_oidc_resources.get_full_oidc_plugin_config(
@@ -1048,7 +1192,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_api_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=8001,
+            backend_service_port=airbyte_server_port,
             plugins=[
                 OLApisixPluginConfig(
                     name="basic-auth",
