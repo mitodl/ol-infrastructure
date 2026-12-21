@@ -27,6 +27,7 @@ from ol_infrastructure.substructure.keycloak.openmetadata_team_sync import (
 from ol_infrastructure.substructure.keycloak.opik_sdk import create_opik_sdk_resources
 from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
 from ol_infrastructure.substructure.keycloak.scim import create_scim_resources
+from ol_infrastructure.substructure.keycloak.ses_smtp import create_ses_smtp_key
 
 # pulumi_keycloak defaults to 5s and the provider does not retry, so one slow
 # request fails the whole refresh. In a failed QA refresh the timed-out GET
@@ -77,9 +78,7 @@ resource_options = ResourceOptions(provider=keycloak_provider)
 # Pulumi and SCIM clients, so its logins and admin actions are recorded too.
 create_realm_events("master-realm-events", realm_id="master", opts=resource_options)
 
-mit_email_host = keycloak_realm_config.require("mit_email_host")
-mit_email_password = keycloak_realm_config.require("mit_email_password")
-mit_email_username = keycloak_realm_config.require("mit_email_username")
+ses_smtp_key = create_ses_smtp_key(stack_info)
 mailgun_email_host = keycloak_realm_config.require("mailgun_email_host")
 mailgun_email_password = keycloak_realm_config.require("mailgun_email_password")
 mailgun_email_username = keycloak_realm_config.require("mailgun_email_username")
@@ -100,9 +99,7 @@ create_ol_platform_engineering_realm(
     keycloak_url,
     env_name,
     stack_info,
-    mit_email_password,
-    mit_email_username,
-    mit_email_host,
+    ses_smtp_key,
     session_secret_for,
     fetch_realm_public_key_partial,
 )
@@ -114,9 +111,7 @@ ol_data_platform_realm = create_ol_data_platform_realm(
     keycloak_url,
     env_name,
     stack_info,
-    mit_email_password,
-    mit_email_username,
-    mit_email_host,
+    ses_smtp_key,
     mit_touchstone_cert,
     session_secret_for,
     fetch_realm_public_key_partial,
@@ -161,9 +156,7 @@ create_ol_mit_realm(
     keycloak_url,
     env_name,
     stack_info,
-    mit_email_password,
-    mit_email_username,
-    mit_email_host,
+    ses_smtp_key,
     mit_ldap_bind_password,
     fetch_realm_public_key_partial,
 )
