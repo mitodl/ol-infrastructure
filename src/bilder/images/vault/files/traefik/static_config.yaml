@@ -9,6 +9,13 @@ entryPoints:
           scheme: "https"
   vault:
     address: ":443"
+    # Keep the X-Forwarded-For the ALB sets so Vault's audit log records the
+    # caller's address. Untrusted senders (anything hitting the node's public
+    # IP directly) still have their header replaced with their own address.
+    forwardedHeaders:
+      trustedIPs:
+      - "10.0.0.0/8"
+      - "172.16.0.0/12"
 providers:
   file:
     filename: /etc/traefik/vault.yaml
