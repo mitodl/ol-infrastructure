@@ -192,8 +192,8 @@ guardduty_finding_input_paths = {
 }
 guardduty_finding_as_alarm = json.dumps(
     {
-        # The Rootly CloudWatch sources key alerts on the alarm name, so it
-        # carries the finding id: one alert per finding, not one per type.
+        # The Rootly CloudWatch sources key alerts on the alarm ARN, which is
+        # the finding's ARN here: one alert per finding, not one per type.
         "AlarmName": "GuardDuty <type> <id>",
         "AlarmArn": "<arn>",
         "AlarmDescription": "<title>",
@@ -433,6 +433,7 @@ for region in get_regions().names:
     )
 
 role_call_input_paths = {
+    "access_key": "$.detail.userIdentity.accessKeyId",
     "account": "$.account",
     "event_name": "$.detail.eventName",
     "event_source": "$.detail.eventSource",
@@ -450,8 +451,11 @@ def role_call_as_alarm(
     """Shape a CloudTrail API call as a CloudWatch alarm for Rootly.
 
     Rootly keys CloudWatch alerts on the alarm ARN, so the ARN carries what
-    identifies one incident (e.g. the role session and the address it called
+    identifies one incident (e.g. the credential and the address it called
     from) and repeat calls update the same alert instead of paging again. The
+    access key, not the role session name, identifies a credential: a node's
+    session name is its instance ID, which stays the same across the
+    credentials it is issued. The
     name stays fixed per rule: the CloudWatch sources demote alarms whose name
     contains "-qa-" or "-ci-", and a stolen QA credential is not less urgent.
     Values are substituted unescaped, so the template leaves out fields the
@@ -505,7 +509,7 @@ cloudtrail_page_rules = [
         role_call_as_alarm(
             "workload-credentials-outside-vpc",
             "Workload credentials used outside our VPCs",
-            "<principal>/<source>",
+            "<principal>/<access_key>/<source>",
             "An EKS workload or node role session called AWS from outside our VPCs",
         ),
     ),
@@ -519,14 +523,17 @@ cloudtrail_page_rules = [
             state="ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
             tags=aws_config.tags,
         ),
+        # A service account name is unique only within its cluster, so the key
+        # also carries the cluster's OIDC provider.
         {
             **role_call_input_paths,
+            "issuer": "$.detail.userIdentity.identityProvider",
             "principal": "$.detail.userIdentity.userName",
         },
         role_call_as_alarm(
             "service-account-token-outside-vpc",
             "Service account token used outside our VPCs",
-            "<principal>/<source>",
+            "<issuer>/<principal>/<source>",
             "An EKS service account token was exchanged for AWS credentials "
             "from outside our VPCs",
         ),
@@ -553,7 +560,7 @@ cloudtrail_page_rules = [
         role_call_as_alarm(
             "workload-role-iam-change",
             "Workload role attempted an IAM change",
-            "<principal>",
+            "<principal>/<access_key>",
             "An EKS workload or node role session called a mutating IAM API",
         ),
     ),
