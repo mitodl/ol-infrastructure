@@ -16,6 +16,7 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
+from ol_infrastructure.substructure.keycloak import openmetadata_team_sync
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
 )
@@ -43,8 +44,7 @@ class _RecordingMocks(pulumi.runtime.Mocks):
         return {}
 
 
-@pytest.fixture
-def mocks():
+def _record() -> _RecordingMocks:
     recording = _RecordingMocks()
     pulumi.runtime.set_mocks(recording, preview=False)
 
@@ -61,6 +61,11 @@ def mocks():
 
     register()
     return recording
+
+
+@pytest.fixture
+def mocks():
+    return _record()
 
 
 def test_team_sync_client_gets_admin_api_scope_by_default(mocks):
@@ -142,3 +147,14 @@ def test_existing_team_groups_are_imported(mocks):
     b2b = _named(mocks, "ol-data-platform-openmetadata-team-b2b-group")
     assert analytics.resource_id == "ol-data-platform/existing-analytics-id"
     assert not b2b.resource_id
+
+
+def test_no_group_permission_without_team_groups(monkeypatch):
+    """An empty groupIds would cover every group in the realm."""
+    monkeypatch.setattr(openmetadata_team_sync, "TEAMS", [])
+    recording = _record()
+    assert not [
+        r
+        for r in recording.resources
+        if r.name == "ol-openmetadata-team-sync-groups-permission"
+    ]

@@ -166,16 +166,19 @@ def create_openmetadata_team_sync_resources(
         policies=[sync_policy.id],
         opts=resource_options,
     )
-    keycloak.GroupAdminPermissions(
-        "ol-openmetadata-team-sync-groups-permission",
-        realm_id=realm.id,
-        name="ol-openmetadata-team-sync-team-membership",
-        description="Lets the OpenMetadata team sync add and remove team members",
-        group_ids=[group.id for group in team_groups],
-        scopes=["manage-membership"],
-        policies=[sync_policy.id],
-        opts=resource_options,
-    )
+    # An empty group list would make this permission cover every group in the
+    # realm.
+    if team_groups:
+        keycloak.GroupAdminPermissions(
+            "ol-openmetadata-team-sync-groups-permission",
+            realm_id=realm.id,
+            name="ol-openmetadata-team-sync-team-membership",
+            description="Lets the OpenMetadata team sync add and remove team members",
+            group_ids=[group.id for group in team_groups],
+            scopes=["manage-membership"],
+            policies=[sync_policy.id],
+            opts=resource_options,
+        )
 
     # Read by the open_metadata application stack into the om-team-keycloak-sync
     # Kubernetes secret. Filed in OpenMetadata's own kv mount, which that stack
