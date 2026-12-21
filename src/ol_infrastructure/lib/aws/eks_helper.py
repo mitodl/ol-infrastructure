@@ -32,9 +32,16 @@ GATEWAY_CLASS_LABEL = "ol.mit.edu/gateway-controller"
 # Without the token-expiration annotation the pod identity webhook gives IRSA
 # web identity tokens 86400 seconds, so a token copied out of a pod can be
 # exchanged for role credentials for a day. kubelet rewrites the projected
-# token at 80% of its lifetime and the AWS SDKs re-read the file on each
-# refresh, so a shorter lifetime needs nothing from the workload.
+# token at 80% of its lifetime, so a client that re-reads the token file when it
+# refreshes credentials (the default web identity provider in the AWS SDKs does)
+# needs nothing from the workload.
 IRSA_TOKEN_EXPIRATION_SECONDS = 3600
+# The webhook also reads this annotation from the pod, where it overrides the
+# service account's. Use it on pods whose service account we don't own, e.g. an
+# EKS add-on's.
+IRSA_TOKEN_EXPIRATION_ANNOTATIONS = {
+    "eks.amazonaws.com/token-expiration": str(IRSA_TOKEN_EXPIRATION_SECONDS),
+}
 
 
 def irsa_service_account_annotations(
@@ -48,7 +55,7 @@ def irsa_service_account_annotations(
     """
     return {
         "eks.amazonaws.com/role-arn": role_arn,
-        "eks.amazonaws.com/token-expiration": str(IRSA_TOKEN_EXPIRATION_SECONDS),
+        **IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
     }
 
 
