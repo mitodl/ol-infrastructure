@@ -889,6 +889,16 @@ github_repository_mitodl_frontend_component_header_mitol = (
     )
 )
 
+# The MIT Learn frontend, split out of mitodl/mit-learn; its releases are
+# reported to the mit-learn project.
+github_repository_mitodl_learn_frontend = sentry.SentryOrganizationRepositoryGithub(
+    "github_repository_mitodl_learn_frontend",
+    organization=ORGANIZATION,
+    identifier="mitodl/learn-frontend",
+    integration_id="29144",
+    opts=sentry_opts,
+)
+
 github_repository_mitodl_frontend_lib_special_exams_mitol = (
     sentry.SentryOrganizationRepositoryGithub(
         "github_repository_mitodl_frontend_lib_special_exams_mitol",
