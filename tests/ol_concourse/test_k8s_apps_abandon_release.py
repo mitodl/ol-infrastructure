@@ -16,6 +16,7 @@ import pytest
 from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     build_app_pipeline,
 )
+from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "ol-analytics-api"
 # A k8s app and a tag-only app: the two pipelines share the abandon job.
@@ -164,8 +165,7 @@ def test_load_var_runs_before_the_abandon_deletes_anything():
     )
 
 
-@pytest.mark.parametrize("app_name", ["mit-learn"])
-def test_legacy_pipelines_have_no_abandon_job(app_name):
+def test_legacy_pipelines_have_no_abandon_job(legacy_app):  # noqa: F811
     """Only release-resource apps get the job, and so the issue step."""
-    jobs = {j["name"] for j in _pipeline(app_name)["jobs"]}
-    assert f"abandon-{app_name}-release" not in jobs
+    jobs = {j["name"] for j in _pipeline(legacy_app)["jobs"]}
+    assert f"abandon-{legacy_app}-release" not in jobs

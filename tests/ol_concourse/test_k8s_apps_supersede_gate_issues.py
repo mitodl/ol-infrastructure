@@ -29,6 +29,7 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.scripts import (
     assert_gate_names_deploy,
     supersede_gate_issues,
 )
+from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "ol-analytics-api"
 REPO = f"mitodl/{APP}"
@@ -98,10 +99,10 @@ def test_supersede_uses_the_app_registry_repo():
     assert task["config"]["params"]["GITHUB_REPOSITORY"] == "mitodl/learn-frontend"
 
 
-def test_production_and_legacy_pipelines_do_not_supersede():
+def test_production_and_legacy_pipelines_do_not_supersede(legacy_app):  # noqa: F811
     """Only QA posts gate issues, and legacy pipelines have none."""
     production = json.dumps(_job(APP, "-production"))
-    legacy = build_app_pipeline("mit-learn").model_dump_json()
+    legacy = build_app_pipeline(legacy_app).model_dump_json()
 
     assert SUPERSEDE_TASK_NAME not in production
     assert SUPERSEDE_TASK_NAME not in legacy

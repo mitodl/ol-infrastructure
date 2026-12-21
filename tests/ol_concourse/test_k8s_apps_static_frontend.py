@@ -18,6 +18,7 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     build_app_pipeline,
     pipeline_params,
 )
+from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "learn-ai"
 BRANCH_NAMES = ("release", "release-candidate")
@@ -139,18 +140,18 @@ def test_apps_without_a_frontend_are_unchanged():
         assert not [n for n in names if "-frontend-" in n]
 
 
-def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch):
+def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch, legacy_app):  # noqa: F811
     """The legacy shape has no Deployments, so it would silently drop the jobs."""
     monkeypatch.setitem(
         pipeline_params,
-        "mit-learn",
+        legacy_app,
         AppPipelineParams(
-            app_name="mit-learn",
+            app_name=legacy_app,
             static_frontend=pipeline_params[APP].static_frontend,
         ),
     )
     with pytest.raises(ValueError, match="static_frontend requires"):
-        build_app_pipeline("mit-learn")
+        build_app_pipeline(legacy_app)
 
 
 @pytest.mark.parametrize("stage", ["ci", "qa", "production"])
