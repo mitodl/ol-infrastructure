@@ -8,7 +8,6 @@ config:
     # DNS for the domain points at Fastly. The domain stays out of
     # eks:apisix_domains, or external-dns puts the APISIX record back.
     fastly_enabled: true
-    fastly_cutover: true
     origin_domain: origin-nb.learn.mit.edu
     namespace: jupyter
     db_name: jupyterhub
