@@ -1,5 +1,6 @@
 """Create the resources needed to run a airbyte server.  # noqa: D200"""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -729,6 +730,18 @@ app_db_creds_dynamic_secret = OLVaultK8SSecret(
 # December 2026 attacker read it. Pods read these keys as env vars at start, so a
 # changed value takes effect only once each Airbyte pod restarts.
 airbyte_auth_config_secret_name = "airbyte-auth-config"  # noqa: S105  # pragma: allowlist secret
+airbyte_auth_config = {
+    "AB_INSTANCE_ADMIN_CLIENT_ID": airbyte_config.require_secret(
+        "instance_admin_client_id"
+    ),
+    "AB_INSTANCE_ADMIN_CLIENT_SECRET": airbyte_config.require_secret(
+        "instance_admin_client_secret"
+    ),
+    "AB_INSTANCE_ADMIN_PASSWORD": airbyte_config.require_secret(
+        "instance_admin_password"
+    ),
+    "AB_JWT_SIGNATURE_SECRET": airbyte_config.require_secret("jwt_signature_secret"),
+}
 airbyte_auth_config_secret = kubernetes.core.v1.Secret(
     f"airbyte-auth-config-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -736,20 +749,14 @@ airbyte_auth_config_secret = kubernetes.core.v1.Secret(
         namespace=airbyte_namespace,
         labels=k8s_global_labels,
     ),
-    string_data={
-        "AB_INSTANCE_ADMIN_CLIENT_ID": airbyte_config.require_secret(
-            "instance_admin_client_id"
-        ),
-        "AB_INSTANCE_ADMIN_CLIENT_SECRET": airbyte_config.require_secret(
-            "instance_admin_client_secret"
-        ),
-        "AB_INSTANCE_ADMIN_PASSWORD": airbyte_config.require_secret(
-            "instance_admin_password"
-        ),
-        "AB_JWT_SIGNATURE_SECRET": airbyte_config.require_secret(
-            "jwt_signature_secret"
-        ),
-    },
+    string_data=airbyte_auth_config,
+)
+# Unsecret so the Helm values stay readable in previews. The values hashed are
+# random, so the digest gives nothing away.
+airbyte_auth_config_digest = Output.unsecret(
+    Output.json_dumps(airbyte_auth_config).apply(
+        lambda config: hashlib.sha256(config.encode()).hexdigest()
+    )
 )
 
 # Airbyte's community edition has one API application, the instance admin, and
@@ -966,6 +973,11 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 "enabled": True,
                 "serviceAccountName": airbyte_service_account_name,
                 "podLabels": k8s_global_labels,
+                # The bootloader is a Helm hook, so it only re-copies
+                # airbyte-auth-config when the release's values change.
+                "podAnnotations": {
+                    "ol.mit.edu/auth-config-sha256": airbyte_auth_config_digest,
+                },
                 "resources": default_resources_definition,
                 "log": {
                     "level": "DEBUG",
@@ -1219,6 +1231,23 @@ airbyte_connector_definition_deny_plugin = OLApisixPluginConfig(
 )
 airbyte_connector_definition_deny_priority = 20
 
+# The API host has no gateway login, and Airbyte answers these without a token:
+# instance_configuration/setup rewrites the default organization's email, which
+# is the UI login name; /api/login takes the admin password with no rate limit;
+# dataplanes/token and service_accounts/token trade a dataplane credential,
+# which the attacker read, for a token; SCIM checks a token of its own. Dagster
+# needs none of them, and Airbyte's own pods call the server inside the
+# namespace. The web host keeps them behind its OIDC login.
+airbyte_api_host_deny_plugin = OLApisixPluginConfig(
+    name="fault-injection",
+    config={
+        "abort": {
+            "http_status": 403,
+            "body": "This path is not served on the Airbyte API host.\n",
+        }
+    },
+)
+
 # APISix route configuration
 airbyte_apisix_route = OLApisixRoute(
     f"airbyte-apisix-route-{stack_info.env_suffix}",
@@ -1261,6 +1290,23 @@ airbyte_apisix_route = OLApisixRoute(
             backend_service_name="airbyte-airbyte-server-svc",
             backend_service_port=airbyte_server_port,
             plugins=[airbyte_connector_definition_deny_plugin],
+        ),
+        OLApisixRouteConfig(
+            route_name="airbyte-api-deny-anonymous",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_api_domain],
+            paths=[
+                "/api/v1/instance_configuration/setup*",
+                "/api/login*",
+                "/api/oauth/access_token*",
+                "/api/v1/dataplanes/token*",
+                "/api/v1/service_accounts/token*",
+                "/scim/*",
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_api_host_deny_plugin],
         ),
         # Web interface with OIDC authentication
         OLApisixRouteConfig(
