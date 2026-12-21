@@ -1095,7 +1095,10 @@ class OLApplicationK8sConfig(BaseModel):
         description=(
             "Create the PodMonitor for the granian metrics port when "
             "granian_config.enable_metrics is set. Set False on a cluster without "
-            "the Prometheus operator CRDs. The metrics port itself stays exposed."
+            "the Prometheus operator CRDs. The metrics port itself stays on the "
+            "container. With webapp_ingress_config set, the NetworkPolicy admits "
+            "it from the metrics scraper's namespace only while this is True, "
+            "and from no pod otherwise."
         ),
     )
     manage_webapp_memory_vpa: bool = Field(
