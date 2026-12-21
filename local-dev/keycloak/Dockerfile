@@ -18,7 +18,7 @@
 ARG BASE_IMAGE
 
 # The jar is platform-independent, so build it on the host's own architecture.
-FROM --platform=$BUILDPLATFORM node:26-bookworm@sha256:6b66aa7127c32ec7d85f8848f27144d574d5a8dae9616489ade726b912329eae AS theme
+FROM --platform=$BUILDPLATFORM node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS theme
 # keycloakify packages the theme with Maven; Debian's package brings a JDK.
 # Any Maven 3 works for that, so the exact Debian package version is not
 # worth pinning (and pins rot as bookworm point releases roll).
