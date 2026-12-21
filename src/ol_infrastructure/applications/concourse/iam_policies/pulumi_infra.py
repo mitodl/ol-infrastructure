@@ -452,6 +452,9 @@ policy_definition = {
                 "secretsmanager:PutSecretValue",
                 "secretsmanager:RotateSecret",
                 "secretsmanager:TagResource",
+                # Deleting a replaced aws:secretsmanager:SecretVersion first
+                # removes its staging label (e.g. AWSPREVIOUS) with this call.
+                "secretsmanager:UpdateSecretVersionStage",
                 "ses:CreateConfigurationSet",
                 "ses:CreateConfigurationSetEventDestination",
                 "ses:DeleteConfigurationSetEventDestination",
