@@ -71,10 +71,12 @@ def test_only_org_owners_may_update_the_default_branch():
     ]
 
 
-def test_learn_frontend_declares_the_freeze():
-    """Removing this is the cutover PR's job, not an accident of a crawl."""
+def test_learn_frontend_is_no_longer_frozen():
+    """The cutover lifted the freeze: the release bot's `finish` must be able to
+    merge into learn-frontend's main.
+    """
     fleet = {repo["name"]: repo for repo in archetypes.load_fleet()}
-    assert fleet["learn-frontend"].get(archetypes.PRE_CUTOVER_FREEZE_KEY) is True
+    assert archetypes.PRE_CUTOVER_FREEZE_KEY not in fleet["learn-frontend"]
 
 
 @pytest.mark.parametrize("bad", ["true", 1, None])
