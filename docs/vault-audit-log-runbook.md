@@ -54,9 +54,10 @@ Which entry to trust depends on `request.remote_address`:
   `request.remote_address`. The `x-forwarded-for` on these events is whatever
   the client sent, so ignore it.
 
-The queries below derive a `caller` label with that rule. Traefik trusts every
-private address, so a host inside our networks that connects to a node's
-Traefik directly (not through the ALB) can still forge the header.
+The queries below derive a `caller` label with that rule. Traefik trusts
+`X-Forwarded-For` from any sender in 10.0.0.0/8 or 172.16.0.0/12, so a host in
+those ranges that connects to a node's Traefik directly (not through the ALB)
+can still forge the header.
 
 ## Logins by role, optionally from one address
 
