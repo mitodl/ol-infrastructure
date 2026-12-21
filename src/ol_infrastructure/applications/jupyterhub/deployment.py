@@ -526,8 +526,12 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                         "jupyterhub-singleuser",
                     ],
                     "startTimeout": 600,
+                    # The chart's default egress rules allow public internet
+                    # and DNS but block private address ranges and the cloud
+                    # metadata server, so notebook code can't reach in-VPC
+                    # services that rely on network position for trust.
                     "networkPolicy": {
-                        "enabled": False,
+                        "enabled": True,
                     },
                     "memory": {
                         "limit": "4G",
