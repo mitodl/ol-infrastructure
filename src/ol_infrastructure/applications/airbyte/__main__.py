@@ -62,7 +62,6 @@ from ol_infrastructure.lib.aws.eks_helper import (
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
-    data_lake_glue_resources,
     lint_iam_policy,
 )
 from ol_infrastructure.lib.ol_types import (
@@ -241,6 +240,27 @@ airbyte_app_policy_document = {
         },
     ],
 }
+# What a job pod's own containers need: the init container reads the connector's
+# secrets, and the orchestrator writes logs, state and output to the bucket. Only
+# the server creates, changes and deletes secrets. The connector shares the pod's
+# identity, so it can read them too.
+airbyte_jobs_policy_document = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": [
+        *airbyte_app_policy_document["Statement"][:2],
+        {
+            "Effect": "Allow",
+            "Action": [
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:GetSecretValue",
+            ],
+            "Resource": [
+                f"arn:aws:secretsmanager:{aws_config.region}:{aws_account.account_id}"
+                ":secret:airbyte_workspace_*"
+            ],
+        },
+    ],
+}
 airbyte_app_policy = iam.Policy(
     "airbyte-app-instance-iam-policy",
     path=f"/ol-applications/airbyte-server/airbyte/{stack_info.env_suffix}/",
@@ -253,6 +273,29 @@ airbyte_app_policy = iam.Policy(
     tags=aws_config.tags,
 )
 
+airbyte_jobs_policy = iam.Policy(
+    "airbyte-jobs-iam-policy",
+    path=f"/ol-applications/airbyte-server/airbyte/{stack_info.env_suffix}/",
+    description="Grant Airbyte job pods their connector secrets and job storage.",
+    policy=lint_iam_policy(
+        airbyte_jobs_policy_document,
+        stringify=True,
+        parliament_config=parliament_config,
+    ),
+    tags=aws_config.tags,
+)
+
+# Airbyte loads the raw layer and nothing else. The later layers are built by
+# Dagster.
+airbyte_lake_bucket = f"arn:aws:s3:::ol-data-lake-raw-{stack_info.env_suffix}"
+airbyte_glue_resources = [
+    "arn:aws:glue:*:*:catalog",
+    # The destination connectors' connection check creates its test table here.
+    "arn:aws:glue:*:*:database/airbyte_test_namespace",
+    "arn:aws:glue:*:*:table/airbyte_test_namespace/*",
+    f"arn:aws:glue:*:*:database/ol_warehouse_{stack_info.env_suffix}_raw",
+    f"arn:aws:glue:*:*:table/ol_warehouse_{stack_info.env_suffix}_raw/*",
+]
 data_lake_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
@@ -270,10 +313,7 @@ data_lake_policy_document = {
                 "s3:DeleteObject",
                 "s3:ListBucket*",
             ],
-            "Resource": [
-                f"arn:aws:s3:::ol-data-lake-*-{stack_info.env_suffix}",
-                f"arn:aws:s3:::ol-data-lake-*-{stack_info.env_suffix}/*",
-            ],
+            "Resource": [airbyte_lake_bucket, f"{airbyte_lake_bucket}/*"],
         },
         {
             "Effect": "Allow",
@@ -281,7 +321,7 @@ data_lake_policy_document = {
                 "glue:TagResource",
                 "glue:UnTagResource",
             ],
-            "Resource": ["*"],
+            "Resource": airbyte_glue_resources,
         },
         {
             "Effect": "Allow",
@@ -305,11 +345,7 @@ data_lake_policy_document = {
                 "glue:UpdatePartition",
                 "glue:UpdateTable",
             ],
-            "Resource": [
-                "arn:aws:glue:*:*:database/airbyte_test_namespace",
-                "arn:aws:glue:*:*:table/airbyte_test_namespace/*",
-                *data_lake_glue_resources(stack_info.env_suffix),
-            ],
+            "Resource": airbyte_glue_resources,
         },
         *cross_environment_glue_denial(stack_info.env_suffix),
     ],
@@ -576,7 +612,16 @@ connection_string = Output.all(address=db_address, port=db_port, name=db_name).a
 ##################################
 #     General K8S + IAM Config   #
 ##################################
+# Three accounts, so that the pods running connector images, and the API server
+# users reach, hold no Kubernetes permissions. The chart binds a Role to
+# airbyte-admin that reads every Secret in the namespace and can exec into any
+# pod. Only the launcher (starts job pods) and the bootloader (writes the auth
+# Secret) call the Kubernetes API. The server has a client too, for the pod and
+# node lists in its diagnostics download, but airbyte-admin can't list nodes, so
+# it already skips them.
 airbyte_service_account_name = "airbyte-admin"
+airbyte_platform_service_account_name = "airbyte-platform"
+airbyte_jobs_service_account_name = "airbyte-jobs"
 
 airbyte_trust_role_config = OLEKSTrustRoleConfig(
     account_id=aws_account.account_id,
@@ -586,7 +631,10 @@ airbyte_trust_role_config = OLEKSTrustRoleConfig(
     "access the aws API",
     policy_operator="StringEquals",
     role_name="airbyte",
-    service_account_identifier=f"system:serviceaccount:{airbyte_namespace}:{airbyte_service_account_name}",
+    service_account_identifier=[
+        f"system:serviceaccount:{airbyte_namespace}:{airbyte_service_account_name}",
+        f"system:serviceaccount:{airbyte_namespace}:{airbyte_platform_service_account_name}",
+    ],
     network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
@@ -596,20 +644,55 @@ airbyte_trust_role = OLEKSTrustRole(
     role_config=airbyte_trust_role_config,
 )
 iam.RolePolicyAttachment(
-    f"airbyte-service-account-data-lake-access-policy-{env_name}",
-    policy_arn=data_lake_policy.arn,
-    role=airbyte_trust_role.role.name,
-)
-iam.RolePolicyAttachment(
-    f"airbyte-service-account-s3-source-access-policy-{env_name}",
-    policy_arn=s3_source_policy.arn,
-    role=airbyte_trust_role.role.name,
-)
-iam.RolePolicyAttachment(
     "airbyte-service-account-policy-attachement",
     policy_arn=airbyte_app_policy.arn,
     role=airbyte_trust_role.role.name,
 )
+
+airbyte_jobs_trust_role = OLEKSTrustRole(
+    f"{env_name}-airbyte-jobs-trust-role",
+    role_config=OLEKSTrustRoleConfig(
+        account_id=aws_account.account_id,
+        cluster_name=f"data-{stack_info.name}",
+        cluster_identities=cluster_stack.require_output("cluster_identities"),
+        description="Trust role for the pods that run Airbyte connectors",
+        policy_operator="StringEquals",
+        role_name="airbyte-jobs",
+        service_account_identifier=f"system:serviceaccount:{airbyte_namespace}:{airbyte_jobs_service_account_name}",
+        network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(
+            cluster_stack
+        ),
+        tags=aws_config.tags,
+    ),
+)
+airbyte_jobs_policy_attachments = [
+    iam.RolePolicyAttachment(
+        f"airbyte-jobs-{policy_name}-policy-attachment",
+        policy_arn=policy.arn,
+        role=airbyte_jobs_trust_role.role.name,
+    )
+    for policy_name, policy in {
+        "app": airbyte_jobs_policy,
+        "data-lake": data_lake_policy,
+        "s3-source": s3_source_policy,
+    }.items()
+]
+
+airbyte_service_accounts = [
+    kubernetes.core.v1.ServiceAccount(
+        f"{service_account_name}-service-account",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=service_account_name,
+            namespace=airbyte_namespace,
+            labels=k8s_global_labels,
+            annotations=irsa_service_account_annotations(trust_role.role.arn),
+        ),
+    )
+    for service_account_name, trust_role in {
+        airbyte_platform_service_account_name: airbyte_trust_role,
+        airbyte_jobs_service_account_name: airbyte_jobs_trust_role,
+    }.items()
+]
 
 vault_k8s_resources_config = OLVaultK8SResourcesConfig(
     application_name="airbyte",
@@ -689,7 +772,9 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 # "server": {  # noqa: ERA001
                 #     "host": f"https://{airbyte_config.require('web_host_domain')}"
                 # },
-                "serviceAccountName": airbyte_service_account_name,
+                # The chart runs job pods as this account and has no separate
+                # setting for them, so every component below names its own.
+                "serviceAccountName": airbyte_jobs_service_account_name,
                 "deploymentMode": "oss",
                 "edition": "community",
                 # AWS SDK v1 (Java) uses AWS_REGION (not AWS_DEFAULT_REGION) in its
@@ -788,6 +873,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             },
             "server": {
                 "enabled": True,
+                "serviceAccountName": airbyte_platform_service_account_name,
                 "replicaCount": 2,
                 "deploymentStrategyType": "RollingUpdate",
                 "podLabels": workload_labels(Component.api),
@@ -802,6 +888,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             },
             "worker": {
                 "enabled": True,
+                "serviceAccountName": airbyte_platform_service_account_name,
                 "hpa": {"enabled": True},
                 "podLabels": workload_labels(Component.worker),
                 "resources": {
@@ -812,6 +899,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             },
             "workloadLauncher": {
                 "enabled": True,
+                "serviceAccountName": airbyte_service_account_name,
                 "hpa": {"enabled": True},
                 "podLabels": workload_labels(Component.controller),
                 "resources": {
@@ -824,6 +912,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             },
             "airbyteBootloader": {
                 "enabled": True,
+                "serviceAccountName": airbyte_service_account_name,
                 "podLabels": k8s_global_labels,
                 "resources": default_resources_definition,
                 "log": {
@@ -832,12 +921,14 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             },
             "temporal": {
                 "enabled": True,
+                "serviceAccountName": airbyte_platform_service_account_name,
                 "replicaCount": 1,
                 "podLabels": workload_labels(Component.queue),
                 "resources": default_resources_definition,
             },
             "cron": {
                 "enabled": True,
+                "serviceAccountName": airbyte_platform_service_account_name,
                 "replicaCount": 1,
                 "podLabels": workload_labels(Component.worker),
                 "resources": default_resources_definition,
@@ -853,6 +944,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 "resources": default_resources_definition,
             },
             "workloadApiServer": {
+                "serviceAccountName": airbyte_platform_service_account_name,
                 "podLabels": workload_labels(Component.api),
                 "resources": default_resources_definition,
             },
@@ -863,6 +955,8 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
         depends_on=[
             app_db_creds_dynamic_secret,
             airbyte_trust_role,
+            *airbyte_jobs_policy_attachments,
+            *airbyte_service_accounts,
             airbyte_db_vault_backend,
             airbyte_db,
         ],
