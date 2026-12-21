@@ -20,6 +20,7 @@ from ol_infrastructure.components.gcp.project import (
     OLGCPProjectIAMMemberConfig,
     OLGCPRecaptchaKeyConfig,
     OLGCPServiceAccountConfig,
+    OLGCPServiceAccountIAMMemberConfig,
     OLGCPWorkloadIdentityPoolConfig,
     adoption_opts,
 )
@@ -533,6 +534,9 @@ class TestRecaptchaKeys:
         assert protected.recaptcha_keys["learn-rc"]._protect is True
 
 
+DAGSTER_SUBJECT = "system:serviceaccount:dagster:dagster-user-code"
+
+
 class TestWorkloadIdentityPools:
     """Federation from EKS clusters into one pool."""
 
@@ -554,6 +558,8 @@ class TestWorkloadIdentityPools:
                                 issuer_uri=pulumi.Output.from_input(
                                     f"https://oidc.example.com/id/{provider_id}"
                                 ),
+                                allowed_subjects=[DAGSTER_SUBJECT],
+                                disabled=provider_id == "data-production",
                             )
                             for provider_id in ("data-production", "data-ci")
                         ],
@@ -596,5 +602,90 @@ class TestWorkloadIdentityPools:
             OLGCPWorkloadIdentityPoolConfig(pool_id=bad_id, display_name="x")
         with pytest.raises(ValueError, match="provider_id"):
             OLGCPOIDCProviderConfig(
-                provider_id=bad_id, display_name="x", issuer_uri="https://x"
+                provider_id=bad_id,
+                display_name="x",
+                issuer_uri="https://x",
+                allowed_subjects=[DAGSTER_SUBJECT],
             )
+
+    def test_provider_requires_subjects(self):
+        # An unconditioned provider exchanges every service account's token.
+        provider = {"provider_id": "data-ci", "display_name": "x", "issuer_uri": "x"}
+        with pytest.raises(ValueError, match="allowed_subjects"):
+            OLGCPOIDCProviderConfig.model_validate(provider)
+        with pytest.raises(ValueError, match="allowed_subjects"):
+            OLGCPOIDCProviderConfig.model_validate(provider | {"allowed_subjects": []})
+
+    @pytest.mark.parametrize(
+        ("provider_id", "subject", "error"),
+        [
+            ("data-ci", DAGSTER_SUBJECT, None),
+            ("data-ci", "system:serviceaccount:dagster:other", "allowed_subjects"),
+            ("data-cl", DAGSTER_SUBJECT, "does not declare"),
+        ],
+    )
+    def test_binding_must_name_an_allowed_subject(self, provider_id, subject, error):
+        # A binding the provider's condition refuses would fail only at exchange.
+        def build():
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                service_accounts=[
+                    OLGCPServiceAccountConfig(
+                        account_id="dagster-ml-ci",
+                        display_name="x",
+                        iam_members=[
+                            OLGCPServiceAccountIAMMemberConfig(
+                                role="roles/iam.workloadIdentityUser",
+                                member=(
+                                    "principal://iam.googleapis.com/projects/1/"
+                                    "locations/global/workloadIdentityPools/"
+                                    f"eks-workloads/subject/{provider_id}::{subject}"
+                                ),
+                            )
+                        ],
+                    )
+                ],
+                workload_identity_pools=[
+                    OLGCPWorkloadIdentityPoolConfig(
+                        pool_id="eks-workloads",
+                        display_name="x",
+                        oidc_providers=[
+                            OLGCPOIDCProviderConfig(
+                                provider_id="data-ci",
+                                display_name="x",
+                                issuer_uri="https://x",
+                                allowed_subjects=[DAGSTER_SUBJECT],
+                            )
+                        ],
+                    )
+                ],
+            )
+
+        if error is None:
+            build()
+        else:
+            with pytest.raises(ValueError, match=error):
+                build()
+
+    @pulumi.runtime.test
+    def test_condition_admits_only_allowed_subjects(self):
+        component = self.build_component()
+        provider = component.workload_identity_providers["eks-workloads/data-ci"]
+
+        def check(condition):
+            assert condition == f'assertion.sub in ["{DAGSTER_SUBJECT}"]'
+
+        return provider.attribute_condition.apply(check)
+
+    @pulumi.runtime.test
+    def test_disabled_flag_reaches_provider(self):
+        providers = self.build_component().workload_identity_providers
+
+        def check(flags):
+            assert flags == [True, False]
+
+        return pulumi.Output.all(
+            providers["eks-workloads/data-production"].disabled,
+            providers["eks-workloads/data-ci"].disabled,
+        ).apply(check)
