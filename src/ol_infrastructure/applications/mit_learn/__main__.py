@@ -168,10 +168,16 @@ qdrant_cluster_id = qdrant_cloud_stack.require_output("cluster_id")
 # Prefix of Learn's collections ({base}.content_files, ...): mitlearn-qa in QA,
 # not the -rc suffix Learn's bucket names use.
 qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
+# Rotation counter for every Qdrant database API key this stack manages. It is part of
+# both the Pulumi resource name and the key's name, so raising it makes the next
+# `pulumi up` create the new keys (and update the Vault secrets that hold them) before
+# the old keys are deleted. Stack config `mitlearn:qdrant_key_generation` overrides it.
+qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation") or 2
+qdrant_key_tag = f"g{qdrant_key_generation}"
 qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-    f"mitlearn-qdrant-api-key-{stack_info.env_suffix}",
+    f"mitlearn-qdrant-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
     cluster_id=qdrant_cluster_id,
-    name=f"mitlearn-{stack_info.env_suffix}",
+    name=f"mitlearn-{stack_info.env_suffix}-{qdrant_key_tag}",
     global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
         access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_MANAGE",
     ),
@@ -190,9 +196,9 @@ qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
 # as with its YouTube key in secret-data/pipelines.
 if stack_info.env_suffix in ("qa", "production"):
     qdrant_dagster_read_only_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-        f"mitlearn-qdrant-dagster-read-only-api-key-{stack_info.env_suffix}",
+        f"mitlearn-qdrant-dagster-read-only-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
         cluster_id=qdrant_cluster_id,
-        name=f"dagster-read-only-{stack_info.env_suffix}",
+        name=f"dagster-read-only-{stack_info.env_suffix}-{qdrant_key_tag}",
         global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
             access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_READ_ONLY",
         ),
@@ -221,9 +227,9 @@ if stack_info.env_suffix in ("qa", "production"):
     # collection-scoped key cannot create one. Same base as dagster's
     # LEARN_QDRANT_COLLECTION_BASE.
     qdrant_dagster_platform_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}",
+        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
         cluster_id=qdrant_cluster_id,
-        name=f"dagster-platform-collections-{stack_info.env_suffix}",
+        name=f"dagster-platform-collections-{stack_info.env_suffix}-{qdrant_key_tag}",
         collection_access_rules=[
             qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
                 access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
