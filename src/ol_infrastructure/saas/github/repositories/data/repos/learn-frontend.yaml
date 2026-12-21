@@ -1,4 +1,11 @@
 ---
+_custom_properties:
+  tier: standard
+_excluded_environments: 1
+_has_branch_protection: false
+_pushed_at: '2026-12-21T15:05:08Z'
+_ruleset_count: 1
+_visibility: public
 allow_merge_commit: false
 allow_rebase_merge: false
 allow_squash_merge: true
