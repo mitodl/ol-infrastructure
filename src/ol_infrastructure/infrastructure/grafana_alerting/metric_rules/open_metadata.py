@@ -74,7 +74,7 @@ def create(
                 labels={"severity": "warning", **_ROUTING},
                 annotations={
                     "summary": "No OpenMetadata ingestion pod has started on {{ $labels.cluster }} in 3 hours",
-                    "description": 'No OMJob main pod has started in open-metadata on {{ $labels.cluster }} for over 3 hours, although om-ingest-team-keycloak-sync runs hourly. The omjob-operator has most likely stopped reconciling: check `kubectl -n open-metadata logs deploy/openmetadata-omjob-operator` for "OutOfMemoryError" or "listSyncAndWatch failed", and `kubectl -n open-metadata get omjobs` for a pile-up the omjob-cleanup CronJob should have cleared. Restarting the Deployment resumes scheduling.',
+                    "description": 'No OMJob main pod has started in open-metadata on {{ $labels.cluster }} for over 3 hours, although om-ingest-team-keycloak-sync runs hourly. First run `kubectl -n open-metadata get cronomjobs`. If SUSPENDED is true, ingestion is paused on purpose (open_metadata:suspend_ingestion in substructure/open_metadata): silence this alert and leave the operator as it is. Otherwise the omjob-operator has most likely stopped reconciling: check `kubectl -n open-metadata logs deploy/openmetadata-omjob-operator` for "OutOfMemoryError" or "listSyncAndWatch failed", and `kubectl -n open-metadata get omjobs` for a pile-up the omjob-cleanup CronJob should have cleared. Restarting the Deployment resumes scheduling.',
                 },
                 datas=rd(_STALL_EXPR),
             ),
