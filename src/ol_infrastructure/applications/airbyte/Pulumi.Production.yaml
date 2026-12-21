@@ -11,7 +11,7 @@ config:
   airbyte:db_capacity: "334"
   airbyte:instance_type: m7a.8xlarge
   airbyte:rds_password:
-    secure: v1:wo3KFY/1ysSeebRj:UxNSTcNA7bF6NcgjmFRhFdJ8pgIJc9n7mYU1QYMPyr+PufZCbzVmYyJTLgDxJYgwEawzVXnhz0V/q5KCJ7lOkA==
+    secure: v1:F6Cg1vTFDZ65gaRI:xgnbTYN2H7hqRqPQP8Wi5phA0IznY7LQ3jhaNeEdfSQdXd2GpQXeD8l2ECyQ/lse3t+MbtGS+7lxslQ=
   airbyte:target_vpc: data_vpc
   airbyte:web_host_domain: airbyte.odl.mit.edu
   airbyte:api_host_domain: api-airbyte.odl.mit.edu
