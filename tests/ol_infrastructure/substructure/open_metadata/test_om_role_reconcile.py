@@ -314,7 +314,7 @@ def main_env(monkeypatch) -> list[str]:
 
     def sync(*_args):
         ran.append("teams")
-        return module.SyncPlan(groups=(), delete=())
+        return module.SyncPlan(groups=())
 
     monkeypatch.setattr(module, "sync", sync)
     return ran

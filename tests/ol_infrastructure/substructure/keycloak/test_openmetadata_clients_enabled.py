@@ -1,6 +1,7 @@
 """The OpenMetadata service clients take their enabled state from the stack."""
 
 import asyncio
+import functools
 
 import pulumi
 import pulumi_keycloak as keycloak
@@ -41,7 +42,9 @@ class _RecordingMocks(pulumi.runtime.Mocks):
     ("create_resources", "client_name"),
     [
         (
-            create_openmetadata_team_sync_resources,
+            functools.partial(
+                create_openmetadata_team_sync_resources, existing_team_group_ids={}
+            ),
             "ol-data-platform-openmetadata-team-sync-client",
         ),
         (

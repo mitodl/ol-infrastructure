@@ -3,7 +3,8 @@
 Convergence has to hold in both directions: a member removed in OpenMetadata
 leaves the Keycloak group on the next run, and a member added by hand in
 Keycloak does not survive one. A team member with no Keycloak account is
-reported, not fatal, and a failed read stops the run before any write.
+reported, not fatal, and a failed read stops the run before any write. The
+groups themselves are Pulumi's: the job never creates or deletes one.
 """
 
 import itertools
@@ -60,15 +61,6 @@ class FakeKeycloak:
     def user_id_by_email(self, email: str) -> str | None:
         return self.users.get(email)
 
-    def create_child_group(self, name: str) -> str:
-        group_id = next(self._ids)
-        self.groups[group_id] = (name, set())
-        self.writes.append(("create", name))
-        return group_id
-
-    def delete_group(self, group_id: str) -> None:
-        self.writes.append(("delete", self.groups.pop(group_id)[0]))
-
     def add_member(self, group_id: str, user_id: str) -> None:
         self.groups[group_id][1].add(user_id)
         self.writes.append(("add", self.groups[group_id][0], user_id))
@@ -91,13 +83,11 @@ def test_plan_adds_and_removes_to_match_the_team():
     assert plan.groups == (
         GroupPlan(
             team="analytics",
-            create=False,
             add=frozenset({"u-alice"}),
             remove=frozenset({"u-carol"}),
             unmatched=frozenset(),
         ),
     )
-    assert plan.delete == ()
 
 
 def test_plan_is_empty_when_keycloak_already_mirrors_om():
@@ -108,22 +98,7 @@ def test_plan_is_empty_when_keycloak_already_mirrors_om():
     )
 
     (group,) = plan.groups
-    assert not group.create
     assert group.add == group.remove == frozenset()
-    assert plan.delete == ()
-
-
-def test_plan_creates_missing_groups_and_deletes_undeclared_ones():
-    plan = plan_sync(
-        desired={"data-platform": frozenset({"alice@mit.edu"})},
-        keycloak_ids_by_email=USERS,
-        current={"retired-team": frozenset({"u-bob"})},
-    )
-
-    (group,) = plan.groups
-    assert group.create
-    assert group.add == {"u-alice"}
-    assert plan.delete == ("retired-team",)
 
 
 def test_plan_reports_members_without_a_keycloak_account():
@@ -142,7 +117,7 @@ def test_sync_converges_and_a_second_run_writes_nothing():
     om = FakeOpenMetadata(
         {"data-platform": {"alice@mit.edu"}, "analytics": {"bob@mit.edu"}}
     )
-    keycloak = FakeKeycloak(USERS)
+    keycloak = FakeKeycloak(USERS, {"data-platform": set(), "analytics": set()})
 
     sync(["data-platform", "analytics"], om, keycloak)
     assert keycloak.members_by_name() == {
@@ -176,7 +151,7 @@ def test_an_emptied_team_empties_its_group_without_deleting_it():
 
 def test_a_member_without_an_account_is_skipped_not_fatal(capsys):
     om = FakeOpenMetadata({"analytics": {"alice@mit.edu", "nobody@example.com"}})
-    keycloak = FakeKeycloak(USERS)
+    keycloak = FakeKeycloak(USERS, {"analytics": set()})
 
     plan = sync(["analytics"], om, keycloak)
 
@@ -188,12 +163,34 @@ def test_a_member_without_an_account_is_skipped_not_fatal(capsys):
 def test_a_failed_read_stops_the_run_before_any_write():
     # "analytics" is declared but OM has no such team.
     om = FakeOpenMetadata({"data-platform": {"alice@mit.edu"}})
-    keycloak = FakeKeycloak(USERS, {"retired-team": {"u-bob"}})
+    keycloak = FakeKeycloak(USERS, {"data-platform": set(), "analytics": set()})
 
     with pytest.raises(SyncError):
         sync(["data-platform", "analytics"], om, keycloak)
 
     assert keycloak.writes == []
+
+
+def test_a_declared_team_with_no_group_stops_the_run_before_any_write():
+    om = FakeOpenMetadata({"data-platform": {"alice@mit.edu"}, "b2b": {"bob@mit.edu"}})
+    keycloak = FakeKeycloak(USERS, {"data-platform": set()})
+
+    with pytest.raises(SyncError, match="b2b"):
+        sync(["data-platform", "b2b"], om, keycloak)
+
+    assert keycloak.writes == []
+
+
+def test_a_group_with_no_declared_team_is_left_alone():
+    om = FakeOpenMetadata({"analytics": {"alice@mit.edu"}})
+    keycloak = FakeKeycloak(USERS, {"analytics": set(), "retired-team": {"u-bob"}})
+
+    sync(["analytics"], om, keycloak)
+
+    assert keycloak.members_by_name() == {
+        "analytics": {"u-alice"},
+        "retired-team": {"u-bob"},
+    }
 
 
 def _response(status: int, body: object, headers: dict[str, str] | None = None):
@@ -204,9 +201,10 @@ def _response(status: int, body: object, headers: dict[str, str] | None = None):
     return response
 
 
-def test_create_child_group_reads_the_id_keycloak_returns(monkeypatch):
-    # Keycloak 26.7.4 GroupResource.addChild answers a new child with 201, a
-    # Location header, and the new GroupRepresentation as the JSON body.
+def test_membership_writes_use_the_user_groups_endpoint(monkeypatch):
+    # UserResource.joinGroup and removeMembership are the endpoints that check
+    # manage-group-membership on the user and manage-membership on the group,
+    # which is all the keycloak substructure stack grants this job.
     monkeypatch.setattr(
         om_team_keycloak_sync.requests,
         "post",
@@ -221,21 +219,15 @@ def test_create_child_group_reads_the_id_keycloak_returns(monkeypatch):
     )
     calls = []
 
-    def request(method, url, **kwargs):
-        calls.append((method, url, kwargs["json"]))
-        return _response(
-            201,
-            {"id": "new-id", "name": "analytics", "path": "/parent/analytics"},
-            {"Location": "https://sso/admin/realms/r/groups/new-id"},
-        )
+    def request(method, url, **_kwargs):
+        calls.append((method, url))
+        return _response(204, None)
 
     monkeypatch.setattr(keycloak.session, "request", request)
 
-    assert keycloak.create_child_group("analytics") == "new-id"
+    keycloak.add_member("g-1", "u-alice")
+    keycloak.remove_member("g-1", "u-alice")
     assert calls == [
-        (
-            "POST",
-            "https://sso/admin/realms/r/groups/parent/children",
-            {"name": "analytics"},
-        )
+        ("PUT", "https://sso/admin/realms/r/users/u-alice/groups/g-1"),
+        ("DELETE", "https://sso/admin/realms/r/users/u-alice/groups/g-1"),
     ]
