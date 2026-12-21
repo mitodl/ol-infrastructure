@@ -190,16 +190,6 @@ edxapp_zone_id = edxapp_zone["id"]
 kms_ebs = kms_stack.require_output("kms_ec2_ebs_key")
 kms_s3_key = kms_stack.require_output("kms_s3_data_analytics_key")
 operations_vpc = network_stack.require_output("operations_vpc")
-# Read the mongodb_atlas stack's own `srv_record` export rather than indexing
-# into the provider's raw `connection_strings` list.  That list's keys are
-# serialized straight from the provider, and pulumi-mongodbatlas 4.15.0 renamed
-# them from snake_case to camelCase (`standard_srv` -> `standardSrv`), which
-# broke every edxapp deploy whose atlas stack had re-run since the bump.
-# `srv_record` is exported by our own code, carries the identical value, and
-# does not move when the provider changes its serialization.
-mongodb_cluster_srv_record = mongodb_atlas_stack.require_output("atlas_cluster")[
-    "srv_record"
-]
 
 if edxapp_config.get_bool("move_db") or False:
     rds_subnet = k8s_vpc["rds_subnet"]
@@ -879,33 +869,11 @@ edxapp_mongo_user = atlas.DatabaseUser(
     roles=[atlas.DatabaseUserRoleArgs(database_name="edxapp", role_name="readWrite")],
     opts=atlas_provider.merge(ResourceOptions(delete_before_replace=True)),
 )
-forum_mongo_user = atlas.DatabaseUser(
-    "mongodb-atlas-forum-user",
-    project_id=atlas_project_id,
-    auth_database_name="admin",
-    password=Output.secret(mongo_atlas_credentials["forum"]),
-    username="forum",
-    roles=[atlas.DatabaseUserRoleArgs(database_name="forum", role_name="readWrite")],
-    opts=atlas_provider.merge(ResourceOptions(delete_before_replace=True)),
-)
 vault.generic.Secret(
     "edxapp-mongodb-atlas-user-password",
     path=edxapp_vault_mount.path.apply("{}/mongodb-edxapp".format),
     data_json=json.dumps(
         {"username": "edxapp", "password": mongo_atlas_credentials["edxapp"]}
-    ),
-)
-vault.generic.Secret(
-    "forum-mongodb-atlas-user-password",
-    path=edxapp_vault_mount.path.apply("{}/mongodb-forum".format),
-    data_json=mongodb_cluster_srv_record.apply(
-        lambda srv_record: json.dumps(
-            {
-                "username": "forum",
-                "password": mongo_atlas_credentials["forum"],
-                "uri": srv_record,  # This is used by Dagster
-            }
-        ),
     ),
 )
 
