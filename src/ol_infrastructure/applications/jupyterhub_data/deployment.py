@@ -51,7 +51,10 @@ from ol_infrastructure.components.services.vault import (
     OLVaultPostgresDatabaseConfig,
 )
 from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
-from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
+from ol_infrastructure.lib.jupyterhub_config import (
+    get_authenticator_config,
+    proxy_ingress_from_gateway,
+)
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
@@ -747,6 +750,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                         "type": "ClusterIP",
                     },
                     "chp": {
+                        "networkPolicy": proxy_ingress_from_gateway(),
                         "resources": {
                             "requests": {"cpu": "100m", "memory": "100Mi"},
                             "limits": {"memory": "100Mi"},
