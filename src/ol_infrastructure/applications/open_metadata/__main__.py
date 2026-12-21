@@ -1391,6 +1391,11 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # thread is among the casualties, so its liveness probe turns
                 # that into a restart.
                 "healthCheck": {"enabled": True},
+                # Left empty, the chart watches every namespace and binds the
+                # operator to a ClusterRole that reads Secrets cluster-wide. Every
+                # OMJob and CronOMJob lives here, so a namespace list renders a
+                # Role/RoleBinding in this namespace only.
+                "env": {"watchNamespaces": open_metadata_namespace},
             },
             "envFrom": [
                 {

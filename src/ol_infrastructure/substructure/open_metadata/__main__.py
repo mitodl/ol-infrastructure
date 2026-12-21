@@ -212,9 +212,10 @@ iam.RolePolicyAttachment(
 # full set of resources here, giving the ingestion SA its own IRSA role-arn and
 # keeping clear lines of ownership between the two stacks.
 #
-# This mirrors the five resources from the chart's k8s-pipeline-rbac.yaml: the
+# These are the five resources from the chart's k8s-pipeline-rbac.yaml: the
 # ingestion ServiceAccount + Role + RoleBinding, plus the server pipeline-manager
 # Role + RoleBinding that lets the OpenMetadata server SA launch ingestion jobs.
+# The ingestion Role is narrower than the chart's; see ingestion_role below.
 server_sa_name = "openmetadata"
 
 ingestion_service_account = kubernetes.core.v1.ServiceAccount(
@@ -228,9 +229,8 @@ ingestion_service_account = kubernetes.core.v1.ServiceAccount(
     opts=ResourceOptions(depends_on=[ingestion_irsa_role]),
 )
 
-# Core pipeline-job permissions shared by the ingestion SA and the server SA.
-# The server additionally needs the OMJob/CronOMJob rules appended below. Keeping
-# one source of truth avoids the two Roles drifting apart on a chart version bump.
+# The server's pipeline-job permissions, mirroring the chart. The server creates
+# each pipeline's ConfigMap and Secret and the OMJob that runs it.
 pipeline_job_rules = [
     kubernetes.rbac.v1.PolicyRuleArgs(
         api_groups=[""],
@@ -264,7 +264,13 @@ pipeline_job_rules = [
     ),
 ]
 
-# Permissions the ingestion SA needs to run pipeline jobs in its own namespace.
+# Ingestion pods run connector code against attacker-reachable endpoints
+# (test-connection runs URLs a user typed), so the SA gets only the reads the
+# server's exit_handler.py makes for failure diagnostics: list the main pod, read
+# its log and list its events. The chart's Role gives this SA the server's write
+# rules too, including every Secret in the namespace, which ingestion never uses:
+# the secrets manager provider is db, so the ingestion framework makes no API calls,
+# and the kubelet resolves the pipeline Secret and ConfigMap references.
 ingestion_role = kubernetes.rbac.v1.Role(
     f"om-ingestion-role-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -272,7 +278,18 @@ ingestion_role = kubernetes.rbac.v1.Role(
         namespace=open_metadata_namespace,
         labels={"app.kubernetes.io/component": "ingestion"},
     ),
-    rules=pipeline_job_rules,
+    rules=[
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            api_groups=[""],
+            resources=["pods", "events"],
+            verbs=["get", "list"],
+        ),
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            api_groups=[""],
+            resources=["pods/log"],
+            verbs=["get"],
+        ),
+    ],
 )
 
 kubernetes.rbac.v1.RoleBinding(
