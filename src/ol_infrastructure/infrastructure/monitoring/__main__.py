@@ -171,6 +171,7 @@ for region in get_regions().names:
 
 guardduty_finding_input_paths = {
     "account": "$.account",
+    "arn": "$.detail.arn",
     "id": "$.detail.id",
     "region": "$.region",
     "severity": "$.detail.severity",
@@ -180,7 +181,10 @@ guardduty_finding_input_paths = {
 }
 guardduty_finding_as_alarm = json.dumps(
     {
-        "AlarmName": "GuardDuty <type>",
+        # The Rootly CloudWatch sources key alerts on the alarm name, so it
+        # carries the finding id: one alert per finding, not one per type.
+        "AlarmName": "GuardDuty <type> <id>",
+        "AlarmArn": "<arn>",
         "AlarmDescription": "<title>",
         "AWSAccountId": "<account>",
         "NewStateValue": "ALARM",
