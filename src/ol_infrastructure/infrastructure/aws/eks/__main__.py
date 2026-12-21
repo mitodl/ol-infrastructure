@@ -585,11 +585,16 @@ Output.all(ca=cluster_certificate_authority, address=cluster_address).apply(
 ############################################################
 # Network perimeter for the cluster's node and workload roles
 ############################################################
-# Credentials taken from a node or a pod work only from inside this VPC: out
-# through its NAT gateways, or through a VPC endpoint in this VPC. The node role
-# gets the policy here; OLEKSTrustRole attaches it to every IRSA role, and
-# stacks other than this one find it by its ARN. The policy only follows a NAT
-# gateway address change when this stack is next applied.
+# AWS API calls with credentials taken from a node or a pod work only from inside
+# this VPC: out through its NAT gateways, or through a VPC endpoint in this VPC.
+# The node role gets the policy here; OLEKSTrustRole attaches it to every IRSA
+# role, and stacks other than this one find it by its ARN.
+#
+# The policy only follows a NAT gateway address change when this stack is next
+# applied. Roles with a perimeter policy of their own (edxapp, OpenMetadata;
+# see network_perimeter_policy_document in OLEKSTrustRoleConfig) copy the
+# addresses from this stack's network_perimeter output, so after a NAT address
+# change their stacks have to be applied too, or those roles' calls are denied.
 network_perimeter_source_ips = Output.all(
     target_vpc["k8s_nat_gateway_public_ips"], target_vpc["cidr_v6"]
 ).apply(
@@ -658,6 +663,10 @@ for i, policy_arn in enumerate(managed_node_policy_arns):
         role=node_role.id,
         opts=ResourceOptions(parent=node_role),
     )
+# Covers AWS API calls only. The node role's EC2_LINUX access entry still lets
+# its credentials authenticate to the cluster's public endpoint from anywhere,
+# because EKS authenticates through sts:GetCallerIdentity and an explicit deny
+# does not block that call.
 aws.iam.RolePolicyAttachment(
     f"{cluster_name}-eks-node-role-network-perimeter",
     policy_arn=network_perimeter_policy_arn,
