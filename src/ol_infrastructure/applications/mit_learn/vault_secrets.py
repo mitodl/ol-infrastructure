@@ -13,6 +13,7 @@ from ol_infrastructure.lib.opik import (
 )
 from ol_infrastructure.lib.secret_env import Template, VaultSecret, env_names
 
+MITOPEN_SECRET = "mitopen"  # noqa: S105  # pragma: allowlist secret
 OPIK_SECRET = "secret-opik-sdk-client"  # noqa: S105  # pragma: allowlist secret
 STARROCKS_SECRET = "starrocks-secrets"  # noqa: S105  # pragma: allowlist secret
 
@@ -52,7 +53,7 @@ def vault_secrets(
     )
     return [
         VaultSecret(
-            name="mitopen",
+            name=MITOPEN_SECRET,
             kind="static",
             mount=mitlearn_mount,
             mount_type="kv-v2",

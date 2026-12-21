@@ -11,6 +11,7 @@ from pulumi_vault import Mount
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
 from ol_infrastructure.applications.mit_learn.vault_secrets import (
+    MITOPEN_SECRET,
     OPIK_SECRET,
     STARROCKS_SECRET,
     vault_secrets,
@@ -49,8 +50,9 @@ def create_mitlearn_k8s_secrets(
     :param redis_password: The Redis auth token.
     :param redis_cache: The app's Redis cache.
     :param restart_targets: Every Deployment that reads these secrets through
-        envFrom, rolled when the StarRocks lease rotates or the Opik Keycloak
-        client changes. Without these the new value lands in the
+        envFrom, rolled when the StarRocks lease rotates, the Opik Keycloak
+        client changes, or a value in the app's own secret-mitlearn/secrets
+        changes (a rotated key). Without these the new value lands in the
         Secret while running pods keep the old one.
     :param starrocks_vault_mount_path: Vault mount serving dynamic StarRocks
         credentials, or None to skip them. None for any stack that has no
@@ -78,7 +80,7 @@ def create_mitlearn_k8s_secrets(
         restart_targets={
             secret.name: restart_targets
             for secret in secrets
-            if secret.name in {OPIK_SECRET, STARROCKS_SECRET}
+            if secret.name in {MITOPEN_SECRET, OPIK_SECRET, STARROCKS_SECRET}
         },
     )
 
