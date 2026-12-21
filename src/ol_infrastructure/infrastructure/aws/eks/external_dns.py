@@ -2,7 +2,7 @@
 import pulumi_aws as aws
 import pulumi_eks as eks
 import pulumi_kubernetes as kubernetes
-from pulumi import Config, ResourceOptions, export
+from pulumi import Config, Output, ResourceOptions, export
 from pulumi_eks import Cluster
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
@@ -30,6 +30,7 @@ def setup_external_dns(
     versions: dict[str, str],
     eks_config: Config,
     stack_info: StackInfo,
+    network_perimeter_policy_arn: Output[str],
 ):
     """
     Configure and install external-dns.
@@ -46,6 +47,7 @@ def setup_external_dns(
     :param versions: A dictionary of component versions.
     :param eks_config: The EKS configuration object.
     :param stack_info: Information about the current Pulumi stack.
+    :param network_perimeter_policy_arn: The cluster's network perimeter policy.
     """
     external_dns_labels = cluster_addon_labels(
         base_labels=k8s_global_labels,
@@ -74,6 +76,7 @@ def setup_external_dns(
         policy_operator="StringEquals",
         role_name="external-dns",
         service_account_identifier="system:serviceaccount:operations:external-dns",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     external_dns_role = OLEKSTrustRole(

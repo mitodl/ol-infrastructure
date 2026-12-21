@@ -310,6 +310,103 @@ def oidc_trust_policy_template(
     }
 
 
+# Downloads only. Leaving presigned uploads open from outside the VPC would let
+# a stolen credential overwrite the objects too.
+EKS_PRESIGNED_S3_ACTIONS = (
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+)
+# Parliament's community auditors crash expanding Action "*" (they meet an AWS
+# Config resource type missing from their service data) and report the crash as
+# EXCEPTION. Its condition-key data lacks the global aws:ViaAWSService key, so
+# it reports UNKNOWN_CONDITION_FOR_ACTION on every action the key applies to.
+# Malformed statements are still reported.
+EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG: dict[str, Any] = {
+    "EXCEPTION": {"ignore_locations": []},
+    "UNKNOWN_CONDITION_FOR_ACTION": {"ignore_locations": []},
+}
+
+
+def eks_network_perimeter_policy_name(cluster_name: str) -> str:
+    return f"{cluster_name}-network-perimeter"
+
+
+def eks_network_perimeter_policy_arn(account_id: str, cluster_name: str) -> str:
+    """ARN of the perimeter policy that the cluster's EKS stack creates.
+
+    :param account_id: The numerical account identifier.
+    :param cluster_name: The EKS cluster name, e.g. ``data-production``.
+    :returns: The policy ARN.
+    :rtype: str
+    """
+    return (
+        f"arn:aws:iam::{account_id}:policy/ol-infrastructure/eks/{cluster_name}/"
+        f"{eks_network_perimeter_policy_name(cluster_name)}"
+    )
+
+
+def eks_network_perimeter_policy_document(
+    source_ips: Sequence[str],
+    vpc_id: str,
+    presigned_s3_object_arns: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Deny every call that does not come from the cluster's VPC.
+
+    A call passes if it leaves through one of the VPC's NAT gateways, arrives
+    through a VPC endpoint in the cluster's own VPC, or is made by an AWS
+    service on the role's behalf. Matching ``aws:SourceVpc`` against the
+    cluster's VPC, rather than only requiring that it is set, keeps a stolen
+    credential from passing through a VPC endpoint in someone else's VPC.
+
+    A presigned S3 URL is signed with the issuing role's credentials but sent by
+    the browser that receives it, so S3 sees the browser's address. For a role
+    that hands out presigned download URLs, ``presigned_s3_object_arns`` leaves
+    object reads on those objects usable from anywhere.
+
+    :param source_ips: The VPC's NAT gateway addresses and IPv6 range.
+    :param vpc_id: The cluster's VPC.
+    :param presigned_s3_object_arns: Objects the role presigns URLs for, e.g.
+        ``arn:aws:s3:::bucket/*``.
+    :returns: The policy document.
+    :rtype: dict[str, Any]
+    """
+    condition = {
+        "NotIpAddressIfExists": {"aws:SourceIp": list(source_ips)},
+        "StringNotEqualsIfExists": {"aws:SourceVpc": vpc_id},
+        "BoolIfExists": {"aws:ViaAWSService": "false"},
+    }
+    if not presigned_s3_object_arns:
+        statements: list[dict[str, Any]] = [
+            {
+                "Sid": "DenyOutsideClusterVpc",
+                "Effect": "Deny",
+                "Action": "*",
+                "Resource": "*",
+                "Condition": condition,
+            }
+        ]
+    else:
+        statements = [
+            {
+                "Sid": "DenyOutsideClusterVpc",
+                "Effect": "Deny",
+                "NotAction": list(EKS_PRESIGNED_S3_ACTIONS),
+                "Resource": "*",
+                "Condition": condition,
+            },
+            {
+                "Sid": "DenyUnpresignedObjectsOutsideClusterVpc",
+                "Effect": "Deny",
+                "Action": list(EKS_PRESIGNED_S3_ACTIONS),
+                "NotResource": list(presigned_s3_object_arns),
+                "Condition": condition,
+            },
+        ]
+    document = {"Version": IAM_POLICY_VERSION, "Statement": statements}
+    lint_iam_policy(document, parliament_config=EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG)
+    return document
+
+
 # Glue database naming conventions for the OL data lake, per environment.
 #
 # Anchored on purpose. These were previously a bare substring match --

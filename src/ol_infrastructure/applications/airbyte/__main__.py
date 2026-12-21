@@ -27,6 +27,7 @@ from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBCo
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services.apisix import (
@@ -583,6 +584,7 @@ airbyte_trust_role_config = OLEKSTrustRoleConfig(
     policy_operator="StringEquals",
     role_name="airbyte",
     service_account_identifier=f"system:serviceaccount:{airbyte_namespace}:{airbyte_service_account_name}",
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 
