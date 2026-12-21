@@ -203,23 +203,26 @@ parliament_config = {
     "RESOURCE_STAR": {"ignore_locations": []},
 }
 
+airbyte_job_storage_statements = [
+    {
+        "Effect": "Allow",
+        "Action": [
+            "s3:GetObject*",
+            "s3:PutObject*",
+            "s3:DeleteObject",
+        ],
+        "Resource": [f"arn:aws:s3:::{airbyte_bucket_name}/*"],
+    },
+    {
+        "Effect": "Allow",
+        "Action": "s3:ListBucket",
+        "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
+    },
+]
 airbyte_app_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": [
-                "s3:GetObject*",
-                "s3:PutObject*",
-                "s3:DeleteObject",
-            ],
-            "Resource": [f"arn:aws:s3:::{airbyte_bucket_name}/*"],
-        },
-        {
-            "Effect": "Allow",
-            "Action": "s3:ListBucket",
-            "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
-        },
+        *airbyte_job_storage_statements,
         # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>.
         # It tags them with awsSecretManager.tags below (OU=data), which other
         # secrets in the account can carry too, so scope by name, not by tag.
@@ -247,7 +250,7 @@ airbyte_app_policy_document = {
 airbyte_jobs_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
-        *airbyte_app_policy_document["Statement"][:2],
+        *airbyte_job_storage_statements,
         {
             "Effect": "Allow",
             "Action": [
@@ -299,11 +302,6 @@ airbyte_glue_resources = [
 data_lake_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": "s3:ListAllMyBuckets",
-            "Resource": "*",
-        },
         {
             "Effect": "Allow",
             "Action": [
@@ -379,11 +377,6 @@ s3_source_buckets.append(fastly_access_log_bucket_name)
 s3_source_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": "s3:ListAllMyBuckets",
-            "Resource": "*",
-        },
         {
             "Effect": "Allow",
             "Action": [
@@ -773,7 +766,9 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 #     "host": f"https://{airbyte_config.require('web_host_domain')}"
                 # },
                 # The chart runs job pods as this account and has no separate
-                # setting for them, so every component below names its own.
+                # setting for them, so every component below names its own. The
+                # manifest server doesn't fall back to this: the chart creates an
+                # account for it.
                 "serviceAccountName": airbyte_jobs_service_account_name,
                 "deploymentMode": "oss",
                 "edition": "community",
