@@ -13,7 +13,10 @@ from bridge.lib.magic_numbers import AWS_EVENT_TARGET_GROUP_NAME_MAX_LENGTH
 from bridge.lib.versions import KARPENTER_CHART_VERSION
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib.aws.ec2_helper import InstanceClasses, InstanceTypes
-from ol_infrastructure.lib.aws.eks_helper import DISABLE_SCTP_USER_DATA
+from ol_infrastructure.lib.aws.eks_helper import (
+    DISABLE_SCTP_USER_DATA,
+    NODE_METADATA_OPTIONS,
+)
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
@@ -505,6 +508,11 @@ def setup_karpenter(  # noqa: PLR0913
         ],
         # A plain shell script; Karpenter puts it after its own NodeConfig part.
         "userData": DISABLE_SCTP_USER_DATA,
+        # Karpenter's defaults, pinned so a chart upgrade can't raise the hop limit.
+        "metadataOptions": {
+            **NODE_METADATA_OPTIONS,
+            "httpProtocolIPv6": "disabled",
+        },
         "tags": aws_config.merged_tags(
             {"Name": f"{cluster_name}-karpenter-default-nodeclass"}
         ),
