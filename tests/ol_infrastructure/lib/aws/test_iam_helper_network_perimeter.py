@@ -1,9 +1,13 @@
 """The EKS network perimeter denies calls from outside the cluster's VPC."""
 
+import pytest
+
 from ol_infrastructure.lib.aws.iam_helper import (
+    EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG,
     EKS_PRESIGNED_S3_ACTIONS,
     eks_network_perimeter_policy_arn,
     eks_network_perimeter_policy_document,
+    lint_iam_policy,
 )
 
 SOURCE_IPS = ["52.44.139.100/32", "2600:1f18:e4d:8900::/56"]
@@ -48,3 +52,14 @@ def test_arn_matches_the_path_the_eks_stack_creates_it_under():
         "arn:aws:iam::123456789012:policy/ol-infrastructure/eks/data-qa/"
         "data-qa-network-perimeter"
     )
+
+
+def test_perimeter_lint_exceptions_still_catch_a_malformed_statement():
+    document = eks_network_perimeter_policy_document(
+        source_ips=SOURCE_IPS, vpc_id=VPC_ID
+    )
+    document["Statement"][0]["Effect"] = "Dney"
+    with pytest.raises(Exception, match="Potential issues"):
+        lint_iam_policy(
+            document, parliament_config=EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG
+        )

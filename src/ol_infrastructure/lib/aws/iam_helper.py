@@ -316,6 +316,15 @@ EKS_PRESIGNED_S3_ACTIONS = (
     "s3:GetObject",
     "s3:GetObjectVersion",
 )
+# Parliament's community auditors crash expanding Action "*" (they meet an AWS
+# Config resource type missing from their service data) and report the crash as
+# EXCEPTION. Its condition-key data lacks the global aws:ViaAWSService key, so
+# it reports UNKNOWN_CONDITION_FOR_ACTION on every action the key applies to.
+# Malformed statements are still reported.
+EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG: dict[str, Any] = {
+    "EXCEPTION": {"ignore_locations": []},
+    "UNKNOWN_CONDITION_FOR_ACTION": {"ignore_locations": []},
+}
 
 
 def eks_network_perimeter_policy_name(cluster_name: str) -> str:
@@ -393,10 +402,9 @@ def eks_network_perimeter_policy_document(
                 "Condition": condition,
             },
         ]
-    return {
-        "Version": IAM_POLICY_VERSION,
-        "Statement": statements,
-    }
+    document = {"Version": IAM_POLICY_VERSION, "Statement": statements}
+    lint_iam_policy(document, parliament_config=EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG)
+    return document
 
 
 # Glue database naming conventions for the OL data lake, per environment.
