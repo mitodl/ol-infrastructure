@@ -217,6 +217,8 @@ airbyte_app_policy_document = {
             "Action": "s3:ListBucket",
             "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
         },
+        # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>
+        # and tags none of them AirbyteManaged, so scope by name.
         {
             "Effect": "Allow",
             "Action": [
@@ -224,16 +226,13 @@ airbyte_app_policy_document = {
                 "secretsmanager:DeleteSecret",
                 "secretsmanager:DescribeSecret",
                 "secretsmanager:GetSecretValue",
-                "secretsmanager:ListSecrets",
                 "secretsmanager:TagResource",
                 "secretsmanager:UpdateSecret",
             ],
-            "Resource": ["*"],
-            "Condition": {
-                "ForAllValues:StringEquals": {
-                    "secretsmanager:ResourceTag/AirbyteManaged": "true"
-                }
-            },
+            "Resource": [
+                f"arn:aws:secretsmanager:{aws_config.region}:{aws_account.account_id}"
+                ":secret:airbyte_workspace_*"
+            ],
         },
     ],
 }
