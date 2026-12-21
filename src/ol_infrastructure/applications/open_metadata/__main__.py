@@ -1057,11 +1057,11 @@ open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
 
 # The December 2026 attacker used OpenMetadata's test-connection workflows, which
 # fetch a URL the caller supplies, to reach the Dagster webserver and other
-# services inside the cluster. These policies let each pod out to what it needs
-# and to public HTTPS, and to nothing else private: no other namespace, no node
-# metadata service. Public hosts stay reachable on 443, because a NetworkPolicy
-# can't match hostnames and the connectors' hosts (AWS, Trino, Superset,
-# Keycloak) have no fixed addresses.
+# services inside the cluster. These policies let each pod out to public HTTPS and
+# to the private destinations listed here. Other namespaces' services and the
+# node metadata service are refused. Public hosts stay reachable on 443, because
+# a NetworkPolicy can't match hostnames and the connectors' hosts (AWS, Trino,
+# Superset, Keycloak) have no fixed addresses.
 #
 # Dagster and Airbyte are left out on purpose, matching the ingress policies in
 # their own stacks. Ingestion that calls either one's in-cluster Service fails
@@ -1072,7 +1072,7 @@ open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
 OPEN_METADATA_SERVER_PORT = 8585
 STARROCKS_FE_QUERY_PORT = 9030
 AUTOMATION_COMPONENT = "automation"
-INGESTION_COMPONENT = "ingestion"
+INGESTION_COMPONENTS = ["ingestion", "application"]
 open_metadata_server_egress_rule = k8s_egress.pods_rule(
     {
         "app.kubernetes.io/instance": "open-metadata",
@@ -1130,11 +1130,12 @@ open_metadata_egress_policies = [
             _component_expression("In", [AUTOMATION_COMPONENT]),
             connector_egress_rules,
         ),
-        # Scheduled ingestion. Its exit handler reads the main pod's status and
-        # logs from the Kubernetes API.
+        # Scheduled ingestion, and the applications the server runs in pods of the
+        # same image. The exit handler reads the main pod's status and logs from
+        # the Kubernetes API.
         (
             "ingestion-egress",
-            _component_expression("In", [INGESTION_COMPONENT]),
+            _component_expression("In", INGESTION_COMPONENTS),
             [*connector_egress_rules, kubernetes_api_egress_rule],
         ),
         # Everything else: the server, the OMJob operator, and the Jobs that
@@ -1143,7 +1144,9 @@ open_metadata_egress_policies = [
         # address, so the rules admit the port on the whole VPC less its pods.
         (
             "server-egress",
-            _component_expression("NotIn", [AUTOMATION_COMPONENT, INGESTION_COMPONENT]),
+            _component_expression(
+                "NotIn", [AUTOMATION_COMPONENT, *INGESTION_COMPONENTS]
+            ),
             [
                 k8s_egress.dns_rule(),
                 k8s_egress.public_https_rule(),
