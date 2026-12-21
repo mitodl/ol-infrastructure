@@ -7,6 +7,8 @@ from kubespawner import KubeSpawner
 from tmpauthenticator import TmpAuthenticateHandler, TmpAuthenticator
 from tornado import web
 
+ALLOW_IMAGE_OVERRIDE = os.environ["ALLOW_IMAGE_OVERRIDE"] == "true"
+
 GPU_NODE_AFFINITY_LIST = [
     {
         "matchExpressions": [
@@ -100,15 +102,14 @@ class QueryStringKubeSpawner(KubeSpawner):
             # with query string meaning must be URL encoded i.e.
             # notebook=Assignment_2_Prediction_with_LogReg_%26_CART_%26_XGBoost.ipynb
             notebook = self.handler.get_query_argument("notebook", "")
-            tag = self.handler.get_query_argument("tag", "").lower()
-
-            # needs_gpu indicates whether the user wants a GPU-enabled environment
-            # Its only intended use is to request a GPU when authoring courses
-            needs_gpu = self.handler.get_query_argument("needs_gpu", default=False)
+            # tag references anything in the ECR registry, and needs_gpu puts
+            # the pod on a GPU node, so the Production learner hub ignores both.
+            tag = ""
+            needs_gpu = False
+            if ALLOW_IMAGE_OVERRIDE:
+                tag = self.handler.get_query_argument("tag", "").lower()
+                needs_gpu = self.handler.get_query_argument("needs_gpu", default=False)
             if course in KNOWN_COURSES or tag:
-                # Specifying tag will let you effectively
-                # reference anything in the ECR registry
-                # Is this an issue? If so, we should gate it to QA/CI envs or remove it.
                 self.image = (
                     image_base.format(tag) if tag else image_base.format(course)
                 )

@@ -24,6 +24,8 @@ config:
     domain: authoring.nb.learn.mit.edu
     namespace: jupyter-authoring
     db_name: jupyterhub_authoring
+    # Course authors pick images and GPUs with ?tag= and ?needs_gpu=.
+    allow_image_override: true
     apisix_ingress_class: apache-apisix
     authenticator_class: shared-password
     admin_users:

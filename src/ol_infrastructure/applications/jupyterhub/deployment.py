@@ -65,6 +65,11 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     env_name = f"{stack_info.name}"
     db_name_normalized = base_name.replace("-", "_")
     proxy_port = jupyterhub_deployment_config["proxy_port"]
+    # The learner hub in Production ignores ?tag= and ?needs_gpu=; course
+    # authors on the authoring hub still use them there.
+    allow_image_override = jupyterhub_deployment_config.get(
+        "allow_image_override", stack_info.env_suffix != "production"
+    )
     # The name Fastly reaches APISIX by, once the deployment has a Fastly service.
     origin_domain = (
         jupyterhub_deployment_config["origin_domain"]
@@ -436,7 +441,13 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                                     "key": "DATABASE_URL",
                                 }
                             },
-                        }
+                        },
+                        # The tag and needs_gpu query parameters pick any image
+                        # in the registry and a GPU node, for any logged-in user.
+                        {
+                            "name": "ALLOW_IMAGE_OVERRIDE",
+                            "value": str(allow_image_override).lower(),
+                        },
                     ],
                     "extraFiles": {
                         "mit_learn_svg": {
