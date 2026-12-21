@@ -71,7 +71,6 @@ def vault_secrets(
                 "MAILGUN_SENDER_DOMAIN": ("MAILGUN_SENDER_DOMAIN",),
                 "MAILGUN_URL": ("MAILGUN_URL",),
                 "OPENAI_API_KEY": ("OPENAI_API_KEY",),
-                "POSTHOG_PERSONAL_API_KEY": ("POSTHOG_PERSONAL_API_KEY",),
                 "POSTHOG_PROJECT_API_KEY": ("POSTHOG_PROJECT_API_KEY",),
                 "SECRET_KEY": ("SECRET_KEY",),
                 "SENTRY_DSN": ("SENTRY_DSN",),
