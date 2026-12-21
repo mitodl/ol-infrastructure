@@ -510,6 +510,9 @@ def _make_cronjob(  # noqa: PLR0913
         ),
         spec={
             "schedule": schedule,
+            # The chart hardcodes one operator replica, so scaling the operator
+            # to 0 lasts only until the next upgrade of the Helm release.
+            "suspend": om_config.get_bool("suspend_ingestion", default=False),
             "omJobSpec": {
                 "mainPodSpec": {
                     "image": INGESTION_IMAGE,
