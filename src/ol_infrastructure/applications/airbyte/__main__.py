@@ -217,8 +217,9 @@ airbyte_app_policy_document = {
             "Action": "s3:ListBucket",
             "Resource": f"arn:aws:s3:::{airbyte_bucket_name}",
         },
-        # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>
-        # and tags none of them AirbyteManaged, so scope by name.
+        # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>.
+        # It tags them with awsSecretManager.tags below (OU=data), which other
+        # secrets in the account can carry too, so scope by name, not by tag.
         {
             "Effect": "Allow",
             "Action": [
@@ -732,7 +733,8 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                     "enabled": True,
                     "type": "AWS_SECRET_MANAGER",
                     "awsSecretManager": {
-                        "region": "us-east-1",
+                        # The policy scopes Secrets Manager ARNs to this region.
+                        "region": aws_config.region,
                         "authenticationType": "instanceProfile",
                         "tags": [{"key": "OU", "value": "data"}],
                     },
