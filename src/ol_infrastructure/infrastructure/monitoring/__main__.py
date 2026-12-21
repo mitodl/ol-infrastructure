@@ -1,13 +1,23 @@
 """Monitoring infrastructure resources including SNS topics and S3 buckets."""
 
+import json
+
 from pulumi import (
     ROOT_STACK_RESOURCE,
     Alias,
     Config,
+    Output,
     ResourceOptions,
     export,
 )
-from pulumi_aws import iam, sns
+from pulumi_aws import (
+    cloudwatch,
+    get_caller_identity,
+    get_region,
+    get_regions,
+    iam,
+    sns,
+)
 
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib import pulumi_projects as projects
@@ -72,6 +82,234 @@ export(
         "warning_sns_topic_arn": warning_notifications_sns_topic.arn,
     },
 )
+
+### GuardDuty findings to the notification topics
+#
+# Every enabled region runs its own GuardDuty detector and publishes findings
+# only to that region's default event bus, so each other region forwards its
+# findings to the home region's bus and the routing rules live in one place.
+#
+# Rootly ingests these topics through its CloudWatch alarm sources, which read
+# the SNS message as an alarm. The input transformer shapes each finding into
+# an alarm so the existing routes, urgency rules and escalation policies apply.
+home_region = get_region().region
+aws_account_id = get_caller_identity().account_id
+home_event_bus_arn = f"arn:aws:events:{home_region}:{aws_account_id}:event-bus/default"
+guardduty_finding_pattern = {
+    "source": ["aws.guardduty"],
+    "detail-type": ["GuardDuty Finding"],
+}
+# Page on high severity, and on finding types that mean someone is actively
+# using our credentials or attacking us even when GuardDuty rates them below
+# high (Kali Linux API calls are severity 5).
+guardduty_page_type_prefixes = [
+    "PenTest:",
+    "AttackSequence:",
+    "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration",
+]
+GUARDDUTY_HIGH_SEVERITY = 7
+GUARDDUTY_MEDIUM_SEVERITY = 4
+
+guardduty_forwarding_role = iam.Role(
+    "monitoring-guardduty-finding-forwarding-role",
+    name="guardduty-finding-forwarding",
+    path="/ol-infrastructure/monitoring/",
+    assume_role_policy=json.dumps(
+        {
+            "Version": IAM_POLICY_VERSION,
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {"Service": "events.amazonaws.com"},
+                    "Action": "sts:AssumeRole",
+                    "Condition": {
+                        "StringEquals": {"aws:SourceAccount": aws_account_id}
+                    },
+                }
+            ],
+        }
+    ),
+    tags=aws_config.tags,
+)
+# A managed policy rather than an inline one: the Concourse worker that deploys
+# this stack may create and attach policies but has no iam:PutRolePolicy.
+guardduty_forwarding_policy = iam.Policy(
+    "monitoring-guardduty-finding-forwarding-policy",
+    name="guardduty-finding-forwarding",
+    path="/ol-infrastructure/monitoring/",
+    policy=lint_iam_policy(
+        {
+            "Version": IAM_POLICY_VERSION,
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": "events:PutEvents",
+                    "Resource": home_event_bus_arn,
+                }
+            ],
+        },
+        stringify=True,
+    ),
+    tags=aws_config.tags,
+)
+iam.RolePolicyAttachment(
+    "monitoring-guardduty-finding-forwarding-policy-attachment",
+    role=guardduty_forwarding_role.name,
+    policy_arn=guardduty_forwarding_policy.arn,
+)
+
+for region in get_regions().names:
+    if region == home_region:
+        continue
+    forwarding_rule = cloudwatch.EventRule(
+        f"monitoring-guardduty-findings-forward-{region}",
+        region=region,
+        name="guardduty-findings-forward",
+        description=f"Forward GuardDuty findings to the {home_region} event bus",
+        event_pattern=json.dumps(guardduty_finding_pattern),
+        tags=aws_config.tags,
+    )
+    cloudwatch.EventTarget(
+        f"monitoring-guardduty-findings-forward-{region}-target",
+        region=region,
+        rule=forwarding_rule.name,
+        target_id="home-region-event-bus",
+        arn=home_event_bus_arn,
+        role_arn=guardduty_forwarding_role.arn,
+    )
+
+guardduty_finding_input_paths = {
+    "account": "$.account",
+    "arn": "$.detail.arn",
+    "id": "$.detail.id",
+    "region": "$.region",
+    "severity": "$.detail.severity",
+    "time": "$.time",
+    "title": "$.detail.title",
+    "type": "$.detail.type",
+}
+guardduty_finding_as_alarm = json.dumps(
+    {
+        # The Rootly CloudWatch sources key alerts on the alarm name, so it
+        # carries the finding id: one alert per finding, not one per type.
+        "AlarmName": "GuardDuty <type> <id>",
+        "AlarmArn": "<arn>",
+        "AlarmDescription": "<title>",
+        "AWSAccountId": "<account>",
+        "NewStateValue": "ALARM",
+        "NewStateReason": (
+            "Severity <severity> GuardDuty finding in <region>: <title> "
+            "https://<region>.console.aws.amazon.com/guardduty/home"
+            "?region=<region>#/findings?fId=<id>"
+        ),
+        "StateChangeTime": "<time>",
+        "Region": "<region>",
+        "OldStateValue": "OK",
+        "Trigger": {"MetricName": "GuardDuty <type>", "Namespace": "AWS/GuardDuty"},
+    }
+)
+
+guardduty_page_rule = cloudwatch.EventRule(
+    "monitoring-guardduty-findings-page",
+    name="guardduty-findings-page",
+    description="Page on-call for high-severity and attack GuardDuty findings",
+    event_pattern=json.dumps(
+        {
+            **guardduty_finding_pattern,
+            "detail": {
+                "$or": [
+                    {"severity": [{"numeric": [">=", GUARDDUTY_HIGH_SEVERITY]}]},
+                    {
+                        "type": [
+                            {"prefix": prefix}
+                            for prefix in guardduty_page_type_prefixes
+                        ]
+                    },
+                ]
+            },
+        }
+    ),
+    tags=aws_config.tags,
+)
+guardduty_warning_rule = cloudwatch.EventRule(
+    "monitoring-guardduty-findings-warning",
+    name="guardduty-findings-warning",
+    description="Notify on medium-severity GuardDuty findings that don't page",
+    event_pattern=json.dumps(
+        {
+            **guardduty_finding_pattern,
+            "detail": {
+                "severity": [
+                    {
+                        "numeric": [
+                            ">=",
+                            GUARDDUTY_MEDIUM_SEVERITY,
+                            "<",
+                            GUARDDUTY_HIGH_SEVERITY,
+                        ]
+                    }
+                ],
+                "type": [{"anything-but": {"prefix": guardduty_page_type_prefixes}}],
+            },
+        }
+    ),
+    tags=aws_config.tags,
+)
+
+for tier, rule, topic in (
+    ("critical", guardduty_page_rule, critical_notifications_sns_topic),
+    ("warning", guardduty_warning_rule, warning_notifications_sns_topic),
+):
+    # Replaces the topic's default policy, so it restates the account-owner
+    # statement SNS creates by default before granting EventBridge publish.
+    sns.TopicPolicy(
+        f"monitoring-{tier}-notifications-sns-topic-policy",
+        arn=topic.arn,
+        policy=Output.json_dumps(
+            {
+                "Version": "2008-10-17",
+                "Statement": [
+                    {
+                        "Sid": "AccountOwnerAccess",
+                        "Effect": "Allow",
+                        "Principal": {"AWS": "*"},
+                        "Action": [
+                            "SNS:GetTopicAttributes",
+                            "SNS:SetTopicAttributes",
+                            "SNS:AddPermission",
+                            "SNS:RemovePermission",
+                            "SNS:DeleteTopic",
+                            "SNS:Subscribe",
+                            "SNS:ListSubscriptionsByTopic",
+                            "SNS:Publish",
+                        ],
+                        "Resource": topic.arn,
+                        "Condition": {
+                            "StringEquals": {"AWS:SourceOwner": aws_account_id}
+                        },
+                    },
+                    {
+                        "Sid": "GuardDutyFindingRulePublish",
+                        "Effect": "Allow",
+                        "Principal": {"Service": "events.amazonaws.com"},
+                        "Action": "sns:Publish",
+                        "Resource": topic.arn,
+                        "Condition": {"ArnEquals": {"aws:SourceArn": rule.arn}},
+                    },
+                ],
+            }
+        ),
+    )
+    cloudwatch.EventTarget(
+        f"monitoring-guardduty-findings-{tier}-target",
+        rule=rule.name,
+        target_id=f"{tier}-notifications-topic",
+        arn=topic.arn,
+        input_transformer=cloudwatch.EventTargetInputTransformerArgs(
+            input_paths=guardduty_finding_input_paths,
+            input_template=guardduty_finding_as_alarm,
+        ),
+    )
 
 ### Fastly Logs shippting to S3
 fastly_logging_bucket_name = monitoring_config.get("fastly_logging_bucket_name")
