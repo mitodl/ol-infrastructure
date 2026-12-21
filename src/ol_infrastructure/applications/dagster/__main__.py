@@ -3735,8 +3735,9 @@ dagster_helm_values = {
         "workspace": {
             "enabled": True,
             "servers": [
-                {"host": location["name"].replace("_", "-"), "port": location["port"]}
-                for location in code_locations
+                {"host": deployment["name"], "port": deployment["port"]}
+                for deployments in deployments_by_release.values()
+                for deployment in deployments
             ],
         },
         "replicaCount": 2,
@@ -4062,6 +4063,75 @@ dagster_user_code_cluster_role_binding = kubernetes.rbac.v1.ClusterRoleBinding(
     ],
 )
 
+# The chart's Role lets lakehouse create and patch Jobs and pods, and RBAC can't
+# limit which service account they run as. Jobs are checked as well as pods
+# because a Job's pods are created by the Job controller, not by lakehouse.
+LAKEHOUSE_POD_SPECS = {
+    "jobs": ("batch", "object.spec.template.spec"),
+    "pods": ("", "object.spec"),
+}
+lakehouse_admission_policy_bindings = []
+for resource, (api_group, pod_spec) in LAKEHOUSE_POD_SPECS.items():
+    policy_name = f"{LAKEHOUSE_USER_CODE_RELEASE}-{resource}-service-account"
+    lakehouse_policy = kubernetes.admissionregistration.v1.ValidatingAdmissionPolicy(
+        f"{policy_name}-admission-policy-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=policy_name, labels=k8s_global_labels.model_dump()
+        ),
+        spec=kubernetes.admissionregistration.v1.ValidatingAdmissionPolicySpecArgs(
+            failure_policy="Fail",
+            match_constraints=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+                resource_rules=[
+                    kubernetes.admissionregistration.v1.NamedRuleWithOperationsArgs(
+                        api_groups=[api_group],
+                        api_versions=["*"],
+                        operations=["CREATE", "UPDATE"],
+                        resources=[resource],
+                    )
+                ]
+            ),
+            match_conditions=[
+                kubernetes.admissionregistration.v1.MatchConditionArgs(
+                    name="requested-by-lakehouse",
+                    expression=(
+                        "request.userInfo.username == 'system:serviceaccount:"
+                        f"{dagster_namespace}:{LAKEHOUSE_USER_CODE_RELEASE}'"
+                    ),
+                )
+            ],
+            validations=[
+                kubernetes.admissionregistration.v1.ValidationArgs(
+                    expression=(
+                        f"has({pod_spec}.serviceAccountName) && "
+                        f"{pod_spec}.serviceAccountName == "
+                        f"'{LAKEHOUSE_USER_CODE_RELEASE}'"
+                    ),
+                    message=(
+                        f"{LAKEHOUSE_USER_CODE_RELEASE} may only run {resource} as "
+                        "itself"
+                    ),
+                )
+            ],
+        ),
+    )
+    lakehouse_admission_policy_bindings.append(
+        kubernetes.admissionregistration.v1.ValidatingAdmissionPolicyBinding(
+            f"{policy_name}-admission-policy-binding-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=policy_name, labels=k8s_global_labels.model_dump()
+            ),
+            spec=kubernetes.admissionregistration.v1.ValidatingAdmissionPolicyBindingSpecArgs(
+                policy_name=lakehouse_policy.metadata.name,
+                validation_actions=["Deny"],
+                match_resources=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+                    namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                        match_labels={"kubernetes.io/metadata.name": dagster_namespace}
+                    )
+                ),
+            ),
+        )
+    )
+
 
 def dagster_user_code_helm_release(
     release_name: str, depends_on: list[Resource]
@@ -4124,7 +4194,8 @@ dagster_user_code_releases = [
         depends_on=[dagster_user_code_release, dagster_ml_iam_policy_attachment],
     ),
     dagster_user_code_helm_release(
-        LAKEHOUSE_USER_CODE_RELEASE, depends_on=[dagster_user_code_release]
+        LAKEHOUSE_USER_CODE_RELEASE,
+        depends_on=[dagster_user_code_release, *lakehouse_admission_policy_bindings],
     ),
 ]
 
