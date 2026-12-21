@@ -20,7 +20,6 @@ Key differences from the existing jupyterhub/deployment.py:
 import base64
 import json
 from pathlib import Path
-from typing import Any
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -51,6 +50,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib.apisix_gateway import (
     GATEWAY_NAMESPACE,
     GATEWAY_POD_LABELS,
@@ -301,23 +301,6 @@ _GIT_IDENTITY_SEED_COMMAND = (
     "git config --global --includes user.email >/dev/null || "
     'git config --global user.email "$OL_GIT_USER_EMAIL"; '
 )
-
-
-def _egress_to_pods(
-    namespace: str, pod_labels: dict[str, str], port: int
-) -> dict[str, Any]:
-    """Return a NetworkPolicy egress rule, as Helm values, for one port of some pods."""
-    return {
-        "to": [
-            {
-                "namespaceSelector": {
-                    "matchLabels": {"kubernetes.io/metadata.name": namespace}
-                },
-                "podSelector": {"matchLabels": pod_labels},
-            }
-        ],
-        "ports": [{"port": port, "protocol": "TCP"}],
-    }
 
 
 def provision_jupyterhub_data_deployment(  # noqa: PLR0913
@@ -967,15 +950,15 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "networkPolicy": {
                         "enabled": True,
                         "egress": [
-                            _egress_to_pods(
-                                "starrocks",
+                            k8s_egress.pods_rule(
                                 {"app.kubernetes.io/component": "fe"},
-                                STARROCKS_FE_QUERY_PORT,
+                                [STARROCKS_FE_QUERY_PORT],
+                                namespace="starrocks",
                             ),
-                            _egress_to_pods(
-                                GATEWAY_NAMESPACE,
+                            k8s_egress.pods_rule(
                                 GATEWAY_POD_LABELS,
-                                GATEWAY_HTTPS_CONTAINER_PORT,
+                                [GATEWAY_HTTPS_CONTAINER_PORT],
+                                namespace=GATEWAY_NAMESPACE,
                             ),
                         ],
                     },
