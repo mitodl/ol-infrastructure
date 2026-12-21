@@ -393,6 +393,56 @@ def build_copilot_review(repo: dict[str, Any], repository: github.Repository) ->
     )
 
 
+#: The name GitHub shows for the pre-cutover freeze ruleset this module creates.
+#: Shared with `bin/github-org-inventory`, which reads it back into the data.
+PRE_CUTOVER_FREEZE_RULESET_NAME = "pre-cutover-freeze"
+
+#: Only org owners get through the freeze. NOT `_BYPASS`: the two `pull_request`
+#: teams in it are exactly who the freeze exists to stop, because their bypass on the
+#: org rulesets and on `required-status-checks` lets them merge a PR with no review
+#: and no CI while the repo's Actions are off.
+_FREEZE_BYPASS = [
+    github.RepositoryRulesetBypassActorArgs(
+        actor_type="Team",
+        actor_id=archetypes.TEAM_IDS["odl-engineering-owners"],
+        bypass_mode="always",
+    ),
+]
+
+
+def build_pre_cutover_freeze(
+    repo: dict[str, Any], repository: github.Repository
+) -> None:
+    """Block every update to the default branch except by odl-engineering-owners.
+
+    For a repo stood up ahead of a cutover as a mirror of another one (first use:
+    `learn-frontend`, mirrored from `mit-learn`). Until cutover its `main` must change
+    only through an owner's mirror push. The org rulesets do not hold that on their
+    own: `odl-engineering` and `arbisoft-contractors` bypass them at `pull_request`,
+    so either team can merge a PR into `main` with no review, and with Actions off no
+    check ever reports to stop it.
+
+    The `update` rule covers PR merges as well as pushes, since a merge is an update
+    to the branch. Opt-in with `pre_cutover_freeze: true`; the cutover PR deletes the
+    key, and Pulumi deletes the ruleset with it, so it is not `protect`ed.
+    """
+    if not repo.get(archetypes.PRE_CUTOVER_FREEZE_KEY):
+        return
+
+    name = repo["name"]
+    github.RepositoryRuleset(
+        f"mitodl-repo-pre-cutover-freeze-{name}",
+        name=PRE_CUTOVER_FREEZE_RULESET_NAME,
+        repository=name,
+        target="branch",
+        enforcement="active",
+        bypass_actors=_FREEZE_BYPASS,
+        conditions=_DEFAULT_BRANCH_ONLY,
+        rules=github.RepositoryRulesetRulesArgs(update=True),
+        opts=ResourceOptions(depends_on=[repository]),
+    )
+
+
 #: The name GitHub shows for the Production-tag ruleset this module creates.
 PRODUCTION_TAGS_RULESET_NAME = "production-tags"
 

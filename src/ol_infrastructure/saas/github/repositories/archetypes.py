@@ -258,6 +258,11 @@ STRICT_REQUIRED_CHECKS_KEY = "required_status_checks_strict"
 COPILOT_REVIEW_KEY = "copilot_code_review"
 COPILOT_REVIEW_PARAMETERS = frozenset({"review_draft_pull_requests", "review_on_push"})
 
+#: Temporary per-repo lock on the default branch, for a repo created ahead of a
+#: cutover (a mirror nobody should merge into yet). See `build_pre_cutover_freeze()`
+#: in rulesets.py.
+PRE_CUTOVER_FREEZE_KEY = "pre_cutover_freeze"
+
 
 def _strict_problems(repo: dict[str, Any]) -> list[str]:
     if STRICT_REQUIRED_CHECKS_KEY not in repo:
@@ -298,8 +303,20 @@ def _copilot_review_problems(repo: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _freeze_problems(repo: dict[str, Any]) -> list[str]:
+    if PRE_CUTOVER_FREEZE_KEY not in repo:
+        return []
+    name = repo["name"]
+    if not isinstance(repo[PRE_CUTOVER_FREEZE_KEY], bool):
+        return [f"{name}: {PRE_CUTOVER_FREEZE_KEY} must be a bool"]
+    if repo[PRE_CUTOVER_FREEZE_KEY] and repo.get("archived"):
+        return [f"{name}: archived repos cannot carry rulesets"]
+    return []
+
+
 def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
-    """Fail on `required_status_checks_strict` or `copilot_code_review` data that lies.
+    """Fail on `required_status_checks_strict`, `copilot_code_review` or
+    `pre_cutover_freeze` data that lies.
 
     Both are read with `bool()` in rulesets.py, so a typo there does not crash. It
     gives the wrong answer quietly instead. `review_on_pusj: true` would be dropped
@@ -315,6 +332,7 @@ def _check_ruleset_options(fleet: list[dict[str, Any]]) -> None:
     for repo in fleet:
         problems.extend(_strict_problems(repo))
         problems.extend(_copilot_review_problems(repo))
+        problems.extend(_freeze_problems(repo))
     if problems:
         message = "fleet data carries invalid ruleset options:\n  " + "\n  ".join(
             problems

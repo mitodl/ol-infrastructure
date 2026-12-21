@@ -150,3 +150,17 @@ def test_copilot_review_ignores_inherited_org_rulesets(
     )
     rulesets = [_listed(5, tool.COPILOT_REVIEW_RULESET_NAME, "Organization")]
     assert tool._copilot_review(None, "repo", rulesets) is None
+
+
+def test_pre_cutover_freeze_reads_back_from_our_ruleset() -> None:
+    assert tool._pre_cutover_freeze([_listed(6, tool.PRE_CUTOVER_FREEZE_RULESET_NAME)])
+
+
+def test_pre_cutover_freeze_ignores_other_and_inherited_rulesets() -> None:
+    assert not tool._pre_cutover_freeze(
+        [
+            _listed(7, "baseline-default-branch", "Organization"),
+            _listed(8, tool.PRE_CUTOVER_FREEZE_RULESET_NAME, "Organization"),
+            _listed(9, tool.REQUIRED_CHECKS_RULESET_NAME),
+        ]
+    )
