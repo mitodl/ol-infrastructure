@@ -1,0 +1,30 @@
+---
+_custom_properties:
+  tier: standard
+_excluded_environments: 1
+_has_branch_protection: false
+_pushed_at: '2026-12-21T15:05:08Z'
+_ruleset_count: 1
+_visibility: public
+allow_merge_commit: false
+allow_rebase_merge: false
+allow_squash_merge: true
+archetype: application
+description: The MIT Learn frontend (Next.js), split out of mitodl/mit-learn
+has_discussions: false
+has_projects: true
+merge_commit_message: PR_TITLE
+merge_commit_title: MERGE_MESSAGE
+name: learn-frontend
+pre_cutover_freeze: true
+required_status_checks:
+- ci-gate
+- prek
+squash_merge_commit_message: COMMIT_MESSAGES
+squash_merge_commit_title: COMMIT_OR_PR_TITLE
+teams:
+  arbisoft-contractors: push
+  odl-engineering: push
+  odl-engineering-owners: admin
+  owners-mit-learn: push
+web_commit_signoff_required: false
