@@ -431,7 +431,10 @@ airbyte_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     "airbyte-vault-k8s-auth-backend-role",
     role_name="airbyte",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    # Only the Vault Secrets Operator's service account (OLVaultK8SResources
+    # names it <application_name>-vault). Connector pods run arbitrary images in
+    # this namespace and must not be able to log in to Vault.
+    bound_service_account_names=["airbyte-vault"],
     bound_service_account_namespaces=[airbyte_namespace],
     token_policies=[airbyte_server_vault_policy.name],
 )
