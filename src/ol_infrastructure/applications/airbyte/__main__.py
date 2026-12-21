@@ -1025,10 +1025,133 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
     ),
 )
 
+# Airbyte's built-in auth is off, so its server answers every request it gets,
+# and APISIX was the only thing checking who asked. Without a NetworkPolicy any
+# pod in the cluster reaches airbyte-airbyte-server-svc:8001 directly: a
+# Dagster run pod, or an OpenMetadata test-connection pod fetching a URL a user
+# supplied. Temporal, the workload API and the manifest server are just as
+# open. This admits traffic from Airbyte's own pods (server, worker, launcher,
+# cron and the connector pods they start) and from the gateway to the server,
+# and refuses everything else. Kubelet probes come from the node, which
+# NetworkPolicy always admits. Dagster reaches Airbyte through the gateway
+# (api_host_domain).
+#
+# OpenMetadata's Airbyte ingestion (substructure/open_metadata,
+# scripts/airbyte_metadata.py) calls the server Service directly, and it is left
+# out on purpose, as it is from the Dagster webserver policy: OpenMetadata runs
+# test-connection workflows that fetch URLs a user supplies, under the same
+# service account, so admitting its pods admits whoever can drive OpenMetadata.
+# That ingestion fails until it reads Airbyte through the gateway.
+airbyte_server_port = 8001
+kubernetes.networking.v1.NetworkPolicy(
+    f"airbyte-namespace-ingress-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="airbyte-namespace-ingress",
+        namespace=airbyte_namespace,
+        labels=k8s_global_labels,
+    ),
+    spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(),
+        policy_types=["Ingress"],
+        ingress=[
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs()
+                    )
+                ],
+            ),
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={"kubernetes.io/metadata.name": "operations"}
+                        ),
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                            match_labels={
+                                "app.kubernetes.io/name": "apache-apisix",
+                                "app.kubernetes.io/component": "gateway",
+                            }
+                        ),
+                    )
+                ],
+                ports=[
+                    kubernetes.networking.v1.NetworkPolicyPortArgs(
+                        port=airbyte_server_port
+                    )
+                ],
+            ),
+        ],
+    ),
+)
+
+# A custom connector definition names any image, and Airbyte runs it as a
+# connector pod with whatever entrypoint the image has. The December 2026
+# attacker used that to run alpine with a shell and read the connector configs.
+# The connector builder runs a user-written manifest that fetches any URL from
+# inside the cluster. The gateway refuses both on either host. Definitions that
+# already exist keep syncing, because the worker calls the server inside the
+# namespace, not through the gateway. Updating a definition's version stays
+# allowed: SourceDefinitionUpdate and DestinationDefinitionUpdate change only
+# the tag, not the repository. actor_definitions/update takes a new image name,
+# so it is refused. notifications/try and try_webhook make the server POST to a
+# webhook URL the caller names, from inside the cluster, so they are refused
+# as well.
+airbyte_connector_definition_deny_plugin = OLApisixPluginConfig(
+    name="fault-injection",
+    config={
+        "abort": {
+            "http_status": 403,
+            "body": "Custom connector definitions and the connector builder "
+            "are disabled on this Airbyte instance.\n",
+        }
+    },
+)
+airbyte_connector_definition_deny_priority = 20
+
 # APISix route configuration
 airbyte_apisix_route = OLApisixRoute(
     f"airbyte-apisix-route-{stack_info.env_suffix}",
     route_configs=[
+        OLApisixRouteConfig(
+            route_name="airbyte-deny-connector-definitions",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_web_domain, airbyte_api_domain],
+            paths=[
+                "/api/v1/source_definitions/create_custom*",
+                "/api/v1/destination_definitions/create_custom*",
+                "/api/v1/actor_definitions/*",
+                "/api/v1/declarative_source_definitions/*",
+                "/api/v1/connector_builder_projects/*",
+                "/api/v1/connector_builder_assist/*",
+                "/api/v1/notifications/try*",
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_connector_definition_deny_plugin],
+        ),
+        # The public API creates custom definitions under
+        # /workspaces/{workspaceId}/definitions/{sources,destinations,
+        # declarative_sources}. A path can only end in a wildcard, so the
+        # workspace id segment is matched by expression.
+        OLApisixRouteConfig(
+            route_name="airbyte-deny-public-api-definitions",
+            priority=airbyte_connector_definition_deny_priority,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_web_domain, airbyte_api_domain],
+            paths=["/api/public/v1/workspaces/*"],
+            exprs=[
+                {
+                    "subject": {"scope": "Path"},
+                    "op": "RegexMatch",
+                    "value": "^/api/public/v1/workspaces/[^/]+/definitions(/|$)",
+                }
+            ],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=airbyte_server_port,
+            plugins=[airbyte_connector_definition_deny_plugin],
+        ),
         # Web interface with OIDC authentication
         OLApisixRouteConfig(
             route_name="airbyte-web",
@@ -1037,7 +1160,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_web_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=8001,
+            backend_service_port=airbyte_server_port,
             plugins=[
                 OLApisixPluginConfig(
                     **airbyte_oidc_resources.get_full_oidc_plugin_config(
@@ -1054,7 +1177,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_api_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=8001,
+            backend_service_port=airbyte_server_port,
             plugins=[
                 OLApisixPluginConfig(
                     name="basic-auth",
