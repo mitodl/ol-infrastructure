@@ -617,18 +617,35 @@ class TestWorkloadIdentityPools:
             OLGCPOIDCProviderConfig.model_validate(provider | {"allowed_subjects": []})
 
     @pytest.mark.parametrize(
-        ("provider_id", "subject", "error"),
+        ("member", "level", "error"),
         [
-            ("data-ci", DAGSTER_SUBJECT, None),
-            ("data-ci", "system:serviceaccount:dagster:other", "allowed_subjects"),
-            ("data-cl", DAGSTER_SUBJECT, "does not declare"),
+            ("1/eks-workloads/data-ci", "account", None),
+            ("1/eks-workloads/data-ci", "project", None),
+            ("1/eks-workloads/data-cl", "account", "does not declare"),
+            ("1/eks-workload/data-ci", "account", "does not declare"),
+            ("1/eks-workload/data-ci", "project", "does not declare"),
+            # Another project's pool is not this config's to check.
+            ("2/eks-workload/data-ci", "account", None),
         ],
     )
-    def test_binding_must_name_an_allowed_subject(self, provider_id, subject, error):
+    @pytest.mark.parametrize(
+        "subject", [DAGSTER_SUBJECT, "system:serviceaccount:dagster:other"]
+    )
+    def test_binding_must_name_an_allowed_subject(self, member, level, error, subject):
         # A binding the provider's condition refuses would fail only at exchange.
+        project_number, pool_id, provider_id = member.split("/")
+        principal = (
+            f"principal://iam.googleapis.com/projects/{project_number}/locations/"
+            f"global/workloadIdentityPools/{pool_id}/subject/{provider_id}::{subject}"
+        )
+        if error is None and subject != DAGSTER_SUBJECT and project_number == "1":
+            error = "allowed_subjects"
+        role = "roles/iam.workloadIdentityUser"
+
         def build():
             OLGCPProjectConfig(
                 project_id="test-project",
+                project_number="1",
                 labels=valid_labels(),
                 service_accounts=[
                     OLGCPServiceAccountConfig(
@@ -636,16 +653,18 @@ class TestWorkloadIdentityPools:
                         display_name="x",
                         iam_members=[
                             OLGCPServiceAccountIAMMemberConfig(
-                                role="roles/iam.workloadIdentityUser",
-                                member=(
-                                    "principal://iam.googleapis.com/projects/1/"
-                                    "locations/global/workloadIdentityPools/"
-                                    f"eks-workloads/subject/{provider_id}::{subject}"
-                                ),
+                                role=role, member=principal
                             )
-                        ],
+                        ]
+                        if level == "account"
+                        else [],
                     )
                 ],
+                project_iam_members=[
+                    OLGCPProjectIAMMemberConfig(role=role, member=principal)
+                ]
+                if level == "project"
+                else [],
                 workload_identity_pools=[
                     OLGCPWorkloadIdentityPoolConfig(
                         pool_id="eks-workloads",

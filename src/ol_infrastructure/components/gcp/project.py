@@ -59,9 +59,9 @@ from ol_infrastructure.lib.ol_types import GCPBase
 RECAPTCHA_SERVICE = "recaptchaenterprise.googleapis.com"
 RECAPTCHA_ADMIN_ROLE = "roles/recaptchaenterprise.admin"
 # A principal from a pool whose provider maps google.subject to
-# "<provider_id>::" + assertion.sub. Groups: pool, provider, sub.
+# "<provider_id>::" + assertion.sub. Groups: project number, pool, provider, sub.
 FEDERATED_SUBJECT_MEMBER = re.compile(
-    r"principal://iam\.googleapis\.com/projects/\d+/locations/global/"
+    r"principal://iam\.googleapis\.com/projects/(\d+)/locations/global/"
     r"workloadIdentityPools/([^/]+)/subject/([^:]+)::(.+)"
 )
 
@@ -347,27 +347,41 @@ class OLGCPProjectConfig(GCPBase):
             for provider in pool.oidc_providers
         }
         configured_pools = {pool.pool_id for pool in self.workload_identity_pools}
-        for account in self.service_accounts:
-            for grant in account.iam_members:
-                match = FEDERATED_SUBJECT_MEMBER.fullmatch(grant.member)
-                if not match:
-                    continue
-                pool_id, provider_id, subject = match.groups()
-                if pool_id not in configured_pools:
-                    continue
-                if (pool_id, provider_id) not in allowed:
+        grants = [
+            (account.account_id, grant.member)
+            for account in self.service_accounts
+            for grant in account.iam_members
+        ] + [
+            ("project_iam_members", grant.member) for grant in self.project_iam_members
+        ]
+        for holder, member in grants:
+            match = FEDERATED_SUBJECT_MEMBER.fullmatch(member)
+            if not match:
+                continue
+            project_number, pool_id, provider_id, subject = match.groups()
+            if pool_id not in configured_pools:
+                # A pool in another project is not ours to check. One in this
+                # project that is not declared here is a typo.
+                if project_number == self.project_number:
                     msg = (
-                        f"{account.account_id} binds {subject} through provider "
-                        f"{provider_id}, which pool {pool_id} does not declare"
+                        f"{holder} binds {subject} through pool {pool_id}, which "
+                        f"{self.project_id} does not declare"
                     )
                     raise ValueError(msg)
-                if subject not in allowed[pool_id, provider_id]:
-                    msg = (
-                        f"{account.account_id} binds {subject} through "
-                        f"{pool_id}/{provider_id}, whose allowed_subjects are "
-                        f"{sorted(allowed[pool_id, provider_id])}"
-                    )
-                    raise ValueError(msg)
+                continue
+            if (pool_id, provider_id) not in allowed:
+                msg = (
+                    f"{holder} binds {subject} through provider "
+                    f"{provider_id}, which pool {pool_id} does not declare"
+                )
+                raise ValueError(msg)
+            if subject not in allowed[pool_id, provider_id]:
+                msg = (
+                    f"{holder} binds {subject} through "
+                    f"{pool_id}/{provider_id}, whose allowed_subjects are "
+                    f"{sorted(allowed[pool_id, provider_id])}"
+                )
+                raise ValueError(msg)
         return self
 
 
