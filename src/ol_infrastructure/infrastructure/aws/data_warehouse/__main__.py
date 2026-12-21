@@ -134,6 +134,12 @@ data_landing_zone_bucket = OLBucket(
 )
 warehouse_buckets.append(data_landing_zone_bucket)
 warehouse_dbs = []
+noncurrent_days_overrides: dict[str, int] = (
+    data_warehouse_config.get_object("noncurrent_version_expiration_days") or {}
+)
+if unknown_stages := set(noncurrent_days_overrides) - set(DATA_LAKE_STAGES):
+    msg = f"noncurrent_version_expiration_days names unknown stages: {unknown_stages}"
+    raise ValueError(msg)
 for data_stage in DATA_LAKE_STAGES:
     lake_storage_bucket = OLBucket(
         f"ol_data_lake_s3_bucket_{data_stage}",
@@ -159,8 +165,13 @@ for data_stage in DATA_LAKE_STAGES:
             # its full-rebuild churn keeps refilling the window: at 90 days
             # mart and dimensional production held 33.6 and 30.3 TB of Standard
             # storage against ~0.4 TB current each (2026-09-20).
-            noncurrent_version_expiration_days=(
-                90 if data_stage in UNREBUILDABLE_DATA_LAKE_STAGES else 30
+            #
+            # A stack can lengthen a stage's window with
+            # data_warehouse:noncurrent_version_expiration_days, e.g. to hold
+            # versions as incident evidence.
+            noncurrent_version_expiration_days=noncurrent_days_overrides.get(
+                data_stage,
+                90 if data_stage in UNREBUILDABLE_DATA_LAKE_STAGES else 30,
             ),
             server_side_encryption_enabled=True,
             kms_key_id=s3_kms_key["arn"],
