@@ -26,8 +26,9 @@ from ol_infrastructure.substructure.keycloak.client_policies import (
 )
 
 JUPYTERHUB_CLIENT_ID = "ol-learn-jupyterhub-client"
-# The gateway asks for "openid email" and the hub's authenticators read no
-# gateway headers, so the tokens carry only sub (basic) and email.
+# The gateway asks for "openid email". The learner hub's tmp authenticator
+# reads the access token's email; the authoring hub reads no gateway headers.
+# So the tokens carry only sub (basic) and email.
 JUPYTERHUB_DEFAULT_SCOPES = ["basic", "email"]
 
 

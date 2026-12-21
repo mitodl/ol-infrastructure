@@ -12,6 +12,7 @@ config:
     origin_domain: origin-nb.rc.learn.mit.edu
     namespace: jupyter
     db_name: jupyterhub
+    olapps_issuer: https://sso-qa.ol.mit.edu/realms/olapps
     apisix_ingress_class: apache-apisix
     admin_users:
     - "admin"
