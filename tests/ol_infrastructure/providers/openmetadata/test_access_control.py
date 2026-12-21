@@ -564,8 +564,10 @@ def test_every_user_keeps_organization_policy_and_loses_alert_reads() -> None:
 
 def test_only_admins_define_what_runs_an_ingestion_pod() -> None:
     # Owning a service through a team must not let a user point a test
-    # connection or a pipeline at an arbitrary host. Trigger stays with the
-    # stewards' DataStewardPolicy.
+    # connection or a pipeline at an arbitrary host. Stewards get Trigger from
+    # DataStewardPolicy, which the server seeds (DataStewardPolicy-TriggerRule
+    # in openmetadata-service's json/data/policy) and this repo doesn't
+    # declare, so all this test can hold is that nothing here denies it.
     assert "AdminOnlyConnectionsPolicy" in ORGANIZATION_POLICIES
     policy = next(
         spec for spec in POLICIES if spec.name == "AdminOnlyConnectionsPolicy"

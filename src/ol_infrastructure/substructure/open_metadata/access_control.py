@@ -13,8 +13,9 @@ No realm role maps to Admin; admins come from initialAdmins.  The claim
 replaces the roles a user holds at login, and the team-keycloak-sync job
 applies the same mapping every hour, so roles assigned in the UI to anyone but
 an admin or a user with no Keycloak account do not survive the next run.  On
-top of their own roles every user inherits DataConsumer and OrganizationPolicy
-from the Organization team, and a team's members inherit its defaultRoles.
+top of their own roles every user inherits the DataConsumer role and the
+ORGANIZATION_POLICIES below from the Organization team, and a team's members
+inherit its defaultRoles.
 
 DataEngineer and DataContributor are the custom roles the claim names.  They
 grant only what DataConsumer does not: DataConsumer already lets everyone
