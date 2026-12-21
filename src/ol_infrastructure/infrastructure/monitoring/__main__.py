@@ -131,9 +131,12 @@ guardduty_forwarding_role = iam.Role(
     ),
     tags=aws_config.tags,
 )
-iam.RolePolicy(
-    "monitoring-guardduty-finding-forwarding-role-policy",
-    role=guardduty_forwarding_role.id,
+# A managed policy rather than an inline one: the Concourse worker that deploys
+# this stack may create and attach policies but has no iam:PutRolePolicy.
+guardduty_forwarding_policy = iam.Policy(
+    "monitoring-guardduty-finding-forwarding-policy",
+    name="guardduty-finding-forwarding",
+    path="/ol-infrastructure/monitoring/",
     policy=lint_iam_policy(
         {
             "Version": IAM_POLICY_VERSION,
@@ -147,6 +150,12 @@ iam.RolePolicy(
         },
         stringify=True,
     ),
+    tags=aws_config.tags,
+)
+iam.RolePolicyAttachment(
+    "monitoring-guardduty-finding-forwarding-policy-attachment",
+    role=guardduty_forwarding_role.name,
+    policy_arn=guardduty_forwarding_policy.arn,
 )
 
 for region in get_regions().names:
