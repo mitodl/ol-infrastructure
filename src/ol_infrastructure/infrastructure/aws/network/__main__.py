@@ -457,12 +457,13 @@ audit_logs_config = Config("vpc_audit_logs")
 if audit_logs_config.get_bool("enabled"):
     aws_account_id = get_caller_identity().account_id
     audit_logs_bucket_name = f"ol-vpc-audit-logs-{stack_info.env_suffix}"
-    # Delivery for both log types runs as delivery.logs.amazonaws.com. Declaring
-    # its grant here keeps the policy AWS would otherwise attach on its own out
-    # of drift. Flow logs write under AWSLogs/aws-account-id=<id>/ (Hive-style)
+    # Delivery for both log types runs as delivery.logs.amazonaws.com. AWS
+    # attaches a grant like this itself when a caller that can write the bucket
+    # policy creates a flow log, so it is declared here to keep the policy in
+    # Pulumi. Flow logs write under AWSLogs/aws-account-id=<id>/ (Hive-style)
     # and Resolver under AWSLogs/<id>/, so the grant covers AWSLogs/.
     log_delivery_principal = {"Service": "delivery.logs.amazonaws.com"}
-    log_delivery_source_arn = {"aws:SourceArn": f"arn:aws:logs:*:{aws_account_id}:*"}
+    log_delivery_condition = {"StringEquals": {"aws:SourceAccount": aws_account_id}}
     audit_logs_bucket_arn = f"arn:aws:s3:::{audit_logs_bucket_name}"
     audit_logs_bucket = OLBucket(
         audit_logs_bucket_name,
@@ -492,13 +493,10 @@ if audit_logs_config.get_bool("enabled"):
                             "Principal": log_delivery_principal,
                             "Action": "s3:PutObject",
                             "Resource": f"{audit_logs_bucket_arn}/AWSLogs/*",
-                            "Condition": {
-                                "StringEquals": {
-                                    "aws:SourceAccount": aws_account_id,
-                                    "s3:x-amz-acl": "bucket-owner-full-control",
-                                },
-                                "ArnLike": log_delivery_source_arn,
-                            },
+                            # No s3:x-amz-acl condition: Resolver's documented
+                            # grant has none, and BucketOwnerEnforced ignores
+                            # ACLs anyway.
+                            "Condition": log_delivery_condition,
                         },
                         {
                             "Sid": "AWSLogDeliveryAclCheck",
@@ -506,10 +504,7 @@ if audit_logs_config.get_bool("enabled"):
                             "Principal": log_delivery_principal,
                             "Action": ["s3:GetBucketAcl", "s3:ListBucket"],
                             "Resource": audit_logs_bucket_arn,
-                            "Condition": {
-                                "StringEquals": {"aws:SourceAccount": aws_account_id},
-                                "ArnLike": log_delivery_source_arn,
-                            },
+                            "Condition": log_delivery_condition,
                         },
                     ],
                 }

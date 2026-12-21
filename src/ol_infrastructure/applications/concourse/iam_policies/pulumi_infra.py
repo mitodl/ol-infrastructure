@@ -126,6 +126,8 @@ policy_definition = {
                 "ec2:DeleteSecurityGroup",
                 "ec2:DeleteSnapshot",
                 "ec2:DeleteSubnet",
+                # Tag changes on an aws:ec2/flowLog are a DeleteTags + CreateTags.
+                "ec2:DeleteTags",
                 "ec2:DeleteVolume",
                 "ec2:DeleteVpc",
                 "ec2:DeleteVpcEndpoints",
