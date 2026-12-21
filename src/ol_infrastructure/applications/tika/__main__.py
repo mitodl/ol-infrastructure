@@ -61,8 +61,9 @@ cluster_stack = make_stack_reference(projects.EKS, f"{cluster_name}.{stack_info.
 setup_k8s_provider(kubeconfig=cluster_stack.require_output("kube_config"))
 
 # Load X-Access-Token from secrets. Learn's and the platform's stacks for an
-# environment read the same file, and each bakes the token into its own route,
-# so a rotation needs both the pulumi-tika and pulumi-tika-platform pipelines.
+# environment read the same file, and each writes it into its own Secret and
+# consumer, so a rotation needs both the pulumi-tika and pulumi-tika-platform
+# pipelines.
 x_access_token = read_yaml_secrets(Path(f"tika/tika.{stack_info.env_suffix}.yaml"))[
     "x_access_token"
 ]
