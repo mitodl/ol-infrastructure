@@ -1,3 +1,7 @@
+from ol_infrastructure.infrastructure.monitoring.s3_data_events import (
+    ARCHIVE_BUCKET_NAME,
+    TRAIL_NAME,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     EKS_DEVELOPER_USERNAMES,
     IAM_POLICY_VERSION,
@@ -88,6 +92,14 @@ policy_definition = {
                 "cloudfront:GetResponseHeadersPolicy",
                 "cloudfront:ListTagsForResource",
                 "cloudfront:UpdateDistribution",
+                # Reads for the S3 data-events trail; its writes are scoped to
+                # that trail below.
+                "cloudtrail:DescribeTrails",
+                "cloudtrail:GetEventSelectors",
+                "cloudtrail:GetInsightSelectors",
+                "cloudtrail:GetTrail",
+                "cloudtrail:GetTrailStatus",
+                "cloudtrail:ListTags",
                 "cloudwatch:DeleteAlarms",
                 "cloudwatch:DescribeAlarms",
                 "cloudwatch:ListTagsForResource",
@@ -518,6 +530,29 @@ policy_definition = {
                 "transfer:UpdateUser",
             ],
             "Resource": "*",
+        },
+        {
+            # The S3 data-events trail in infrastructure/monitoring, and only
+            # that trail, so no other stack can change what the account's other
+            # trails record. No StopLogging or DeleteTrail: a stack that could
+            # stop the trail could also hide what it did.
+            "Effect": "Allow",
+            "Action": [
+                "cloudtrail:AddTags",
+                "cloudtrail:CreateTrail",
+                "cloudtrail:PutEventSelectors",
+                "cloudtrail:RemoveTags",
+                "cloudtrail:StartLogging",
+                "cloudtrail:UpdateTrail",
+            ],
+            "Resource": f"arn:aws:cloudtrail:*:*:trail/{TRAIL_NAME}",
+        },
+        {
+            # Object Lock can't be turned off once on, so only the trail's
+            # archive bucket gets it.
+            "Effect": "Allow",
+            "Action": "s3:PutBucketObjectLockConfiguration",
+            "Resource": f"arn:aws:s3:::{ARCHIVE_BUCKET_NAME}",
         },
         {
             "Effect": "Allow",

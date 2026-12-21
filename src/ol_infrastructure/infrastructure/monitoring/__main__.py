@@ -22,6 +22,9 @@ from pulumi_aws import (
 )
 
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
+from ol_infrastructure.infrastructure.monitoring.s3_data_events import (
+    create_s3_data_events_trail,
+)
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.ol_types import AWSBase
@@ -745,6 +748,14 @@ iam.RolePolicyAttachment(
     "ol-fastly-access-logs-role-permissions",
     policy_arn=fastly_logging_iam_policy.arn,
     role=fastly_logging_iam_role.name,
+)
+
+s3_data_events_trail = create_s3_data_events_trail(
+    bucket_names=monitoring_config.require_object("s3_data_events_buckets"),
+    retention_days=monitoring_config.require_int("s3_data_events_retention_days"),
+    region=home_region,
+    account_id=aws_account_id,
+    aws_config=aws_config,
 )
 
 export(

@@ -6,6 +6,8 @@ with advanced audit logging features, lifecycle rules, and intelligent tiering f
 cost optimization.
 """
 
+from typing import Literal
+
 import pulumi
 from pulumi import Output
 from pulumi_aws import s3
@@ -218,6 +220,20 @@ class S3BucketConfig(AWSBase):
             "(RFC 12711 storage audit, 2026-08-31)."
         ),
     )
+    object_lock_mode: Literal["COMPLIANCE", "GOVERNANCE"] | None = Field(
+        default=None,
+        description=(
+            "Turn on S3 Object Lock with this default retention mode. Object Lock "
+            "can only be turned on when the bucket is created, so setting this on "
+            "an existing bucket replaces it. In COMPLIANCE mode no one, root "
+            "included, can delete or overwrite an object version until its "
+            "retention ends, and a bucket holding such versions cannot be deleted."
+        ),
+    )
+    object_lock_retention_days: int | None = Field(
+        default=None,
+        description="Default retention, in days, for new object versions.",
+    )
     cors_rules: list[s3.BucketCorsConfigurationCorsRuleArgs] | None = Field(
         default=None,
         description="CORS configuration rules for the bucket.",
@@ -390,6 +406,33 @@ class S3BucketConfig(AWSBase):
         return self
 
     @model_validator(mode="after")
+    def check_object_lock(self) -> "S3BucketConfig":
+        """Require a retention period and versioning with Object Lock.
+
+        S3 rejects a default retention without a period, and Object Lock keeps
+        versions, so a bucket that suspends versioning cannot hold locks.
+        """
+        if self.object_lock_mode is None:
+            if self.object_lock_retention_days is not None:
+                error_message = "object_lock_retention_days needs object_lock_mode"
+                raise ValueError(error_message)
+            return self
+        if self.object_lock_retention_days is None or (
+            self.object_lock_retention_days < 1
+        ):
+            error_message = "object_lock_mode needs object_lock_retention_days >= 1"
+            raise ValueError(error_message)
+        versioned = (
+            self.versioning_status == "Enabled"
+            if self.versioning_status is not None
+            else self.versioning_enabled
+        )
+        if not versioned:
+            error_message = "object_lock_mode needs versioning Enabled"
+            raise ValueError(error_message)
+        return self
+
+    @model_validator(mode="after")
     def check_noncurrent_version_expiration(self) -> "S3BucketConfig":
         """Reject a noncurrent-version expiry that cannot do what it says.
 
@@ -443,6 +486,7 @@ class OLBucket(pulumi.ComponentResource):
 
     bucket_v2: s3.Bucket
     bucket_versioning: s3.BucketVersioning | None = None
+    bucket_object_lock: s3.BucketObjectLockConfiguration | None = None
     bucket_acl: s3.BucketAcl | None = None
     bucket_public_access_block: s3.BucketPublicAccessBlock | None = None
     bucket_logging: s3.BucketLogging | None = None
@@ -484,6 +528,8 @@ class OLBucket(pulumi.ComponentResource):
             f"{name}-bucket",
             bucket=config.bucket_name,  # Use the explicit bucket_name if provided
             force_destroy=config.force_destroy,
+            # None rather than False, so buckets without a lock show no diff.
+            object_lock_enabled=True if config.object_lock_mode else None,
             tags=merged_tags,
             opts=child_opts,
         )
@@ -507,6 +553,21 @@ class OLBucket(pulumi.ComponentResource):
                     status="Enabled"
                 ),
                 opts=child_opts,
+            )
+
+        if config.object_lock_mode:
+            self.bucket_object_lock = s3.BucketObjectLockConfiguration(
+                f"{name}-object-lock",
+                bucket=self.bucket_v2.id,
+                rule=s3.BucketObjectLockConfigurationRuleArgs(
+                    default_retention=s3.BucketObjectLockConfigurationRuleDefaultRetentionArgs(
+                        mode=config.object_lock_mode,
+                        days=config.object_lock_retention_days,
+                    )
+                ),
+                opts=child_opts.merge(
+                    pulumi.ResourceOptions(depends_on=self.bucket_versioning)
+                ),
             )
 
         # Conditionally create BucketAcl
