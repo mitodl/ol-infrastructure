@@ -355,15 +355,33 @@ node_role_session_except_cluster_auth = [
 # A call through a VPC endpoint logs the caller's private address, which a VPC
 # in another account can share. The account that owns the endpoint tells ours
 # apart, and the caller can't set it.
-not_through_our_endpoint = [
-    {"vpcEndpointAccountId": [{"exists": False}]},
-    {"vpcEndpointAccountId": [{"anything-but": aws_account_id}]},
-]
+not_through_our_endpoint = [{"exists": False}, {"anything-but": aws_account_id}]
 service_account_token_exchange = {
     "eventSource": ["sts.amazonaws.com"],
     "eventName": ["AssumeRoleWithWebIdentity"],
     "userIdentity": {"identityProvider": [{"prefix": eks_oidc_provider_prefix}]},
 }
+
+
+def event_pattern_json(pattern: dict[str, Any]) -> str:
+    """Serialize an event pattern, refusing one PutRule would reject.
+
+    ``aws events test-event-pattern`` accepts patterns past PutRule's length
+    limit, so only a deploy would otherwise find out.
+
+    :param pattern: The event pattern.
+    :returns: The compact JSON pattern.
+    :rtype: str
+    """
+    max_event_pattern_length = 2048
+    serialized = json.dumps(pattern, separators=(",", ":"))
+    if len(serialized) > max_event_pattern_length:
+        msg = (
+            f"Event pattern is {len(serialized)} characters, over EventBridge's"
+            f" {max_event_pattern_length}"
+        )
+        raise ValueError(msg)
+    return serialized
 
 
 def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
@@ -373,18 +391,16 @@ def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
     :returns: The JSON event pattern.
     :rtype: Output[str]
     """
-    callers = [
-        {**session, **endpoint}
-        for session in sessions
-        for endpoint in not_through_our_endpoint
-    ]
+    # EventBridge rejects an $or with fewer than two branches.
+    callers = {"$or": list(sessions)} if len(sessions) > 1 else sessions[0]
     return in_vpc_or_aws_sources.apply(
-        lambda sources: json.dumps(
+        lambda sources: event_pattern_json(
             {
                 **cloudtrail_api_call,
                 "detail": {
                     "sourceIPAddress": [{"anything-but": {"wildcard": sources}}],
-                    "$or": callers,
+                    "vpcEndpointAccountId": not_through_our_endpoint,
+                    **callers,
                 },
             }
         )
@@ -509,7 +525,7 @@ cloudtrail_page_rules = [
             "monitoring-workload-role-iam-change",
             name="workload-role-iam-change",
             description="Page on IAM changes attempted by EKS workload or node roles",
-            event_pattern=json.dumps(
+            event_pattern=event_pattern_json(
                 {
                     **cloudtrail_api_call,
                     "detail": {
