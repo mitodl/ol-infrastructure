@@ -613,6 +613,16 @@ def test_only_admins_define_what_runs_an_ingestion_pod() -> None:
     }
     for service in services:
         assert rules[service] == ("deny", {"Create", "Delete", "EditAll"})
+    # A team owner's deny rules reach every caller outside the team, bots
+    # included, so the ingestion bot writing a pipeline's status or logs on a
+    # team-owned service would be denied without the exemption.
+    conditions = {rule.condition for rule in policy.rules}
+    assert len(conditions) == 1
+    condition = conditions.pop()
+    assert condition is not None
+    assert condition.startswith("!hasAnyRole(")
+    for role in ("DefaultBotRole", "IngestionBotRole", "ApplicationBotRole"):
+        assert f"'{role}'" in condition
 
 
 def test_glossary_sync_bot_reaches_only_the_glossary() -> None:

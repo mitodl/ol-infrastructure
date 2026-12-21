@@ -67,6 +67,32 @@ _SERVICE_RESOURCES: list[str] = [
     "storageService",
 ]
 
+# The roles OpenMetadata 2.1.2 seeds for bots (json/data/role/*Bot*Role.json).
+# Bots skip their own teams' policies, but when a team owns the resource the
+# server still applies that team's deny rules, up through Organization, to any
+# caller outside the team (SubjectContext.getPolicies), bots included. No rule
+# function tests whether the caller is a bot (isBotUser() tests the resource),
+# and the seeded bots carry only their own role, so name them all. The bots
+# this repo creates get DefaultBotRole from the server. A bot role added
+# upstream fails closed: that bot gets 403 on team-owned resources.
+_BOT_ROLES: list[str] = [
+    "ApplicationBotImpersonationRole",
+    "ApplicationBotRole",
+    "AutoClassificationBotRole",
+    "BotImpersonationRole",
+    "BotNonAdminImpersonationRole",
+    "DataQualityBotRole",
+    "DefaultBotRole",
+    "GovernanceBotRole",
+    "IngestionBotRole",
+    "LineageBotRole",
+    "ProfilerBotRole",
+    "QualityBotRole",
+    "ScimBotRole",
+    "UsageBotRole",
+]
+_NOT_A_BOT = "!hasAnyRole({})".format(", ".join(f"'{role}'" for role in _BOT_ROLES))
+
 POLICIES: list[OpenMetadataPolicySpec] = [
     # The default policies give everyone ViewAll on every resource, and an
     # alert's Slack webhook URL lets anyone who has it post to the alert
@@ -135,6 +161,7 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                     "connections."
                 ),
                 effect="deny",
+                condition=_NOT_A_BOT,
                 resources=["workflow"],
                 operations=["All"],
             ),
@@ -145,6 +172,7 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                     "on the bot's user, which only admins can edit."
                 ),
                 effect="deny",
+                condition=_NOT_A_BOT,
                 resources=["bot"],
                 operations=["All"],
             ),
@@ -152,6 +180,7 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                 name="AdminOnlyConnectionsPolicy-Services",
                 description="Deny creating, changing or deleting a service.",
                 effect="deny",
+                condition=_NOT_A_BOT,
                 resources=_SERVICE_RESOURCES,
                 operations=["Create", "Delete", "EditAll"],
             ),
@@ -162,6 +191,7 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                     "pipeline."
                 ),
                 effect="deny",
+                condition=_NOT_A_BOT,
                 resources=["ingestionPipeline"],
                 # An Automator pipeline is created with its own operation
                 # (IngestionPipelineResource.getOperationForPipelineType).
@@ -180,6 +210,7 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                     "Deny installing, configuring, deploying or removing an app."
                 ),
                 effect="deny",
+                condition=_NOT_A_BOT,
                 resources=["app"],
                 operations=["Create", "Delete", "Deploy", "EditAll"],
             ),
