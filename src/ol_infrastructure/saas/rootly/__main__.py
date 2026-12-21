@@ -153,7 +153,9 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
 # opened another. So the Critical source deduplicates by key on AlarmArn. That
 # is the same value as the native external identifier, so a real alarm's
 # alerts keep their identity. Key on the ARN, never the alarm name: a name is
-# not unique across regions or accounts.
+# not unique across regions or accounts, which is why
+# https://github.com/mitodl/ol-infrastructure/pull/5259 removed the earlier
+# AlarmName key.
 #
 # The Warning source keeps native handling (deduplicate_alerts_by_key set to
 # False rather than omitted, because dropping the input leaves a previously
