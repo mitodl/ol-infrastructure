@@ -240,3 +240,4 @@ config:
   # 100" timeout logs, which name this pool directly.
   dagster:event_log_pool_size: 50
   dagster:event_log_max_overflow: 100
+  dagster:network_policies_enabled: true

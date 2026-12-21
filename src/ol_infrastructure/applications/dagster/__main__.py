@@ -4092,6 +4092,150 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
     opts=ResourceOptions(depends_on=[dagster_helm_release, dagster_user_code_release]),
 )
 
+# Run workers execute code-location code, so anything that can launch a run (the
+# webserver's GraphQL API checks no token; only the APISIX route does) runs code as
+# the dagster-user-code service account. Without a NetworkPolicy any pod in the
+# cluster, and any run worker, can reach the webserver, the code servers and
+# pgbouncer. These policies admit traffic only from the components that need it.
+# Kubelet probes come from the node, which NetworkPolicy always admits.
+CODE_SERVER_PORTS = {location["name"]: location["port"] for location in code_locations}
+if dagster_config.get_bool("network_policies_enabled"):
+
+    def _peer(
+        component_labels: dict[str, str], namespace: str | None = None
+    ) -> kubernetes.networking.v1.NetworkPolicyPeerArgs:
+        """Select pods by label, in this namespace unless one is named.
+
+        :param component_labels: Pod labels the peer must carry.
+        :param namespace: Namespace of the peer; the stack's own when omitted.
+        :returns: A NetworkPolicy peer.
+        :rtype: kubernetes.networking.v1.NetworkPolicyPeerArgs
+        """
+        return kubernetes.networking.v1.NetworkPolicyPeerArgs(
+            namespace_selector=(
+                kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels={"kubernetes.io/metadata.name": namespace}
+                )
+                if namespace
+                else None
+            ),
+            pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels=component_labels
+            ),
+        )
+
+    webserver_peer = _peer({"component": "dagster-webserver"})
+    daemon_peer = _peer({"component": "dagster-daemon"})
+
+    def _network_policy(
+        name: str,
+        pod_labels: dict[str, str],
+        ingress: list[kubernetes.networking.v1.NetworkPolicyIngressRuleArgs],
+    ) -> kubernetes.networking.v1.NetworkPolicy:
+        """Declare an ingress-only NetworkPolicy in the Dagster namespace.
+
+        :param name: Policy name.
+        :param pod_labels: Labels of the pods the policy protects.
+        :param ingress: The rules admitting traffic; everything else is denied.
+        :returns: The policy.
+        :rtype: kubernetes.networking.v1.NetworkPolicy
+        """
+        return kubernetes.networking.v1.NetworkPolicy(
+            f"{name}-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=name,
+                namespace=dagster_namespace,
+                labels=k8s_global_labels.model_dump(),
+            ),
+            spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+                pod_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels=pod_labels
+                ),
+                policy_types=["Ingress"],
+                ingress=ingress,
+            ),
+        )
+
+    # The webserver serves GraphQL without authentication, so only the gateway
+    # that enforces OIDC may reach it, plus the OpenMetadata ingestion job that
+    # reads asset metadata over GraphQL (substructure/open_metadata,
+    # scripts/dagster_metadata.py). Run workers, the daemon and the code servers
+    # never call it. Nothing scrapes it: the ServiceMonitors cover pgbouncer and
+    # the SQL exporter only.
+    _network_policy(
+        "dagster-webserver-ingress",
+        {"component": "dagster-webserver"},
+        [
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    _peer(
+                        {
+                            "app.kubernetes.io/name": "apache-apisix",
+                            "app.kubernetes.io/component": "gateway",
+                        },
+                        namespace="operations",
+                    ),
+                    _peer(
+                        {
+                            "app.kubernetes.io/name": "openmetadata",
+                            "app.kubernetes.io/component": "ingestion",
+                        },
+                        namespace="open-metadata",
+                    ),
+                ],
+                ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=3000)],
+            )
+        ],
+    )
+
+    # Code servers take gRPC from the webserver (repository and sensor reads) and
+    # the daemon (ticks, backfills, run launches). Run and step workers load the
+    # code in-process and are deliberately not admitted: they run arbitrary
+    # asset code, and a code server executes whatever a caller asks of it.
+    _network_policy(
+        "dagster-code-server-ingress",
+        {
+            "app.kubernetes.io/name": "dagster-user-deployments",
+            "component": "user-deployments",
+        },
+        [
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[webserver_peer, daemon_peer],
+                ports=[
+                    kubernetes.networking.v1.NetworkPolicyPortArgs(port=port)
+                    for port in CODE_SERVER_PORTS.values()
+                ],
+            )
+        ],
+    )
+
+    # Every Dagster pod in the namespace (webserver, daemon, run and step
+    # workers) talks to the database through pgbouncer; Alloy scrapes the
+    # exporter sidecar's metrics port.
+    _network_policy(
+        "dagster-pgbouncer-ingress",
+        {"component": "pgbouncer"},
+        [
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    kubernetes.networking.v1.NetworkPolicyPeerArgs(
+                        pod_selector=kubernetes.meta.v1.LabelSelectorArgs()
+                    )
+                ],
+                ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=5432)],
+            ),
+            kubernetes.networking.v1.NetworkPolicyIngressRuleArgs(
+                from_=[
+                    _peer(
+                        {"app.kubernetes.io/name": "alloy-metrics"},
+                        namespace="grafana",
+                    )
+                ],
+                ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=9127)],
+            ),
+        ],
+    )
+
 # The second replica of a multi-replica code server only helps if both are
 # never evicted together. Without a budget, a drain (Karpenter consolidation or
 # drift, an ASG instance refresh through NTH) can take both down, and while the
