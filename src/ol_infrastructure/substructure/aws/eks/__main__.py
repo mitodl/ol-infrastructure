@@ -183,6 +183,41 @@ cert_manager_clusterissuer_resources = kubernetes.yaml.v2.ConfigGroup(
     ),
 )
 
+# Node launch templates already set the IMDS hop limit to 1, so a pod cannot
+# fetch a token. This keeps pods off IMDS even if a node is launched at hop 2.
+# The Admin tier is evaluated before namespace NetworkPolicies, so no
+# allow-all egress policy can reopen it, and traffic it does not match falls
+# through unchanged. hostNetwork pods are never subject to it.
+kubernetes.apiextensions.CustomResource(
+    f"{cluster_name}-deny-pod-imds-cluster-network-policy",
+    api_version="networking.k8s.aws/v1alpha1",
+    kind="ClusterNetworkPolicy",
+    metadata={"name": "deny-pod-imds", "labels": k8s_global_labels},
+    spec={
+        "tier": "Admin",
+        "priority": 10,
+        "subject": {
+            "namespaces": {
+                "matchExpressions": [
+                    {
+                        "key": "kubernetes.io/metadata.name",
+                        "operator": "NotIn",
+                        "values": ["kube-system"],
+                    }
+                ]
+            }
+        },
+        "egress": [
+            {
+                "name": "deny-imds",
+                "action": "Deny",
+                "to": [{"networks": ["169.254.169.254/32"]}],
+            }
+        ],
+    },
+    opts=ResourceOptions(provider=k8s_provider),
+)
+
 ############################################################
 # Install the vantage k8s agent
 ############################################################
