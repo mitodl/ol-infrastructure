@@ -22,9 +22,14 @@ def create_ses_smtp_key(stack_info: StackInfo) -> iam.AccessKey:
         ``ses_smtp_password_v4`` the password.
     :rtype: iam.AccessKey
     """
-    # Every environment shares one AWS account, so one stack owns the identity.
+    # Every environment shares one AWS account, so one stack owns the identity and
+    # leaves it in place if the resource is ever removed.
     if stack_info.env_suffix == "production":
-        ses.EmailIdentity("keycloak-ses-sender", email=STAFF_REALM_SENDER)
+        ses.EmailIdentity(
+            "keycloak-ses-sender",
+            email=STAFF_REALM_SENDER,
+            opts=ResourceOptions(retain_on_delete=True),
+        )
 
     # No tags: Concourse's role has no iam:TagUser. The path is one it can manage.
     user = iam.User(

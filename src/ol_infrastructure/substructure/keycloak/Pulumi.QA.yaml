@@ -2,6 +2,7 @@
 secretsprovider: awskms://alias/infrastructure-secrets-qa
 encryptedkey: AQICAHi7xhTkB8tf1ObyPMxDhODJja4Mn4jyIo32zZVlOiZPFgETHpUoPHq8nk5V5ShbAMblAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM/6mAXRBgS3I1VQlGAgEQgDvak3BSMtx3oePo+tc1MB9+b7JL+Wg0mkYgtcnDSE4lKh8a2pyC0F5r1SnrCk07qeE5X+ILCCVeKXMxMA==
 config:
+  aws:region: us-east-1
   keycloak:client_id:
     secure: v1:BkWbaZVoElrjHJm7:Ti69EMKQfvYtLDcrKJZTankVy12gSw==
   keycloak:client_secret:
