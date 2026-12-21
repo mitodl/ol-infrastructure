@@ -102,7 +102,8 @@ k8s_global_labels = K8sAppLabels(
 
 tika_k8s_domain = tika_config.require("k8s_domain")
 
-# Create Kubernetes secret for X-Access-Token
+# The X-Access-Token, as the ApisixConsumer below reads it. The ingress
+# controller takes a key-auth consumer's key from the Secret's `key` field.
 tika_access_token_secret = kubernetes.core.v1.Secret(
     f"tika-access-token-secret-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -111,11 +112,35 @@ tika_access_token_secret = kubernetes.core.v1.Secret(
         labels=k8s_global_labels | {"ol.mit.edu/application": "tika"},
     ),
     string_data={
-        "x-access-token": x_access_token,
+        "key": x_access_token,
     },
     opts=ResourceOptions(
         delete_before_replace=True,
     ),
+)
+
+# The route used to compare the token in a serverless-pre-function, which put
+# it in the ApisixRoute spec where anything allowed to list routes could read
+# it. A key-auth consumer keeps it in the Secret. APISIX names the consumer
+# "<namespace>_<name>" (apisix-ingress-controller's ComposeConsumerName).
+tika_consumer_name = "tika"
+tika_consumer_username = f"{tika_namespace}_{tika_consumer_name}"
+tika_apisix_consumer = kubernetes.apiextensions.CustomResource(
+    f"tika-apisix-consumer-{stack_info.env_suffix}",
+    api_version="apisix.apache.org/v2",
+    kind="ApisixConsumer",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=tika_consumer_name,
+        namespace=tika_namespace,
+        labels=k8s_global_labels | {"ol.mit.edu/application": "tika"},
+    ),
+    spec={
+        "ingressClassName": tika_config.get("apisix_ingress_class") or "apache-apisix",
+        "authParameter": {
+            "keyAuth": {"secretRef": {"name": "tika-access-token"}},
+        },
+    },
+    opts=ResourceOptions(depends_on=[tika_access_token_secret]),
 )
 
 # How long one parse may run. A scanned PDF's OCR takes about 6.7s a page, so
@@ -325,8 +350,8 @@ def tika_release(
         ),
     )
 
-    # Both Tikas take the same X-Access-Token, validated in a
-    # serverless-pre-function, so a client needs only the host changed.
+    # Both Tikas take the same X-Access-Token, the key of the tika consumer, so a
+    # client needs only the host changed.
     OLApisixRoute(
         name=f"{name}-apisix-route-{stack_info.env_suffix}",
         k8s_namespace=namespace,
@@ -345,25 +370,18 @@ def tika_release(
                 # client or Tika ends a slow parse, not the gateway.
                 timeout_read=f"{tika_gateway_timeout_seconds}s",
                 plugins=[
-                    # Use serverless-pre-function to validate X-Access-Token header
-                    # This is simpler than request-validation and more flexible
                     OLApisixPluginConfig(
-                        name="serverless-pre-function",
+                        name="key-auth",
                         config={
-                            "phase": "access",
-                            "functions": [
-                                f"""
-return function(conf, ctx)
-    local core = require("apisix.core")
-    local token = core.request.header(ctx, "X-Access-Token")
-    local expected = "{x_access_token}"
-    if not token or token ~= expected then
-        return 401, {{error = "Unauthorized"}}
-    end
-end
-                                """.strip()
-                            ],
+                            "header": "X-Access-Token",
+                            "hide_credentials": True,
                         },
+                    ),
+                    # key-auth accepts any consumer's key in the cluster, e.g.
+                    # learn-ai's canvas agent; only Tika's own may pass here.
+                    OLApisixPluginConfig(
+                        name="consumer-restriction",
+                        config={"whitelist": [tika_consumer_username]},
                     ),
                 ],
                 hosts=[k8s_domain],
@@ -380,7 +398,7 @@ end
         ],
         opts=ResourceOptions(
             delete_before_replace=True,
-            depends_on=[helm_release, tika_access_token_secret],
+            depends_on=[helm_release, tika_apisix_consumer],
         ),
     )
 
