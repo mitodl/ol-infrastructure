@@ -511,8 +511,8 @@ def _high_availability_values(ha: ApisixHighAvailability) -> dict[str, Any]:
             # The chart adds an 80% memory target unless this is falsy. The
             # VPA holds the memory request near observed usage, so that ratio
             # sits at the target by construction, and per-pod memory is a
-            # baseline set by worker count (workerProcesses: auto, one per
-            # node vCPU), which more replicas cannot lower: the HPA pins at
+            # baseline set by worker count (see workerProcesses in
+            # _nginx_values), which more replicas cannot lower: the HPA pins at
             # maxReplicas. Memory belongs to the VPA; the HPA scales on CPU.
             "targetMemoryUtilizationPercentage": 0,
         },
@@ -636,8 +636,15 @@ def _nginx_values(env_suffix: str) -> dict[str, Any]:
     # OLApisixOIDCConfig.oidc_session_cookie_name.
     session_cookie_name = mit_learn_session_cookie_name(env_suffix)
     return {
-        "workerProcesses": "auto",
-        "enableCPUAffinity": True,
+        # "auto" means one worker per NODE vCPU (the pod has no CPU limit), and
+        # each worker carries a ~100MB baseline, so per-pod memory followed the
+        # instance type: 16 workers / ~1.5GB on a 16-vCPU node at <0.3 cores
+        # of use. Fixed so memory is the same wherever the pod lands; the CPU
+        # HPA adds pods long before 4 workers saturate.
+        "workerProcesses": "4",
+        # worker_cpu_affinity auto binds worker i to CPU i, so with a fixed
+        # count every APISIX pod on a node would share CPUs 0-3.
+        "enableCPUAffinity": False,
         "workerConnections": "10620",
         # Counts OIDC login restarts per Keycloak session_state;
         # see oidc_gateway_pre_function_plugin.
