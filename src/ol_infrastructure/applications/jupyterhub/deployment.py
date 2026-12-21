@@ -521,7 +521,10 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                             "effect": "NoSchedule",
                         }
                     ],
-                    "allowPrivilegeEscalation": True,
+                    # Notebooks run learner code. The course images build on
+                    # docker-stacks, which installs sudo but grants it to no one,
+                    # and run as uid 1000, so nothing needs setuid.
+                    "allowPrivilegeEscalation": False,
                     "cmd": [
                         "jupyterhub-singleuser",
                     ],
