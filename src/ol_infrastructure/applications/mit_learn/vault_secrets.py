@@ -90,6 +90,13 @@ def vault_secrets(
                 "SENTRY_DSN": ("sentry_dsn",),
                 "STATUS_TOKEN": ("django_status_token",),
                 "UNSUBSCRIBE_SECRET_KEY": ("unsubscribe_secret_key",),
+                # Earlier keys that still verify the unsubscribe links in emails
+                # already sent; those tokens never expire. mit-learn parses this
+                # with literal_eval, so it has to be a list, empty when unset.
+                "UNSUBSCRIBE_SECRET_KEY_FALLBACKS": Template(
+                    '{{ get .Secrets "unsubscribe_secret_key_fallbacks"'
+                    " | default list | toJson }}"
+                ),
                 "YOUTUBE_DEVELOPER_KEY": ("youtube_developer_key",),
             },
         ),
