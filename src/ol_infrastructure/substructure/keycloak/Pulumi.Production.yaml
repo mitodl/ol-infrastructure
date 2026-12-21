@@ -107,7 +107,7 @@ config:
   keycloak_realm:ol-platform-engineering-airbyte-client-secret:
     secure: v1:42oJ4V/C57IFfqlA:WxNL/KSF8dVjoSx+B755qRwquzsawxMYXfpbAI0gHf7k6GEHD701RocWeX6zdt+U
   keycloak_realm:ol-platform-engineering-dagster-client-secret:
-    secure: v1:r4drRDC08ppZP7oF:LIYIGuIWCRKyCAG0mcaVU4Te1LpN/MtylDiO2FYfYR1Iq8OcahRcoT2hU5CzvO8Y
+    secure: v1:C+7XYAtDA0etvLjc:ojxKPCrvNWSvHvxHyDWFP5qEo+7+5L3/5wD+6skmETR2hBoc78vx3iN3/CGZyCOr7P9pfjLmGSCWXv5KNotHGkSKXpngyc+cFG842AwAnUv6se92i7q8T/85h9RrC4W83U/9UHER
   keycloak_realm:ol-platform-engineering-leek-client-secret:
     secure: v1:q+CCXORqwpNWS3PZ:7JaJVv9GrEnLVR+dnRg1Y7RGJtVTKz1Q5zWNAZ5x44012mdmZm0C4Lr+P2a4mcxT
   keycloak_realm:ol-platform-engineering-grafana-client-secret:
@@ -115,7 +115,7 @@ config:
   keycloak_realm:ol-platform-engineering-grafana-redirect-uris: ["https://mitolproduction.grafana.net/login/generic_oauth"]
   keycloak_realm:ol-platform-engineering-grafana-web-origins: ["https://mitolproduction.grafana.net"]
   keycloak_realm:ol-data-platform-superset-client-secret:
-    secure: v1:LTpB1a4pNAAm04uf:1IqPnuHcO78FzzwhML/wLgP2IzoW2GEvmjipQtm5fXGW2qV9Snw9CUYP9qFGfdMZ
+    secure: v1:4qh//fUNc+wlk+ox:N5Nxl/If1twZje1phBkUy7UPIbSDg4H81vIALayT/5eXctMJwwyh212l97BgVYMQaDf6ULOuQx60WYJv6cXCXNwNLckCA8KcA05iJpYc1mOLm6ThfbHYaHAc5w0VKoR9t8xw2ET/
   keycloak_realm:ol-data-platform-openmetadata-client-secret:
     secure: v1:U19XJ1SgglbFMWWn:HXqzyUdQhqOPDWROVnnB21BkPoNO4ac+xkRhEVpD4zTqb8hzwYckjgH1UbXtAIww
   keycloak_realm:session_secret:
@@ -201,3 +201,4 @@ config:
     - authentication_type: BEARER
       authentication_token:
         secure: v1:kDZRbqo76iCYpTGk:VVakUHhcGzUjZteFp/P7xAqRGTopj7TySAOCnoHIMJrCqFCFTc9/c6HJttaDlWdB22+UxfyuxCk=
+  keycloak_realm:openmetadata-clients-enabled: false
