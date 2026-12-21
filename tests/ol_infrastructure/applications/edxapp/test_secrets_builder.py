@@ -129,10 +129,10 @@ class TestBuildBaseGeneralSecretsDict:
             lms_domain="mitx.example.com",
         )
 
-        # mitx should have canvas token, email, and SAML
+        # mitx should have canvas token and SAML, and no SMTP login
         assert "CANVAS_ACCESS_TOKEN" in secrets
-        assert "EMAIL_HOST_USER" in secrets
-        assert "EMAIL_HOST_PASSWORD" in secrets
+        assert "EMAIL_HOST_USER" not in secrets
+        assert "EMAIL_HOST_PASSWORD" not in secrets
         assert "SOCIAL_AUTH_SAML_SP_PRIVATE_KEY" in secrets
 
     def test_mitxonline_specific_secrets(self, mock_stack_info_mitxonline):
@@ -223,7 +223,7 @@ class TestApplyDeploymentSecretOverrides:
         result = _apply_deployment_secret_overrides("mitx", base)
 
         assert "CANVAS_ACCESS_TOKEN" in result
-        assert "EMAIL_HOST_USER" in result
+        assert "EMAIL_HOST_USER" not in result
 
     def test_xpro_overrides(self):
         """Test xpro-specific overrides."""

@@ -114,8 +114,8 @@ def _apply_deployment_secret_overrides(
         secrets["CANVAS_ACCESS_TOKEN"] = '{{ get .Secrets "canvas_access_token" }}'
         secrets["YOUTUBE_API_KEY"] = '{{ get .Secrets "youtube_api_key" }}'
 
-    # xpro and mitx share email configuration
-    if env_prefix in ("xpro", "mitx"):
+    # Every other deployment sends through SES with its pod's IAM role
+    if env_prefix == "xpro":
         secrets["EMAIL_HOST_USER"] = '{{ get .Secrets "email_username" }}'
         secrets["EMAIL_HOST_PASSWORD"] = '{{ get .Secrets "email_password" }}'
 
