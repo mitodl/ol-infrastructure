@@ -4,8 +4,9 @@ import pulumi_keycloak as keycloak
 from pulumi import Input, ResourceOptions
 
 ONE_DAY_SECONDS = 86400
-# Login events are purged after this. Admin events are kept until deleted:
-# no realm here sets adminEventsExpiration.
+# Login events are purged after this. Admin event expiry is the realm
+# attribute adminEventsExpiration, which RealmEvents does not manage; while it
+# is unset, admin events are kept until deleted.
 LOGIN_EVENTS_EXPIRATION_SECONDS = 90 * ONE_DAY_SECONDS
 
 
