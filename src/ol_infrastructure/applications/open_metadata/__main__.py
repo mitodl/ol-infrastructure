@@ -42,6 +42,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     cached_image_uri,
@@ -1054,6 +1055,115 @@ open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
     lambda pem: hashlib.sha256(base64.b64decode(_pem_to_der_b64(pem))).hexdigest()[:32]
 )
 
+# The December 2026 attacker used OpenMetadata's test-connection workflows, which
+# fetch a URL the caller supplies, to reach the Dagster webserver and other
+# services inside the cluster. These policies let each pod out to what it needs
+# and to public HTTPS, and to nothing else private: no other namespace, no node
+# metadata service. Public hosts stay reachable on 443, because a NetworkPolicy
+# can't match hostnames and the connectors' hosts (AWS, Trino, Superset,
+# Keycloak) have no fixed addresses.
+#
+# Dagster and Airbyte are left out on purpose, matching the ingress policies in
+# their own stacks. Ingestion that calls either one's in-cluster Service fails
+# until it goes through their gateway hosts instead.
+#
+# Policies add up, so the server policy's selector has to exclude the pods the
+# narrower ones select.
+OPEN_METADATA_SERVER_PORT = 8585
+STARROCKS_FE_QUERY_PORT = 9030
+AUTOMATION_COMPONENT = "automation"
+INGESTION_COMPONENT = "ingestion"
+open_metadata_server_egress_rule = k8s_egress.pods_rule(
+    {
+        "app.kubernetes.io/instance": "open-metadata",
+        "app.kubernetes.io/name": "openmetadata",
+    },
+    [OPEN_METADATA_SERVER_PORT],
+)
+connector_egress_rules = [
+    k8s_egress.dns_rule(),
+    k8s_egress.public_https_rule(),
+    open_metadata_server_egress_rule,
+    k8s_egress.pods_rule(
+        {"app.kubernetes.io/component": "fe"},
+        [STARROCKS_FE_QUERY_PORT],
+        namespace="starrocks",
+    ),
+]
+kubernetes_api_egress_rule = k8s_egress.kubernetes_api_rule(
+    data_vpc["k8s_service_subnet_cidr"]
+)
+
+
+def _component_expression(
+    operator: str, components: list[str]
+) -> kubernetes.meta.v1.LabelSelectorArgs:
+    return kubernetes.meta.v1.LabelSelectorArgs(
+        match_expressions=[
+            kubernetes.meta.v1.LabelSelectorRequirementArgs(
+                key="app.kubernetes.io/component",
+                operator=operator,
+                values=components,
+            )
+        ]
+    )
+
+
+open_metadata_egress_policies = [
+    kubernetes.networking.v1.NetworkPolicy(
+        f"open-metadata-{policy_name}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"open-metadata-{policy_name}",
+            namespace=open_metadata_namespace,
+            labels=k8s_global_labels,
+        ),
+        spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+            pod_selector=pod_selector,
+            policy_types=["Egress"],
+            egress=egress_rules,
+        ),
+    )
+    for policy_name, pod_selector, egress_rules in (
+        # Test-connection and other automation workflows, run on request.
+        (
+            "automation-egress",
+            _component_expression("In", [AUTOMATION_COMPONENT]),
+            connector_egress_rules,
+        ),
+        # Scheduled ingestion. Its exit handler reads the main pod's status and
+        # logs from the Kubernetes API.
+        (
+            "ingestion-egress",
+            _component_expression("In", [INGESTION_COMPONENT]),
+            [*connector_egress_rules, kubernetes_api_egress_rule],
+        ),
+        # Everything else: the server, the OMJob operator, and the Jobs that
+        # configure the server and clean up OMJobs. The database is in the
+        # applications VPC and OpenSearch in the data VPC. Neither has a fixed
+        # address, so the rules admit the port on the whole VPC less its pods.
+        (
+            "server-egress",
+            _component_expression("NotIn", [AUTOMATION_COMPONENT, INGESTION_COMPONENT]),
+            [
+                k8s_egress.dns_rule(),
+                k8s_egress.public_https_rule(),
+                kubernetes_api_egress_rule,
+                open_metadata_server_egress_rule,
+                k8s_egress.vpc_rule(
+                    apps_vpc["cidr"],
+                    [DEFAULT_POSTGRES_PORT],
+                    except_cidrs=apps_vpc["k8s_pod_subnet_cidrs"],
+                ),
+                k8s_egress.vpc_rule(
+                    data_vpc["cidr"],
+                    [DEFAULT_HTTPS_PORT],
+                    except_cidrs=data_vpc["k8s_pod_subnet_cidrs"],
+                ),
+            ],
+        ),
+    )
+]
+
 # Install the openmetadata helm chart
 # https://github.com/mitodl/ol-infrastructure/issues/2680
 open_metadata_application = kubernetes.helm.v3.Release(
@@ -1429,6 +1539,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             open_metadata_llm_policy_attachment,
             open_metadata_assets_policy_attachment,
             *connector_secrets,
+            *open_metadata_egress_policies,
         ],
     ),
 )
