@@ -996,9 +996,11 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
 # would verify here. The key lives in this stack's state, encrypted with the
 # stack's KMS key. Replacing it invalidates every token the server has issued:
 # run `./bootstrap/openmetadata-ops.sh regenerate-bot-tokens --skip-current` in
-# the server pod, then re-run the substructure stack so secret-openmetadata/<bot>
-# picks the new tokens up. The chart has no checksum annotation for this Secret,
-# so a later key replacement also needs a rollout restart of the Deployment.
+# the server pod once it serves the new key, then `pulumi up --refresh` the
+# substructure stack, which reads the bot tokens only on refresh, so
+# secret-openmetadata/<bot> picks the new ones up. The chart has no checksum
+# annotation for this Secret, so a later key replacement also needs a rollout
+# restart of the Deployment.
 open_metadata_jwt_key = tls.PrivateKey(
     f"open-metadata-{stack_info.name}-jwt-signing-key",
     algorithm="RSA",
