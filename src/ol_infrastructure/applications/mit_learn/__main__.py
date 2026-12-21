@@ -171,8 +171,14 @@ qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
 # Rotation counter for every Qdrant database API key this stack manages. It is part of
 # both the Pulumi resource name and the key's name, so raising it makes the next
 # `pulumi up` create the new keys (and update the Vault secrets that hold them) before
-# the old keys are deleted. Stack config `mitlearn:qdrant_key_generation` overrides it.
-qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation") or 2
+# the old keys are deleted. 2 is the baseline; stack config
+# `mitlearn:qdrant_key_generation` overrides it, so set it to 3 or higher to rotate.
+_configured_qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation")
+qdrant_key_generation = (
+    2
+    if _configured_qdrant_key_generation is None
+    else _configured_qdrant_key_generation
+)
 qdrant_key_tag = f"g{qdrant_key_generation}"
 qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
     f"mitlearn-qdrant-api-key-{stack_info.env_suffix}-{qdrant_key_tag}",
