@@ -55,7 +55,10 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
-from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
+from ol_infrastructure.lib.aws.eks_helper import (
+    irsa_service_account_annotations,
+    setup_k8s_provider,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
@@ -776,11 +779,9 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             "serviceAccount": {
                 "create": True,
                 "name": airbyte_service_account_name,
-                "annotations": {
-                    "eks.amazonaws.com/role-arn": airbyte_trust_role.role.arn.apply(
-                        lambda arn: f"{arn}"
-                    ),
-                },
+                "annotations": irsa_service_account_annotations(
+                    airbyte_trust_role.role.arn
+                ),
             },
             "webapp": {
                 "enabled": False,

@@ -29,6 +29,36 @@ def eks_client() -> Any:
 # so each instance selects its own GatewayClass by this label.
 GATEWAY_CLASS_LABEL = "ol.mit.edu/gateway-controller"
 
+# Without the token-expiration annotation the pod identity webhook gives IRSA
+# web identity tokens 86400 seconds, so a token copied out of a pod can be
+# exchanged for role credentials for a day. kubelet rewrites the projected
+# token at 80% of its lifetime, so a client that re-reads the token file when it
+# refreshes credentials (the default web identity provider in the AWS SDKs does)
+# needs nothing from the workload.
+IRSA_TOKEN_EXPIRATION_SECONDS = 3600
+# The webhook also reads this annotation from the pod, where it overrides the
+# service account's. Use it on pods whose service account we don't own, e.g. an
+# EKS add-on's.
+IRSA_TOKEN_EXPIRATION_ANNOTATIONS = {
+    "eks.amazonaws.com/token-expiration": str(IRSA_TOKEN_EXPIRATION_SECONDS),
+}
+
+
+def irsa_service_account_annotations(
+    role_arn: pulumi.Input[str],
+) -> dict[str, pulumi.Input[str]]:
+    """Build the annotations that bind a ServiceAccount to an IAM role via IRSA.
+
+    :param role_arn: ARN of the IAM role the ServiceAccount's pods assume.
+    :returns: The role ARN and token lifetime annotations.
+    :rtype: dict[str, pulumi.Input[str]]
+    """
+    return {
+        "eks.amazonaws.com/role-arn": role_arn,
+        **IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
+    }
+
+
 # The "nginx2root" chain uses a use-after-free in the kernel's SCTP send path to go
 # from code execution in a container to root on the node. Nothing we run speaks
 # SCTP, and its module loads on demand at the first SCTP socket, so never let it

@@ -46,6 +46,7 @@ from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     cached_image_uri,
     check_cluster_namespace,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
@@ -1349,9 +1350,9 @@ open_metadata_application = kubernetes.helm.v3.Release(
             "serviceAccount": {
                 "create": True,
                 "name": open_metadata_service_account_name,
-                "annotations": {
-                    "eks.amazonaws.com/role-arn": open_metadata_irsa_role.role.arn,
-                },
+                "annotations": irsa_service_account_annotations(
+                    open_metadata_irsa_role.role.arn
+                ),
             },
             # The chart defaults omjobOperator to 256Mi/128Mi, which is well under
             # what this actually uses. Measured on data-production over 7 days to

@@ -40,6 +40,7 @@ from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     ecr_image_uri,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
@@ -818,11 +819,9 @@ superset_chart = kubernetes.helm.v3.Release(
             "serviceAccount": {
                 "create": True,
                 "name": "superset",
-                "annotations": {
-                    "eks.amazonaws.com/role-arn": superset_app.irsa_role.arn.apply(
-                        lambda arn: f"{arn}"
-                    ),
-                },
+                "annotations": irsa_service_account_annotations(
+                    superset_app.irsa_role.arn
+                ),
             },
             # Disable chart's ingress; we'll attach Gateway API below
             "ingress": {"enabled": False},

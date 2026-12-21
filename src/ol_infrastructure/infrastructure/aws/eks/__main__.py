@@ -64,6 +64,7 @@ from ol_infrastructure.infrastructure.aws.eks.vpa import setup_vpa
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     DISABLE_SCTP_USER_DATA,
+    IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
     access_entry_opts,
     get_cluster_version,
     get_eks_addon_version,
@@ -446,6 +447,10 @@ def csi_driver_configuration(
                 component=Component.controller,
                 alert_tier=AlertTier.notify,
             ),
+            # The add-on binds the controller's IRSA role through
+            # service_account_role_arn and manages that service account, so the
+            # shorter token lifetime goes on the controller pods instead.
+            "podAnnotations": IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
         },
     }
 

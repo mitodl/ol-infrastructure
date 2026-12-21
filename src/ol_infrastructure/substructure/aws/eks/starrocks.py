@@ -13,7 +13,10 @@ from ol_infrastructure.components.aws.eks import (
     cluster_network_perimeter_policy_arn,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
-from ol_infrastructure.lib.aws.eks_helper import check_cluster_namespace
+from ol_infrastructure.lib.aws.eks_helper import (
+    check_cluster_namespace,
+    irsa_service_account_annotations,
+)
 from ol_infrastructure.lib.aws.iam_helper import cross_environment_glue_denial
 from ol_infrastructure.lib.ol_types import AWSBase
 from ol_infrastructure.lib.pulumi_helper import (
@@ -205,9 +208,9 @@ def setup_starrocks(
                             # it didn't create, so the operator's own pod identity
                             # needs a distinct name.
                             "name": "starrocks-operator",
-                            "annotations": {
-                                "eks.amazonaws.com/role-arn": starrocks_trust_role.role.arn,  # noqa: E501
-                            },
+                            "annotations": irsa_service_account_annotations(
+                                starrocks_trust_role.role.arn
+                            ),
                         },
                     },
                 },

@@ -27,7 +27,11 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
-from ol_infrastructure.lib.aws.eks_helper import cached_image_uri, setup_k8s_provider
+from ol_infrastructure.lib.aws.eks_helper import (
+    cached_image_uri,
+    irsa_service_account_annotations,
+    setup_k8s_provider,
+)
 from ol_infrastructure.lib.k8s_vpa import make_vpa
 from ol_infrastructure.lib.ol_types import AWSBase, K8sGlobalLabels, Services
 from ol_infrastructure.lib.pulumi_helper import (
@@ -466,10 +470,7 @@ vector_service_account = kubernetes.core.v1.ServiceAccount(
         namespace=namespace,
         name="vector-log-proxy",
         labels=k8s_global_labels,
-        annotations={
-            # pragma: allowlist secret
-            "eks.amazonaws.com/role-arn": vector_auth_binding.irsa_role.arn,
-        },
+        annotations=irsa_service_account_annotations(vector_auth_binding.irsa_role.arn),
     ),
     opts=ResourceOptions(
         depends_on=[vector_auth_binding],

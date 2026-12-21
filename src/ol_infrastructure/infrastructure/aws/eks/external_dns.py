@@ -6,6 +6,7 @@ from pulumi import Config, Output, ResourceOptions, export
 from pulumi_eks import Cluster
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
@@ -148,12 +149,10 @@ def setup_external_dns(
                 "serviceAccount": {
                     "create": True,
                     "name": "external-dns",
-                    "annotations": {
-                        # Allows external-dns to make aws API calls to route53
-                        "eks.amazonaws.com/role-arn": external_dns_role.role.arn.apply(
-                            lambda arn: f"{arn}"
-                        ),
-                    },
+                    # Allows external-dns to make aws API calls to route53
+                    "annotations": irsa_service_account_annotations(
+                        external_dns_role.role.arn
+                    ),
                 },
                 "logLevel": "info",
                 # Required from chart 1.22.0 on (no default). "sync" means

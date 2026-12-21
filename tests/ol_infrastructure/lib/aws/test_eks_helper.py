@@ -1,11 +1,13 @@
-"""Node settings shared by the EKS node groups and Karpenter nodes."""
+"""Settings shared by EKS node groups, Karpenter nodes and IRSA service accounts."""
 
 import pulumi
 
 from ol_infrastructure.lib.aws.eks_helper import (
     DISABLE_SCTP_USER_DATA,
+    IRSA_TOKEN_EXPIRATION_SECONDS,
     LAUNCH_TEMPLATE_TYPE,
     NODE_METADATA_OPTIONS,
+    irsa_service_account_annotations,
     require_node_metadata_options,
 )
 
@@ -51,4 +53,24 @@ def test_transform_leaves_other_resources_alone():
             _transform_args("aws:autoscaling/group:Group", {"maxSize": 3})
         )
         is None
+    )
+
+
+# The pod identity webhook rejects values under 600 seconds and uses 86400 when
+# the annotation is absent.
+WEBHOOK_MIN_TOKEN_EXPIRATION_SECONDS = 600
+WEBHOOK_DEFAULT_TOKEN_EXPIRATION_SECONDS = 86400
+
+
+def test_irsa_annotations_bind_the_role_and_shorten_the_token():
+    role_arn = "arn:aws:iam::123456789012:role/example"
+    annotations = irsa_service_account_annotations(role_arn)
+    assert annotations == {
+        "eks.amazonaws.com/role-arn": role_arn,
+        "eks.amazonaws.com/token-expiration": str(IRSA_TOKEN_EXPIRATION_SECONDS),
+    }
+    assert (
+        WEBHOOK_MIN_TOKEN_EXPIRATION_SECONDS
+        <= IRSA_TOKEN_EXPIRATION_SECONDS
+        < WEBHOOK_DEFAULT_TOKEN_EXPIRATION_SECONDS
     )

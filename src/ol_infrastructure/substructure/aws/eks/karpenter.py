@@ -16,6 +16,7 @@ from ol_infrastructure.lib.aws.ec2_helper import InstanceClasses, InstanceTypes
 from ol_infrastructure.lib.aws.eks_helper import (
     DISABLE_SCTP_USER_DATA,
     NODE_METADATA_OPTIONS,
+    irsa_service_account_annotations,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 from ol_infrastructure.lib.ol_types import (
@@ -353,9 +354,9 @@ def setup_karpenter(  # noqa: PLR0913
                 "serviceAccount": {
                     "create": True,  # Let the chart create the SA
                     "name": "karpenter",
-                    "annotations": {
-                        "eks.amazonaws.com/role-arn": karpenter_trust_role.role.arn,
-                    },
+                    "annotations": irsa_service_account_annotations(
+                        karpenter_trust_role.role.arn
+                    ),
                 },
                 "serviceMonitor": {
                     "enabled": False,  # works TOO well, need to find a good way to reduce # of metrics
