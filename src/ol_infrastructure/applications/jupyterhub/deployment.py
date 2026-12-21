@@ -40,7 +40,10 @@ from ol_infrastructure.components.services.vault import (
     OLVaultPostgresDatabaseConfig,
 )
 from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
-from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
+from ol_infrastructure.lib.jupyterhub_config import (
+    get_authenticator_config,
+    proxy_ingress_from_gateway,
+)
 from ol_infrastructure.lib.ol_types import StackInfo
 from ol_infrastructure.lib.stack_defaults import defaults
 from ol_infrastructure.lib.vault import postgres_role_statements
@@ -65,7 +68,6 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     namespace = jupyterhub_deployment_config["namespace"]
     env_name = f"{stack_info.name}"
     db_name_normalized = base_name.replace("-", "_")
-    proxy_port = jupyterhub_deployment_config["proxy_port"]
     # The learner hub in Production ignores ?tag= and ?needs_gpu=; course
     # authors on the authoring hub still use them there.
     allow_image_override = jupyterhub_deployment_config.get(
@@ -400,14 +402,12 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 },
                 "proxy": {
                     "labels": workload_labels["proxy"],
-                    "service": {
-                        "type": "NodePort",
-                        "nodePorts": {
-                            "http": proxy_port,
-                            "https": 30443,
-                        },
-                    },
+                    # Not NodePort: through the port on the proxy's own node, a
+                    # caller arrives from that node's address, which the network
+                    # policy always admits.
+                    "service": {"type": "ClusterIP"},
                     "chp": {
+                        "networkPolicy": proxy_ingress_from_gateway(),
                         "resources": {
                             "requests": {
                                 "cpu": "100m",

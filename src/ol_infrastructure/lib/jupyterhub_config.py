@@ -10,6 +10,9 @@ from typing import Any
 
 from pulumi import Output
 
+from ol_infrastructure.components.services.k8s import (
+    OLApplicationK8sWebappIngressConfig,
+)
 from ol_infrastructure.lib.ol_types import AlertTier, Component, K8sGlobalLabels
 
 
@@ -155,4 +158,37 @@ def jupyterhub_workload_labels(
             update={"component": component, "alert_tier": alert_tier}
         ).model_dump()
         for section, (component, alert_tier) in roles.items()
+    }
+
+
+def proxy_ingress_from_gateway() -> dict[str, Any]:
+    """Return ``proxy.chp.networkPolicy`` values that admit only APISIX.
+
+    The chart's default opens the proxy's HTTP port to every pod in the cluster,
+    which lets a compromised pod skip the authentication APISIX applies to the
+    hub's routes. Pods labeled ``hub.jupyter.org/network-access-proxy-http`` in
+    the release's own namespace are still admitted, by a rule the chart always
+    renders.
+
+    :returns: The Helm values block.
+    :rtype: dict[str, Any]
+    """
+    gateway = OLApplicationK8sWebappIngressConfig()
+    return {
+        "allowedIngressPorts": [],
+        "ingress": [
+            {
+                "from": [
+                    {
+                        "namespaceSelector": {
+                            "matchLabels": {
+                                "kubernetes.io/metadata.name": gateway.gateway_namespace
+                            }
+                        },
+                        "podSelector": {"matchLabels": gateway.gateway_pod_labels},
+                    }
+                ],
+                "ports": [{"port": "http", "protocol": "TCP"}],
+            }
+        ],
     }
