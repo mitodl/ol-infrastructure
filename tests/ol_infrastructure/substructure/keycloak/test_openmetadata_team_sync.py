@@ -34,6 +34,7 @@ class _RecordingMocks(pulumi.runtime.Mocks):
         outputs = dict(args.inputs)
         if args.typ == "keycloak:openid/client:Client":
             outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
+            outputs["serviceAccountUserId"] = f"{args.name}_service_account"
         return [f"{args.name}_id", outputs]
 
     def call(self, args: pulumi.runtime.MockCallArgs):
@@ -100,9 +101,14 @@ def test_group_membership_is_granted_on_the_team_groups_only(mocks):
         team.name for team in TEAMS
     }
     groups_permission = _named(mocks, "ol-openmetadata-team-sync-groups-permission")
+    # Empty groupIds would mean every group in the realm.
     assert set(groups_permission.inputs["groupIds"]) == {
         f"{name}_id" for name in team_groups
     }
+    assert (
+        "ol-data-platform-openmetadata-teams-group_id"
+        not in groups_permission.inputs["groupIds"]
+    )
     assert groups_permission.inputs["scopes"] == ["manage-membership"]
 
 
@@ -123,6 +129,9 @@ def test_no_permission_grants_role_mapping_or_management(mocks):
     ]
     policy = _named(mocks, "ol-openmetadata-team-sync-admin-policy")
     assert policy.inputs["resourceServerId"] == "admin-permissions-id"
+    assert policy.inputs["users"] == [
+        "ol-data-platform-openmetadata-team-sync-client_service_account"
+    ]
     for permission in permissions:
         assert permission.inputs["policies"] == [f"{policy.name}_id"]
 

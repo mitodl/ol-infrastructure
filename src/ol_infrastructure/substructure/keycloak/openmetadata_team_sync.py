@@ -142,6 +142,10 @@ def create_openmetadata_team_sync_resources(
             provider=keycloak_provider, depends_on=[realm, view_users_role]
         ),
     )
+    # Matches while the client has authorization services off: for a client
+    # that is a resource server, Keycloak takes the identity's id from the
+    # client rather than its service account (KeycloakIdentity), and this user
+    # policy would stop matching.
     sync_policy = keycloak.openid.ClientUserPolicy(
         "ol-openmetadata-team-sync-admin-policy",
         realm_id=realm.id,

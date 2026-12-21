@@ -541,7 +541,7 @@ class OpenMetadata:
 
 
 class Keycloak:
-    """Manages the children of one group in a Keycloak realm, and reads users."""
+    """Reads users and one group's children, and changes those children's members."""
 
     def __init__(
         self,

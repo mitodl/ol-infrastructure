@@ -318,8 +318,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         organizations_enabled=True,
         # Fine-grained admin permissions v2, which openmetadata_team_sync.py
         # uses to grant its service account membership of named groups only.
-        # Holders of realm-management roles keep what those roles give: every
-        # check in Keycloak 26.8 tests the roles before any permission.
+        # Keycloak 26.8.3 still tests realm-management roles before any
+        # permission, with two exceptions: mapping a realm-management role then
+        # needs realm-admin (RolePermissionsV2.canMapRealmAdminRole), and
+        # listing clients no longer filters by view-clients
+        # (ClientsResource.getClientModels).
         admin_permissions_enabled=True,
         sso_session_idle_timeout="2h",
         sso_session_max_lifespan="24h",
