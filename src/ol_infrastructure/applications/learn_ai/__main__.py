@@ -499,7 +499,6 @@ if stack_info.env_suffix != "ci":
     learn_ai_vault_secrets.update(
         {
             "POSTHOG_PROJECT_API_KEY": mitlearn_posthog_secrets["project_api_key"],
-            "POSTHOG_PERSONAL_API_KEY": mitlearn_posthog_secrets["personal_api_key"],
         }
     )
 learn_ai_vault_mount = vault.Mount(
