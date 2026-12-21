@@ -4,4 +4,4 @@ encryptedkey: AQICAHjmo6C0sCNz3fdkFlhbu0tdBZxnHmPYSnqtmocvGiuNygEjuqTUOwi505tTDy
 config:
   ecr:dockerhub_username: mitxdevops
   ecr:dockerhub_password:
-    secure: v1:3wPyB0muuXLoVNN4:kh9FXyQ8nv6oZ5K+ePcGOExOcGe98NyevUSfqO6ElPrtw42wv6ZWZAYyBXtbolGeKyAEpQ==
+    secure: v1:ED8Y7DmXQW6DMuYn:WxlPH9/AWc+ESRdla+brjE2c0VFpOVUKqsdgtSzc8/v3DnFZwtM=
