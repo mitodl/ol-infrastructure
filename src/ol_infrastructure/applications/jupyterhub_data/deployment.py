@@ -20,6 +20,7 @@ Key differences from the existing jupyterhub/deployment.py:
 import base64
 import json
 from pathlib import Path
+from typing import Any
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
@@ -49,6 +50,10 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
+)
+from ol_infrastructure.lib.apisix_gateway import (
+    GATEWAY_NAMESPACE,
+    GATEWAY_POD_LABELS,
 )
 from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.jupyterhub_config import (
@@ -101,6 +106,10 @@ NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
 # APISIX otherwise cuts the request at nginx's 60s proxy_read_timeout and the
 # caller gets a 504 while the publish carries on.
 _HUB_READ_TIMEOUT = "420s"
+STARROCKS_FE_QUERY_PORT = 9030
+# What the gateway Service's port 443 forwards to. A NetworkPolicy matches the
+# pod's port, not the Service's.
+GATEWAY_HTTPS_CONTAINER_PORT = 9443
 # z2jh's Service in front of the hub's proxy.
 _HUB_PROXY_SERVICE = "proxy-public"
 
@@ -292,6 +301,23 @@ _GIT_IDENTITY_SEED_COMMAND = (
     "git config --global --includes user.email >/dev/null || "
     'git config --global user.email "$OL_GIT_USER_EMAIL"; '
 )
+
+
+def _egress_to_pods(
+    namespace: str, pod_labels: dict[str, str], port: int
+) -> dict[str, Any]:
+    """Return a NetworkPolicy egress rule, as Helm values, for one port of some pods."""
+    return {
+        "to": [
+            {
+                "namespaceSelector": {
+                    "matchLabels": {"kubernetes.io/metadata.name": namespace}
+                },
+                "podSelector": {"matchLabels": pod_labels},
+            }
+        ],
+        "ports": [{"port": port, "protocol": "TCP"}],
+    }
 
 
 def provision_jupyterhub_data_deployment(  # noqa: PLR0913
@@ -933,7 +959,26 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # who deleted it.
                     "defaultUrl": "/lab/tree/notebooks/getting_started.py",
                     "startTimeout": 300,
-                    "networkPolicy": {"enabled": False},
+                    # The chart lets a server connect to the hub, the proxy, DNS
+                    # and any public address. Private addresses and the metadata
+                    # service get DNS only. Notebooks also need the two in-cluster
+                    # Services aliased in hostAliases below. The gateway carries
+                    # the hub API and the notebook publisher.
+                    "networkPolicy": {
+                        "enabled": True,
+                        "egress": [
+                            _egress_to_pods(
+                                "starrocks",
+                                {"app.kubernetes.io/component": "fe"},
+                                STARROCKS_FE_QUERY_PORT,
+                            ),
+                            _egress_to_pods(
+                                GATEWAY_NAMESPACE,
+                                GATEWAY_POD_LABELS,
+                                GATEWAY_HTTPS_CONTAINER_PORT,
+                            ),
+                        ],
+                    },
                     # Keep the notebook templates current in the user's home:
                     # getting_started.py (minimal starting point), demo.py (full
                     # tour) and README.md. Copying the whole directory means a
