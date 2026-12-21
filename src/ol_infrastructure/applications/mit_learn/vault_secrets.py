@@ -73,7 +73,6 @@ def vault_secrets(
                 "QDRANT_API_KEY": ("qdrant", "api_key_v2"),
                 "QDRANT_API_KEY_V2": ("qdrant", "api_key_v2"),
                 "POSTHOG_PROJECT_API_KEY": ("posthog", "project_api_key"),
-                "POSTHOG_PERSONAL_API_KEY": ("posthog", "personal_api_key"),
                 # The project secret key (phs_) the Next.js server evaluates
                 # flags with. CI's sops file has none; empty reads as unset
                 # there instead of rendering "<no value>".
