@@ -48,6 +48,24 @@ _DATA_ASSET_RESOURCES: list[str] = [
     "topic",
 ]
 
+# Entity types that hold a connection: credentials and a host the ingestion
+# pods reach.
+_SERVICE_RESOURCES: list[str] = [
+    "apiService",
+    "dashboardService",
+    "databaseService",
+    "driveService",
+    "llmService",
+    "mcpService",
+    "messagingService",
+    "metadataService",
+    "mlmodelService",
+    "pipelineService",
+    "searchService",
+    "securityService",
+    "storageService",
+]
+
 POLICIES: list[OpenMetadataPolicySpec] = [
     # The default policies give everyone ViewAll on every resource, and an
     # alert's Slack webhook URL lets anyone who has it post to the alert
@@ -81,6 +99,61 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                 effect="deny",
                 resources=["eventsubscription"],
                 operations=["All"],
+            ),
+        ],
+    ),
+    # A test-connection workflow or a deployed ingestion pipeline runs a pod,
+    # under the ingestion service account and its IRSA role, that connects to
+    # whatever host the connection names. Trigger authorizes a test connection
+    # with EditAll on the named service (WorkflowResource.authorizeTestConnection),
+    # and OrganizationPolicy's isOwner() rule grants All on anything a user's team
+    # owns, so team ownership of a service or pipeline was enough to run one.
+    # Creating these is already admin-only (isOwner() is false on a create with
+    # no parent), and bot tokens need EditAll on the bot's own user, so the bot
+    # rule only keeps that true if ownership or the defaults change. Stewards
+    # keep Trigger, which runs a pipeline as an admin defined it.
+    OpenMetadataPolicySpec(
+        name="AdminOnlyConnectionsPolicy",
+        display_name="Admin Only Connections Policy",
+        description=(
+            "Leaves services, ingestion pipeline definitions, automation "
+            "workflows and bots to admins, because each runs a pod that "
+            "connects wherever its connection points."
+        ),
+        rules=[
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Workflows",
+                description=(
+                    "Deny every operation on automation workflows such as test "
+                    "connections."
+                ),
+                effect="deny",
+                resources=["workflow"],
+                operations=["All"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Bots",
+                description="Deny every operation on bots, including their tokens.",
+                effect="deny",
+                resources=["bot"],
+                operations=["All"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Services",
+                description="Deny creating, changing or deleting a service.",
+                effect="deny",
+                resources=_SERVICE_RESOURCES,
+                operations=["Create", "Delete", "EditAll"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-IngestionPipelines",
+                description=(
+                    "Deny creating, changing, deploying or deleting an ingestion "
+                    "pipeline."
+                ),
+                effect="deny",
+                resources=["ingestionPipeline"],
+                operations=["Create", "Delete", "Deploy", "EditAll"],
             ),
         ],
     ),
@@ -387,7 +460,11 @@ ROLES: list[OpenMetadataRoleSpec] = [
 
 # Every user inherits the Organization team's policies.  OrganizationPolicy is
 # the one the server seeds there (owner-based edit rights); it stays.
-ORGANIZATION_POLICIES: list[str] = ["HideAlertDestinationsPolicy", "OrganizationPolicy"]
+ORGANIZATION_POLICIES: list[str] = [
+    "AdminOnlyConnectionsPolicy",
+    "HideAlertDestinationsPolicy",
+    "OrganizationPolicy",
+]
 
 # Each is a Group (the only team type that can own assets and hold users) under
 # Organization.  Asset ownership and alert routing refer to these names, so

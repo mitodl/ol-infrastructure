@@ -472,6 +472,14 @@ def _organization(server: FakeOpenMetadata, **fields: Any) -> dict[str, Any]:
     )
 
 
+def _create_organization_policies(server: FakeOpenMetadata) -> None:
+    """Seed OrganizationPolicy as the server does and create the declared rest."""
+    server.add("policies", "OrganizationPolicy", rules=[])
+    for name in ORGANIZATION_POLICIES:
+        if name != "OrganizationPolicy":
+            OpenMetadataPolicyProvider().create(_policy(name))
+
+
 def _organization_props(**overrides: Any) -> dict[str, Any]:
     return {
         **_CONNECTION,
@@ -484,8 +492,7 @@ def _organization_props(**overrides: Any) -> dict[str, Any]:
 def test_organization_policies_are_adopted_and_extended(
     server: FakeOpenMetadata,
 ) -> None:
-    server.add("policies", "OrganizationPolicy", rules=[])
-    OpenMetadataPolicyProvider().create(_policy("HideAlertDestinationsPolicy"))
+    _create_organization_policies(server)
     organization = _organization(server)
     server.writes.clear()
     provider = OpenMetadataOrganizationPoliciesProvider()
@@ -496,10 +503,9 @@ def test_organization_policies_are_adopted_and_extended(
     [(method, path, operations)] = server.writes
     assert (method, path) == ("PATCH", f"teams/{organization['id']}")
     assert [op["path"] for op in operations] == ["/policies"]
-    assert [ref["name"] for ref in organization["policies"]] == [
-        "HideAlertDestinationsPolicy",
-        "OrganizationPolicy",
-    ]
+    assert [ref["name"] for ref in organization["policies"]] == sorted(
+        ORGANIZATION_POLICIES
+    )
     assert organization["users"] == []
     read = provider.read(created.id, created.outs)
     assert read.outs["drift"] == []
@@ -509,8 +515,7 @@ def test_organization_policies_are_adopted_and_extended(
 def test_a_policy_dropped_from_organization_by_hand_is_put_back(
     server: FakeOpenMetadata,
 ) -> None:
-    server.add("policies", "OrganizationPolicy", rules=[])
-    OpenMetadataPolicyProvider().create(_policy("HideAlertDestinationsPolicy"))
+    _create_organization_policies(server)
     organization = _organization(server)
     provider = OpenMetadataOrganizationPoliciesProvider()
     created = provider.create(_organization_props())
@@ -555,6 +560,30 @@ def test_every_user_keeps_organization_policy_and_loses_alert_reads() -> None:
     ):
         spec = next(spec for spec in ROLES if spec.name == role)
         assert "HideAlertDestinationsPolicy" in spec.policies
+
+
+def test_only_admins_define_what_runs_an_ingestion_pod() -> None:
+    # Owning a service through a team must not let a user point a test
+    # connection or a pipeline at an arbitrary host. Trigger stays with the
+    # stewards' DataStewardPolicy.
+    assert "AdminOnlyConnectionsPolicy" in ORGANIZATION_POLICIES
+    policy = next(
+        spec for spec in POLICIES if spec.name == "AdminOnlyConnectionsPolicy"
+    )
+    rules = {
+        resource: (rule.effect, set(rule.operations))
+        for rule in policy.rules
+        for resource in rule.resources
+    }
+    assert rules["workflow"] == ("deny", {"All"})
+    assert rules["bot"] == ("deny", {"All"})
+    assert rules["ingestionPipeline"] == (
+        "deny",
+        {"Create", "Delete", "Deploy", "EditAll"},
+    )
+    assert "Trigger" not in rules["ingestionPipeline"][1]
+    for service in ("databaseService", "dashboardService", "pipelineService"):
+        assert rules[service] == ("deny", {"Create", "Delete", "EditAll"})
 
 
 def test_glossary_sync_bot_reaches_only_the_glossary() -> None:
@@ -613,8 +642,7 @@ def test_organization_policies_refuse_a_team_of_another_type(
 
 
 def test_delete_leaves_organization_policies_alone(server: FakeOpenMetadata) -> None:
-    server.add("policies", "OrganizationPolicy", rules=[])
-    OpenMetadataPolicyProvider().create(_policy("HideAlertDestinationsPolicy"))
+    _create_organization_policies(server)
     organization = _organization(server)
     provider = OpenMetadataOrganizationPoliciesProvider()
     created = provider.create(_organization_props())
