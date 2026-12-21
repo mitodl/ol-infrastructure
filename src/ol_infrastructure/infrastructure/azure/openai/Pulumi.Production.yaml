@@ -20,11 +20,11 @@ config:
   # 8 x 5 in CI and QA is 1240.
   azure_openai:model_capacities:
     gpt-5.4-pro: 300
-    # learn-ai's and mitlearn's deployments. Its pool (AIServices.GlobalStandard) is
-    # 10200 units, 5010 used by learn-ai's three (2026-12-08); 2 x 5000 here plus 5
-    # each for both consumers in CI and QA is 10020. Microsoft does not document the
-    # unit for this model.
-    Microsoft-Decision-1.1: 5000
+    # learn-ai's and mitlearn's deployments. Each unit is 1 request and 1K tokens per
+    # minute (the deployment's rateLimits in CI, 2026-12-21). Its pool
+    # (AIServices.GlobalStandard) is 10200 units. Lowered from 5000 to make room for
+    # QA's 400 per consumer: 2 x 4500 here, 2 x 400 in QA and 2 x 5 in CI is 9810.
+    Microsoft-Decision-1.1: 4500
   # 3M TPM. gpt-6-sol is the tutor's model once Production switches to it. Each tutor
   # turn sends the problem set twice, about 250K tokens for the largest Canvas set, so
   # 10 learners sending at once need about 2.5M. With the other three consumers at 1000
