@@ -100,6 +100,9 @@ create_ol_platform_engineering_realm(
     session_secret_for,
     fetch_realm_public_key_partial,
 )
+openmetadata_clients_enabled = keycloak_realm_config.require_bool(
+    "openmetadata-clients-enabled"
+)
 ol_data_platform_realm = create_ol_data_platform_realm(
     keycloak_provider,
     keycloak_url,
@@ -111,9 +114,7 @@ ol_data_platform_realm = create_ol_data_platform_realm(
     mit_touchstone_cert,
     session_secret_for,
     fetch_realm_public_key_partial,
-)
-openmetadata_clients_enabled = keycloak_realm_config.require_bool(
-    "openmetadata-clients-enabled"
+    openmetadata_clients_enabled=openmetadata_clients_enabled,
 )
 create_openmetadata_team_sync_resources(
     keycloak_provider,
