@@ -68,6 +68,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
@@ -4018,6 +4019,148 @@ dagster_helm_values = {
     },
 }
 
+CODE_SERVER_PORTS = {location["name"]: location["port"] for location in code_locations}
+
+# What Dagster's pods may connect to. The December 2026 attacker's payloads ran
+# in run pods and from there scanned the cluster's services and reached the
+# Kubernetes API and the node metadata service. Policies add up, so a pod that
+# none of the narrower ones selects gets DNS and nothing else. That includes
+# Jobs started by hand in this namespace: give them the run_worker component
+# label if they need what a run does.
+HTTP_PORT = 80
+OTLP_HTTP_PORT = 4318
+QDRANT_PORTS = [6333, 6334]
+STARROCKS_FE_QUERY_PORT = 9030
+dagster_egress_policies = []
+if dagster_config.get_bool("network_policies_enabled"):
+    pgbouncer_egress_rule = k8s_egress.pods_rule(
+        {"component": "pgbouncer"}, [DEFAULT_POSTGRES_PORT]
+    )
+    otlp_egress_rule = k8s_egress.pods_rule(
+        {"app.kubernetes.io/name": "alloy-receiver"},
+        [OTLP_HTTP_PORT],
+        namespace="grafana",
+    )
+    kubernetes_api_egress_rule = k8s_egress.kubernetes_api_rule(
+        data_vpc["k8s_service_subnet_cidr"]
+    )
+    data_vpc_postgres_egress_rule = k8s_egress.vpc_rule(
+        data_vpc["cidr"],
+        [DEFAULT_POSTGRES_PORT],
+        except_cidrs=k8s_pod_subnet_cidrs,
+    )
+    # Code servers and the runs they define load the same code, so they get the
+    # same rules: a common set, then what a single code location needs on top.
+    user_code_egress_rules = [
+        k8s_egress.public_https_rule(),
+        pgbouncer_egress_rule,
+        otlp_egress_rule,
+        k8s_egress.pods_rule(
+            {"app.kubernetes.io/component": "fe"},
+            [STARROCKS_FE_QUERY_PORT],
+            namespace="starrocks",
+        ),
+    ]
+    application_database_egress_rules = k8s_egress.application_database_rules(
+        network_stack
+    )
+    code_location_egress_rules = {
+        # Many podcast feeds are listed at http:// addresses. Superset's database
+        # is in the data VPC and Keycloak's in the operations VPC.
+        "data-loading": [
+            k8s_egress.public_tcp_rule([HTTP_PORT]),
+            *application_database_egress_rules,
+            data_vpc_postgres_egress_rule,
+            k8s_egress.vpc_rule(
+                operations_vpc["cidr"],
+                [DEFAULT_POSTGRES_PORT],
+                except_cidrs=operations_vpc["k8s_pod_subnet_cidrs"],
+            ),
+        ],
+        "legacy-openedx": application_database_egress_rules,
+        "ml": [k8s_egress.public_tcp_rule(QDRANT_PORTS)],
+    }
+    dagster_egress_policies = [
+        k8s_egress.egress_policy(
+            f"dagster-{policy_name}-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=f"dagster-{policy_name}",
+                namespace=dagster_namespace,
+                labels=k8s_global_labels.model_dump(),
+            ),
+            pod_selector=pod_selector,
+            rules=rules,
+        )
+        for policy_name, pod_selector, rules in (
+            (
+                "default-egress",
+                kubernetes.meta.v1.LabelSelectorArgs(),
+                [k8s_egress.dns_rule()],
+            ),
+            (
+                "control-plane-egress",
+                k8s_egress.label_in(
+                    "component", ["dagster-webserver", "dagster-daemon"]
+                ),
+                [
+                    k8s_egress.public_https_rule(),
+                    kubernetes_api_egress_rule,
+                    pgbouncer_egress_rule,
+                    otlp_egress_rule,
+                    k8s_egress.pods_rule(
+                        {
+                            "app.kubernetes.io/name": "dagster-user-deployments",
+                            "component": "user-deployments",
+                        },
+                        list(CODE_SERVER_PORTS.values()),
+                    ),
+                ],
+            ),
+            (
+                "code-server-egress",
+                k8s_egress.label_in("component", ["user-deployments"]),
+                user_code_egress_rules,
+            ),
+            (
+                "run-egress",
+                k8s_egress.label_in(
+                    "app.kubernetes.io/component", ["run_worker", "step_worker"]
+                ),
+                user_code_egress_rules,
+            ),
+            # lakehouse's runs start a pod per step (k8s_job_executor).
+            (
+                "lakehouse-run-egress",
+                kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels={
+                        "app.kubernetes.io/component": "run_worker",
+                        "dagster/code-location": "lakehouse",
+                    }
+                ),
+                [kubernetes_api_egress_rule],
+            ),
+            *(
+                (
+                    f"{location}-{workload}-egress",
+                    kubernetes.meta.v1.LabelSelectorArgs(
+                        match_labels={location_label: location}
+                    ),
+                    rules,
+                )
+                for location, rules in code_location_egress_rules.items()
+                for workload, location_label in (
+                    ("run", "dagster/code-location"),
+                    ("code-server", "deployment"),
+                )
+            ),
+            (
+                "database-egress",
+                k8s_egress.label_in("component", ["pgbouncer", "sql-exporter"]),
+                [data_vpc_postgres_egress_rule],
+            ),
+        )
+    ]
+
 # Deploy Dagster using Helm
 # Note: Using local vendored chart with JSON schema files removed.
 # This works around a Pulumi/Helm SDK bug where schema validation fails
@@ -4049,6 +4192,7 @@ dagster_helm_release = kubernetes.helm.v3.Release(
             dagster_dbt_secrets,
             dagster_auth_binding,
             dagster_run_priority_class,
+            *dagster_egress_policies,
         ]
     ),
 )
@@ -4293,7 +4437,6 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
 # cluster, and any run worker, can reach the webserver, the code servers and
 # pgbouncer. These policies admit traffic only from the components that need it.
 # Kubelet probes come from the node, which NetworkPolicy always admits.
-CODE_SERVER_PORTS = {location["name"]: location["port"] for location in code_locations}
 if dagster_config.get_bool("network_policies_enabled"):
 
     def _peer(

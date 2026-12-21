@@ -73,3 +73,55 @@ def test_pods_rule_without_a_namespace_stays_in_the_policys_own() -> None:
     assert k8s_egress.pods_rule({"a": "b"}, [1], namespace="x").to[
         0
     ].namespace_selector.match_labels == {"kubernetes.io/metadata.name": "x"}
+
+
+def test_public_tcp_rule_admits_only_the_named_ports() -> None:
+    """The ports passed in are the ports admitted."""
+    rule = k8s_egress.public_tcp_rule([80, 6333])
+    assert [port.port for port in rule.ports] == [80, 6333]
+    assert not _allows(rule.to[0].ip_block, "10.2.128.9")
+
+
+class _NetworkStack:
+    """Stand-in for the network stack's outputs."""
+
+    def require_output(self, name: str) -> pulumi.Output[dict[str, object]]:
+        return pulumi.Output.from_input(
+            {
+                "applications_vpc": {
+                    "cidr": "10.12.0.0/16",
+                    "k8s_pod_subnet_cidrs": ["10.12.128.0/21"],
+                },
+                "residential_mitx_vpc": {
+                    "cidr": "10.5.0.0/16",
+                    "k8s_pod_subnet_cidrs": ["10.5.128.0/21"],
+                },
+                "mitxonline_vpc": {"cidr": "10.21.0.0/16"},
+            }[name]
+        )
+
+
+@pulumi.runtime.test
+def test_application_database_rules_leave_out_pods() -> pulumi.Output[None]:
+    """Databases are admitted, pods are not, and a VPC without pods works."""
+    rules = k8s_egress.application_database_rules(_NetworkStack())
+    blocks = pulumi.Output.all(
+        *(
+            pulumi.Output.all(rule.to[0].ip_block.cidr, rule.to[0].ip_block.except_)
+            for rule in rules
+        )
+    )
+
+    def check(resolved: list[list[object]]) -> None:
+        assert resolved == [
+            ["10.12.0.0/16", ["10.12.128.0/21"]],
+            ["10.5.0.0/16", ["10.5.128.0/21"]],
+            ["10.21.0.0/16", []],
+        ]
+
+    assert [[port.port for port in rule.ports] for rule in rules] == [
+        [3306, 5432],
+        [3306],
+        [3306],
+    ]
+    return blocks.apply(check)

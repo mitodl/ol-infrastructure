@@ -20,7 +20,11 @@ from collections.abc import Sequence
 import pulumi
 import pulumi_kubernetes as kubernetes
 
-from bridge.lib.magic_numbers import DEFAULT_HTTPS_PORT
+from bridge.lib.magic_numbers import (
+    DEFAULT_HTTPS_PORT,
+    DEFAULT_MYSQL_PORT,
+    DEFAULT_POSTGRES_PORT,
+)
 
 DNS_PORT = 53
 # Private and carrier-grade NAT space, plus link-local, which holds the EC2
@@ -69,13 +73,16 @@ def dns_rule() -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
     )
 
 
-def public_https_rule() -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
-    """Admit HTTPS to public addresses and to no private one.
+def public_tcp_rule(
+    ports: Sequence[int],
+) -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
+    """Admit TCP ports on public addresses and on no private one.
 
     AWS APIs and our own services behind a public load balancer resolve to
     public addresses, so they stay reachable.
 
-    :returns: An egress rule for port 443 outside ``NON_PUBLIC_CIDRS``.
+    :param ports: TCP ports to admit.
+    :returns: An egress rule for ``ports`` outside ``NON_PUBLIC_CIDRS``.
     :rtype: kubernetes.networking.v1.NetworkPolicyEgressRuleArgs
     """
     return kubernetes.networking.v1.NetworkPolicyEgressRuleArgs(
@@ -86,8 +93,17 @@ def public_https_rule() -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
                 )
             )
         ],
-        ports=_tcp_ports([DEFAULT_HTTPS_PORT]),
+        ports=_tcp_ports(ports),
     )
+
+
+def public_https_rule() -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
+    """Admit HTTPS to public addresses and to no private one.
+
+    :returns: An egress rule for port 443 outside ``NON_PUBLIC_CIDRS``.
+    :rtype: kubernetes.networking.v1.NetworkPolicyEgressRuleArgs
+    """
+    return public_tcp_rule([DEFAULT_HTTPS_PORT])
 
 
 def kubernetes_api_rule(
@@ -145,6 +161,39 @@ def vpc_rule(
     )
 
 
+def application_database_rules(
+    network_stack: pulumi.StackReference,
+) -> list[kubernetes.networking.v1.NetworkPolicyEgressRuleArgs]:
+    """Admit the application databases that data-platform pods extract from.
+
+    These are the applications' Postgres and edxapp's MariaDB. RDS addresses
+    change, so the rules admit the port on each VPC less its pods, and the
+    databases' own security groups decide which of them answer. The network
+    stack exports no pod subnets for a VPC that hosts no cluster.
+
+    :param network_stack: The environment's network stack.
+    :returns: One egress rule per VPC holding application databases.
+    :rtype: list[kubernetes.networking.v1.NetworkPolicyEgressRuleArgs]
+    """
+    rules = []
+    for vpc_name, ports in (
+        ("applications_vpc", [DEFAULT_MYSQL_PORT, DEFAULT_POSTGRES_PORT]),
+        ("residential_mitx_vpc", [DEFAULT_MYSQL_PORT]),
+        ("mitxonline_vpc", [DEFAULT_MYSQL_PORT]),
+    ):
+        vpc = network_stack.require_output(vpc_name)
+        rules.append(
+            vpc_rule(
+                vpc["cidr"],
+                ports,
+                except_cidrs=vpc.apply(
+                    lambda exports: exports.get("k8s_pod_subnet_cidrs", [])
+                ),
+            )
+        )
+    return rules
+
+
 def pods_rule(
     pod_labels: dict[str, str],
     ports: Sequence[int],
@@ -175,4 +224,49 @@ def pods_rule(
             )
         ],
         ports=_tcp_ports(ports),
+    )
+
+
+def egress_policy(
+    resource_name: str,
+    metadata: kubernetes.meta.v1.ObjectMetaArgs,
+    pod_selector: kubernetes.meta.v1.LabelSelectorArgs,
+    rules: Sequence[kubernetes.networking.v1.NetworkPolicyEgressRuleArgs],
+) -> kubernetes.networking.v1.NetworkPolicy:
+    """Declare an egress-only NetworkPolicy.
+
+    Policies add up: a pod may use the rules of every policy that selects it.
+
+    :param resource_name: Pulumi resource name.
+    :param metadata: The policy's name, labels and the namespace it limits.
+    :param pod_selector: Which pods it limits; an empty selector is all of them.
+    :param rules: The traffic to admit. Everything else is refused.
+    :returns: The policy.
+    :rtype: kubernetes.networking.v1.NetworkPolicy
+    """
+    return kubernetes.networking.v1.NetworkPolicy(
+        resource_name,
+        metadata=metadata,
+        spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+            pod_selector=pod_selector,
+            policy_types=["Egress"],
+            egress=rules,
+        ),
+    )
+
+
+def label_in(key: str, values: Sequence[str]) -> kubernetes.meta.v1.LabelSelectorArgs:
+    """Select pods whose label has one of several values.
+
+    :param key: The label's key.
+    :param values: The values to accept.
+    :returns: The selector.
+    :rtype: kubernetes.meta.v1.LabelSelectorArgs
+    """
+    return kubernetes.meta.v1.LabelSelectorArgs(
+        match_expressions=[
+            kubernetes.meta.v1.LabelSelectorRequirementArgs(
+                key=key, operator="In", values=values
+            )
+        ]
     )

@@ -53,6 +53,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -792,6 +793,110 @@ default_resources_definition = {
 # platform reads it.
 SYNC_WORKLOAD_TIMEOUT = "P2D"
 
+# What Airbyte's pods may connect to. The December 2026 attacker ran shell
+# payloads as connector pods, which could reach every service in the cluster and
+# our other VPCs. Policies add up, so a pod that none of the narrower ones
+# selects gets DNS and nothing else.
+#
+# Connector pods run images we don't write. They reach public HTTPS, the
+# databases they extract from, and the two Airbyte APIs the orchestrator and
+# sidecar containers in the same pod call. A policy can't tell those containers
+# apart, so connector code can still reach the server API, where Airbyte's own
+# auth is the only check. They have no reason to reach Temporal, which has no
+# authentication. As of December 2026 no source uses an SSH tunnel.
+#
+# Two inactive sources fail if they are turned back on: Open Discussions, whose
+# publicly accessible database resolves to a public address from this VPC, and
+# the forum MongoDB clusters behind Atlas PrivateLink.
+AIRBYTE_SERVER_PORT = 8001
+AIRBYTE_WORKLOAD_API_PORT = 8007
+AIRBYTE_MANIFEST_SERVER_PORT = 8080
+AIRBYTE_TEMPORAL_PORT = 7233
+
+
+def _airbyte_component_rule(
+    component: str, port: int
+) -> kubernetes.networking.v1.NetworkPolicyEgressRuleArgs:
+    return k8s_egress.pods_rule(
+        {"app.kubernetes.io/instance": "airbyte", "app.kubernetes.io/name": component},
+        [port],
+    )
+
+
+airbyte_job_api_rules = [
+    _airbyte_component_rule("server", AIRBYTE_SERVER_PORT),
+    _airbyte_component_rule("workload-api-server", AIRBYTE_WORKLOAD_API_PORT),
+]
+airbyte_egress_policies = [
+    k8s_egress.egress_policy(
+        f"airbyte-{policy_name}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"airbyte-{policy_name}",
+            namespace=airbyte_namespace,
+            labels=k8s_global_labels,
+        ),
+        pod_selector=pod_selector,
+        rules=rules,
+    )
+    for policy_name, pod_selector, rules in (
+        (
+            "default-egress",
+            kubernetes.meta.v1.LabelSelectorArgs(),
+            [k8s_egress.dns_rule()],
+        ),
+        (
+            "connector-egress",
+            kubernetes.meta.v1.LabelSelectorArgs(match_labels={"airbyte": "job-pod"}),
+            [
+                k8s_egress.public_https_rule(),
+                *airbyte_job_api_rules,
+                *k8s_egress.application_database_rules(network_stack),
+            ],
+        ),
+        # The manifest server runs the manifests that connector authors write.
+        (
+            "manifest-server-egress",
+            k8s_egress.label_in("app.kubernetes.io/name", ["manifest-server"]),
+            [k8s_egress.public_https_rule()],
+        ),
+        # The chart's other pods. Job pods don't carry the instance label.
+        (
+            "platform-egress",
+            kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={"app.kubernetes.io/instance": "airbyte"},
+                match_expressions=[
+                    kubernetes.meta.v1.LabelSelectorRequirementArgs(
+                        key="app.kubernetes.io/name",
+                        operator="NotIn",
+                        values=["manifest-server"],
+                    )
+                ],
+            ),
+            [
+                k8s_egress.public_https_rule(),
+                *airbyte_job_api_rules,
+                _airbyte_component_rule(
+                    "manifest-server", AIRBYTE_MANIFEST_SERVER_PORT
+                ),
+                _airbyte_component_rule("temporal", AIRBYTE_TEMPORAL_PORT),
+                k8s_egress.vpc_rule(
+                    target_vpc["cidr"],
+                    [DEFAULT_POSTGRES_PORT],
+                    except_cidrs=k8s_pod_subnet_cidrs,
+                ),
+            ],
+        ),
+        # The launcher starts job pods and the bootloader writes the auth Secret.
+        (
+            "kubernetes-api-egress",
+            k8s_egress.label_in(
+                "app.kubernetes.io/name", ["bootloader", "workload-launcher"]
+            ),
+            [k8s_egress.kubernetes_api_rule(target_vpc["k8s_service_subnet_cidr"])],
+        ),
+    )
+]
+
 airbyte_helm_release = kubernetes.helm.v3.Release(
     "airbyte-helm-release",
     kubernetes.helm.v3.ReleaseArgs(
@@ -1022,6 +1127,7 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
             airbyte_trust_role,
             *airbyte_jobs_policy_attachments,
             *airbyte_service_accounts,
+            *airbyte_egress_policies,
             airbyte_db_vault_backend,
             airbyte_db,
         ],
@@ -1160,7 +1266,6 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
 # the cluster-local server URL, so that ingestion fails from the time this
 # policy applies until it reads Airbyte through the gateway with credentials of
 # its own.
-airbyte_server_port = 8001
 kubernetes.networking.v1.NetworkPolicy(
     f"airbyte-namespace-ingress-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -1195,7 +1300,7 @@ kubernetes.networking.v1.NetworkPolicy(
                 ],
                 ports=[
                     kubernetes.networking.v1.NetworkPolicyPortArgs(
-                        port=airbyte_server_port
+                        port=AIRBYTE_SERVER_PORT
                     )
                 ],
             ),
@@ -1267,7 +1372,7 @@ airbyte_apisix_route = OLApisixRoute(
                 "/api/v1/notifications/try*",
             ],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=airbyte_server_port,
+            backend_service_port=AIRBYTE_SERVER_PORT,
             plugins=[airbyte_connector_definition_deny_plugin],
         ),
         # The public API creates custom definitions under
@@ -1288,7 +1393,7 @@ airbyte_apisix_route = OLApisixRoute(
                 }
             ],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=airbyte_server_port,
+            backend_service_port=AIRBYTE_SERVER_PORT,
             plugins=[airbyte_connector_definition_deny_plugin],
         ),
         OLApisixRouteConfig(
@@ -1305,7 +1410,7 @@ airbyte_apisix_route = OLApisixRoute(
                 "/scim/*",
             ],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=airbyte_server_port,
+            backend_service_port=AIRBYTE_SERVER_PORT,
             plugins=[airbyte_api_host_deny_plugin],
         ),
         # Web interface with OIDC authentication
@@ -1316,7 +1421,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_web_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=airbyte_server_port,
+            backend_service_port=AIRBYTE_SERVER_PORT,
             plugins=[
                 OLApisixPluginConfig(
                     **airbyte_oidc_resources.get_full_oidc_plugin_config(
@@ -1333,7 +1438,7 @@ airbyte_apisix_route = OLApisixRoute(
             hosts=[airbyte_api_domain],
             paths=["/*"],
             backend_service_name="airbyte-airbyte-server-svc",
-            backend_service_port=airbyte_server_port,
+            backend_service_port=AIRBYTE_SERVER_PORT,
         ),
     ],
     k8s_namespace=airbyte_namespace,
