@@ -138,11 +138,6 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
     },
 ]
 
-# Deliberately no CUSTOM deduplication-key or resolution-rule config on the two
-# CloudWatch sources below -- deduplicate_alerts_by_key is switched off so that
-# Rootly's native cloud_watch behaviour handles both, keyed on something better
-# than we can express here.
-#
 # Per https://docs.rootly.com/integrations/aws-cloudwatch -- "Rootly uses the
 # alarm ARN as the external identifier for the alert, ensuring that repeated
 # alarm triggers update the same alert and that alerts are resolved when the
@@ -151,17 +146,20 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
 # alarm and OK states", which is what ok_actions in
 # src/ol_infrastructure/components/aws/cloudwatch.py provides.
 #
-# Setting deduplicate_alerts_by_key here would REPLACE that ARN identifier with
-# a weaker one -- an alarm name is not unique across regions or accounts -- and
-# resolution matches on the ARN, so overriding the key risks recoveries no
-# longer matching the alert they should close. Setting resolution_rule_attributes
-# is simply inert on this source type; the API accepts the write and stores
-# nothing, because native resolution already covers it.
+# That native matching does not reliably merge repeats. The outside-VPC
+# credential pages (infrastructure/monitoring) send one AlarmArn per
+# credential and address; on 2026-12-21 two such messages 250 ms apart opened
+# two alerts, and a third 80 s after an open alert with the same external_id
+# opened another. So the Critical source deduplicates by key on AlarmArn. That
+# is the same value as the native external identifier, so a real alarm's
+# alerts keep their identity. Key on the ARN, never the alarm name: a name is
+# not unique across regions or accounts.
 #
-# deduplicate_alerts_by_key is set to False rather than omitted on purpose:
-# dropping the input leaves the previously-applied `true` in place and Pulumi
-# plans nothing. The stale deduplication_key_path stays behind in Rootly but
-# is unread once deduplication by key is off.
+# The Warning source keeps native handling (deduplicate_alerts_by_key set to
+# False rather than omitted, because dropping the input leaves a previously
+# applied `true` in place and Pulumi plans nothing). Setting
+# resolution_rule_attributes is inert on this source type; the API accepts
+# the write and stores nothing.
 
 # Foundation resources imported from the existing Rootly account.
 role_admin = rootly.Role(
@@ -3331,8 +3329,9 @@ alerts_source_cloudwatch_critical = rootly.AlertsSource(
         *CLOUDWATCH_DAGSTER_DB_URGENCY_RULES,
     ],
     alert_urgency_id="5d357977-9dbe-42ad-b647-5a442cab3d96",
-    deduplicate_alerts_by_key=False,
+    deduplicate_alerts_by_key=True,
     deduplication_key_kind="payload",
+    deduplication_key_path="$.Message.AlarmArn",
     name="Cloudwatch - Critical",
     owner_group_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
     secret=Output.secret(rootly_secrets["alert_source_secrets"]["cloudwatch_critical"]),
