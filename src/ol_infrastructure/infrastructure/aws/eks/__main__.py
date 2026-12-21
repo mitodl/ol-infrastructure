@@ -1466,6 +1466,7 @@ create_core_dns_resources(
     k8s_provider=k8s_provider,
     cluster=cluster,
     node_groups=node_groups,
+    query_logging=eks_config.get_bool("coredns_query_logging") or False,
 )
 
 ############################################################
