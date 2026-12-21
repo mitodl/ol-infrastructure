@@ -111,7 +111,8 @@ LOCAL_AND_DEPLOYED_ENV: dict[str, Any] = {
     # startup. Only the local-dev image built from a learn-ai checkout can run
     # with DEBUG on, and a developer sets that per cluster.
     "DEBUG": "false",
-    # Feature flags default on where no PostHog key decides them.
+    # Feature flags default on where no PostHog key decides them, except
+    # those whose code passes default=False (learn-ai#256).
     "MITOL_FEATURES_DEFAULT": "true",
     # TLS terminates at the gateway in every environment.
     "MITOL_SECURE_SSL_REDIRECT": "False",
@@ -320,6 +321,7 @@ def application_config(bindings: LearnAiBindings) -> OLApplicationK8sConfig:
         manage_celery_autoscalers=cluster.autoscalers,
         manage_webapp_memory_vpa=cluster.autoscalers,
         manage_pod_monitor=cluster.pod_monitors,
+        webapp_ingress_config=cluster.webapp_ingress,
     )
 
 
@@ -434,11 +436,19 @@ def shared_plugins(
 
 
 def proxy_rewrite_plugin() -> OLApisixPluginConfig:
-    """Return the plugin that strips the /ai prefix before the upstream."""
+    """Return the plugin that strips the /ai prefix before the upstream.
+
+    It also tells learn-ai the prefix, so the Django admin builds its links and
+    redirects under /ai instead of landing on mit-learn's admin. "set" replaces
+    any value the client sent.
+    """
     return OLApisixPluginConfig(
         name="proxy-rewrite",
         enable=True,
-        config={"regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"]},
+        config={
+            "regex_uri": [f"/{API_PATH_PREFIX}/(.*)", "/$1"],
+            "headers": {"set": {"X-Forwarded-Prefix": f"/{API_PATH_PREFIX}"}},
+        },
     )
 
 
@@ -456,6 +466,12 @@ def _canvas_route(
                 config={
                     "header": "canvas_token",
                 },
+            ),
+            # key-auth accepts the key of any consumer in the cluster, e.g.
+            # Tika's. APISIX names this one "<namespace>_<name>".
+            OLApisixPluginConfig(
+                name="consumer-restriction",
+                config={"whitelist": [f"{NAMESPACE}_{CANVAS_AGENT_CONSUMER_NAME}"]},
             ),
         ],
         hosts=hosts,

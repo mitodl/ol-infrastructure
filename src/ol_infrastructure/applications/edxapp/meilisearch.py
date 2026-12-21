@@ -239,12 +239,15 @@ def create_meilisearch_resources(
     stack_info: StackInfo,
     namespace: str,
     k8s_global_labels: dict[str, str],
+    priority_class: kubernetes.scheduling.v1.PriorityClass,
 ) -> kubernetes.helm.v3.Release | None:
     """Create Meilisearch Helm release if enabled in configuration.
 
     Args:
         stack_info: Stack information with environment details
         namespace: Kubernetes namespace where Meilisearch will be deployed
+        priority_class: The class that lets the pinned Meilisearch pod preempt
+            unpinned pods on the core nodegroup
 
     Returns:
         Meilisearch Helm release resource, or None if not enabled
@@ -386,15 +389,17 @@ def create_meilisearch_resources(
         "nodeSelector": {
             "ol.mit.edu/core_node": "true",
         },
+        "priorityClassName": priority_class.metadata.name,
     }
 
     # Meilisearch sizes its indexing buffer at two thirds of the machine's total
     # memory, measured with the sysinfo crate, which reads the host's
-    # /proc/meminfo and not the cgroup limit. On the m8i-flex.4xlarge core nodes
-    # that means it budgets ~40Gi inside whatever memory_limit we set, so it
-    # never flushes early and leaves the cgroup to reclaim instead. Pin it so
-    # the budget and the limit agree. Only emitted when configured, so the
-    # stacks that have not been sized for it render unchanged.
+    # /proc/meminfo and not the cgroup limit. On a 64Gi core node (m8i-flex.4xlarge)
+    # that means it budgets ~40Gi inside whatever memory_limit we set, ~85Gi on a
+    # 128Gi one (r8i-flex.4xlarge), so it never flushes early and leaves the
+    # cgroup to reclaim instead. Pin it so the budget and the limit agree. Only
+    # emitted when configured, so the stacks that have not been sized for it
+    # render unchanged.
     if max_indexing_memory := meilisearch_config.get("max_indexing_memory"):
         meilisearch_values["environment"]["MEILI_MAX_INDEXING_MEMORY"] = (
             max_indexing_memory

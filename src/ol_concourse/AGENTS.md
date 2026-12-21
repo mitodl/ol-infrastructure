@@ -145,7 +145,7 @@ Then regenerate and re-apply the meta pipeline itself.
 ```bash
 uv run ruff format src/ol_concourse/
 uv run ruff check src/ol_concourse/
-uv run mypy src/ol_concourse/
+uv run prek run ty --all-files   # type checks the whole repo
 
 # Render a pipeline and validate the output JSON is well-formed
 cd src/ol_concourse/pipelines/infrastructure/dagster/

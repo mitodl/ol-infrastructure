@@ -67,10 +67,12 @@ AZURE_TOKEN_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange"  # noqa: S105
 # dagster-user-code is shared by every Dagster code location, because the
 # user-deployments chart names one ServiceAccount for the whole release. So the subject
 # alone does not confine this identity to ml: only ml's deployment mounts the projected
-# token, and that is a convention, not a boundary. Any job in any code location can
-# request the same projected volume through a dagster-k8s/config run tag, with no infra
-# change. The reach is OpenAI User on this one account, the same kind of exposure the
-# shared IRSA role already has for Bedrock.
+# token, and that is a convention, not a boundary: any code location's deployment
+# config can mount the same projected volume. Run tags can't, because
+# TagRestrictedK8sRunLauncher refuses tags that add volumes, so it takes a change to
+# a code location's config.
+# The reach is OpenAI User on this one account, the same kind of exposure the shared
+# IRSA role already has for Bedrock.
 CONSUMER_SUBJECTS = {
     "mitlearn": ("applications", "mitlearn", "mitlearn-app"),
     "learn-ai": ("applications", "learn-ai", "learn-ai-admin"),
@@ -180,7 +182,10 @@ class ModelConfig(BaseModel):
     # a version, and whether Azure accepts a Microsoft-format deployment with none (and
     # auto-upgrades it) is unverified.
     consumer_decision_models: dict[str, list[str]] = Field(
-        default_factory=lambda: {"learn-ai": ["Microsoft-Decision-1.1"]}
+        default_factory=lambda: {
+            "learn-ai": ["Microsoft-Decision-1.1"],
+            "mitlearn": ["Microsoft-Decision-1.1"],
+        }
     )
 
     # Per-model capacity overrides. Each model draws on its own quota pool, so a model

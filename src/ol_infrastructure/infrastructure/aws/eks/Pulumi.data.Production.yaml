@@ -10,6 +10,11 @@ config:
   - .learn.mit.edu
   - learn.mit.edu
   eks:backup: true
+  # "developer" is what namespaced RoleBindings target for grants beyond view.
+  # The read-only role is in "view" too, so binding there would include it.
+  eks:developer_role_kubernetes_groups:
+  - view
+  - developer
   eks:apisix_admin_key:
     secure: v1:+4IwDMDzHiVsfnbo:vr+qOCr5SVJhBDoy0N8JL0Mw+1nrcOWNktlN5AKPCCLtAVIJfFWo8m/UJcje8esGgzIql50D/Wj7n8AX3K9zVzh1A6IAws/iZ2GW7B5D0Rw=
   eks:apisix_domains:
@@ -20,6 +25,7 @@ config:
   - analytics.ol.mit.edu
   - analytics.learn.mit.edu
   - apps.nb.data.ol.mit.edu
+  - tika-platform-production.ol.mit.edu
   eks:apisix_min_replicas: '3'
   eks:apisix_max_replicas: '10'
   eks:apisix_memory: 800Mi
@@ -28,6 +34,7 @@ config:
   eks:stateful_workload_storage_backend: ebs
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - airbyte
@@ -44,6 +51,7 @@ config:
   - qdrant
   - starrocks
   - superset
+  - tika
   eks:nodegroups:
     # This nodegroup is only provisioned when eks:stateful_workload_storage_backend
     # is set to "io-optimized". With the current "ebs" backend it is defined here

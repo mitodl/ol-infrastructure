@@ -70,7 +70,8 @@ def live_realm_import_id(
     :rtype: str | None
     """
     # verify=False for the same reason as the provider's
-    # tls_insecure_skip_verify: the mkcert CA is not in Python's trust store.
+    # tls_insecure_skip_verify: the local-dev root is not in Python's
+    # trust store.
     with httpx2.Client(
         base_url=keycloak_url,
         verify=False,

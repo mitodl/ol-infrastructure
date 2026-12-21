@@ -4653,6 +4653,95 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             "name": "mitxonline namespace to MITx Online - Django Webapp",
             "position": 6,
         },
+        # The other Open edX namespaces on EKS. The workload rules
+        # (Deployment*, StatefulSet*, Pod*, WorkloadJobFailed*) and
+        # EdxappTrackingLog* carry `cluster` and `namespace` but not the
+        # `service`/`environment` labels the `openedx service + ... env` rules
+        # below match on, so their alerts reached Rootly with no service: 3
+        # from xpro-openedx, 13 from mitx-openedx and 2 from
+        # mitx-staging-openedx between 2026-10-15 and 2026-12-16, including
+        # pqmXi9. Both target services escalate through the same Default
+        # Escalation Policy as the fallback, so this changes attribution, not
+        # who gets paged.
+        #
+        # No earlier rule's value occurs in these namespace names, so none of
+        # them is claimed first. mitx-staging-openedx is a production
+        # deployment of residential MITx (see grafana_alerting/metric_rules/
+        # vector_edxapp_tracking.py), so it goes to the same service as
+        # mitx-openedx. It needs a rule of its own because
+        # "mitx-staging-openedx" does not contain "mitx-openedx".
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "xpro-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "f42f1288-eca1-4bd4-b474-8a6bb96486fb",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "xpro-openedx namespace to MIT XPro Open edX LMS Webapp",
+            "position": 7,
+        },
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "mitx-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "bdbf5e32-61dd-4184-9af6-f4c163e097d0",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "mitx-openedx namespace to MITx Residential Open edX LMS Webapp",
+            "position": 8,
+        },
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "mitx-staging-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "bdbf5e32-61dd-4184-9af6-f4c163e097d0",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "mitx-staging-openedx namespace to MITx Residential Open edX LMS Webapp",  # noqa: E501
+            "position": 9,
+        },
         {
             "conditionGroups": [
                 {
@@ -4681,7 +4770,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service + xpro- env to MIT XPro Open edX LMS Webapp",
-            "position": 7,
+            "position": 10,
         },
         {
             "conditionGroups": [
@@ -4711,7 +4800,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service + mitx- env to MITx Residential Open edX LMS Webapp",  # noqa: E501
-            "position": 8,
+            "position": 11,
         },
         {
             "conditionGroups": [
@@ -4735,7 +4824,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service label to MITx Online Open edX LMS Webapp",
-            "position": 9,
+            "position": 12,
         },
         # Every rule in grafana_alerting/metric_rules/clickhouse.py carries
         # service="clickhouse". No rule above matches that value, so position
@@ -4762,7 +4851,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "clickhouse service label to LLMOps - ClickHouse",
-            "position": 10,
+            "position": 13,
         },
         # Same shape for grafana_alerting/metric_rules/starrocks.py, whose
         # rules all carry service="starrocks".
@@ -4788,7 +4877,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "starrocks service label to Data Platform - StarRocks",
-            "position": 11,
+            "position": 14,
         },
         # Everything else on data-production. After the ClickHouse and
         # StarRocks rules so their alerts keep their service attribution (both
@@ -4797,7 +4886,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
         # marimo, ol-analytics, open-metadata, opik, qdrant, starrocks,
         # superset, and cluster system namespaces as of 2026-09-18.
         *data_platform_route_rules(
-            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 12
+            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 15
         ),
         {
             "destinations": [
@@ -4808,7 +4897,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": True,
             "name": "Fallback Rule for Grafana Production Service Route",
-            "position": 12 + len(DATA_PLATFORM_GRAFANA_CLUSTERS),
+            "position": 15 + len(DATA_PLATFORM_GRAFANA_CLUSTERS),
         },
     ],
     opts=rootly_imported_route_opts("e7b002f8-e13f-4b63-b0df-af1c78aee890"),

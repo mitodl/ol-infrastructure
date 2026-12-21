@@ -82,6 +82,7 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    OLApplicationK8sWebappIngressConfig,
     application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
@@ -99,12 +100,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
-from ol_infrastructure.lib.azure_workload_identity import (
-    azure_identity_env,
-    azure_identity_token_mount,
-    azure_identity_token_volume,
-    azure_openai_env,
-)
+from ol_infrastructure.lib.azure_workload_identity import azure_app_wiring
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
     security_txt_snippets,
@@ -169,6 +165,9 @@ qdrant_provider = qdrant_cloud.Provider(
     account_id=qdrant_secrets["account_id"],
 )
 qdrant_cluster_id = qdrant_cloud_stack.require_output("cluster_id")
+# Prefix of Learn's collections ({base}.content_files, ...): mitlearn-qa in QA,
+# not the -rc suffix Learn's bucket names use.
+qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
 qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
     f"mitlearn-qdrant-api-key-{stack_info.env_suffix}",
     cluster_id=qdrant_cluster_id,
@@ -209,6 +208,41 @@ if stack_info.env_suffix in ("qa", "production"):
             {
                 "host": qdrant_cloud_stack.require_output("cluster_url"),
                 "api_key": qdrant_dagster_read_only_api_key.key,
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    # Write key for the ml code location's projection of the platform's Learn
+    # embeddings. It can write the platform's own collections and nothing else, so
+    # the projection cannot touch the collections Learn serves from. The collections
+    # are created once by an admin with ol-data-platform's
+    # bin/qdrant-platform-collections.py
+    # (https://github.com/mitodl/ol-data-platform/pull/3715), since a
+    # collection-scoped key cannot create one. Same base as dagster's
+    # LEARN_QDRANT_COLLECTION_BASE.
+    qdrant_dagster_platform_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
+        f"mitlearn-qdrant-dagster-platform-api-key-{stack_info.env_suffix}",
+        cluster_id=qdrant_cluster_id,
+        name=f"dagster-platform-collections-{stack_info.env_suffix}",
+        collection_access_rules=[
+            qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
+                access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
+                collection_name=f"{qdrant_collection_base}.{collection}",
+            )
+            for collection in ("platform_content_files", "platform_topics")
+        ],
+        opts=ResourceOptions(
+            provider=qdrant_provider,
+            additional_secret_outputs=["key"],
+        ),
+    )
+    vault.generic.Secret(
+        f"mitlearn-qdrant-dagster-platform-vault-secret-{stack_info.env_suffix}",
+        path="secret-data/pipelines/qdrant_platform",
+        data_json=Output.json_dumps(
+            {
+                "host": qdrant_cloud_stack.require_output("cluster_url"),
+                "api_key": qdrant_dagster_platform_api_key.key,
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -1295,7 +1329,6 @@ env_vars = {
     "CANVAS_PDF_TRANSCRIPTION_MODEL": "gpt-4o",
     "CONTENT_FILE_EMBEDDING_CHUNK_OVERLAP": 51,
     "CONTENT_FILE_EMBEDDING_CHUNK_SIZE": 512,
-    "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
     "CSAIL_BASE_URL": "https://cap.csail.mit.edu/",
     "CSRF_COOKIE_DOMAIN": f".{mitlearn_config.get('frontend_domain')}",
     "EMBEDDINGS_EXTERNAL_FETCH_USE_WEBDRIVER": True,
@@ -1336,7 +1369,7 @@ env_vars = {
     "POSTHOG_TIMEOUT_MS": 1000,
     "POSTHOG_UI_HOST": "https://us.posthog.com",
     "PROLEARN_CATALOG_API_URL": "https://prolearn.mit.edu/graphql",
-    "QDRANT_COLLECTION_NAME": f"mitlearn-{stack_info.env_suffix}",
+    "QDRANT_COLLECTION_NAME": qdrant_collection_base,
     "QDRANT_DENSE_MODEL": "text-embedding-3-large",
     "QDRANT_ENABLE_INDEXING_PLUGIN_HOOKS": True,
     "QDRANT_ENCODER": "vector_search.encoders.litellm.LiteLLMEncoder",
@@ -1400,27 +1433,10 @@ env_vars.update(**mitlearn_config.get_object("vars"))
 # touched. Nothing here is secret: the managed identity is reached by exchanging the
 # projected ServiceAccount token mounted below, so the client id is an identifier
 # rather than a credential and there is nothing to rotate.
-#
-# A StackReference to a stack that does not exist fails the whole preview, so this is
-# a config switch that gets flipped per environment once infrastructure/azure/openai
-# has been deployed there.
-if mitlearn_config.get_bool("enable_azure_openai"):
-    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
-    env_vars.update(azure_identity_env(azure_openai_stack, "mitlearn"))
-    env_vars.update(
-        azure_openai_env(
-            azure_openai_stack,
-            "mitlearn",
-            api_version=mitlearn_config.get("azure_openai_api_version") or "v1",
-            default_deployment=mitlearn_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
-        )
-    )
-    azure_identity_volumes = [azure_identity_token_volume()]
-    azure_identity_volume_mounts = [azure_identity_token_mount()]
-else:
-    azure_identity_volumes = []
-    azure_identity_volume_mounts = []
+azure_env, azure_identity_volumes, azure_identity_volume_mounts = azure_app_wiring(
+    mitlearn_config, "mitlearn", stack_info.name
+)
+env_vars.update(azure_env)
 
 # Opik tracing of the embedding encoder through ol-llm. mit-learn leaves tracing off
 # unless OPIK_URL_OVERRIDE is set. Every environment traces to the Production Opik
@@ -1854,6 +1870,7 @@ mitlearn_k8s_app = OLApplicationK8s(
         **docker_image_config_kwargs("MIT_LEARN"),
         application_cmd_array=["uwsgi"],
         application_arg_array=["/tmp/uwsgi.ini"],  # noqa: S108
+        webapp_ingress_config=OLApplicationK8sWebappIngressConfig(),
         granian_config=GranianConfig(
             workers=2,
             # Sized against the lowest limit a production pod can run under: the VPA
@@ -2241,7 +2258,8 @@ for _celery_name in mitlearn_k8s_app.celery_deployment_names:
         target_name=_celery_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-worker",
-        **_vpa_bounds,
+        min_allowed=_vpa_bounds["min_allowed"],
+        max_allowed=_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 if mitlearn_k8s_app.beat_deployment_name:
@@ -2252,7 +2270,8 @@ if mitlearn_k8s_app.beat_deployment_name:
         target_name=mitlearn_k8s_app.beat_deployment_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-beat",
-        **_worker_vpa_bounds,
+        min_allowed=_worker_vpa_bounds["min_allowed"],
+        max_allowed=_worker_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 

@@ -160,6 +160,7 @@ def test_workers_max_rss_derivation(memory_limit, workers, startup_rss, expected
 def test_workers_max_rss_overlap_fits_the_budget():
     """Every worker at the cap plus a fresh worker stays within 90% of the limit."""
     gc = GranianConfig(workers=2, worker_startup_rss=700).resolve_workers_max_rss("3Gi")
+    assert gc.workers_max_rss is not None
     assert gc.workers * gc.workers_max_rss + 700 <= 0.9 * 3072
 
 

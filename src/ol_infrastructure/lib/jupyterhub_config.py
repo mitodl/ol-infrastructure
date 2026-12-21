@@ -109,7 +109,7 @@ def get_authenticator_config(
                 jupyterhub_deployment_config.get("username_claim")
                 or "preferred_username"
             ),
-            "scope": ["openid", "profile", "email", "ol_roles"],
+            "scope": ["openid", "profile", "email"],
             "enable_auth_state": True,
         }
         base_url = jupyterhub_deployment_config.get("base_url")

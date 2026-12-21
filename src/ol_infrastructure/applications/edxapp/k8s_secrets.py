@@ -1,5 +1,4 @@
 # ruff: noqa: E501, S105, PLR0913, PLR0915
-# mypy: ignore-errors
 """Kubernetes secrets for edxapp using Vault integration.
 
 This module creates all Kubernetes secrets needed for edxapp, using a
@@ -403,10 +402,11 @@ def create_k8s_secrets(
                         default_model: gpt-5.2
                       gemini:
                         api_key: {{ get .Secrets "gemini_api_key" }}
-                        default_model: gemini-3-pro-preview
+                        default_model: gemini-3.1-pro-preview
                       mistral:
                         api_key: {{ get .Secrets "mistral_api_key" }}
                         default_model: mistral-large-latest
+                    COURSE_DUBBING_OPENROUTER_API_KEY: {{ get .Secrets "openrouter_api_key" }}
                 """),
             },
         )

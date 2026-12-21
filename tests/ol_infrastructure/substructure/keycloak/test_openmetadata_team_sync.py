@@ -48,6 +48,7 @@ def mocks():
             keycloak_provider=None,
             keycloak_url="https://keycloak.example",
             realm=realm,
+            enabled=True,
         )
 
     register()

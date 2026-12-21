@@ -277,6 +277,10 @@ policy_definition = {
                 "events:PutRule",
                 "events:PutTargets",
                 "events:RemoveTargets",
+                # PutRule with tags also authorizes TagResource on the new
+                # rule, so creating any tagged rule fails without it.
+                "events:TagResource",
+                "events:UntagResource",
                 "glue:CreateDatabase",
                 "glue:DeleteDatabase",
                 "glue:GetDatabase",
@@ -341,6 +345,9 @@ policy_definition = {
                 "mediaconvert:DescribeEndpoints",
                 "mediaconvert:GetQueue",
                 "mediaconvert:ListTagsForResource",
+                # CreateQueue with tags needs TagResource (edxapp dubbing queue).
+                "mediaconvert:TagResource",
+                "mediaconvert:UntagResource",
                 "mediaconvert:UpdateQueue",
                 "rds:AddTagsToResource",
                 "rds:CreateBlueGreenDeployment",
@@ -445,6 +452,9 @@ policy_definition = {
                 "secretsmanager:PutSecretValue",
                 "secretsmanager:RotateSecret",
                 "secretsmanager:TagResource",
+                # Deleting a replaced aws:secretsmanager:SecretVersion first
+                # removes its staging label (e.g. AWSPREVIOUS) with this call.
+                "secretsmanager:UpdateSecretVersionStage",
                 "ses:CreateConfigurationSet",
                 "ses:CreateConfigurationSetEventDestination",
                 "ses:DeleteConfigurationSetEventDestination",
@@ -638,6 +648,18 @@ policy_definition = {
                 "arn:aws:iam::*:role/ol-operations/*",
             ],
             "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}},
+        },
+        {
+            # infrastructure/monitoring forwards events from every other
+            # region to us-east-1 with EventTargets that carry a role, and
+            # PutTargets with a RoleArn needs PassRole on it. Scoped to that
+            # stack's role path so it can't hand any other role to EventBridge.
+            "Effect": "Allow",
+            "Action": ["iam:PassRole"],
+            "Resource": "arn:aws:iam::*:role/ol-infrastructure/monitoring/*",
+            "Condition": {
+                "StringEquals": {"iam:PassedToService": "events.amazonaws.com"}
+            },
         },
         {
             # infrastructure/aws/iam/__main__.py manages the account's GitHub

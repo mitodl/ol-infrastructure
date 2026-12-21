@@ -54,6 +54,7 @@ from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
+from ol_infrastructure.substructure.starrocks.gravitino_catalog import catalog_name
 
 # Team notebook sharing. Every user pod mounts the same RWX EFS volume here, so
 # a notebook saved under it can be shared as
@@ -293,6 +294,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     stack_info: StackInfo,
     domain_name: str,
     starrocks_stack: StackReference,
+    open_metadata_stack: StackReference,
     namespace: str,
     vault_config: Config,
     db_config: OLPostgresDBConfig,
@@ -388,8 +390,23 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         # edit_model falls back to chat_model, so one key covers both.
         "ai": {
             "models": {"chat_model": bedrock_model, "custom_models": [bedrock_model]}
-        }
+        },
+        # OpenMetadata's read-only tools in the assistant's chat, as the user.
+        # marimo can only send an HTTP server fixed headers, so the image's
+        # ol-notebook sits in between and reads the user's current token from
+        # the hub on each request. It takes its URL from OPENMETADATA_MCP_URL.
+        "mcp": {
+            "mcpServers": {
+                "openmetadata": {
+                    "command": "ol-notebook",
+                    "args": ["openmetadata-mcp"],
+                }
+            }
+        },
     }
+    openmetadata_mcp_url = open_metadata_stack.require_output("open_metadata").apply(
+        lambda open_metadata: f"{open_metadata['api_url'].removesuffix('/api')}/mcp"
+    )
 
     # Vault Policy
     vault_policy = vault.Policy(
@@ -732,8 +749,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     },
                     "chp": {
                         "resources": {
-                            "requests": {"cpu": "100m", "memory": "64Mi"},
-                            "limits": {"memory": "64Mi"},
+                            "requests": {"cpu": "100m", "memory": "100Mi"},
+                            "limits": {"memory": "100Mi"},
                         },
                         "pdb": {"enabled": True},
                     },
@@ -930,7 +947,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # `|| true` guards the container: a postStart hook that exits
                     # non-zero kills it.
                     #
-                    # It then fills in the Bedrock assistant defaults for any key
+                    # It then fills in the assistant defaults (the Bedrock model
+                    # and the OpenMetadata MCP server) for any key
                     # the user hasn't set (see marimo_ai_defaults.py), and the
                     # git identity (see _GIT_IDENTITY_SEED_COMMAND).
                     "lifecycleHooks": {
@@ -1012,7 +1030,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     "extraEnv": {
                         **trino_env,
                         "STARROCKS_HOST": starrocks_tls_server_name,
-                        "STARROCKS_CATALOG": f"ol_data_lake_{stack_info.env_suffix}",
+                        "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
+                        "OPENMETADATA_MCP_URL": openmetadata_mcp_url,
                         "JUPYTERHUB_SINGLEUSER_APP": (
                             "jupyter_server.serverapp.ServerApp"
                         ),

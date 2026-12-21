@@ -443,6 +443,93 @@ def build_pre_cutover_freeze(
     )
 
 
+#: The name GitHub shows for the per-path required-reviewers ruleset this module
+#: creates. Shared with `bin/github-org-inventory` for the same reason as
+#: `REQUIRED_CHECKS_RULESET_NAME`.
+PATH_REVIEWERS_RULESET_NAME = "path-reviewers"
+
+#: Only org owners may merge past a path-reviewers rule (decision: cpatti,
+#: 2026-12-14). NOT `_BYPASS`: that lets every odl-engineering member bypass at
+#: `pull_request`, and the team being asked for two approvals is odl-engineering,
+#: so any member could merge on one review and the rule would only be advisory.
+_PATH_REVIEWERS_BYPASS = [
+    github.RepositoryRulesetBypassActorArgs(
+        actor_type="Team",
+        actor_id=archetypes.TEAM_IDS["odl-engineering-owners"],
+        bypass_mode="always",
+    ),
+]
+
+
+def build_path_reviewers(repo: dict[str, Any], repository: github.Repository) -> None:
+    """Require approvals from named teams on PRs that change named paths.
+
+    Opt-in per repo, by declaring `path_reviewers` in its YAML: a list of
+    `{team, minimum_approvals, file_patterns}`. ol-infrastructure is the first, and
+    requires two odl-engineering approvals on anything under the Keycloak
+    application and substructure projects, where one review was judged too thin for
+    changes to the identity provider the apps log in through.
+
+    THE PATTERN SYNTAX IS DOCUMENTED TWO WAYS. GitHub's ruleset docs say `.gitignore`
+    format, where `src/foo/**` matches everything under `src/foo/`; the provider's
+    schema says fnmatch, where with `FNM_PATHNAME` a trailing `**` may stop at the
+    first `/`. So each directory is declared as both `<dir>/**` and `<dir>/**/*`,
+    which between them match every nested file under either reading. A pattern that
+    matches nothing fails silently: GitHub never asks for the team.
+
+    The team needs write access or higher to the repo for its approvals to count;
+    `load_fleet()` checks that against the repo's team grants.
+
+    `required_approving_review_count` IS 0 ON PURPOSE. The org's
+    `baseline-default-branch` ruleset already requires one approval on every PR;
+    this ruleset only adds the per-team count for the matching paths, and GitHub
+    enforces every matching ruleset together. The author cannot approve their own
+    PR, so two approvals means two people other than the author.
+
+    Every entry is required: GitHub wants approvals from EACH listed team, not from
+    any one of them. Adding a second team makes the rule stricter, so to let more
+    people count toward the same approvals, add them to the existing team.
+
+    Like the other rulesets here, a ruleset is only built when the key is present,
+    so the fleet stays untouched until a repo opts in.
+    """
+    entries = repo.get(archetypes.PATH_REVIEWERS_KEY)
+    if not entries:
+        return
+
+    name = repo["name"]
+    github.RepositoryRuleset(
+        f"mitodl-repo-path-reviewers-{name}",
+        name=PATH_REVIEWERS_RULESET_NAME,
+        repository=name,
+        target="branch",
+        enforcement="active",
+        bypass_actors=_PATH_REVIEWERS_BYPASS,
+        conditions=_DEFAULT_BRANCH_ONLY,
+        rules=github.RepositoryRulesetRulesArgs(
+            pull_request=github.RepositoryRulesetRulesPullRequestArgs(
+                required_approving_review_count=0,
+                dismiss_stale_reviews_on_push=False,
+                require_code_owner_review=False,
+                require_last_push_approval=False,
+                required_review_thread_resolution=False,
+                required_reviewers=[
+                    github.RepositoryRulesetRulesPullRequestRequiredReviewerArgs(
+                        file_patterns=list(entry["file_patterns"]),
+                        minimum_approvals=entry["minimum_approvals"],
+                        reviewer=github.RepositoryRulesetRulesPullRequestRequiredReviewerReviewerArgs(
+                            id=archetypes.TEAM_IDS[entry["team"]],
+                            type="Team",
+                        ),
+                    )
+                    for entry in entries
+                ],
+            ),
+        ),
+        opts=ResourceOptions(protect=True, depends_on=[repository]),
+    )
+
+
 #: The name GitHub shows for the Production-tag ruleset this module creates.
 PRODUCTION_TAGS_RULESET_NAME = "production-tags"
 

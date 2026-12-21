@@ -1,19 +1,22 @@
 # ruff: noqa: E501
 import json
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import pulumi
 import pulumi_aws as aws
 import pulumi_kubernetes as kubernetes
 from pulumi import Output, ResourceOptions, StackReference
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from bridge.lib.magic_numbers import AWS_EVENT_TARGET_GROUP_NAME_MAX_LENGTH
 from bridge.lib.versions import KARPENTER_CHART_VERSION
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib.aws.ec2_helper import InstanceClasses, InstanceTypes
-from ol_infrastructure.lib.aws.eks_helper import DISABLE_SCTP_USER_DATA
+from ol_infrastructure.lib.aws.eks_helper import (
+    DISABLE_SCTP_USER_DATA,
+    NODE_METADATA_OPTIONS,
+)
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
@@ -30,6 +33,42 @@ from ol_infrastructure.substructure.aws.eks.karpenter_iam import (
 CN_ROOT_VOLUME_SIZE = "50Gi"
 
 
+class DisruptionWindow(BaseModel):
+    """A recurring stretch in which a disruption budget holds a NodePool's nodes."""
+
+    # Cron, in UTC.
+    schedule: str
+    # A Go duration, e.g. 8h.
+    duration: str
+
+
+EC2_INSTANCE_SIZE_PATTERN = (
+    r"^(nano|micro|small|medium|large|[0-9]*xlarge|metal(-[0-9]+xl)?)$"
+)
+
+
+class KarpenterSettings(BaseModel):
+    """Per-stack overrides for the Karpenter controller and its default NodePool.
+
+    Unset fields keep the chart's and the NodePool's defaults.
+    """
+
+    # How the provisioner treats preferred (anti-)affinities and ScheduleAnyway
+    # spread constraints. Under the chart default, Respect, it provisions as if
+    # they were required, so a Deployment with preferred hostname anti-affinity
+    # gets one new node per replica on a scale-out. Ignore lets it pack them;
+    # kube-scheduler still honors the preferences when it places pods.
+    preference_policy: Literal["Respect", "Ignore"] | None = None
+    # Sizes the default NodePool may launch. Unset, it may launch any size
+    # except nano through medium. Validated against the EC2 size names because a
+    # misspelled size matches no instance type and leaves the pool unable to
+    # launch anything.
+    default_nodepool_instance_sizes: (
+        list[Annotated[str, StringConstraints(pattern=EC2_INSTANCE_SIZE_PATTERN)]]
+        | None
+    ) = Field(default=None, min_length=1)
+
+
 class StarRocksCnNodePoolConfig(BaseModel):
     """A dedicated Karpenter NodePool for StarRocks compute nodes.
 
@@ -41,9 +80,13 @@ class StarRocksCnNodePoolConfig(BaseModel):
     instance_types: list[str] = Field(min_length=1)
     cpu_limit: int = Field(gt=0)
     memory_limit: str
-    # Karpenter disrupts no CN node while this window is open (cron, UTC).
-    build_window_schedule: str
-    build_window_duration: str
+    # Karpenter removes no empty CN node while any of these windows is open, so
+    # the nodes the CN autoscaler frees mid-build stay up for its next scale-out.
+    build_windows: list[DisruptionWindow] = Field(min_length=1)
+    # Karpenter replaces no drifted CN node while any of these windows is open.
+    # Heavy StarRocks work runs at any hour, so these cover the whole week but
+    # a maintenance slot, which is when AMI updates reach the CN nodes.
+    drift_hold_windows: list[DisruptionWindow] = Field(min_length=1)
 
 
 def extract_version(ami_name: str) -> str:
@@ -71,6 +114,7 @@ def setup_karpenter(  # noqa: PLR0913
     k8s_global_labels: dict[str, str],
     stack_info: StackInfo,
     starrocks_cn_nodepool: StarRocksCnNodePoolConfig | None = None,
+    karpenter_settings: KarpenterSettings | None = None,
 ):
     """
     Set up Karpenter resources including SQS queue, EventBridge rules, IAM roles/policies,
@@ -88,7 +132,22 @@ def setup_karpenter(  # noqa: PLR0913
         aws_account: The AWS caller identity result.
         k8s_global_labels: A dictionary of global labels to apply to Kubernetes resources.
         stack_info: Information about the current Pulumi stack.
+        karpenter_settings: Per-stack overrides for the controller's preference
+            policy and the default NodePool's instance sizes.
     """
+    karpenter_settings = karpenter_settings or KarpenterSettings()
+    if karpenter_settings.default_nodepool_instance_sizes:
+        default_nodepool_size_requirement = {
+            "key": "karpenter.k8s.aws/instance-size",
+            "operator": "In",
+            "values": karpenter_settings.default_nodepool_instance_sizes,
+        }
+    else:
+        default_nodepool_size_requirement = {
+            "key": "karpenter.k8s.aws/instance-size",
+            "operator": "NotIn",
+            "values": ["nano", "micro", "small", "medium"],
+        }
     karpenter_labels = cluster_addon_labels(
         base_labels=k8s_global_labels,
         stack_info=stack_info,
@@ -306,13 +365,17 @@ def setup_karpenter(  # noqa: PLR0913
                 "podLabels": karpenter_labels,
                 "additionalLabels": karpenter_labels,
                 "controller": {
+                    # 512Mi was too tight: 30-day peaks reached 330-440Mi in
+                    # every production cluster and applications-production
+                    # was OOMKilled (Dec 2026), before nodeRepair added
+                    # node-health work.
                     "resources": {
                         "requests": {
                             "cpu": "100m",
-                            "memory": "512Mi",
+                            "memory": "1Gi",
                         },
                         "limits": {
-                            "memory": "512Mi",
+                            "memory": "1Gi",
                         },
                     },
                 },
@@ -324,7 +387,23 @@ def setup_karpenter(  # noqa: PLR0913
                     ],
                     # Configure interruption handling
                     "interruptionQueue": karpenter_interruption_queue.name,
-                    "featureGates": {"spotToSpotConsolidation": True},
+                    # Without nodeRepair nothing acts on Ready=Unknown: a node
+                    # whose host froze waited 40-63 minutes for its EC2 status
+                    # check to fail (data-qa, Nov 2026). Repair replaces it
+                    # after 30 minutes. terminateFirstRepair lets it do so in a
+                    # NodePool at its limits (starrocks-cn's cap is exactly
+                    # its max CN count), where a replacement can't launch
+                    # first; an Unknown node's pods are already lost.
+                    "featureGates": {
+                        "spotToSpotConsolidation": True,
+                        "nodeRepair": True,
+                        "terminateFirstRepair": True,
+                    },
+                    **(
+                        {"preferencePolicy": karpenter_settings.preference_policy}
+                        if karpenter_settings.preference_policy
+                        else {}
+                    ),
                 },
             },
         ),
@@ -383,7 +462,21 @@ def setup_karpenter(  # noqa: PLR0913
     kms_ebs_id = kms_stack.require_output("kms_ec2_ebs_key")["id"]
 
     default_node_class_spec = {
-        "kubelet": {},
+        # Overcommitted pods froze data-qa hosts before kubelet's default 100Mi
+        # eviction threshold fired. systemReserved lowers the kubepods cgroup cap
+        # so the kernel OOM-kills a pod before kubelet and containerd starve, and
+        # the wider threshold gives eviction time to act. Kubelet zeroes any
+        # evictionHard signal left out, so the other defaults are restated.
+        "kubelet": {
+            "systemReserved": {"memory": "1Gi"},
+            "evictionHard": {
+                "memory.available": "500Mi",
+                "nodefs.available": "10%",
+                "nodefs.inodesFree": "5%",
+                "imagefs.available": "15%",
+                "imagefs.inodesFree": "5%",
+            },
+        },
         "blockDeviceMappings": [
             {
                 "deviceName": "/dev/xvda",
@@ -415,6 +508,11 @@ def setup_karpenter(  # noqa: PLR0913
         ],
         # A plain shell script; Karpenter puts it after its own NodeConfig part.
         "userData": DISABLE_SCTP_USER_DATA,
+        # Karpenter's defaults, pinned so a chart upgrade can't raise the hop limit.
+        "metadataOptions": {
+            **NODE_METADATA_OPTIONS,
+            "httpProtocolIPv6": "disabled",
+        },
         "tags": aws_config.merged_tags(
             {"Name": f"{cluster_name}-karpenter-default-nodeclass"}
         ),
@@ -480,12 +578,7 @@ def setup_karpenter(  # noqa: PLR0913
                                 InstanceClasses.compute_optimized_intel,
                             ],
                         },
-                        # Keep out the smallest instance sizes
-                        {
-                            "key": "karpenter.k8s.aws/instance-size",
-                            "operator": "NotIn",
-                            "values": ["nano", "micro", "small", "medium"],
-                        },
+                        default_nodepool_size_requirement,
                         {
                             "key": "kubernetes.io/arch",
                             "operator": "In",
@@ -698,7 +791,8 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                     # Expiry ignores disruption budgets (Karpenter deletes the
                     # NodeClaim once expireAfter passes), so a timed expiry could
                     # land mid-build. AMI updates still replace these nodes, as
-                    # drift, which the budget below holds outside the window.
+                    # drift, which the budget below holds outside the
+                    # maintenance slot.
                     "expireAfter": "Never",
                     # A CN stops gracefully within its pod's grace period, so an
                     # hour is only the backstop for a drain that never finishes.
@@ -734,14 +828,30 @@ def _setup_starrocks_cn_nodepool(  # noqa: PLR0913
                 "consolidateAfter": "10m",
                 "budgets": [
                     # StarRocks places a query's fragments when it schedules the
-                    # query, so replacing a node mid-build fails every query
-                    # running on it. Drift and emptiness wait for the window to
-                    # close.
-                    {
-                        "nodes": "0",
-                        "schedule": nodepool_config.build_window_schedule,
-                        "duration": nodepool_config.build_window_duration,
-                    },
+                    # query, so replacing a node fails every query running on
+                    # it. Drift waits for the maintenance slot the drift hold
+                    # windows leave open, and emptiness for the build windows to
+                    # close. Repair (Unhealthy) does not wait: a frozen CN is
+                    # already failing its queries, and an unscoped budget would
+                    # hold it Ready=Unknown until the window ends.
+                    *(
+                        {
+                            "nodes": "0",
+                            "reasons": ["Drifted"],
+                            "schedule": window.schedule,
+                            "duration": window.duration,
+                        }
+                        for window in nodepool_config.drift_hold_windows
+                    ),
+                    *(
+                        {
+                            "nodes": "0",
+                            "reasons": ["Empty"],
+                            "schedule": window.schedule,
+                            "duration": window.duration,
+                        }
+                        for window in nodepool_config.build_windows
+                    ),
                     {"nodes": "1"},
                 ],
             },

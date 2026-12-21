@@ -27,6 +27,15 @@ FLEET_ONLY_KEYS = {
 
 
 def _single_pod(**overrides: Any) -> ApisixGatewayConfig:
+    capabilities: dict[str, Any] = {
+        "high_availability": None,
+        "otel_collector_address": None,
+        "service_monitor_enabled": False,
+        "admission_webhook_enabled": True,
+        "install_gateway_api_crds": True,
+        "http2_enabled": True,
+        **overrides,
+    }
     return ApisixGatewayConfig(
         env_suffix="dev",
         admin_key="admin",  # pragma: allowlist secret
@@ -34,15 +43,7 @@ def _single_pod(**overrides: Any) -> ApisixGatewayConfig:
         service=ApisixGatewayService(
             type="NodePort", http_node_port=30080, tls_node_port=30443
         ),
-        **{
-            "high_availability": None,
-            "otel_collector_address": None,
-            "service_monitor_enabled": False,
-            "admission_webhook_enabled": True,
-            "install_gateway_api_crds": True,
-            "http2_enabled": True,
-            **overrides,
-        },
+        **capabilities,
     )
 
 
@@ -150,6 +151,8 @@ def test_fleet_settings():
     values = apisix_helm_values(_fleet())
 
     assert values["autoscaling"]["minReplicas"] == 3
+    # Any truthy value makes the chart add a memory metric to the HPA.
+    assert not values["autoscaling"]["targetMemoryUtilizationPercentage"]
     assert "replicaCount" not in values
     assert values.keys() >= FLEET_ONLY_KEYS
     assert values["service"]["labelsOverride"] == {
@@ -231,11 +234,13 @@ def test_admission_webhook_is_on_unless_turned_off():
 
 def test_cluster_capabilities_must_be_stated():
     with pytest.raises(ValidationError) as raised:
-        ApisixGatewayConfig(
-            env_suffix="dev",
-            admin_key="admin",  # pragma: allowlist secret
-            viewer_key="viewer",  # pragma: allowlist secret
-            service=ApisixGatewayService(type="NodePort"),
+        ApisixGatewayConfig.model_validate(
+            {
+                "env_suffix": "dev",
+                "admin_key": "admin",  # pragma: allowlist secret
+                "viewer_key": "viewer",  # pragma: allowlist secret
+                "service": ApisixGatewayService(type="NodePort"),
+            }
         )
     missing = {error["loc"][0] for error in raised.value.errors()}
     assert missing == {

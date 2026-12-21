@@ -736,7 +736,8 @@ def test_scan_finds_holders_through_effective_roles_and_every_user_id():
 
     found = scan_keycloak_users(
         "https://sso.example/realms/ol-data-platform",
-        None,
+        # Never fetched: the fake get ignores the token.
+        KeycloakToken("https://sso.example/realms/ol-data-platform", "c", "s"),
         "ol-starrocks-client",
         {"ol_data_analyst", "ol_data_engineer"},
         get=get,

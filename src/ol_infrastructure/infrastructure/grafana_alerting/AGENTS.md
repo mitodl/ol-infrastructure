@@ -100,7 +100,7 @@ Rootly). That path is independent of Grafana and is managed in
 | `log_rules/edxapp.py` | edxapp application log alert rules (500 errors, Redis OOM, credential issues, forum timeouts, SAML). |
 | `log_rules/heroku.py` | Heroku application log alert rules (invalid AWS keys, OCW Studio, Keycloak). |
 | `log_rules/mit_learn.py` | MIT Learn and MITx Online 5xx error rate alert rules. |
-| `log_rules/omnigraph_versions.py` | The omnigraph cleanup backlog per graph, read from the hourly `omnigraph-version-census` CronJob's logfmt lines (`applications/omnigraph/version_census.py`). `OmnigraphCleanupPlanOverBudget*` fires when a graph's `_versions/` count x 0.22s passes an hour, and `OmnigraphVersionGrowth*` when a graph adds more than 5,000 versions in 24h. Both `channel=devops-warnings`. Thresholds and the 2026-10-28 measurements they come from are in the module docstring. QA and Production only, like `log_rules/witan.py`. |
+| `log_rules/omnigraph_versions.py` | The omnigraph cleanup backlog per graph, read from the hourly `omnigraph-version-census` CronJob's logfmt lines (`applications/omnigraph/version_census.py`). `OmnigraphCleanupPlanOverBudget*` fires when a graph's table version count x 0.15s passes an hour, and `OmnigraphVersionGrowth*` when a graph adds more than 5,000 versions in 24h. Both `channel=devops-warnings`. Thresholds and the measurements they come from are in the module docstring. QA and Production only, like `log_rules/witan.py`. |
 | `log_rules/opik_clickhouse.py` | opik-backend logging ClickHouse `QUOTA_EXCEEDED` (Code 201) or `TOO_MANY_SIMULTANEOUS_QUERIES` (Code 202): queries refused by `llmops_quota` or `max_concurrent_queries_for_user` on the `opik` user (`applications/clickhouse/__main__.py`). Refused trace and span batch writes return 500; the Opik SDK retries twice within about 20 s and then drops the batch, so sustained refusals mean lost traces. `QUOTA_EXCEEDED` is Production Critical and CI/QA Warning, since a quota refuses until its hour ends; `TOO_MANY_SIMULTANEOUS_QUERIES` is Warning everywhere, since a burst can clear within the SDK's retries. All are `> 0` over 10 minutes with `for_=0m`. Carries `service="clickhouse"`, so Rootly attributes it to `LLMOps - ClickHouse` like `metric_rules/clickhouse.py`. Written after 2026-11-03, when opik-backend logged 5,837 `QUOTA_EXCEEDED` exceptions against the hourly `queries` cap over two hours. |
 | `log_rules/vault.py` | Vault secret-absent and auth-failure alert rules. |
 | `log_rules/witan.py` | Cedar denial rate, and omnigraph 0.13's `graph blocked during startup` line — the boot-time half of the lost-graph signal, which unlike `metric_rules/witan.py` needs no traffic but only speaks when a pod starts. Also the CI indexer writing zero cross-repo bindings across a whole cycle. **The Cedar rule parses with `decolorize` first**: omnigraph-server is a Rust `tracing` binary that writes ANSI escapes *between* a field name, its `=` and its value even off a tty, so `|= "allowed=false"` matches nothing and returns a confident zero rather than an error. The blocked-graph rule is a line filter on message text, which carries no escapes. Not deployed to the CI stack: operations-ci runs no log collector, so CI's Loki tenant is empty and the rules could only ever read NoData. |
@@ -372,12 +372,28 @@ variable's datasource and query differ per dashboard. Follow the pattern in
 `current: {"text": "All", "value": "$__all"}`, so the default view shows
 everything and a viewer can narrow it. A `$realm` variable queries Mimir
 (`label_values(keycloak_user_events_total{namespace="keycloak"},realm)`); a
-`$cluster` variable queries Loki (`label_values({namespace="keycloak"},cluster)`)
+`$cluster` variable queries Loki
+(`label_values({service_namespace="keycloak"},k8s_cluster_name)`)
 since that's confirmed to carry the label -- don't add `cluster=~"$cluster"`
 to a Micrometer/Prometheus query without first confirming that metric
 family actually carries a `cluster` label (`keycloak_user_events_total`
 doesn't), since a missing label on a non-default variable value silently
 returns no data rather than erroring.
+
+### Cloud/archive source dropdowns
+
+`_create_dashboard` passes every dashboard through
+`datasources.with_source_selector`, which repoints each Cloud Mimir/Loki
+reference at a `$metrics_source` / `$logs_source` dropdown (Cloud by default,
+the telemetry archive for ranges past Cloud's 31 days) and adds only the
+dropdowns a dashboard uses. Tempo is untouched; the archive has no traces. The
+vendored ClickHouse dashboards get the same dropdown through their own
+`DS_PROMETHEUS` variable. Metrics carry the same names and labels on both
+backends. **Log selectors must use only labels both backends index**:
+`service_name`, `service_namespace`, `k8s_cluster_name`, plus a container as the
+pair `container=~"x|", k8s_container_name=~"x|"`. `namespace`, `cluster` and a
+lone `container` exist only on Cloud and render the archive panel empty;
+`test_dashboard_source_selector.py` fails on them.
 
 ### Adding a new dashboard
 
@@ -428,38 +444,72 @@ only** to avoid creating duplicate checks across CI/QA/Production stacks.
 - **Production checks** (`alert_sensitivity="high"`): 2 probe regions (NA + EU), 1-minute polling
 - **Non-production checks** (`alert_sensitivity="low"`): 1 probe region (NA), 1–5 minute polling
 
-Each `_PingdomCheck` resource calls `POST /checks` on create, `PUT /checks/{id}`
-on update, and `DELETE /checks/{id}` on destroy. The Pingdom check ID is stored
-as the Pulumi resource ID in state, so `pulumi refresh` detects drift if a check
-is manually changed or deleted in the Pingdom UI — **in principle**. In practice,
-the 39 checks currently live in the production Pingdom account are **not**
-tracked in Pulumi state at all; see
-[docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md](../../../../docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md)
-for why (`pulumi import` cannot adopt Python dynamic-provider resources) and
-what the options are for fixing it properly.
+Checks labelled `env: production` carry `pingdom_integration_ids`, which is the
+Pingdom webhook into Rootly's "Pingdom" alert source; every other check carries
+none. That source gives High urgency to anything whose payload is not
+`importance_level: LOW`, and `GET /checks/{id}` returns no severity field to set
+it with, so an integration on a QA or RC check would page the on-call.
 
-Because of that gap, `pingdom_checks.create()` skips registering any of the 39
-checks (logging a warning instead) unless `pulumi config set
-allow_pingdom_apply true` has been set on the stack — a plain `pulumi up`
-would otherwise try to create all 39 checks again, producing real duplicates
-in Pingdom. This is a skip, not a hard failure, so the rest of the stack
-(rule groups, contact points, notification policy) stays fully manageable
-without opting in. Read the ADR above before setting that flag.
+The integration ID must be one Pingdom accepts on `PUT /checks/{id}`. The value
+originally in the secret (`12483531`) is rejected with `Invalid parameter value
+'integrationids'`, and every check the migration created on 2026-07-20 ended up
+with no integration at all: no uptime check reached Rootly from then until
+2026-12-11. `GET /integrations` returns 404, so `142907` was chosen because the
+`MITx production login` transaction check carries it and its alerts reach Rootly.
+After changing integrations, read a check back (`GET /api/3.1/checks/{id}`) and
+confirm `integrationids` holds the value.
+
+Each `_PingdomCheck` resource calls `PUT /checks/{id}` on update and never
+deletes a check (see below). On create it first lists the account's checks
+and, if one already has the same name, updates that check in place and records
+its ID in state; it only calls `POST /checks` when no check has the name, and it
+fails if more than one does. That is how the checks created before Pulumi
+tracked them get into state: `pulumi import` cannot adopt a Python
+dynamic-provider resource (see
+[docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md](../../../../docs/adr/0010-pingdom-checks-unmanaged-in-pulumi-state.md)),
+so the first `pulumi up` adopts them by name instead. Check names (`job`) must
+therefore be unique across the whole Pingdom account, including checks this
+module does not declare (`test_pingdom_checks.py` covers the declared ones).
+
+Adopting by name means that when a resource's URN changes (a different
+`_resource_name()`, a parent, a type), the new URN adopts the same check ID
+the old URN holds, and Pulumi deletes the old URN after creating the new one.
+A real delete there would remove every check the refactor touched, so
+`_PingdomCheck` sets `retain_on_delete` and the provider has no `delete()`:
+Pulumi drops the old URN from state and the check keeps running. The Pulumi
+resource name is derived from `job`, and `test_resource_names_are_pinned` fails
+if `_resource_name()` changes, since that would show every check as a create
+plus a delete in the preview.
+
+### Removing a Pingdom check
+
+Removing an `_SMCheck` (or `pulumi destroy`) only drops the check from Pulumi
+state. Delete it in Pingdom afterwards, in the UI or with `DELETE
+/api/3.1/checks/{id}`: otherwise it keeps running, a production check keeps
+paging Rootly once its target is gone, and it holds one of the plan's check
+slots.
+
+The checks deploy through the `grafana-alerting` simple_pulumi pipeline like the
+rest of this stack, Production only. `read()` returns the inputs unchanged, so
+`pulumi refresh` does not detect a check edited in the Pingdom UI; the next
+`pulumi up` overwrites such edits only if the declared inputs changed.
 
 ### Adding a new Pingdom check
 
-Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. The
-`resource_name` must be unique and follow the pattern `<service>-<env>-http`.
-Set `alert_sensitivity="high"` for production services and `"low"` for
-QA/RC/staging. Set `paused=True` if the target is known to be down at creation
-time.
+Add an `_SMCheck(...)` entry to the `_CHECKS` list in `pingdom_checks.py`. Its
+`job` is the Pingdom check name. Changing a `job` later depends on the new
+name: one that leaves `_resource_name()` unchanged (e.g. a change of case)
+renames the check in place; a new name matching another live check adopts that check;
+any other new name creates a check, and the old one stays in Pingdom until it
+is deleted by hand (see above). Set `alert_sensitivity="high"` for production
+services and `"low"` for QA/RC/staging. Set `paused=True` if the target is known to be down at creation
+time. The account's plan allows 50 uptime checks: `GET /api/3.1/credits`
+reports `defaultchecklimit` and the free slots as `availabledefaultchecks`
+(8 on 2026-12-11; `availablechecks` counts extra purchased slots and reads 0).
 
-Until ADR 0010 is resolved, creating it through Pulumi is unreliable: `create()`
-has repeatedly reported failure while the check was nonetheless created
-correctly in Pingdom (see the ADR's Issue 2). After running `pulumi up
---target <urn>` for the new check, always verify directly against the Pingdom
-API (`GET /api/3.1/checks`) that exactly one new check appeared before trusting
-Pulumi's own reported result.
+During the July 2026 migration `create()` sometimes reported failure while the
+check was created in Pingdom (the ADR's Issue 2). Because create now matches
+by name, re-running the deploy adopts such a check instead of duplicating it.
 
 ---
 
@@ -530,7 +580,7 @@ slack_notifications_devops_warnings: <slack-webhook-url>  # required; used by de
 
 # Production only (Pingdom checks run from production stack only):
 pingdom_api_token: <pingdom-api-token>
-pingdom_integration_ids: [<integration-id>, ...]  # Pingdom integration IDs for alert routing
+pingdom_integration_ids: [<integration-id>, ...]  # attached to env=production checks only; the Rootly webhook
 ```
 
 ---

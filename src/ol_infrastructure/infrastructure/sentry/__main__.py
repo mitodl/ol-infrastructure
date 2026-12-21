@@ -1001,14 +1001,6 @@ github_repository_mitodl_jsdom_global = sentry.SentryOrganizationRepositoryGithu
     opts=sentry_opts,
 )
 
-github_repository_mitodl_keycloak_scim = sentry.SentryOrganizationRepositoryGithub(
-    "github_repository_mitodl_keycloak_scim",
-    organization=ORGANIZATION,
-    identifier="mitodl/keycloak-scim",
-    integration_id="29144",
-    opts=sentry_opts,
-)
-
 github_repository_mitodl_kubectl_slice = sentry.SentryOrganizationRepositoryGithub(
     "github_repository_mitodl_kubectl_slice",
     organization=ORGANIZATION,

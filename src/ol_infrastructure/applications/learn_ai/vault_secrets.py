@@ -71,7 +71,6 @@ def vault_secrets(
                 "MAILGUN_SENDER_DOMAIN": ("MAILGUN_SENDER_DOMAIN",),
                 "MAILGUN_URL": ("MAILGUN_URL",),
                 "OPENAI_API_KEY": ("OPENAI_API_KEY",),
-                "POSTHOG_PERSONAL_API_KEY": ("POSTHOG_PERSONAL_API_KEY",),
                 "POSTHOG_PROJECT_API_KEY": ("POSTHOG_PROJECT_API_KEY",),
                 "SECRET_KEY": ("SECRET_KEY",),
                 "SENTRY_DSN": ("SENTRY_DSN",),
@@ -120,6 +119,34 @@ def memory_exchange_secret() -> VaultSecret:
                 '{{ get .Secrets "url" }}/protocol/openid-connect/token'
             ),
         },
+    )
+
+
+# Named fields rather than all of .Secrets, so the variable is always the shape
+# ol-llm reads whatever else the Vault secret gains.
+ANONYMOUS_ID_KEYRING_TEMPLATE = (
+    '{"current": {{ get .Secrets "current" | toJson }}, '
+    '"keys": {{ get .Secrets "keys" | toJson }}}'
+)
+
+
+def anonymous_id_secret() -> VaultSecret:
+    """Describe the platform-wide keyring for anonymous users' LLM trace ids.
+
+    ol-llm's ``anonymous_user_id`` hashes an anonymous user's session identifier
+    under its ``current`` key, so every app derives the same id from the same
+    identifier, and reads ``OL_LLM_ANONYMOUS_ID_KEYRING`` as
+    ``{"current": "1", "keys": {"1": "..."}}``. The secret holds those two fields,
+    per environment, in ``secret-global`` from the vault secrets substructure's
+    sops file. It is not in ``vault_secrets``, so local dev doesn't get it.
+    """
+    return VaultSecret(
+        name="learn-ai-llm-anonymous-id",
+        kind="static",
+        mount="secret-global",
+        mount_type="kv-v2",
+        path="llm_anonymous_id",
+        env={"OL_LLM_ANONYMOUS_ID_KEYRING": Template(ANONYMOUS_ID_KEYRING_TEMPLATE)},
     )
 
 

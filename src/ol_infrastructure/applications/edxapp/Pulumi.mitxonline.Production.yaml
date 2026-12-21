@@ -83,6 +83,7 @@ config:
   # into node memory pressure before it ever reaches the limit.
   edxapp:courseware_reindex_memory_request: 10Gi
   edxapp:courseware_reindex_memory_limit: 12Gi
+  edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:
     admin_console: admin-console
     authoring: authoring
@@ -180,6 +181,9 @@ config:
       cms:
         max: 20
         min: 3
+      cms_dubbing:
+        max: 4
+        min: 1
   edxapp:k8s_resources:
     webapp:
       lms:
@@ -225,6 +229,14 @@ config:
         cpu_request: "250m"
         memory_request: "4Gi"
         memory_limit: "6Gi"
+      # --concurrency=4; dubbing writes TTS clips and WAV tracks to /tmp.
+      cms_dubbing:
+        cpu_request: "500m"
+        cpu_limit: "1"
+        memory_request: "4Gi"
+        memory_limit: "6Gi"
+        ephemeral_storage_request: "2Gi"
+        ephemeral_storage_limit: "8Gi"
   mongodb:atlas_project_id: 61f0a63f8bc1f86a073a7148
   redis:instance_type: cache.r7g.large
   vault:address: https://vault-production.odl.mit.edu

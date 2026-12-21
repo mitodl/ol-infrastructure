@@ -14,11 +14,15 @@ pattern silently matches nothing.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import ClassVar
+
 import lupa
 import pytest
 
 from ol_infrastructure.components.services.apisix import (
     OIDC_RECOVERY_SHARED_DICT,
+    OLApisixPluginConfig,
     gateway_global_pre_function_plugin,
     oidc_gateway_pre_function_plugin,
     stale_session_cookie_cleanup_plugin,
@@ -97,7 +101,9 @@ class Harness:
     # silently test the wrong function if the order changed.
     FUNCTION_MARKER = "oidc_error_recovery"
     EXTRA_LUA = ""
-    BUILDER = staticmethod(oidc_gateway_pre_function_plugin)
+    BUILDER: ClassVar[Callable[..., OLApisixPluginConfig]] = staticmethod(
+        oidc_gateway_pre_function_plugin
+    )
 
     def __init__(self, **plugin_kwargs):
         self.lua = lupa.LuaRuntime(unpack_returned_tuples=True)

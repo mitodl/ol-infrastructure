@@ -28,6 +28,7 @@ from bridge.lib.magic_numbers import (
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.learn_ai import definition
 from ol_infrastructure.applications.learn_ai.vault_secrets import (
+    anonymous_id_secret,
     memory_exchange_secret,
     undescribed_static_keys,
     vault_secrets,
@@ -69,13 +70,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
-from ol_infrastructure.lib.azure_workload_identity import (
-    azure_decision_env,
-    azure_identity_env,
-    azure_identity_token_mount,
-    azure_identity_token_volume,
-    azure_openai_env,
-)
+from ol_infrastructure.lib.azure_workload_identity import azure_app_wiring
 from ol_infrastructure.lib.fastly import (
     get_fastly_provider,
     s3_sigv4_signing_vcl,
@@ -504,7 +499,6 @@ if stack_info.env_suffix != "ci":
     learn_ai_vault_secrets.update(
         {
             "POSTHOG_PROJECT_API_KEY": mitlearn_posthog_secrets["project_api_key"],
-            "POSTHOG_PERSONAL_API_KEY": mitlearn_posthog_secrets["personal_api_key"],
         }
     )
 learn_ai_vault_mount = vault.Mount(
@@ -821,6 +815,31 @@ opik_keycloak_secret = OLVaultK8SSecret(
     ),
 )
 
+# The platform-wide keyring for anonymous users' LLM trace ids (ol-llm's
+# anonymous_user_id), from secret-global, which the vault secrets substructure
+# fills from its sops file.
+anonymous_id = anonymous_id_secret()
+anonymous_id_k8s_secret = OLVaultK8SSecret(
+    name=f"learn-ai-{stack_info.env_suffix}-llm-anonymous-id-secret",
+    resource_config=OLVaultK8SStaticSecretConfig(
+        name=anonymous_id.name,
+        namespace=learn_ai_namespace,
+        labels=k8s_global_labels,
+        dest_secret_name=anonymous_id.name,
+        dest_secret_labels=k8s_global_labels,
+        mount=anonymous_id.mount,
+        mount_type=anonymous_id.static_mount_type,
+        path=anonymous_id.path,
+        restart_targets=env_secret_restart_targets,
+        templates=anonymous_id.templates,
+        vaultauth=vault_k8s_resources.auth_name,
+    ),
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        parent=vault_k8s_resources,
+    ),
+)
+
 env_vars = dict(learn_ai_config.require_object("env_vars") or {})
 
 # Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
@@ -857,7 +876,7 @@ if memory_enabled:
                 dest_secret_name=memory_secret.name,
                 dest_secret_labels=k8s_global_labels,
                 mount=memory_secret.mount,
-                mount_type=memory_secret.mount_type,
+                mount_type=memory_secret.static_mount_type,
                 path=memory_secret.path,
                 restart_targets=env_secret_restart_targets,
                 templates=memory_secret.templates,
@@ -874,38 +893,10 @@ if memory_enabled:
 # touched. Nothing here is secret: the managed identity is reached by exchanging the
 # projected ServiceAccount token mounted below, so the client id is an identifier
 # rather than a credential and there is nothing to rotate.
-#
-# A StackReference to a stack that does not exist fails the whole preview, so this is
-# a config switch that gets flipped per environment once infrastructure/azure/openai
-# has been deployed there.
-if learn_ai_config.get_bool("enable_azure_decision") and not learn_ai_config.get_bool(
-    "enable_azure_openai"
-):
-    # The decision endpoint needs the identity env and token volume below.
-    msg = "learn_ai:enable_azure_decision needs learn_ai:enable_azure_openai"
-    raise ValueError(msg)
-if learn_ai_config.get_bool("enable_azure_openai"):
-    azure_openai_stack = make_stack_reference(projects.AZURE_OPENAI, stack_info.name)
-    env_vars.update(azure_identity_env(azure_openai_stack, "learn-ai"))
-    env_vars.update(
-        azure_openai_env(
-            azure_openai_stack,
-            "learn-ai",
-            api_version=learn_ai_config.get("azure_openai_api_version") or "v1",
-            default_deployment=learn_ai_config.get("azure_openai_default_deployment")
-            or "gpt-4o",
-        )
-    )
-    # Its own switch for the same reason: decision_accounts exists only once
-    # infrastructure/azure/openai has created the decision account in this
-    # environment. It reuses the identity env and token volume above.
-    if learn_ai_config.get_bool("enable_azure_decision"):
-        env_vars.update(azure_decision_env(azure_openai_stack, "learn-ai"))
-    azure_identity_volumes = [azure_identity_token_volume()]
-    azure_identity_volume_mounts = [azure_identity_token_mount()]
-else:
-    azure_identity_volumes = []
-    azure_identity_volume_mounts = []
+azure_env, azure_identity_volumes, azure_identity_volume_mounts = azure_app_wiring(
+    learn_ai_config, "learn-ai", stack_info.name
+)
+env_vars.update(azure_env)
 
 # Opik instrumentation (non-secret settings). OPIK_URL_OVERRIDE is the Production
 # Opik's API for every environment; the workspace/project are static for our OSS
@@ -988,8 +979,9 @@ bindings = definition.LearnAiBindings(
         static_secrets_name,
         *memory_secret_names,
     ],
-    # Optional so pods start before the Production keycloak stack writes it.
-    optional_secret_names=[opik_keycloak_secret_name],
+    # Optional so pods start before the Production keycloak stack writes the Opik
+    # one, and before the vault secrets substructure writes the anonymous id keyring.
+    optional_secret_names=[opik_keycloak_secret_name, anonymous_id.name],
     **docker_image_config_kwargs("LEARN_AI"),
     cluster=definition.ClusterCapabilities(
         security_group_id=learn_ai_application_security_group.id,
@@ -1021,6 +1013,7 @@ learn_ai_app_k8s = OLApplicationK8s(
             redis_creds,
             static_secrets,
             opik_keycloak_secret,
+            anonymous_id_k8s_secret,
             *memory_secret_resources,
             vault_k8s_resources,
             learn_ai_application_security_group,

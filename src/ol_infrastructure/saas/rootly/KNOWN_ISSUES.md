@@ -300,5 +300,5 @@ From the repository root:
 
 ```bash
 uv run ruff check src/ol_infrastructure/saas/rootly/__main__.py
-uv run mypy src/ol_infrastructure/saas/
+uv run prek run ty --all-files
 ```

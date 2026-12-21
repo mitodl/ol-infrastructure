@@ -43,7 +43,9 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.promql import ZERO
 
-_SELECTOR = '{namespace="witan", container="mcp"}'
+# Labels Cloud and the archive both index, so every panel renders on either
+# source (see datasources.with_source_selector).
+_SELECTOR = '{service_namespace="witan", container=~"mcp|", k8s_container_name=~"mcp|"}'
 _TOOL_CALLS = f'{_SELECTOR} |= "mcp.tool_call" | json | outcome="ok"'
 _READS = f'{_TOOL_CALLS} | tool=~"recall|memory_search|memory_get"'
 _STORES = f'{_TOOL_CALLS} | tool="memory_store"'

@@ -168,14 +168,16 @@ core_node_selector = {"ol.mit.edu/core_node": "true"}
 # fill a core node before an FE pod needs to reschedule onto it, leaving FE
 # Pending indefinitely with no automatic recovery.
 #
-# A PriorityClass was tried here (#5183) and silently did nothing: the
+# A PriorityClass set in the FE spec (#5183) silently did nothing: the
 # starrocksclusters.starrocks.com/v1 CRD's starRocksFeSpec has no
-# priorityClassName field, so the API server pruned it and FE kept running at
-# priority 0 with no ability to preempt anything. Incident 2026-08-05 (prod)
-# was the result — fe-2 sat Pending for 5 days behind ~21 Dagster run pods on
-# the only core node its anti-affinity rule allowed.
+# priorityClassName field (still true in operator 1.11.8, upstream issue
+# StarRocks/starrocks-kubernetes-operator#642), so the API server pruned it and
+# FE kept running at priority 0. Incident 2026-08-05 (prod) was the result:
+# fe-2 sat Pending for 5 days behind ~21 Dagster run pods on the only core node
+# its anti-affinity rule allowed. The FE pods now get their priority from an
+# admission policy instead (fe_priority_class below).
 #
-# The scheduling room now comes from capacity instead: the core nodegroup runs
+# Capacity is the other half: the core nodegroup runs
 # one more node than there are FE replicas, and FE's cpu_request is sized to
 # observed usage rather than the docs' sizing recommendation, so FE fits in the
 # gaps left by other workloads. That headroom is per zone, not cluster-wide:
@@ -571,6 +573,16 @@ if ssl_enabled:
 
 # Ref: https://github.com/StarRocks/starrocks-kubernetes-operator/blob/main/helm-charts/charts/kube-starrocks/charts/starrocks/values.yaml
 fe_config = starrocks_config.get_object("fe_config") or {}
+# The FE's preStop hook (stop_fe.sh -g) makes it close idle connections and wait
+# this long for running statements before it exits. An INSERT that outlasts it dies
+# with the FE, and raising it wouldn't carry a build across: the idle connections
+# of dbt's other threads close at once. The hook waits for the FE process, whose exit
+# ends the container, so kubelet logs FailedPreStopHook for a clean exit too. Read
+# fe.log instead: "handle graceful exit successfully" or "graceful exit timeout". An
+# FE whose exit would leave less than a majority of followers alive (CI's single FE,
+# or one of three with another down) skips all this and exits at once, logging "can
+# only exit forcefully".
+fe_graceful_exit_seconds: int = fe_config.get("graceful_exit_seconds", 60)
 starrocks_cluster_name = f"{stack_info.env_prefix}-starrocks"
 # The operator names the FE ClusterIP Service after the cluster.
 fe_service_name = f"{starrocks_cluster_name}-fe-service"
@@ -597,6 +609,8 @@ starrocks_values: dict[str, Any] = {
         "runAsNonRoot": True,
         "nodeSelector": core_node_selector,
         "affinity": _starrocks_pod_anti_affinity("fe", required=True),
+        # A minute past the FE's own limit, for the rest of the shutdown.
+        "terminationGracePeriodSeconds": fe_graceful_exit_seconds + 60,
         "service": {
             "type": "ClusterIP",
         },
@@ -1072,15 +1086,6 @@ _fe_memory_limit_gi = int(str(fe_config.get("memory_limit", "16Gi")).rstrip("Gi"
 fe_jvm_heap_mb: int = fe_config.get(
     "jvm_heap_mb", int(_fe_memory_limit_gi * 1024 * 0.75)
 )
-# new_planner_optimize_timeout is the per-query optimizer time budget (ms).
-# StarRocks default is 3000 ms, which is often too short when the FE must
-# fetch Iceberg/Hive partition metadata from AWS Glue before it can finish
-# planning.  30 s is a reasonable ceiling for data-lake workloads; lower it
-# if you want fail-fast behaviour for purely local queries.
-# Configurable via starrocks:fe_config:planner_optimize_timeout_ms.
-fe_planner_optimize_timeout_ms: int = fe_config.get(
-    "planner_optimize_timeout_ms", 30000
-)
 # background_refresh_metadata_enable instructs the FE to continuously sync
 # all external catalog (Iceberg/Glue) metadata in the background so that
 # tables added or modified in Glue are visible to StarRocks without a manual
@@ -1125,7 +1130,7 @@ _FE_CONFIG_BASE = (
     "mysql_service_nio_enabled = true\n"
     "sys_log_level = INFO\n"
     "min_graceful_exit_time_second = 25\n"
-    f"new_planner_optimize_timeout = {fe_planner_optimize_timeout_ms}\n"
+    f"max_graceful_exit_time_second = {fe_graceful_exit_seconds}\n"
     f"tablet_create_timeout_second = {fe_tablet_create_timeout_second}\n"
     "background_refresh_metadata_enable = true\n"
     "background_refresh_metadata_interval_millis"
@@ -1398,6 +1403,107 @@ if starrocks_config.get_bool("audit_loader_enabled"):
         {"zip_md5": _audit_loader_md5, "password": _audit_loader_password},
     )
 
+# Incident 2026-12-18 (prod): a core node-group rollout replaced every core
+# node, and fe-1 sat Pending for 90 minutes because the only core node in its
+# volumes' zone had 22.4 GB free against its 24Gi request, filled first by
+# Dagster code servers, Superset, APISIX and the like ("No preemption victims
+# found": everything there ran at priority 0, as FE did). With this class FE
+# outranks those pods, so the scheduler evicts enough of them to fit it.
+#
+# The operator can't set it (see the note at core_node_selector), so a
+# MutatingAdmissionPolicy stamps it onto FE pods as the StatefulSet creates
+# them. It has to set `priority` to the class value too: the Priority admission
+# plugin checks the pod after the policy and refuses one whose priority isn't the
+# value its class computes (checked on a k3s v1.37.1 cluster: naming only the
+# class failed with "the integer value of priority (0) must not be provided").
+# failurePolicy Ignore keeps FE schedulable at priority 0, today's behavior, if
+# the policy can't be evaluated. It does not cover a missing class: while the
+# policy names a class that doesn't exist, or stamps a priority that differs
+# from the class value, the Priority plugin refuses every FE pod. Changing
+# FE_PRIORITY replaces the class (its value is immutable) and renaming it does
+# the same, so do either only while no FE pod needs recreating.
+#
+# The policy reads the class name and the binding the policy name, so Pulumi
+# creates class, policy, binding in that order, and starrocks_release depends on
+# the binding so a fresh stack's first FE pods are admitted with the class.
+# Running FE pods keep priority 0 until they are next recreated; applying this
+# restarts nothing. The value sits above every ordinary workload class here
+# (jupyterhub 0, dagster-run -100) and below the guardduty-high and system
+# classes. The ClickHouse replicas on the core nodes also pin zonal volumes and
+# also run at 0, so FE can preempt one of them; giving them a class of their own
+# is a separate change.
+FE_PRIORITY = 100_000
+fe_priority_class = kubernetes.scheduling.v1.PriorityClass(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-class",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    value=FE_PRIORITY,
+    preemption_policy="PreemptLowerPriority",
+    global_default=False,
+    description=(
+        "StarRocks FE: pinned to a core node in its volumes' zone, so it "
+        "preempts ordinary pods there rather than wait for room."
+    ),
+)
+fe_priority_policy = kubernetes.admissionregistration.v1.MutatingAdmissionPolicy(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-policy",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe-priority",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    spec=kubernetes.admissionregistration.v1.MutatingAdmissionPolicySpecArgs(
+        failure_policy="Ignore",
+        reinvocation_policy="Never",
+        match_constraints=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+            resource_rules=[
+                kubernetes.admissionregistration.v1.NamedRuleWithOperationsArgs(
+                    api_groups=[""],
+                    api_versions=["v1"],
+                    operations=["CREATE"],
+                    resources=["pods"],
+                )
+            ],
+            namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={"kubernetes.io/metadata.name": namespace},
+            ),
+            object_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                match_labels={
+                    "app.kubernetes.io/component": "fe",
+                    "app.starrocks.ownerreference/name": (
+                        f"{stack_info.env_prefix}-starrocks-fe"
+                    ),
+                },
+            ),
+        ),
+        mutations=[
+            kubernetes.admissionregistration.v1.MutationArgs(
+                patch_type="ApplyConfiguration",
+                apply_configuration=kubernetes.admissionregistration.v1.ApplyConfigurationArgs(
+                    expression=fe_priority_class.metadata.name.apply(
+                        lambda class_name: (
+                            "Object{spec: Object.spec{"
+                            f"priorityClassName: {json.dumps(class_name)}, "
+                            f"priority: {FE_PRIORITY}}}}}"
+                        )
+                    ),
+                ),
+            )
+        ],
+    ),
+)
+fe_class_binding = kubernetes.admissionregistration.v1.MutatingAdmissionPolicyBinding(
+    f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-fe-priority-binding",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=f"{stack_info.env_prefix}-starrocks-fe-priority",
+        labels=k8s_app_labels.model_dump(),
+    ),
+    spec=kubernetes.admissionregistration.v1.MutatingAdmissionPolicyBindingSpecArgs(
+        policy_name=fe_priority_policy.metadata.name,
+    ),
+)
+
 starrocks_release = kubernetes.helm.v3.Release(
     f"starrocks-{stack_info.env_prefix}-{stack_info.env_suffix}-helm-release",
     kubernetes.helm.v3.ReleaseArgs(
@@ -1424,6 +1530,7 @@ starrocks_release = kubernetes.helm.v3.Release(
             *([ssl_keystore_password_secret] if ssl_keystore_password_secret else []),
             *gravitino_fe_configmaps,
             *audit_loader_secrets,
+            fe_class_binding,
         ],
     ),
 )
@@ -1447,9 +1554,31 @@ starrocks_release = kubernetes.helm.v3.Release(
 #               running, whose fragments were placed at plan time, but it
 #               spreads the queries that start after it
 #   cpu         the backstop the operator's HPA used to be
+#   prometheus  a hold: the CN StatefulSet's current replica count while the
+#               batch resource group has a query running on any CN, else 0
 # Scale-down waits out scale_down_stabilization_seconds of lower demand and
 # then sheds one CN per 5 minutes, so a lull between models does not drop
 # CNs a build is still using.
+#
+# The hold is what keeps scale-in from failing long queries outside the build
+# window. A query's fragments are placed when it starts, so a CN leaving fails
+# every query with fragments on it that outlasts graceful_exit_seconds
+# (2026-12-18 04:07Z in production: KEDA dropped cn-5 an hour into a
+# studentmodule rebuild chunk whose batch memory had dipped, and the query died
+# at the end of cn-5's 31-minute drain). The stabilization window takes the
+# largest recommendation in it, so one 60-second sample that sees a running
+# batch query blocks scale-in for the whole window, and a CN leaves only after
+# scale_down_stabilization_seconds with no batch query seen. What remains is a
+# batch query that starts in the minute or two between the last sample Grafana
+# Cloud has and the scale-in, and outlasts the drain. The dbt build, its
+# REFRESH MATERIALIZED VIEW (ol-data-platform sets the b2b MVs'
+# resource_group to batch) and the batch_readonly jobs all run in batch; root
+# sessions in default_wg and interactive SELECTs do not hold. The count comes
+# from the StatefulSet's spec, not from the CNs reporting metrics, because a
+# draining CN keeps reporting for up to graceful_exit_seconds and counting it
+# would scale straight back up.
+# If the metric is missing the query returns nothing, which KEDA reads as 0:
+# scaling then falls back to the triggers above.
 #
 # The KEDA webhook refuses a ScaledObject while another HPA targets the
 # StarRocksCluster. The operator deletes its own HPA once the upgraded release
@@ -1459,7 +1588,7 @@ starrocks_release = kubernetes.helm.v3.Release(
 if starrocks_config.get_bool("use_cn") and cn_keda_config:
     # Grafana Cloud serves every stack from the same Prometheus host and picks
     # the stack from the basic-auth user. secret-global/grafana holds each
-    # environment's own stack credentials (alloy/grafana.<env>.yaml), so the
+    # environment's own stack credentials (vector/grafana.<env>.yaml), so the
     # query reads this environment's metrics.
     cn_trigger_auth, cn_trigger_auth_name = create_webapp_prometheus_trigger_auth(
         application_name="starrocks",
@@ -1468,6 +1597,13 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
         k8s_global_labels=k8s_app_labels.model_dump(),
         stack_info=stack_info,
         vault_k8s_resources=starrocks_auth_binding.vault_k8s_resources,
+    )
+    cn_batch_running_hold_query = (
+        f'max(kube_statefulset_replicas{{cluster="{starrocks_env}",'
+        f'namespace="{namespace}",statefulset="{starrocks_cluster_name}-cn"}})'
+        " * (sum(starrocks_be_resource_group_running_queries"
+        f'{{cluster="{starrocks_env}",namespace="{namespace}",'
+        'container="cn",name="batch"}) > bool 0)'
     )
     cn_build_window = cn_keda_config.get("build_window")
     cn_cron_triggers = (
@@ -1577,6 +1713,18 @@ if starrocks_config.get_bool("use_cn") and cn_keda_config:
                 },
                 *cn_spill_triggers,
                 {
+                    "type": "prometheus",
+                    "metadata": {
+                        "serverAddress": PROMETHEUS_SERVER,
+                        "query": cn_batch_running_hold_query,
+                        # Per CN under the default AverageValue target, so the
+                        # recommendation is the query's value: the current count.
+                        "threshold": "1",
+                        "authModes": "basic",
+                    },
+                    "authenticationRef": {"name": cn_trigger_auth_name},
+                },
+                {
                     "type": "cpu",
                     "metricType": "Utilization",
                     "metadata": {
@@ -1644,6 +1792,8 @@ STARROCKS_CN_KEEP_METRICS = [
     "starrocks_be_query_spill_bytes_(read|write)_total",
     "starrocks_be_spill_disk_bytes_used",
     "starrocks_be_resource_group_(cpu_use_ratio|inuse_cpu_cores|mem_inuse_bytes)",
+    # The CN ScaledObject's scale-in hold reads the batch group's count.
+    "starrocks_be_resource_group_running_queries",
     "starrocks_be_tablet_(base|cumulative|update)_max_compaction_score",
     "lake_aggregate_compaction_(failed|total)_tasks",
     "lake_(aggregate_)?publish_version_failed_tasks",
@@ -1866,8 +2016,8 @@ starrocks_apisix_httproute = OLApisixHTTPRoute(
 # Consumers on the data cluster (OpenMetadata, Superset, ol-analytics-api,
 # JupyterHub, Marimo) do not use this NLB. They dial the operator's in-cluster
 # FE Service, exported below as fe_mysql_internal_host. That path needs no SG
-# entry: NetworkPolicy is not enforced on the data clusters (the VPC CNI runs
-# with enableNetworkPolicy false), and the FE pods carry no pod security group.
+# entry: no NetworkPolicy selects the FE pods, so the VPC CNI's standard mode
+# admits all traffic to them, and they carry no pod security group.
 FE_MYSQL_PORT = 9030
 
 fe_mysql_nlb_security_group = ec2.SecurityGroup(
@@ -1951,6 +2101,51 @@ fe_mysql_nlb_service = kubernetes.core.v1.Service(
         ],
     ),
     opts=ResourceOptions(depends_on=[starrocks_release]),
+)
+
+# The NLB above does not admit laptops, so developers reach the FE with
+# `kubectl port-forward` (ol-data-platform bin/starrocks-auth --port-forward),
+# which the EKS view policy does not allow. Only the data.Production EKS stack puts
+# anyone in "developer" (developer_role_kubernetes_groups), so CI and QA bind nobody;
+# their developers already have AmazonEKSAdminPolicy.
+developer_port_forward_role = kubernetes.rbac.v1.Role(
+    f"starrocks-{stack_info.env_suffix}-developer-port-forward-role",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="developer-port-forward",
+        namespace=namespace,
+        labels=k8s_app_labels.model_dump(),
+    ),
+    rules=[
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            # get is the websocket upgrade, create the SPDY one.
+            api_groups=[""],
+            resources=["pods/portforward"],
+            verbs=["get", "create"],
+            # FE pods only, not the CNs or the operator in this namespace.
+            resource_names=[
+                f"{starrocks_cluster_name}-fe-{ordinal}"
+                for ordinal in range(fe_config.get("replicas", 3))
+            ],
+        )
+    ],
+)
+kubernetes.rbac.v1.RoleBinding(
+    f"starrocks-{stack_info.env_suffix}-developer-port-forward-role-binding",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="developer-port-forward",
+        namespace=namespace,
+        labels=k8s_app_labels.model_dump(),
+    ),
+    role_ref=kubernetes.rbac.v1.RoleRefArgs(
+        api_group="rbac.authorization.k8s.io",
+        kind="Role",
+        name=developer_port_forward_role.metadata.name,
+    ),
+    subjects=[
+        kubernetes.rbac.v1.SubjectArgs(
+            api_group="rbac.authorization.k8s.io", kind="Group", name="developer"
+        )
+    ],
 )
 
 export("fe_mysql_domain", fe_mysql_domain)

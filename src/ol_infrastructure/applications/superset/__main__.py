@@ -190,11 +190,12 @@ _POLICY_DIR = Path(__file__).parent
 # each run their own, entirely separate Vault deployment, so that server (not
 # the mount path) is what scopes the environment.
 starrocks_vault_mount_path = "database-starrocks"
+superset_vault_policy_kwargs: dict[str, Any]
 if stack_info.name != "CI":
     _base_vault_policy = (_POLICY_DIR / "superset_server_policy.hcl").read_text(
         encoding="utf-8"
     )
-    superset_vault_policy_kwargs: dict[str, Any] = {
+    superset_vault_policy_kwargs = {
         "vault_policy_text": (
             _base_vault_policy
             + f'\npath "{starrocks_vault_mount_path}/creds/readonly" {{\n'

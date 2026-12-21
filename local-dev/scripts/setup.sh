@@ -42,6 +42,11 @@ HOSTS=(
     # ocw-hugo-themes dev server, run on the host and fronted by APISIX so it
     # has an origin inside .learn.${ROOT_DOMAIN} (see apps/mit-learn/ocw-hugo-dev.yaml)
     "ocw-dev.learn.${ROOT_DOMAIN}"
+    # mit-learn worktree frontend slots (see apps/mit-learn/frontend-slots.yaml)
+    "wt1.learn.${ROOT_DOMAIN}"
+    "wt2.learn.${ROOT_DOMAIN}"
+    "wt3.learn.${ROOT_DOMAIN}"
+    "wt4.learn.${ROOT_DOMAIN}"
     # ol-analytics-api's Learn-scoped host, which the org analytics dashboard
     # calls (only deployed when ol-analytics-api is in enabled_apps)
     "analytics.learn.${ROOT_DOMAIN}"
@@ -424,27 +429,35 @@ else
     PATH="${_KEYTOOL_SHIM}:${PATH}"
     export JAVA_HOME=""
 
-    mkcert -install
-    ok "mkcert CA trusted."
+    # local-dev's own root CA, not mkcert's default one: cert-manager in the
+    # cluster signs with it too, so it is constrained to ${ROOT_DOMAIN} and
+    # in-cluster Service names (local-dev/lib/local_dev/ca.py).
+    # The script replaces it when ROOT_DOMAIN changes and prints its per-user
+    # directory, which mkcert uses as CAROOT.
+    CA_DIR=$(uv run --project "${REPO_ROOT}" python "${SCRIPT_DIR}/local-dev-ca.py" \
+        --root-domain "${ROOT_DOMAIN}")
+    CAROOT="${CA_DIR}" mkcert -install
+    ok "local-dev root CA trusted."
 
     # Generate wildcard certs covering all local hostnames.
     # Use explicit output file names so Pulumi can reliably reference them.
-    mkcert \
+    CAROOT="${CA_DIR}" mkcert \
         -cert-file "${CERT_FILE}" \
         -key-file "${KEY_FILE}" \
         "${MKCERT_DOMAINS[@]}"
     ok "Certificates written to ${CERT_DIR}/"
 
-    # Also copy the mkcert root CA to certs/ so Pulumi can reference it.
-    cp "$(mkcert -CAROOT)/rootCA.pem" "${CERT_DIR}/rootCA.pem"
-    ok "mkcert CA cert copied to ${CERT_DIR}/rootCA.pem"
+    # Where everything else reads the root (the core stack's CA bundles,
+    # kc-admin.sh, write-ca-bundle.sh).
+    cp "${CA_DIR}/rootCA.pem" "${CERT_DIR}/rootCA.pem"
+    ok "Root CA cert copied to ${CERT_DIR}/rootCA.pem"
 
-    # WSL: the mkcert CA installed above only covers the Linux trust store.
+    # WSL: the root CA installed above only covers the Linux trust store.
     # Windows browsers need the same root CA imported into Windows.
     if is_wsl; then
         win_ca_path=$(wslpath -w "${CERT_DIR}/rootCA.pem" 2>/dev/null) \
             || win_ca_path="${CERT_DIR}/rootCA.pem"
-        warn "WSL detected: Windows browsers need the mkcert root CA trusted on Windows."
+        warn "WSL detected: Windows browsers need the local-dev root CA trusted on Windows."
         warn "Run in an elevated Windows PowerShell:"
         echo ""
         echo "    certutil -addstore Root '${win_ca_path}'"

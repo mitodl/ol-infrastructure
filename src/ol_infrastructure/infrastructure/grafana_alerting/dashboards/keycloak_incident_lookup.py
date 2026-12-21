@@ -40,7 +40,12 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
     LOKI_DATASOURCE_REF,
 )
 
-_SELECTOR = 'namespace="keycloak", container="keycloak", cluster=~"$cluster"'
+# Labels Cloud and the archive both index, so every panel renders on either
+# source (see datasources.with_source_selector).
+_SELECTOR = (
+    'service_namespace="keycloak", container=~"keycloak|", '
+    'k8s_container_name=~"keycloak|", k8s_cluster_name=~"$cluster"'
+)
 _KC_EVENT_FILTER = '|= "[org.keycloak.events]"'
 
 # Every panel below extracts the same set of fields from the same raw
@@ -94,7 +99,7 @@ def _dashboard_json(
                     "name": "cluster",
                     "type": "query",
                     "datasource": LOKI_DATASOURCE_REF,
-                    "query": 'label_values({namespace="keycloak"},cluster)',
+                    "query": 'label_values({service_namespace="keycloak"},k8s_cluster_name)',
                     "multi": True,
                     "includeAll": True,
                     "current": {"text": "All", "value": "$__all"},

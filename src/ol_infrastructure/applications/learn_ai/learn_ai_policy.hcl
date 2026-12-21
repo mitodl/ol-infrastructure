@@ -41,3 +41,6 @@ path "sys/leases/revoke" {
 path "secret-global/data/grafana" {
   capabilities = ["read"]
 }
+path "secret-global/data/llm_anonymous_id" {
+  capabilities = ["read"]
+}

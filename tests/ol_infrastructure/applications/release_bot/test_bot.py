@@ -5,9 +5,9 @@ can be driven directly with async stubs -- no Slack app or socket needed.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import bot
 import bot_config
@@ -3559,6 +3559,14 @@ def _promote_body(app_name="my-app", version="2026.9.5.1", user="U1"):
     }
 
 
+@pytest.fixture(autouse=True)
+def _slack_display_name(monkeypatch):
+    """Promote comments name the Slack user; the mock clients have no real users."""
+    monkeypatch.setattr(
+        bot.slack_users, "display_name", AsyncMock(return_value="Test User")
+    )
+
+
 @pytest.fixture
 def promote_api(monkeypatch):
     """Stub the GitHub and Concourse calls behind a successful promotion."""
@@ -3645,6 +3653,20 @@ async def test_promote_button_resolves_a_message_stranded_by_a_restart(
     posted = str(say.call_args.args[0])
     assert "Could not find" not in posted
     assert "has no open release issue" in posted
+
+
+@pytest.mark.usefixtures("promote_api")
+async def test_promote_button_names_the_person_who_clicked_it(repos, promote_api):
+    """GitHub shows a Slack <@U…> as raw text, so the comment names the clicker."""
+    client = AsyncMock()
+
+    await bot._handle_promote_button(
+        repos, AsyncMock(), _promote_body(user="UCLICKER"), AsyncMock(), client
+    )
+
+    bot.slack_users.display_name.assert_awaited_once_with(client, "UCLICKER")
+    comment = promote_api.close_release_issue.call_args.kwargs["comment"]
+    assert comment == "Promoted to Production by Test User via Slack button."
 
 
 async def test_a_second_click_cannot_promote_the_same_release_twice(repos, promote_api):
@@ -5758,7 +5780,10 @@ async def test_promote_override_closes_with_the_label_and_records_why(
     checklist_api.close_release_issue.assert_not_awaited()
     repo, number, comment = checklist_api.override_and_close.call_args.args
     assert (repo, number) == ("mitodl/my-app", 7)
-    assert "<@U1>" in comment
+    # GitHub shows a Slack <@U…> as raw text, so the comment names the person.
+    bot.slack_users.display_name.assert_awaited_once_with(ANY, "U1")
+    assert "Promoted to Production by Test User" in comment
+    assert "<@" not in comment
     # In an indented code block, so the @mention notifies nobody on GitHub.
     assert "\n\n    prod is down @mitodl/everyone\n" in comment
     assert "- [ ] **B** (#2) by bob@example.com" in comment
@@ -5828,3 +5853,136 @@ async def test_promote_button_rechecks_the_checklist_on_click(repos, checklist_a
 
 def _ctx():
     return {"user_id": "U1"}
+
+
+def _stuck_result(now: datetime | None = None):
+    # A test that pins bot._now must pass the same instant, or the reported
+    # age drifts with the wall clock.
+    assigned_at = (now or datetime.now(tz=UTC)) - timedelta(9)
+    pr = bot.security_fix_owners.FixPR("mitodl/repo", 4, "fix", "https://x/4", ("al",))
+    return bot.security_fix_owners.RepoResult(
+        "mitodl/repo",
+        follow_ups=[bot.security_fix_owners.FollowUp(pr, assigned_at)],
+    )
+
+
+async def test_security_follow_ups_are_only_logged_in_a_dry_run(monkeypatch, caplog):
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    settings = bot.security_fix_owners.Settings()
+
+    with caplog.at_level("INFO"):
+        ok = await bot._post_security_follow_ups([_stuck_result()], settings)
+
+    assert ok is True
+    post.assert_not_called()
+    assert "repo#4" in caplog.text
+
+
+async def test_security_follow_ups_comment_once_on_todays_standup(monkeypatch):
+    post = MagicMock(return_value="https://github.com/mitodl/hq/discussions/1#c")
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    now = datetime(2026, 12, 15, 14, 30, tzinfo=UTC)
+    monkeypatch.setattr(bot, "_now", lambda: now)
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._post_security_follow_ups([_stuck_result(now)], settings) is True
+
+    ((text, day, passed),) = [c.args for c in post.call_args_list]
+    assert "**al** (1)" in text
+    assert "(no backup), assigned 9 days ago" in text
+    assert "@al" not in text
+    # 14:30 UTC is 09:30 in New York: that day's standup post.
+    assert day == date(2026, 12, 15)
+    assert passed is settings
+
+
+async def test_security_follow_ups_post_nothing_when_nothing_is_stuck(monkeypatch):
+    post = MagicMock()
+    monkeypatch.setattr(bot.security_fix_owners, "post_discussion_comment", post)
+    settings = bot.security_fix_owners.Settings(post=True)
+    results = [bot.security_fix_owners.RepoResult("mitodl/repo")]
+
+    assert await bot._post_security_follow_ups(results, settings) is True
+    post.assert_not_called()
+
+
+@pytest.mark.usefixtures("health")
+async def test_security_fix_owners_pass_is_unhealthy_when_a_post_fails(monkeypatch):
+    monkeypatch.setattr(
+        bot.security_fix_owners,
+        "post_discussion_comment",
+        MagicMock(side_effect=LookupError("no Check-ins discussion")),
+    )
+    monkeypatch.setattr(
+        bot.security_fix_owners, "run_sync", lambda *_: [_stuck_result()]
+    )
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+@pytest.mark.usefixtures("health")
+async def test_security_fix_owners_pass_is_unhealthy_when_alerts_fail(monkeypatch):
+    result = bot.security_fix_owners.RepoResult(
+        "mitodl/repo", follow_up_error="alerts: 403"
+    )
+    monkeypatch.setattr(bot.security_fix_owners, "run_sync", lambda *_: [result])
+    settings = bot.security_fix_owners.Settings()
+
+    assert await bot._run_security_fix_owners(["mitodl/repo"], settings) is False
+
+
+@pytest.fixture
+def health(monkeypatch):
+    """Pin the day to a Monday and record health checks instead of reading GitHub."""
+    monday = datetime(2026, 12, 14, 15, 0, tzinfo=UTC)
+    monkeypatch.setattr(bot, "_now", lambda: monday)
+    calls = []
+
+    def run_sync(repos, stale_days):
+        calls.append((list(repos), stale_days))
+        return [
+            bot.renovate_health.HealthResult("mitodl/a", ["no Dependency Dashboard"])
+        ]
+
+    monkeypatch.setattr(bot.renovate_health, "run_sync", run_sync)
+    return calls
+
+
+async def test_renovate_health_runs_only_on_its_weekday(health):
+    settings = bot.security_fix_owners.Settings(health_weekday=3)  # Thursday
+
+    assert await bot._run_renovate_health(["mitodl/a"], settings) is True
+    assert health == []
+
+
+async def test_renovate_health_logs_in_a_dry_run(health, caplog):
+    # The standup comment's switch doesn't turn on the health post.
+    settings = bot.security_fix_owners.Settings(post=True)
+
+    with caplog.at_level("INFO"):
+        assert await bot._run_renovate_health(["mitodl/a"], settings) is True
+
+    assert health == [(["mitodl/a"], 8)]
+    assert "Renovate health (not posted): • a: no Dependency Dashboard" in caplog.text
+
+
+@pytest.mark.usefixtures("health")
+async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock()
+    monkeypatch.setattr(bot, "_slack_app", MagicMock(client=client))
+    resolve = AsyncMock(return_value="C9")
+    monkeypatch.setattr(bot.slack_channels, "resolve", resolve)
+    monkeypatch.setattr(
+        bot.renovate_health,
+        "run_sync",
+        lambda *_: [bot.renovate_health.HealthResult("mitodl/a", error="403")],
+    )
+    settings = bot.security_fix_owners.Settings(health_post=True)
+
+    assert await bot._run_renovate_health(["mitodl/a"], settings) is False
+    (call,) = client.chat_postMessage.await_args_list
+    assert "couldn't check it (403)" in call.kwargs["text"]
+    resolve.assert_awaited_once_with(ANY, "devops-warnings")

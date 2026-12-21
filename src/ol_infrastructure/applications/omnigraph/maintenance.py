@@ -130,8 +130,10 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 #
 # `--older-than` is passed alone. `--keep <N>` counts graph commits per live
 # branch, and the code graphs carry one branch per writer, so a count bounds
-# nothing useful here. (The two combine as a union: a commit either one retains
-# survives. omnigraph v0.13.0 docs/user/operations/maintenance.md#cleanup.)
+# no age here. (The two combine as a union: a commit either one retains
+# survives. omnigraph v0.13.0 docs/user/operations/maintenance.md#cleanup.) CI
+# and QA replace it with `--keep 1` for its cost, see `omnigraph:cleanup_keep`
+# below.
 #
 # The age was chosen to fit the stop window in CI and QA, not by storage. From
 # format 14 cleanup runs with the server stopped, and before it deletes
@@ -150,12 +152,10 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 # table versions, and the plan grows by every commit, every night. In
 # Production on 2026-10-21 the manifests were 11,800 of 25,372 versions, about
 # 2,240s of plan before any table version, and grew by about 1,500 a day. No
-# retention fits that in the window (MAINTENANCE_WINDOW_SECONDS), so
+# age fit that in the window (MAINTENANCE_WINDOW_SECONDS) on 0.13, so
 # Production sets omnigraph:cleanup_iso_weekdays to [] and cleans up only in a
 # planned long run (the store-maintenance runbook's "Clearing a cleanup
-# backlog"). QA sets [] too: its code-bridge took 413s for 2,559 versions on
-# 2026-10-21 and gains about 255 manifests a day, so it would pass
-# COMMAND_TIMEOUT_SECONDS around 2026-10-25.
+# backlog"). CI and QA set omnigraph:cleanup_keep instead, below.
 #
 # witan's own code needs no older versions. The current head of every live
 # branch is always retained whatever its age, as is a named branch's oldest
@@ -169,29 +169,35 @@ DEFAULT_CLEANUP_SCHEDULE = "20 4 * * 0"
 DEFAULT_CLEANUP_OLDER_THAN = "2d"
 
 # `omnigraph:cleanup_keep` replaces the age with a count, passed as `--keep N`
-# alone. The image's CLI carries a backport of ModernRelay/omnigraph#1188
-# (agent-kit docker/patches/omnigraph-cleanup-keep-from-listing.patch), so
-# cleanup takes each branch's `__manifest` version numbers from the
-# `_versions/` listing. `--keep 1` then reads only what it retains (each
-# branch head, a non-main branch's base, merge bases and tags) and no manifest
-# for an older commit it drops. The listing still grows with commits, but the
-# per-commit manifest reads stop. `--older-than` still reads the commit time of
+# alone. Since 0.15 (ModernRelay/omnigraph#1188) cleanup takes each branch's
+# `__manifest` version numbers from the `_versions/` listing. `--keep 1` then
+# reads only what it retains (each branch head, a non-main branch's base, merge
+# bases and tags) and no manifest for an older commit it drops. The listing
+# still grows with commits, but the per-commit manifest reads stop.
+# `--older-than` still reads the commit time of
 # every other version, and cleanup never removes `__manifest` versions (#644),
-# so that set grows by one per commit. The two are never passed together: a cutoff makes
-# cleanup read every version below the newest N, so the pair's plan grows with
-# history as `--older-than` alone does, and the image refuses it.
+# so that set grows by one per commit. On a graph created at format 20 it is
+# only the commits since the last completed cleanup (omnigraph v0.18.0
+# collector.rs released_versions), so after one `--keep 1` run an age may fit
+# too. Nobody has measured that. The two are never passed together: a cutoff
+# makes cleanup read the versions below the newest N as `--older-than` alone
+# does, and the image refuses it.
 #
-# Leaving `--keep 1` has a cost. It deletes the table versions only older
-# commits pin, and those commits stay listed. A later run whose policy retains
-# one of them finds its pins gone and refuses that table's sweep (#644;
-# omnigraph collector.rs resolve_roots), and one refused table stops data-file
-# deletion for every table in the graph on that run (protect_borrowed_files).
-# Back on an age, that lasts until the last `--keep 1` night is older than the
-# age. On a larger count, it lasts until each branch has that many newer
-# commits, which on a quiet writer branch may be never. It also keeps no
-# history between runs, so the `query --snapshot` undelete above lasts until
-# the next cleanup night, after which the restore is the bucket's noncurrent
-# versions or a backup.
+# Measured on 0.18.0 (fmt20) from the S3 object and delete-marker times of CI's
+# windows, 2026-12-11 to 12-17: about 20s per graph plus 0.14s per table
+# version present. code-bridge took 98 to 106s at about 600 table versions while
+# its manifests grew from 904 to 2,527, so the manifests no longer set the time.
+# The largest graph measured had 621 table versions. At that rate a graph passes
+# COMMAND_TIMEOUT_SECONDS at about 4,100, and needs a backlog run first.
+#
+# `--keep 1` keeps no history between runs, so the `query --snapshot` undelete
+# above lasts until the next cleanup night, after which the restore is the
+# bucket's noncurrent versions or a backup. Leaving it does not bring released
+# commits back, and on a graph created at format 20 it costs nothing else:
+# cleanup records the oldest commit it kept on each branch and a later policy
+# never reaches below it (omnigraph v0.18.0 collector.rs released_versions;
+# checked on 0.18.0 with `--older-than 30d` and `--keep 5` after `--keep 1`).
+# Before format 20 a wider policy refused the sweep instead (#644).
 
 # Both jobs are S3-bound, single-threaded per graph, and run over a store whose
 # graphs are small. An hour without finishing means a wedged S3 connection or a
@@ -480,9 +486,7 @@ DEFAULT_MAINTENANCE_SCHEDULE = DEFAULT_OPTIMIZE_SCHEDULE
 
 # Every night. A cleanup's time grows with the versions written since the last
 # one, so a weekly run plans a week of writes on top of the retained ones (see
-# DEFAULT_CLEANUP_OLDER_THAN). That holds while the commit manifests cleanup
-# never removes are small. Production's and QA's are not, and they set [] to
-# only optimize.
+# DEFAULT_CLEANUP_OLDER_THAN). Production sets [] to only optimize.
 DEFAULT_CLEANUP_ISO_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 
 # THE TIME BUDGET, from the 03:20 start:
@@ -501,7 +505,9 @@ DEFAULT_CLEANUP_ISO_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 # optimize took 50s (QA) and 57s (Production) for all 18 graphs. QA's cleanup
 # took 880s. Production's ran out: three graphs hit COMMAND_TIMEOUT_SECONDS and
 # four were never reached, on a weekly cleanup at 30d. What a cleanup costs is
-# set by how many versions are present, see DEFAULT_CLEANUP_OLDER_THAN. Graphs
+# set by how many versions are present, see DEFAULT_CLEANUP_OLDER_THAN. On 0.18
+# with 28 graphs, optimize-only windows took 7 to 9 minutes in QA and Production
+# over the 10 days to 2026-12-17, and CI's windows with cleanup 18 to 23. Graphs
 # a window did not reach are logged and fail the Job, and nothing is left
 # locked. The command optimizes every graph first and starts the cleanup pass
 # at a different graph each night, so a short window delays a graph's cleanup.
@@ -606,7 +612,7 @@ def create_maintenance_window(  # noqa: PLR0913
         both to the ``witan-admin`` group. Images before 0.16 ignore it.
     :param cleanup_keep: run ``cleanup --keep`` with this count instead of
         ``--older-than cleanup_older_than``. See the comment below
-        ``DEFAULT_CLEANUP_OLDER_THAN``, including why it is one-way.
+        ``DEFAULT_CLEANUP_OLDER_THAN`` for what it costs and gives up.
     :param suspend: hold the window off while a storage-format migration is
         armed. The command also skips on the Deployment's migration-armed
         annotation, which covers a run that started before the suspend landed.

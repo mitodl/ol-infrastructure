@@ -1,5 +1,6 @@
 """Environment variable values for MFE pipelines across all Open edX deployments."""
 
+from bridge.settings.openedx.types import OpenEdxDeploymentName
 from ol_concourse.pipelines.open_edx.mfe.pipeline import OpenEdxVars
 
 mitx = [
@@ -295,7 +296,7 @@ xpro = [
     ),
 ]
 
-deployments: dict[str, list[OpenEdxVars]] = {
+deployments: dict[OpenEdxDeploymentName, list[OpenEdxVars]] = {
     "mitx": mitx,
     "mitx-staging": mitx_staging,
     "mitxonline": mitxonline,

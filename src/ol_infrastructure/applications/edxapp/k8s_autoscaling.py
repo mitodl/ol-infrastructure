@@ -8,6 +8,7 @@ import pulumi_kubernetes as kubernetes
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
 from ol_infrastructure.applications.edxapp.k8s_configmaps import (
+    CMS_DUBBING_CELERY_QUEUE,
     CMS_EXPORT_CELERY_QUEUE,
 )
 from ol_infrastructure.components.aws.cache import OLAmazonCache
@@ -302,12 +303,29 @@ def create_celery_autoscaling_resources(
     # queued five minutes later is a real backlog; anything shorter is absorbed by the
     # replicas already running and would only buy an image pull that lands too late.
     #
-    # scaleDown at 1800s with a 1-pod/300s policy: bleed replicas off gradually rather
+    # scaleDown at 900s with a 25%/300s policy: bleed replicas off gradually rather
     # than dropping 20 -> 1 the moment the queue reads empty. Queue depth goes to zero
     # as soon as tasks are picked up, not when they finish, so an empty
-    # edx.cms.core.default is a poor signal that the work is done -- and the git export
-    # tasks that dominate these bursts run 30-113s each. Bleeding down also keeps warm
-    # pods around for the next burst, which is what actually breaks the flapping cycle.
+    # edx.cms.core.default is a poor signal that the work is done. Bleeding down also
+    # keeps warm pods around for the next burst, which is what actually breaks the
+    # flapping cycle.
+    #
+    # The earlier 1800s window and 1-pod/300s policy took ~110 minutes to go from 20
+    # back to 3, and the VPA sizes each pod at 1 cpu, so a burst held ~17 cpu of
+    # requests for most of two hours. In mitxonline production over the 7d to
+    # 2026-12-16, while scaled above its floor of 3 the deployment ran 330 pod-hours
+    # and used 45 core-hours of cpu; for 82% of those pod-hours the whole deployment
+    # used under 3 cores. Course exports no longer run here in production (they go to
+    # the cms-export worker below); the bursts come from
+    # sync_canvas_due_dates_for_all_courses, which every 15 minutes enqueues several
+    # thousand sync_canvas_due_dates tasks of ~0.07s each. With 25% per 300s the HPA
+    # steps 20 -> 15 -> 11 -> 8 -> 6 -> 4 -> 3, back at the floor ~40 minutes after
+    # the queue drains. Both policies remove the same number of pods, this one sooner
+    # and up to 5 at a time. A removed pod can be mid-task, so cms-celery gets a 15
+    # minute termination grace period
+    # (CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS in k8s_resources.py) to cover its
+    # longest observed tasks. The same policy applies outside production, where
+    # course exports still run on this queue.
     #
     # Second trigger: memory. On 2026-08-19 a mitxonline production cms-celery
     # replica's memory climbed from ~1.3Gi to ~3.5Gi (of a 4Gi request / 6Gi
@@ -364,9 +382,13 @@ def create_celery_autoscaling_resources(
                     "behavior": {
                         "scaleUp": {"stabilizationWindowSeconds": 300},
                         "scaleDown": {
-                            "stabilizationWindowSeconds": 1800,
+                            "stabilizationWindowSeconds": 900,
                             "policies": [
-                                {"type": "Pods", "value": 1, "periodSeconds": 300},
+                                {
+                                    "type": "Percent",
+                                    "value": 25,
+                                    "periodSeconds": 300,
+                                },
                             ],
                         },
                     }
@@ -487,4 +509,74 @@ def create_cms_export_celery_autoscaling(
             ],
         },
         opts=pulumi.ResourceOptions(depends_on=[cms_export_celery_deployment]),
+    )
+
+
+def create_cms_dubbing_celery_autoscaling(
+    edxapp_cache: OLAmazonCache,
+    replicas_dict: dict[str, Any],
+    namespace: str,
+    cms_dubbing_celery_labels: dict[str, str],
+    cms_dubbing_celery_deployment_name: str,
+    stack_info: StackInfo,
+    cms_dubbing_celery_deployment: kubernetes.apps.v1.Deployment,
+) -> kubernetes.apiextensions.CustomResource:
+    """Create the KEDA ScaledObject for the CMS dubbing celery worker.
+
+    Only exists where uses_cms_dubbing_queue() is true. As for exports, a running
+    task leaves the list, so the long scale-down window makes it less likely a pod
+    is removed mid-dub; the pod's 65-minute grace period covers the rest.
+    """
+    cms_dubbing_replicas = replicas_dict["celery"].get(
+        "cms_dubbing", {"min": 1, "max": 2}
+    )
+    return kubernetes.apiextensions.CustomResource(
+        f"ol-{stack_info.env_prefix}-edxapp-cms-dubbing-celery-scaledobject-{stack_info.env_suffix}",
+        api_version="keda.sh/v1alpha1",
+        kind="ScaledObject",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{cms_dubbing_celery_deployment_name}-scaledobject",
+            namespace=namespace,
+            labels=cms_dubbing_celery_labels,
+        ),
+        spec={
+            "scaleTargetRef": {
+                "kind": "Deployment",
+                "name": cms_dubbing_celery_deployment_name,
+            },
+            "pollingInterval": 60,
+            "minReplicaCount": cms_dubbing_replicas["min"],
+            "maxReplicaCount": cms_dubbing_replicas["max"],
+            "advanced": {
+                "horizontalPodAutoscalerConfig": {
+                    "behavior": {
+                        "scaleUp": {"stabilizationWindowSeconds": 60},
+                        "scaleDown": {
+                            "stabilizationWindowSeconds": 1800,
+                            "policies": [
+                                {"type": "Pods", "value": 1, "periodSeconds": 300},
+                            ],
+                        },
+                    }
+                }
+            },
+            "triggers": [
+                {
+                    "type": "redis",
+                    "metadata": {
+                        "address": edxapp_cache.address.apply(
+                            lambda addr: f"{addr}:{DEFAULT_REDIS_PORT}"
+                        ),
+                        "username": "default",
+                        "databaseIndex": "1",
+                        "password": edxapp_cache.cache_cluster.auth_token,
+                        "listName": CMS_DUBBING_CELERY_QUEUE,
+                        # One round of waiting tasks per pod at --concurrency=4.
+                        "listLength": "4",
+                        "enableTLS": "true",
+                    },
+                }
+            ],
+        },
+        opts=pulumi.ResourceOptions(depends_on=[cms_dubbing_celery_deployment]),
     )

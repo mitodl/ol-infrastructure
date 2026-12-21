@@ -22,7 +22,7 @@ dependencies = [
   "hvac[parser]>=2.0.0,<3",
   "pulumi>=3.39.1,<4",
   "pulumi-aws>=7.1,<8",
-  "pulumi-fastly>=12,<13",
+  "pulumi-fastly>=13,<14",
   "pulumi-gcp>=10.1,<11",
   "pulumi-github>=6.0.0,<7",
   "pulumi-mailgun>=3.0.0,<4",
@@ -40,7 +40,7 @@ dependencies = [
   "pulumi-azure-native>=3.19.0,<4",
   "packaging>=24.2",
   "kubernetes>=34.1.0",
-  "ol-parliament>=1.7.0",
+  "ol-parliament>=1.8.0",
   "cyclopts>=4.4.0",
   "requests>=2.32,<3",
   "pulumi-qdrant-cloud",
@@ -50,6 +50,8 @@ dependencies = [
   "pulumiverse-grafana>=2.0.0,<3",
   "pulumiverse-sentry==0.0.9",
   "pyjwt[crypto]>=2.9,<3",
+  # local-dev's root CA (local-dev/lib/local_dev/ca.py).
+  "cryptography>=50",
   # Imported directly throughout this project but, until now, only ever
   # installed as somebody else's transitive dependency -- pulumi-kubernetes
   # reached us solely through pulumi-eks, pyyaml through kubernetes and
@@ -71,13 +73,12 @@ Repository = "https://github.com/mitodl/ol-infrastructure"
 
 [dependency-groups]
 # CI installs only this group (.github/workflows/autofix.yml); `dev` includes it.
-prek = ["prek==0.6.0"]
+prek = ["prek==0.6.1"]
 dev = [
   { include-group = "prek" },
   "copier",
   "datamodel-code-generator",
   "lupa>=2.0",
-  "mypy",
   "pip>=26.0.1",
   "PyGithub>=2.4,<3",
   "pytest>=9.0.1,<10",
@@ -85,6 +86,7 @@ dev = [
   "pytest-cov>=6.0.0",
   "pytest-testinfra>=10.0.0,<11",
   "ruff>=0.12,<1",
+  "tomlkit>=0.15.3",
   "types-boto3>=1.42.65",
 ]
 
@@ -94,6 +96,7 @@ include = [
   "src/bridge",
   "src/bilder",
   "src/ol_concourse",
+  "local-dev/lib/local_dev",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -102,6 +105,7 @@ include = [
   "src/bridge",
   "src/bilder",
   "src/ol_concourse",
+  "local-dev/lib/local_dev",
 ]
 
 [tool.hatch.build.targets.wheel.sources]
@@ -109,6 +113,7 @@ include = [
 "src/bridge" = "bridge"
 "src/bilder" = "bilder"
 "src/ol_concourse" = "ol_concourse"
+"local-dev/lib/local_dev" = "local_dev"
 
 # Allow for installing dependencies from git
 [tool.hatch.metadata]
@@ -118,26 +123,44 @@ allow-direct-references = true
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.mypy]
-python_version = "3.12"
-plugins = ["pydantic.mypy"]
-follow_imports = "normal"
-warn_redundant_casts = true
-warn_unused_ignores = true
-disallow_any_generics = true
-check_untyped_defs = true
-no_implicit_reexport = true
-ignore_missing_imports = true
-exclude = ["scripts/helpers/.*", "dockerfiles/.*", "sdks/.*"]
+[tool.ty.environment]
+python-version = "3.12"
+# ty's default roots miss the local_dev package in local-dev/lib (see the wheel
+# sources above), and the hook's environment has no editable install to find it
+# through, so its imports would type as Any.
+root = [".", "src", "local-dev/lib"]
 
-[tool.pydantic-mypy]
-init_forbid_extra = true
-init_typed = true
-warn_required_dynamic_aliases = true
+[tool.ty.src]
+exclude = ["scripts/helpers/", "dockerfiles/", "sdks/"]
+
+[tool.ty.rules]
+# The prek hook's environment holds only pydantic and type stubs, so pulumi and
+# every other third-party import is unresolved there and treated as Any.
+import-not-found = "ignore"
+
+# A script in a directory named after the package it imports: each local-dev
+# app's Pulumi program in `pulumi/`, the cluster analysis scripts in
+# `kubernetes/`. When the package is not installed (the prek hook's
+# environment), ty resolves the import to that directory instead of leaving it
+# unresolved, then reports every attribute of the package as missing.
+[[tool.ty.overrides]]
+include = ["local-dev/apps/*/pulumi/**"]
+
+[tool.ty.overrides.analysis]
+replace-imports-with-any = ["pulumi", "pulumi.**"]
+
+[[tool.ty.overrides]]
+include = ["scripts/kubernetes/**"]
+
+[tool.ty.overrides.analysis]
+replace-imports-with-any = ["kubernetes", "kubernetes.**"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 88
+# local-dev/lib holds the local_dev package (see the wheel sources above), so
+# ruff sorts it as first-party.
+src = [".", "src", "local-dev/lib"]
 exclude = [
   "scripts/helpers/dump_settings.py",
   "scripts/helpers/json_deep_diff.py",
@@ -236,10 +259,12 @@ inline-quotes = "double"
 [tool.ruff.lint.per-file-ignores]
 "src/ol_concourse/**" = ["INP001"]
 # A local-dev app's Pulumi program is a script directory: an __init__.py there
-# would make it a package named `pulumi`, shadowing the SDK for mypy and isort.
+# would make it a package named `pulumi`, shadowing the SDK for ty and isort.
 "local-dev/apps/*/pulumi/**" = ["INP001"]
 # A script the learn-ai program mounts into the model stub's pod, not a package.
 "local-dev/apps/learn-ai/llm-stub/**" = ["INP001"]
+# Imported by the scripts beside it, which `uv run` runs as files, not a package.
+"local-dev/scripts/worktree_pod.py" = ["INP001"]
 "scripts/**" = [
   "T201",
   "ERA001",
@@ -317,7 +342,7 @@ known_first_party = [
 # to know that from the import alone.
 extend_exclude = [
   # Pulumi provider SDKs generated by the Terraform bridge, vendored whole.
-  # Not our code, and already excluded from ruff and mypy for the same reason.
+  # Not our code, and already excluded from ruff and ty for the same reason.
   "sdks/",
   # Config and settings modules executed inside the image they configure --
   # OpenMetadata ingestion, Superset, JupyterHub's hub, edxapp, xqueue. They
@@ -326,6 +351,9 @@ extend_exclude = [
   "src/ol_infrastructure/substructure/open_metadata/scripts/",
   "src/ol_infrastructure/applications/open_metadata/scripts/",
   "src/ol_infrastructure/applications/superset/superset_config\\.py",
+  # Sent to a CMS Django shell by the e2e course-cleanup CronJob; imports
+  # edx-platform (cms, common, openedx, xmodule) inside run().
+  "src/ol_infrastructure/applications/edxapp/e2e_course_cleanup_script\\.py",
   "src/ol_infrastructure/applications/jupyterhub/dynamicImageConfig\\.py",
   # Runs in marimo single-user pods from a postStart hook; tomlkit comes with
   # marimo there.
@@ -372,6 +400,8 @@ pyyaml = ["yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Where `uv run` finds the modules local-dev's scripts import from beside them.
+pythonpath = ["local-dev/scripts"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -396,6 +426,7 @@ required-version = ">=0.9.17"
 
 [tool.uv.exclude-newer-package]
 ol-concourse = "0d"
+ol-parliament = "0d"
 django-aqueduct = "0d"
 edx-sysadmin = "0d"
 edx-username-changer = "0d"

@@ -308,7 +308,7 @@ class ConcourseWebConfig(ConcourseBaseConfig):
         description="Prefix for all metrics to easily find them in Datadog",
     )
     db_max_conns_api: PositiveInt = Field(
-        PositiveInt(10),
+        10,
         alias="CONCOURSE_API_MAX_CONNS",
         description=(
             "The maximum number of open connections for the api connection pool."
@@ -316,7 +316,7 @@ class ConcourseWebConfig(ConcourseBaseConfig):
         ),
     )
     db_max_conns_backend: PositiveInt = Field(
-        PositiveInt(50),
+        50,
         alias="CONCOURSE_BACKEND_MAX_CONNS",
         description=(
             "The maximum number of open connections for the backend connection pool."
@@ -2207,7 +2207,7 @@ class ConcourseWorkerConfig(ConcourseBaseConfig):
     def serialize_tags(self, tags: list[str]) -> str:
         return ",".join(tags)
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def additional_resource_types_directory(self) -> Path:
         """The sub-path to use underneat the configured deploy_directory."""

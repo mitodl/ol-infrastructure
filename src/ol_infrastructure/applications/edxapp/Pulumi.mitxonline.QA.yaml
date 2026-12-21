@@ -80,6 +80,19 @@ config:
   edxapp:edx_forum_secrets:
     secure: v1:IqXRArQveCV+9lkE:cRaraFuN2dDmI29PD4QifOU7MrRFdszOoaUb7o3pDJordt4TSjw8fIxldWfMzNhZRLC+NS291DorO1IuN6ASdCbt5d53aMvHVt+3hA6wyuI11OFjk7U=
   edxapp:elb_healthcheck_interval: "30"
+  # Daily deletion of courses the e2e Concourse jobs create here (see
+  # e2e_course_cleanup.py). Starts in dry-run mode: read the job's log, then set
+  # dry_run to false. max_courses drains the backlog over a few nights.
+  edxapp:e2e_course_cleanup:
+    expected_cms_base: studio.courses.rc.learn.mit.edu
+    schedule: "0 4 * * *"
+    retention_hours: 72
+    max_courses: 500
+    dry_run: true
+    keep:
+    # The e2e job's COURSE_KEY (e2e.py), imported by hand. Its number doesn't
+    # match the suite's pattern, so the rules already skip it; listed as a guard.
+    - course-v1:E2E+DemoX+DemoCourse
   edxapp:enable_courseware_index: "true"
   edxapp:elasticsearch_enabled: "false"
   edxapp:enabled_mfes:
@@ -133,6 +146,9 @@ config:
       cms:
         max: 5
         min: 1
+      cms_dubbing:
+        max: 2
+        min: 1
   edxapp:k8s_resources:
     webapp:
       lms:
@@ -156,6 +172,14 @@ config:
         cpu_limit: "500m"
         memory_request: "2Gi"
         memory_limit: "4Gi"
+      # Dubbing writes TTS clips and WAV tracks to /tmp.
+      cms_dubbing:
+        cpu_request: "500m"
+        cpu_limit: "1"
+        memory_request: "2Gi"
+        memory_limit: "4Gi"
+        ephemeral_storage_request: "2Gi"
+        ephemeral_storage_limit: "8Gi"
   mongodb:atlas_project_id: 61a8fd80284fd30a660f2699
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa

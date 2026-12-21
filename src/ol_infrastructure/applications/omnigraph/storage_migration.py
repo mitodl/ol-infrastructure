@@ -107,6 +107,17 @@ TTL_SECONDS_AFTER_FINISHED = 604800
 # (`wc -c /tmp/export/*.jsonl` in the pod) rather than doubling it blindly.
 EXPORT_STORAGE_SIZE = "20Gi"
 
+# The migrate container's memory, overridable per stack with
+# `omnigraph:migration_memory_request` and `omnigraph:migration_memory_limit`.
+# Its loopback server loads every graph of the rebuilt cluster, the way the
+# serving pod does, so it needs at least what the stack gives the server:
+# Production's server was raised to 6Gi after an OOMKill at 4Gi. Raise the
+# request with the limit: a pod far above its request is the first the
+# kubelet evicts under node memory pressure, and do-not-disrupt does not stop
+# that.
+DEFAULT_MIGRATION_MEMORY_REQUEST = "512Mi"
+DEFAULT_MIGRATION_MEMORY_LIMIT = "4Gi"
+
 # Copies `<old root>/__cluster` into the bucket's backups/ prefix before
 # anything else runs. The cluster ledger is small (17-21 objects, ~100KB at the
 # 0.11 cutover) and was snapshotted by hand for every cutover so far. The
@@ -192,6 +203,8 @@ def create_storage_migration(  # noqa: PLR0913
     witan_server_deployment: str,
     server_deployment: kubernetes.apps.v1.Deployment,
     maintenance: OmnigraphMaintenance | None = None,
+    memory_request: str = DEFAULT_MIGRATION_MEMORY_REQUEST,
+    memory_limit: str = DEFAULT_MIGRATION_MEMORY_LIMIT,
     opts: ResourceOptions | None = None,
 ) -> OmnigraphStorageMigration:
     """Provision the one-shot rebuild Job.
@@ -212,6 +225,9 @@ def create_storage_migration(  # noqa: PLR0913
     ``new_storage_prefix`` is the same ``fmt<N>`` that will later become
     ``omnigraph:storage_prefix`` at cutover; it names the Job so
     ``kubectl get jobs`` says which rebuild this was.
+
+    ``memory_request`` and ``memory_limit`` size the migrate container; see
+    DEFAULT_MIGRATION_MEMORY_LIMIT.
 
     ``maintenance`` is this stack's maintenance CronJobs (the optimize and
     cleanup sweeps, or from format 14 the one stop window) to order this Job
@@ -371,9 +387,19 @@ def create_storage_migration(  # noqa: PLR0913
             active_deadline_seconds=ACTIVE_DEADLINE_SECONDS,
             ttl_seconds_after_finished=TTL_SECONDS_AFTER_FINISHED,
             template=kubernetes.core.v1.PodTemplateSpecArgs(
-                metadata=kubernetes.meta.v1.ObjectMetaArgs(labels=k8s_global_labels),
+                metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                    labels=k8s_global_labels,
+                    # With no retry, one node consolidation fails the
+                    # migration: QA's first fmt20 run was evicted by a
+                    # Karpenter drain two minutes in.
+                    annotations={"karpenter.sh/do-not-disrupt": "true"},
+                ),
                 spec=kubernetes.core.v1.PodSpecArgs(
                     restart_policy="Never",
+                    # do-not-disrupt does not stop a spot interruption, so
+                    # the pod stays off spot capacity, as witan's CI indexer
+                    # does (applications/witan/ci_indexer.py).
+                    node_selector={"karpenter.sh/capacity-type": "on-demand"},
                     # The same identity the server runs as, which is what
                     # carries the IRSA grant on the bucket. The migration
                     # touches exactly the storage the server already can.
@@ -556,9 +582,11 @@ def create_storage_migration(  # noqa: PLR0913
                                     mount_path="/tmp",  # noqa: S108
                                 ),
                             ],
-                            # Memory is sized for a single graph's load, not
-                            # the cluster's — the exports go to disk rather
-                            # than being held twice.
+                            # The exports go to disk rather than being held
+                            # in memory, but the loopback server the loads go
+                            # through serves the whole rebuilt cluster, so
+                            # memory follows the server's (see
+                            # DEFAULT_MIGRATION_MEMORY_LIMIT).
                             #
                             # EPHEMERAL-STORAGE IS REQUESTED, NOT JUST CAPPED.
                             # `/tmp` holds EVERY graph's export at once, and an
@@ -572,12 +600,12 @@ def create_storage_migration(  # noqa: PLR0913
                             resources=kubernetes.core.v1.ResourceRequirementsArgs(
                                 requests={
                                     "cpu": "250m",
-                                    "memory": "512Mi",
+                                    "memory": memory_request,
                                     "ephemeral-storage": EXPORT_STORAGE_SIZE,
                                 },
                                 limits={
                                     "cpu": "2",
-                                    "memory": "4Gi",
+                                    "memory": memory_limit,
                                     "ephemeral-storage": EXPORT_STORAGE_SIZE,
                                 },
                             ),

@@ -27,12 +27,15 @@ def create_openmetadata_team_sync_resources(
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
     realm: keycloak.Realm,
+    *,
+    enabled: bool,
 ) -> None:
     """Declare the parent group, the sync job's client, and its Vault secret.
 
     :param keycloak_provider: Provider for the Keycloak instance.
     :param keycloak_url: Base URL of the Keycloak instance.
     :param realm: The ``ol-data-platform`` realm.
+    :param enabled: Whether the sync job's client may authenticate.
     """
     resource_options = ResourceOptions(provider=keycloak_provider)
 
@@ -50,7 +53,7 @@ def create_openmetadata_team_sync_resources(
         name="ol-data-platform-openmetadata-team-sync-client",
         realm_id=realm.id,
         client_id="ol-openmetadata-team-sync",
-        enabled=True,
+        enabled=enabled,
         access_type="CONFIDENTIAL",
         service_accounts_enabled=True,
         standard_flow_enabled=False,

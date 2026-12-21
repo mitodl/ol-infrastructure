@@ -23,9 +23,6 @@ config:
     # constant G1GC mark cycles that stole CPU and timed out the 1s liveness
     # probe. Ref: https://docs.starrocks.io/docs/faq/fe_mem_faq/
     jvm_heap_mb: 18432
-    # Raise optimizer timeout to tolerate slow AWS Glue metadata responses.
-    # StarRocks default is 3000 ms.
-    planner_optimize_timeout_ms: 30000
     storage: 100Gi
     log_storage: 100Gi
   starrocks:use_be: "false"
@@ -72,13 +69,30 @@ config:
     graceful_exit_seconds: 1800
     # A KEDA ScaledObject replaces the operator's CPU HPA (see __main__.py).
     keda:
-      # No build_window: production's dbt build still runs on Trino. The one
-      # scheduled StarRocks build, b2b_analytics_starrocks_nightly at 06:00
-      # UTC, is light: the batch group was idle at almost every hourly sample
-      # over the 14 days to 2026-12-04, 06:00-07:00 included, apart from
-      # ad-hoc dev builds. Add a window once the parallel run shows a steady
-      # load at a particular hour. Trino's builds run at 00, 06, 12 and 18
-      # UTC, so that may take more than one window.
+      # ol-data-platform's StarRocks parallel build
+      # (starrocks_parallel_build_daily) runs here from 13:00 UTC, for up to
+      # its 10-hour max runtime. It needs every CN: a run launched by hand at
+      # 20:00 UTC on 2026-12-16 (run 701d5d4f) peaked at 421 GB of batch
+      # memory, which the trigger below would size at about 10 CNs, and held
+      # max_replicas for four hours. Batch memory then fell to 135 GB, so
+      # KEDA scaled 6 -> 5 -> 4 while int__learn_ai__chatbot was still
+      # running, and the CN leaving each time (cn-5, then cn-4) failed the
+      # model and its retry with "Backend node not found" and "Host is down".
+      # A query's fragments are placed when it starts, so a CN leaving fails
+      # every query with fragments on it that outlasts graceful_exit_seconds;
+      # the floor is max_replicas, and changes with it.
+      # 12:30 gives Karpenter and CN registration half an hour before the
+      # schedule. After 23:00 the scale-down stabilization keeps the CNs to
+      # about 00:00. A run launched by hand outside this window gets no floor.
+      # The starrocks-cn NodePool's build window (substructure/aws/eks) holds
+      # Karpenter drift and emptiness replacement only from 12:00 to 19:00.
+      # b2b_analytics_starrocks_nightly at 06:00 UTC is light: the batch group
+      # was idle at almost every hourly sample over the 14 days to 2026-12-04,
+      # 06:00-07:00 included, apart from ad-hoc dev builds.
+      build_window:
+        start: "30 12 * * *"
+        end: "0 23 * * *"
+        replicas: 6
       #
       # About half of the batch group's ~79Gi per 108Gi CN, the same ratio as
       # QA (taking the query pool as 0.729 of the pod limit, the fraction

@@ -1,9 +1,7 @@
 """Helpers for the Pulumi programs under ``local-dev/apps/*/pulumi``.
 
 Tilt runs each of those programs through ``local-dev/scripts/pulumi-app-apply.sh``
-to render an application's deployed definition for the k3d cluster. Nothing
-deployed imports this module. It lives in ``src/`` so the programs can import it
-without a ``sys.path`` insert and ``mypy src/`` type-checks it.
+to render an application's deployed definition for the k3d cluster.
 """
 
 import hashlib
@@ -20,14 +18,29 @@ import yaml
 from pulumi import ResourceTransformArgs, ResourceTransformResult
 
 ROOT_DOMAIN_DEFAULT = "mit.test"
+
+
+def frontend_slot_origins(root_domain: str) -> list[str]:
+    """Return the origins of the mit-learn worktree frontend slots.
+
+    local-dev/apps/mit-learn/frontend-slots.yaml serves them; an app that
+    learn.<root domain> calls cross-origin has to allow these too.
+    """
+    return [f"https://wt{n}.learn.{root_domain}" for n in range(1, 5)]
+
+
 # The key pulumi-app-apply.sh selects the applied objects by. It joins every
 # Deployment's immutable selector, so changing it replaces every Deployment on
 # every developer's cluster.
 MANAGED_BY_LABEL = {"ol.mit.edu/managed-by": "local-dev-pulumi"}
-# Public roots plus the mkcert root, so pods trust both public endpoints and
+# Public roots plus the local-dev root, so pods trust both public endpoints and
 # local TLS. The core stack writes this ConfigMap into every app namespace
 # (CA_BUNDLE_CONFIGMAP in local-dev/infra/modules/tls.py).
 CA_BUNDLE_CONFIGMAP = "local-dev-ca-bundle"
+# The cert-manager ClusterIssuer the core stack creates in place of the deployed
+# clusters' Let's Encrypt ones (local-dev/infra/modules/ingress.py). Pass it to
+# OLCertManagerCertConfig as issuer_name, with issuer_kind="ClusterIssuer".
+LOCAL_CA_ISSUER = "local-dev-ca"
 CA_BUNDLE_DIR = "/etc/ssl/local-dev"
 CA_BUNDLE_FILE = f"{CA_BUNDLE_DIR}/ca-certificates.crt"
 # Pulumi waits for a Deployment's pods and a Service's endpoints, which is pod

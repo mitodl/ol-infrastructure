@@ -8,8 +8,8 @@ import pulumi
 import pytest
 import yaml
 
+from local_dev.program import CA_BUNDLE_DIR
 from ol_infrastructure.applications.mitxonline import definition, vault_secrets
-from ol_infrastructure.lib.local_dev_program import CA_BUNDLE_DIR
 from ol_infrastructure.lib.secret_env import VaultSecret
 from tests.local_dev.program_render import (
     APP_COMPONENT,
@@ -199,9 +199,11 @@ def test_the_pre_deploy_job_is_the_deployed_command_plus_the_oauth_app_step(
     mocks = _render(tmp_path, monkeypatch)
     job = _one(mocks, JOB, "mitxonline-app-pre-deploy")
     (container,) = job["spec"]["template"]["spec"]["containers"]
-    ((name, deployed),) = definition.application_config(
+    pre_deploy_commands = definition.application_config(
         _any_bindings()
     ).pre_deploy_commands
+    assert pre_deploy_commands is not None
+    ((name, deployed),) = pre_deploy_commands
     assert container["name"] == name
     assert container["command"][:-1] == deployed[:-1]
     # Appended to the same shell, so they run after migrate, never beside it:
@@ -284,7 +286,12 @@ def test_the_gateway_allows_the_origins_django_does(tmp_path, monkeypatch):
     mocks = _render(tmp_path, monkeypatch, root_domain="mit.localhost")
     config = _one(mocks, PLUGIN_CONFIG, "mitxonline-ol-shared-plugins")
     (cors,) = [p for p in config["spec"]["plugins"] if p["name"] == "cors"]
-    origins = "https://mitxonline.mit.localhost,https://learn.mit.localhost"
+    # wt1..wt4 are the mit-learn worktree frontend slots, which call
+    # /mitxonline/* on api.learn like learn.<root> does.
+    origins = (
+        "https://mitxonline.mit.localhost,https://learn.mit.localhost,"
+        + ",".join(f"https://wt{n}.learn.mit.localhost" for n in range(1, 5))
+    )
     assert cors["config"]["allow_origins"] == origins
     assert _env(_one(mocks, DEPLOYMENT, "mitxonline-app"))["CORS_ALLOWED_ORIGINS"] == (
         origins
@@ -462,6 +469,7 @@ def test_the_overrides_replace_fields_the_definition_leaves_empty():
     assert config.extra_volumes == []
     assert config.extra_volume_mounts == []
     assert config.config_hash_inputs == {}
+    assert config.pre_deploy_commands is not None
     assert len(config.pre_deploy_commands) == 1
 
 

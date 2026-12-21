@@ -20,6 +20,23 @@ import pulumi_kubernetes as k8s
 from inputs import IMAGE_REPOSITORY, with_local_steps
 from pulumi import ResourceOptions
 
+from local_dev.program import (
+    LOCAL_CA_ISSUER,
+    MANAGED_BY_LABEL,
+    ROOT_DOMAIN_DEFAULT,
+    await_policy,
+    ca_bundle_env,
+    ca_bundle_mount,
+    ca_bundle_volume,
+    frontend_slot_origins,
+    image_reference,
+    k3d_provider,
+    manifest,
+    merged_env,
+    secrets_hash,
+    start_after_live_update,
+    warn_leftover_app_env_local,
+)
 from ol_infrastructure.applications.mitxonline import definition
 from ol_infrastructure.applications.mitxonline.vault_secrets import secret_env_names
 from ol_infrastructure.components.services.apisix import (
@@ -29,22 +46,11 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
-from ol_infrastructure.components.services.k8s import OLApplicationK8s
-from ol_infrastructure.lib.local_dev_program import (
-    MANAGED_BY_LABEL,
-    ROOT_DOMAIN_DEFAULT,
-    await_policy,
-    ca_bundle_env,
-    ca_bundle_mount,
-    ca_bundle_volume,
-    image_reference,
-    k3d_provider,
-    manifest,
-    merged_env,
-    secrets_hash,
-    start_after_live_update,
-    warn_leftover_app_env_local,
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
 )
+from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.ol_types import (
     Application,
     BusinessUnit,
@@ -96,10 +102,18 @@ LOCAL_ENV_DEFAULTS = {
     # to a Learn host and falls back to https://learn.mit.edu, so "local" would
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
-    # The pair each deployed stack sets. The gateway's cors plugin reads it too
+    "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
+    # The pair each deployed stack sets, plus mit-learn's worktree frontend
+    # slots. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.
-    "CORS_ALLOWED_ORIGINS": f"https://mitxonline.{root_domain},https://learn.{root_domain}",
+    "CORS_ALLOWED_ORIGINS": ",".join(
+        [
+            f"https://mitxonline.{root_domain}",
+            f"https://learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
+    ),
     # The trailing "&" is deliberate: the view appends "?redirect_url=..." to this
     # value, and it keeps no_redirect parsing as exactly "1".
     # With the openedx app enabled, the deployed envs' https://lms.<root domain>/logout
@@ -128,8 +142,12 @@ LOCAL_ENV_DEFAULTS = {
     "MITOL_SCIM_KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}/realms/olapps/",
     # Required for Django's CSRF origin check on POSTs behind HTTPS (e.g. the
     # admin login form); defaults to empty, which rejects them with DEBUG=False.
-    "CSRF_TRUSTED_ORIGINS": (
-        f"https://mitxonline.{root_domain},https://learn.{root_domain}"
+    "CSRF_TRUSTED_ORIGINS": ",".join(
+        [
+            f"https://mitxonline.{root_domain}",
+            f"https://learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
     ),
     # Valkey: this app's logical DBs are 6 and 7. Each app needs its own, or
     # Celery and RedBeat pick up another app's tasks; the allocation is listed
@@ -260,6 +278,11 @@ sizing = definition.MitxonlineSizing(
     ),
 )
 
+# Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches the
+# gate. Test it with a stand-in LMS (see PR #6402).
+openedx_login_gate = definition.OpenedxLoginGate(
+    lms_host=f"courses.learn.{root_domain}"
+)
 bindings = definition.MitxonlineBindings(
     env_suffix=ENV_SUFFIX,
     hostnames=definition.MitxonlineHostnames(
@@ -275,18 +298,22 @@ bindings = definition.MitxonlineBindings(
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
-        registry="direct", autoscalers=False, pod_monitors=False
+        registry="direct",
+        autoscalers=False,
+        pod_monitors=False,
+        webapp_ingress=None,
     ),
     image_repository=repository,
     min_replicas=1,
     sizing=sizing,
     granian_reload=tilt_built,
+    # The local Keycloak shares a laptop's CPUs with the whole stack and answers
+    # the gateway's code exchange in over 3s often enough to fail sign-ins
+    # (openidc.lua "accessing token endpoint ... failed: timeout", then a 500 on
+    # /login/.apisix/redirect).
+    oidc_timeout=10,
     celery_topology="merged",
-    # Local edX runs on lms.<root>, outside .learn.<root>, so it never reaches
-    # the gate. Test it with a stand-in LMS (see PR #6402).
-    openedx_login_gate=definition.OpenedxLoginGate(
-        lms_host=f"courses.learn.{root_domain}"
-    ),
+    openedx_login_gate=openedx_login_gate,
 )
 
 config_hash = secrets_hash(secret_data)
@@ -324,6 +351,28 @@ OLApplicationK8s(
             partial(start_after_live_update, environ=os.environ),
         ],
     ),
+)
+
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. It also covers the frontend host, which Fastly terminates deployed,
+# and the Open edX login gate's host.
+OLCertManagerCert(
+    f"mitxonline-cert-manager-certificate-{ENV_SUFFIX}",
+    cert_config=OLCertManagerCertConfig(
+        application_name="mitxonline",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        dest_secret_name="mitxonline-tls-pair",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[
+            bindings.hostnames.api,
+            bindings.hostnames.frontend,
+            openedx_login_gate.lms_host,
+        ],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
+    opts=opts,
 )
 
 # The gateway routes, built as the deployed __main__.py builds them.
@@ -379,7 +428,7 @@ OLApisixRoute(
 gate_upstream = OLApisixExternalUpstream(
     f"mitxonline-openedx-login-gate-upstream-{ENV_SUFFIX}",
     external_upstream_config=definition.openedx_login_gate_upstream_config(
-        bindings.openedx_login_gate, ENV_SUFFIX, LABELS
+        openedx_login_gate, ENV_SUFFIX, LABELS
     ),
     opts=opts,
 )

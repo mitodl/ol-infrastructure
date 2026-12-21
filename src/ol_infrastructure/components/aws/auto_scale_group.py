@@ -61,7 +61,7 @@ class BlockDeviceMapping(BaseModel):
     kms_key_arn: pulumi.Output[str] | str | None = None
     iops: int | None = None
     throughput: int | None = None
-    volume_size: PositiveInt = PositiveInt(25)
+    volume_size: PositiveInt = 25
     volume_type: DiskTypes = DiskTypes.ssd
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -101,7 +101,7 @@ class SpotInstanceOptions(BaseModel):
     # independent of spot capacity. Only takes effect when instance_type_overrides
     # is also set (MixedInstancesPolicy is required for on_demand_base_capacity to
     # apply). Capacity above this floor still fills from spot.
-    on_demand_base_capacity: NonNegativeInt = NonNegativeInt(0)
+    on_demand_base_capacity: NonNegativeInt = 0
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @field_validator("spot_instance_type")
@@ -143,19 +143,19 @@ class OLTargetGroupConfig(AWSBase):
     """Configuration object for defining a target group for use with a loadbalancer."""
 
     vpc_id: str | pulumi.Output[str]
-    port: NonNegativeInt = NonNegativeInt(443)
+    port: NonNegativeInt = 443
     protocol: str = "HTTPS"
     stickiness: str | None = None
 
     health_check_enabled: bool = True
-    health_check_healthy_threshold: PositiveInt = PositiveInt(2)
-    health_check_interval: PositiveInt = PositiveInt(10)
+    health_check_healthy_threshold: PositiveInt = 2
+    health_check_interval: PositiveInt = 10
     health_check_matcher: str = "200"
     health_check_path: str = "/"
     health_check_port: str = str(DEFAULT_HTTPS_PORT)
     health_check_protocol: str = "HTTPS"
-    health_check_timeout: PositiveInt = PositiveInt(5)
-    health_check_unhealthy_threshold: PositiveInt = PositiveInt(3)
+    health_check_timeout: PositiveInt = 5
+    health_check_unhealthy_threshold: PositiveInt = 3
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @field_validator("stickiness")
@@ -175,7 +175,7 @@ class OLLoadBalancerConfig(AWSBase):
     internal: bool = False
     ip_address_type: str = "dualstack"
     load_balancer_type: str = "application"
-    port: PositiveInt = PositiveInt(DEFAULT_HTTPS_PORT)
+    port: PositiveInt = DEFAULT_HTTPS_PORT
     security_groups: list[SecurityGroup | str | pulumi.Output[str]]
     subnets: pulumi.Output[str]
 
@@ -247,17 +247,17 @@ class OLAutoScaleGroupConfig(AWSBase):
     """Configuration Object for defining configuration needed to create an autoscale group."""  # noqa: E501
 
     asg_name: str
-    desired_size: PositiveInt = PositiveInt(2)
-    health_check_grace_period: NonNegativeInt = NonNegativeInt(0)
+    desired_size: PositiveInt = 2
+    health_check_grace_period: NonNegativeInt = 0
     health_check_type: Literal["ELB", "EC2"] = "ELB"
-    max_size: PositiveInt = PositiveInt(2)
-    min_size: PositiveInt = PositiveInt(1)
+    max_size: PositiveInt = 2
+    min_size: PositiveInt = 1
     vpc_zone_identifiers: pulumi.Output[str]
 
-    instance_refresh_checkpoint_delay: PositiveInt = PositiveInt(3600)
+    instance_refresh_checkpoint_delay: PositiveInt = 3600
     instance_refresh_checkpoint_percentages: list[NonNegativeInt] = []  # noqa: RUF012
-    instance_refresh_warmup: PositiveInt = PositiveInt(health_check_grace_period)
-    instance_refresh_min_healthy_percentage: NonNegativeInt = NonNegativeInt(50)
+    instance_refresh_warmup: PositiveInt = health_check_grace_period
+    instance_refresh_min_healthy_percentage: NonNegativeInt = 50
     instance_refresh_strategy: str = "Rolling"
     instance_refresh_triggers: list[str] = ["tag"]  # noqa: RUF012
     max_instance_lifetime_seconds: NonNegativeInt | None = 2592000  # 30 days

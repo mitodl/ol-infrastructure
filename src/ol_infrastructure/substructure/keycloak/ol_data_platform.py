@@ -113,6 +113,118 @@ def _starrocks_username_mapper(
     )
 
 
+def _starrocks_role_keys_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.UserClientRoleProtocolMapper:
+    """Put the user's ol-starrocks-client roles in the client's ``role_keys`` claim.
+
+    Gravitino reads a user's groups from this claim, and the groups carry the
+    governance role names. ``multivalued=True`` matters: Gravitino drops a
+    claim that is not a list without saying so.
+    """
+    return keycloak.openid.UserClientRoleProtocolMapper(
+        f"{resource_prefix}-role-keys-mapper",
+        claim_name="role_keys",
+        realm_id=realm_id,
+        add_to_access_token=True,
+        add_to_id_token=True,
+        add_to_userinfo=True,
+        claim_value_type="String",
+        client_id=client_id,
+        client_id_for_role_mappings="ol-starrocks-client",
+        multivalued=True,
+        name="starrocks-role-keys",
+        opts=opts,
+    )
+
+
+def _openmetadata_roles_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+    *,
+    add_to_userinfo: bool,
+) -> keycloak.openid.UserClientRoleProtocolMapper:
+    """Add the user's ol-open_metadata-client roles to the client's tokens."""
+    return keycloak.openid.UserClientRoleProtocolMapper(
+        f"{resource_prefix}-openmetadata-roles-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-roles",
+        claim_name="roles",
+        claim_value_type="String",
+        client_id_for_role_mappings="ol-open_metadata-client",
+        multivalued=True,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=add_to_userinfo,
+        opts=opts,
+    )
+
+
+def _openmetadata_api_mappers(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    audience: Output[str],
+    opts: ResourceOptions,
+) -> None:
+    """Let the client's ID token be used on OpenMetadata's API as the user.
+
+    OpenMetadata takes a Keycloak token only if its audience names
+    ol-open_metadata-client, and reads the user's roles from its `roles` claim,
+    taking a missing claim as no roles. So no token should have the audience
+    without the claim. Only the ID token gets the audience here, but the claim
+    goes in both: Keycloak's default `roles` scope already puts the audience in
+    the access token of anyone with an ol-open_metadata-client role.
+    """
+    roles_mapper = _openmetadata_roles_mapper(
+        resource_prefix, realm_id, client_id, opts, add_to_userinfo=False
+    )
+    keycloak.openid.AudienceProtocolMapper(
+        f"{resource_prefix}-openmetadata-audience-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-audience",
+        included_client_audience=audience,
+        add_to_id_token=True,
+        add_to_access_token=False,
+        opts=opts.merge(ResourceOptions(depends_on=[roles_mapper])),
+    )
+
+
+def _gravitino_audience_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    audience: Output[str],
+    opts: ResourceOptions,
+) -> keycloak.openid.AudienceProtocolMapper:
+    """Add the Gravitino catalog's audience to both of the client's tokens.
+
+    Gravitino accepts exactly one serviceAudience, so every client whose tokens
+    reach it has to carry the same aud value. StarRocks forwards whichever token
+    the user logged in with: the ID token on the mysql client-plugin path, an
+    access token for service accounts and APISIX. Keycloak appends rather than
+    replaces aud, and StarRocks checks aud by containment, so existing StarRocks
+    logins are unaffected.
+    """
+    return keycloak.openid.AudienceProtocolMapper(
+        f"{resource_prefix}-gravitino-audience-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="gravitino-audience",
+        included_client_audience=audience,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        opts=opts,
+    )
+
+
 def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
@@ -124,6 +236,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mit_touchstone_cert: str,
     session_secret_for: Callable[[str], str],
     fetch_realm_public_key_partial,
+    *,
+    openmetadata_clients_enabled: bool,
 ):
     """Create the OL Data Platform realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -493,7 +607,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         client_secret=keycloak_realm_config.get(
             "ol-data-platform-openmetadata-client-secret"
         ),
-        enabled=True,
+        enabled=openmetadata_clients_enabled,
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
         **MANAGED_CLIENT_ARGS,
@@ -517,22 +631,15 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # the login callback (AuthenticationCodeFlowHandler.syncRolesFromProvider),
     # and from the access token when a provider token is presented directly
     # (JwtFilter). Keycloak omits the claim for a user with none of these
-    # client roles, and OpenMetadata then leaves their roles alone, which is
-    # why every user holds DataConsumer (below). Team membership is not part
-    # of this claim.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-openmetadata-roles-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_openmetadata_client.id,
-        name="openmetadata-roles",
-        claim_name="roles",
-        claim_value_type="String",
-        client_id_for_role_mappings="ol-open_metadata-client",
-        multivalued=True,
-        add_to_id_token=True,
-        add_to_access_token=True,
+    # client roles, and OpenMetadata reads that as no roles and removes theirs,
+    # which is why every user holds DataConsumer (below). Team membership is not
+    # part of this claim.
+    _openmetadata_roles_mapper(
+        "ol-data-platform",
+        ol_data_platform_realm.id,
+        ol_data_platform_openmetadata_client.id,
+        resource_options,
         add_to_userinfo=True,
-        opts=resource_options,
     )
     # Every user holds DataConsumer through the realm's default roles, so the
     # claim is never omitted and losing a realm role takes its OpenMetadata
@@ -919,20 +1026,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # mapper role-driven policy downstream of the token (e.g. Gravitino groups)
     # matched nothing for the tokens humans actually arrive with. It projects the
     # same ol-starrocks-client roles as the confidential client's mapper.
-    # multivalued=True matters: Gravitino drops a non-list groups claim silently.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-starrocks-cli-role-keys-mapper",
-        claim_name="role_keys",
-        realm_id=ol_data_platform_realm.id,
-        add_to_access_token=True,
-        add_to_id_token=True,
-        add_to_userinfo=True,
-        claim_value_type="String",
-        client_id=ol_data_platform_starrocks_cli_client.id,
-        client_id_for_role_mappings="ol-starrocks-client",
-        multivalued=True,
-        name="starrocks-role-keys",
-        opts=resource_options,
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-starrocks-cli",
+        ol_data_platform_realm.id,
+        ol_data_platform_starrocks_cli_client.id,
+        resource_options,
     )
     # STARROCKS [END] # noqa: ERA001
 
@@ -1014,26 +1112,18 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ).apply(json.dumps),
         )
 
-    # Gravitino accepts exactly one serviceAudience, so every client whose tokens
-    # reach it has to carry the same aud value. The two StarRocks paths forward
-    # the ID token; the service accounts only have an access token. Keycloak
-    # appends rather than replaces aud, and StarRocks checks aud by containment,
-    # so existing StarRocks logins are unaffected.
     for mapper_name, audience_client in (
         ("starrocks", ol_data_platform_starrocks_client),
         ("starrocks-cli", ol_data_platform_starrocks_cli_client),
         ("gravitino-catalog", ol_data_platform_gravitino_catalog_client),
         ("gravitino-admin", ol_data_platform_gravitino_admin_client),
     ):
-        keycloak.openid.AudienceProtocolMapper(
-            f"ol-data-platform-{mapper_name}-gravitino-audience-mapper",
-            realm_id=ol_data_platform_realm.id,
-            client_id=audience_client.id,
-            name="gravitino-audience",
-            included_client_audience=ol_data_platform_gravitino_catalog_client.client_id,
-            add_to_id_token=True,
-            add_to_access_token=True,
-            opts=resource_options,
+        _gravitino_audience_mapper(
+            f"ol-data-platform-{mapper_name}",
+            ol_data_platform_realm.id,
+            audience_client.id,
+            ol_data_platform_gravitino_catalog_client.client_id,
+            resource_options,
         )
     # GRAVITINO [END] # noqa: ERA001
 
@@ -1085,11 +1175,13 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         "ol-data-platform-marimo-client-default-scopes",
         realm_id=ol_data_platform_realm.id,
         client_id=ol_data_platform_marimo_client.id,
+        # No "ol_roles": it writes role_keys from ol-superset-client roles, and
+        # two mappers on one claim leave Keycloak emitting only one of them.
+        # Nothing in JupyterHub reads role_keys; Gravitino does, below.
         default_scopes=[
             "acr",
             "basic",
             "email",
-            "ol_roles",
             "profile",
             "roles",
             "web-origins",
@@ -1097,27 +1189,48 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
-    # JupyterHub keeps each user's tokens from this client and notebooks log in
+    # JupyterHub keeps each user's tokens from this client, and notebooks log in
     # to StarRocks' keycloak_jwt integration with the ID token, which names the
-    # user by this claim. The integration sets no required_audience, so this
-    # client's tokens need nothing else to log in. They lack the
-    # ol-gravitino-catalog audience the Gravitino catalog requires of the token
-    # StarRocks forwards, so notebooks read the Glue catalogs, which StarRocks
-    # grants alone gate.
+    # user by this claim. StarRocks forwards that token to the Gravitino catalog
+    # (ol_governed_lake_<env>), the one catalog the read-only governance roles
+    # may read, so it also carries the claims Gravitino reads: the user's
+    # ol-starrocks-client roles as role_keys, and the catalog's audience.
     _starrocks_username_mapper(
         "ol-data-platform-marimo-client",
         ol_data_platform_realm.id,
         ol_data_platform_marimo_client.id,
         resource_options,
     )
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        resource_options,
+    )
+    _gravitino_audience_mapper(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        ol_data_platform_gravitino_catalog_client.client_id,
+        resource_options,
+    )
+
+    # marimo's AI assistant calls OpenMetadata's MCP endpoint with the hub's ID
+    # token (ol-data-platform packages/ol-notebook openmetadata_mcp.py).
+    _openmetadata_api_mappers(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        ol_data_platform_openmetadata_client.client_id,
+        resource_options,
+    )
 
     # ol-marimo-app-client: the APISIX openid-connect client for the published
     # apps host (applications/marimo_data). APISIX forwards the viewer's access
     # token to the app, which logs in to StarRocks with it as the viewer, and
-    # StarRocks passes it on to Gravitino. So its access tokens carry the claims
-    # those two read, which ol-marimo-client (JupyterHub) can't take: its ol_roles
-    # scope already writes role_keys from ol-superset-client roles, and two
-    # mappers on one claim leave Keycloak emitting only one of them.
+    # StarRocks passes it on to Gravitino, so it carries the same StarRocks and
+    # Gravitino claims as ol-marimo-client. It has none for OpenMetadata, which
+    # published apps don't call.
     ol_data_platform_marimo_app_client = keycloak.openid.Client(
         "ol-data-platform-marimo-app-client",
         name="ol-data-platform-marimo-app-client",
@@ -1183,31 +1296,18 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ol_data_platform_marimo_app_client.id,
         resource_options,
     )
-    # Gravitino reads groups from role_keys and needs a list, as on
-    # ol-starrocks-cli above.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-marimo-app-client-role-keys-mapper",
-        claim_name="role_keys",
-        realm_id=ol_data_platform_realm.id,
-        add_to_access_token=True,
-        add_to_id_token=True,
-        add_to_userinfo=True,
-        claim_value_type="String",
-        client_id=ol_data_platform_marimo_app_client.id,
-        client_id_for_role_mappings="ol-starrocks-client",
-        multivalued=True,
-        name="starrocks-role-keys",
-        opts=resource_options,
+    _starrocks_role_keys_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        resource_options,
     )
-    keycloak.openid.AudienceProtocolMapper(
-        "ol-data-platform-marimo-app-client-gravitino-audience-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_marimo_app_client.id,
-        name="gravitino-audience",
-        included_client_audience=ol_data_platform_gravitino_catalog_client.client_id,
-        add_to_id_token=True,
-        add_to_access_token=True,
-        opts=resource_options,
+    _gravitino_audience_mapper(
+        "ol-data-platform-marimo-app-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_app_client.id,
+        ol_data_platform_gravitino_catalog_client.client_id,
+        resource_options,
     )
     # MARIMO [END] # noqa: ERA001
 

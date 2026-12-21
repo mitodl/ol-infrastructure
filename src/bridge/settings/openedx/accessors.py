@@ -17,7 +17,7 @@ from bridge.settings.openedx.version_matrix import (
 
 def _fetch_application_version(
     release_map: dict[
-        OpenEdxSupportedRelease,
+        str,
         dict[OpenEdxDeploymentName, list[OpenEdxApplicationVersion]],
     ],
     release_name: OpenEdxSupportedRelease,
@@ -34,7 +34,7 @@ def _fetch_application_version(
 
 def _fetch_applications_by_type(
     release_map: dict[
-        OpenEdxSupportedRelease,
+        str,
         dict[OpenEdxDeploymentName, list[OpenEdxApplicationVersion]],
     ],
     release_name: OpenEdxSupportedRelease,
@@ -63,7 +63,7 @@ def filter_deployments_by_release(release: str) -> list[DeploymentEnvRelease]:
 
 def _filter_deployments_by_application(
     release_map: dict[
-        OpenEdxSupportedRelease,
+        str,
         dict[OpenEdxDeploymentName, list[OpenEdxApplicationVersion]],
     ],
     release_name: OpenEdxSupportedRelease,

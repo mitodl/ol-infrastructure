@@ -47,6 +47,7 @@ This environment runs the MIT Learn application stack as Kubernetes workloads in
 | Grafana | `https://grafana.mit.test` | Logs from every service in the cluster (1-week retention) |
 | Qdrant dashboard | `https://qdrant.mit.test/dashboard` | Browse and query the vector collections (see [Inspect vectors](#inspect-vectors-qdrant-dashboard)) |
 | OCW theme dev server | `https://ocw-dev.learn.mit.test` | The ocw-hugo-themes dev server, run on your machine (see below) |
+| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A mit-learn worktree's frontend, served from a pod per slot (see [Serve a mit-learn worktree's frontend](#serve-a-mit-learn-worktrees-frontend)) |
 
 The main app hostnames mirror production with `mit.edu` swapped for `mit.test` (`learn.mit.edu` → `learn.mit.test`, `sso.ol.mit.edu` → `sso.ol.mit.test`), so URLs, CSRF cookies, and OIDC redirect URIs have the same shape as in deployed environments; Open edX, ocw-studio, and the local-only services use local names. `.test` is reserved (RFC 2606) and never resolves on the public internet, so a hostname missing from `/etc/hosts` fails to resolve rather than reaching someone else's server.
 
@@ -83,7 +84,7 @@ Install all tools listed above **inside WSL** (not on Windows), then note these 
 - **Docker Desktop WSL integration:** Settings → Resources → WSL Integration → enable your distro. The k3d cluster runs inside WSL; Docker Desktop forwards `127.0.0.1` to Windows so browsers can reach it.
 - **`/etc/hosts` persistence:** WSL regenerates `/etc/hosts` by default on every restart. `setup.sh` adds `generateHosts = false` to `/etc/wsl.conf` automatically. If it does, run `wsl --shutdown` in Windows PowerShell then reopen your terminal before proceeding.
 - **Windows hosts file:** Your Windows browser resolves DNS from `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/etc/hosts`. `setup.sh` attempts to update the Windows hosts file automatically; if it cannot (the file requires Windows admin elevation), it prints the entries and an `Add-Content` PowerShell command to paste into an elevated terminal.
-- **TLS trust on Windows:** The mkcert root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
+- **TLS trust on Windows:** The local-dev root CA installed in WSL is not trusted by Windows. After running `setup.sh`, run the `certutil` command it prints in an **elevated** Windows PowerShell to add the CA to the Windows Root certificate store, then restart your browser.
 
 ---
 
@@ -316,6 +317,25 @@ Python tests need the app's environment (database, settings), so run them inside
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-webapp -c app -- pytest main/envs_test.py
 ```
 
+#### From a worktree
+
+The app's pod only sees the main checkout. To test another branch, or to run several suites at once, run `local-dev/scripts/test-in-pod.py` from a worktree of the app, with pytest's arguments after `--` (paths relative to the worktree's root):
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/test-in-pod.py -- -n 4 courses/
+```
+
+It starts a short-lived pod from the image of the app's running Deployment, copies the worktree's files into it (tracked and untracked, minus anything gitignored), runs pytest there and deletes the pod. The pod runs its own Valkey beside pytest, reaches Postgres and StarRocks by their cluster names, and has the image's system packages, so the host needs only `uv` and `kubectl`. If the worktree's `uv.lock` differs from the image's, the pod installs the worktree's dependencies before running pytest. The image must be the `local-dev` one Tilt builds from the app's checkout: the published image Tilt runs without a checkout has no test dependencies, so the script refuses it.
+
+- **Environment.** The pod gets none of the running Deployment's environment, which turns on features and integrations the suites don't expect. It gets the worktree's database and its own Valkey's address, plus StarRocks's when `data-platform` is enabled (mit-learn's StarRocks tests skip without it); the app's own pytest config (`pytest-env`) supplies the rest.
+- **Overrides.** `-e KEY=VALUE` before the `--`, repeatable, sets a variable in the pod, e.g. `-e STARROCKS_HOST=` to skip mit-learn's StarRocks tests. It can't change a key the app's pytest config sets without `skip_if_set`, because `pytest-env` overwrites those.
+- **Database.** Each worktree gets its own databases, named after the worktree's path and app, so runs from different worktrees never share one with each other or with the running apps, and the apps' `--reuse-db` keeps working from one run to the next. Each run also drops the databases of worktrees that no longer exist. Each run gets its own Valkey, so cache keys, locks and Celery queues never cross runs. StarRocks is shared: two mit-learn runs at once can collide in its scratch tables, so pass `-e STARROCKS_HOST=` to one of them.
+- **Runs at once.** One per worktree; a second one exits. Two across all worktrees, which Postgres's default limits fit beside the running stack; a third exits, naming the runs in progress. To run more, raise `postgres_memory_limit` and `postgres_max_connections` (see [Pulumi stack config](#pulumi-stack-config)) and set `TEST_IN_POD_MAX_RUNS`.
+- **Apps.** mitxonline and mit-learn, which must be enabled in Tilt. Another Django app needs an entry in the script's `APPS`.
+- **Edits during a run** don't reach it: the pod has a copy taken when the run started.
+
+Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `-n 4` at the same time. The pods' memory limits (3Gi for mitxonline, 5Gi for mit-learn, plus 64Mi for Valkey) fit `-n 4`; with more workers pytest can be killed for memory, and the script says so. Linux and WSL2 are unverified.
+
 Frontend (jest) tests don't need the cluster at all — run them from your mit-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
@@ -327,6 +347,23 @@ No host toolchain? The dev container has everything installed — run them there
 ```bash
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -c 'cd /app && yarn test useToggle'
 ```
+
+### Serve a mit-learn worktree's frontend
+
+`learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
+
+```bash
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list        # which worktree each slot serves
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py serve wt2   # prints the slot URL when it is ready
+uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py stop wt2    # frees the slot
+```
+
+Each slot is a pod, `mit-learn/mitlearn-frontend-wtN`, started from the image and environment of the cluster's `mitlearn-nextjs` Deployment. `serve` copies the worktree's tracked and untracked files into it (replacing the previous copy, but keeping `node_modules` and the build cache), runs `yarn install --immutable` and `next build` there, restarts the standalone server, and prints the URL once the slot serves this worktree's build, so a slot never silently shows another checkout. It returns then; the pod keeps serving until `stop`. Login works as on `learn.mit.test`.
+
+- **Slots.** You pick the slot. `serve` refuses one serving another worktree; `stop` frees it. Running `serve` again in the same slot rebuilds in place, and replaces the pod when the `mitlearn-nextjs` Deployment's image or environment has changed. The slot serves nothing while it rebuilds, and after a failed build until the next `serve` succeeds.
+- **Logs.** `kubectl --context local-dev -n mit-learn logs mitlearn-frontend-wt2` shows the server's output; build output goes to `serve`'s stderr.
+- **Cost.** A first `serve` takes about 45 s and a later one, with the build cache, about 15 s. Builds run one at a time across slots, since a cold build peaks at about 5.5 GiB (the pod's limit is 8 GiB). A server holds 200–450 MB.
+- **Requirements.** `kubectl` and `uv` on the host; the worktree needs no `node_modules`. The four hostnames and the root CA the readiness check trusts come from `setup.sh` (re-run it if `serve` says either is missing).
 
 ### Connect to PostgreSQL directly
 
@@ -436,7 +473,7 @@ Every service hostname derives from the `LOCAL_DEV_ROOT_DOMAIN` environment vari
 
 `tilt up` fails immediately if `sso.ol.<root_domain>` does not resolve, whether through DNS or `/etc/hosts`.
 
-After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificate's SANs cover one root domain, so requests to hostnames outside it fail at the TLS layer. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's env map (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`, `nextjs:env_vars`), passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
+After changing the value, or pulling a change to its default, re-run `./local-dev/scripts/setup.sh` to reissue the TLS certificate and rewrite the `/etc/hosts` block; pass `--skip-hosts` to reissue the certificate only, which is what you want when the hostnames already resolve through DNS. The certificates' SANs cover one root domain, and so does local-dev's root CA: it is name constrained to the root domain, so `setup.sh` replaces it (removing the old one from your trust stores) and the core stack refuses to run until you have. On WSL, also run the two `certutil` commands it prints, which remove the old root from Windows and add the new one. Every checkout shares the one root, so run `setup.sh --skip-hosts` in each other checkout you use too, to copy it there. Tilt rewrites only the current default (`mit.test`) in app manifests, so a hostname under any other domain in a gitignored `app-env.local.yaml`, or in a stack file's env map (`mitxonline:vars`, `learn_ai:env_vars`, `ol_analytics_api:env_vars`, `nextjs:env_vars`), passes through unchanged; check those files for the old domain after a change. Hostnames that apps stored in their databases keep the old domain until rewritten: re-run `seed-mit-learn-mitxonline` for Learn's resource URLs and `seed-ocw-studio-theme-pipeline` for ocw-studio's theme-assets pipeline, and edit the redirect URIs of any OAuth application you registered by hand.
 
 ### Log retention
 
@@ -463,6 +500,8 @@ The infrastructure is split across two Pulumi stacks:
 | `keycloak_image` | published `mitodl/keycloak` digest | Keycloak server image — see [Testing a local ol-keycloakify build](#testing-a-local-ol-keycloakify-build). |
 | `log_retention_period` | `168h` | How long Grafana/Loki keeps logs — see [Log retention](#log-retention). |
 | `observability_enabled` | `true` | Deploy Grafana + Loki + Alloy (~2.9GB). Set to `false` on a constrained Docker VM. |
+| `postgres_memory_limit` | `512Mi` | Memory limit of the shared Postgres. Raise it to run more [worktree test suites](#from-a-worktree) at once. |
+| `postgres_max_connections` | `100` | `max_connections` of the shared Postgres. Raise it with the memory limit. |
 
 The file used to be committed. If you had local edits to it, `git pull` refuses to delete it; copy it aside, `git checkout -- local-dev/infra/core/Pulumi.local-dev.core.Dev.yaml`, pull, and copy it back.
 
@@ -594,11 +633,12 @@ How it works, and what else the stack file controls:
 
 Moving from an `app-env.local.yaml` to the stack file: a `configmaps/app-env.local.yaml` for any of these apps is no longer read. Move its `data:` entries under the app's env key in `Pulumi.Dev.yaml` and delete the old file; until you do, the apply log names its keys. A cluster that still runs one of these apps from its old YAML manifests also needs a one-time cleanup, and switching back to an older branch needs a `tilt down` first:
 
+- One-time step after pulling the change that moved certificates to cert-manager: run `./local-dev/scripts/setup.sh --skip-hosts`, then `./local-dev/scripts/stop.sh`, then `./local-dev/scripts/start.sh`. The core stack stops with a message naming the `setup.sh` command until you run it. `setup.sh` creates local-dev's own root CA in `~/.local/share/ol-local-dev/ca` (one for all your checkouts), trusts it, and reissues the wildcard certificate from it; on WSL, run the `certutil` command it prints again, since Windows needs the new root too. The stop and start recreate every app, including the ones rendered by Pulumi programs: the new root changes none of their Deployments, so nothing else restarts them, and an app that loaded the old root at startup keeps it until its pods are replaced. The mkcert default root it used before stays trusted; remove it with `mkcert -uninstall` if nothing else of yours uses it. The apply removes the `mitxonline-tls`, `learnai-tls` and `ol-analytics-api-tls` ApisixTls objects that the apps' Tiltfiles used to apply.
 - One-time step for a cluster that still runs mitxonline from YAML manifests (`mitxonline-webapp`): run `tilt down --context local-dev` before pulling. `pulumi-app-apply.sh mitxonline up` refuses to run while the old objects exist, since Pulumi adopts none of them.
 - Before switching to a branch from before an app's program, run `tilt down` (or `local-dev/scripts/pulumi-app-apply.sh <app> down`, `<app>` being `mitxonline`, `learn-ai`, `ol-analytics-api` or `mit-learn-nextjs`): Tilt does not delete the Pulumi-owned objects, and the old YAML then serves the same hosts beside them.
 - One-time step for a cluster that still runs learn-ai from YAML manifests (`learnai-webapp`): run `tilt down` before pulling, or the apply stops and prints the `kubectl delete` that removes the leftovers. If Tilt was running when you pulled, run `tilt trigger learnai-sandbox`, then `tilt trigger learn-ai-app`: `learnai-sandbox` is a manual resource, so its Deployment, Service and route count as leftovers until it is re-applied with its new label. Move `configmaps/app-env.local.yaml` under `learn_ai:env_vars` as above; `ai.learn` then asks for one login, because its gateway cookie is `learn_ai_apisix_session_dev`.
 - One-time step for a cluster that still runs mit-learn-nextjs from YAML manifests: the same `tilt down` before pulling, or the apply stops on the leftover Deployment and Service `mitlearn-nextjs` and prints the `kubectl delete`. The old ConfigMaps (`mitlearn-nextjs-env`, `-env-analytics`, `-env-local`) are no longer read; delete them with `kubectl --context local-dev -n mit-learn delete cm mitlearn-nextjs-env mitlearn-nextjs-env-analytics mitlearn-nextjs-env-local --ignore-not-found`. Move `configmaps/app-env.local.yaml` under `nextjs:env_vars`.
-- One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, or `https://analytics.learn.mit.test` loses its certificate, run `tilt trigger ol-analytics-api-tls` and `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
+- One-time step for a cluster that still runs ol-analytics-api from YAML manifests (Deployment `ol-analytics-api`): the same `tilt down` before pulling, or the apply stops on the leftovers and prints the `kubectl delete`. If Tilt was running when you pulled, it removes the old resources itself; if `ol-analytics-api-app` then stops on leftovers, run `tilt trigger ol-analytics-api-app`. Move `configmaps/app-env.local.yaml` under `ol_analytics_api:env_vars`.
 
 #### YAML-applied apps: the override ConfigMap
 
@@ -630,7 +670,7 @@ Scope notes:
   (That `openai_api_key` Secret *data key* is unrelated to the old `tilt_config.json` key of the same name, which was never wired to anything and has been removed.)
 - **learn-ai answers from a local model stub** until `OPENAI_API_KEY` is set under `learn_ai:env_vars` in `local-dev/apps/learn-ai/pulumi/Pulumi.Dev.yaml`. With a key it calls OpenAI directly, like RC and production, so the LiteLLM key above does not reach it; add `LEARN_ACCESS_TOKEN` for the bots' course search (see `Pulumi.Dev.yaml.example` next to it). Setting `OPENAI_BASE_URL` or `OPENAI_API_BASE` (an OpenAI-compatible server of your own) or `AI_PROXY_CLASS` also turns the stub off; an empty value for any of these keys stops the apply, and the `model:` line in the `learn-ai-app` log names the backend in use. To route learn-ai through LiteLLM, copy the proxy block from that `.example` into `learn_ai:env_vars` and uncomment it.
 - **The stub** (`local-dev/apps/learn-ai/llm-stub/server.py`) streams a canned reply that says it came from the stub, and logs each request under `learn-ai-app`. It never calls a tool, so the bots show no search results. Only `openai/` models reach it, so the sandbox's Bedrock model fails as before. The tutor still fetches its problem from MIT Learn before calling the model, which needs `LEARN_ACCESS_TOKEN`, and `manage.py rag_evaluation` needs a real key.
-- **Every learn-ai feature flag is on locally**: the definition sets `MITOL_FEATURES_DEFAULT` to `true`, and with no PostHog key that default decides each flag. To turn one off, set `FEATURE_<flag>: "False"` under `learn_ai:env_vars` (`FEATURE_bot_hybrid_search_enabled`, say); `settings.FEATURES` beats `MITOL_FEATURES_DEFAULT` in `features.is_enabled`.
+- **Most learn-ai feature flags are on locally**: the definition sets `MITOL_FEATURES_DEFAULT` to `true`, and with no PostHog key that default decides each flag. Flags whose code passes `default=False` are off instead (support answers, account tools, ticket routing, chat memory; learn-ai#256); set `FEATURE_<flag>: "True"` to turn one on. To turn one off, set `FEATURE_<flag>: "False"` under `learn_ai:env_vars` (`FEATURE_bot_hybrid_search_enabled`, say); `settings.FEATURES` beats `MITOL_FEATURES_DEFAULT` in `features.is_enabled`.
 
 ### GPU Support for Ollama
 
@@ -1257,7 +1297,7 @@ before switching it on, particularly if you already run several apps.
 Sign in as `root` with the password in `local-dev/apps/gitlab/secrets.yaml`.
 
 Publishing from ocw-studio to this instance works because Concourse's resource
-containers are given the local mkcert CA (`CONCOURSE_CERTS_DIR` in
+containers are given the local-dev root CA (`CONCOURSE_CERTS_DIR` in
 `local-dev/apps/ocw-studio/concourse.yaml`). Without it the git resource
 cannot verify a certificate issued for `*.<root domain>` and every clone
 fails. Note that this covers resource containers only, which is what checks
@@ -1461,7 +1501,7 @@ The b2b client the error names is not the problem. Keycloak is empty — `curl -
 
 That happens when the cluster is replaced without `teardown.sh`: deleted by hand, lost to a `docker system prune` (see [Disk Management](#disk-management)), or to a WSL reset. The state lives in this checkout and survives all of them.
 
-Both infra stacks now `pulumi refresh` before applying, so this repairs itself — refresh drops the resources that no longer exist and `up` rebuilds them, about 20 seconds. `start.sh` also compares the cluster's identity against the one the state was written against and says so on the way past, which is the earlier and more useful signal. If you hit the error anyway, run the refresh by hand:
+Both infra stacks now `pulumi refresh` before applying, so this repairs itself — refresh drops the resources that no longer exist and `up` rebuilds them, about 20 seconds. `start.sh` also compares the cluster's identity against the one the state was written against, says so on the way past, and drops the apps-infra SCIM resources, which refresh cannot repair (see [the SCIM 401 below](#local-infra-apps-fails-with-401-client-error-on-a-scim-resource)). If you hit the error anyway, run the refresh by hand:
 
 ```bash
 cd local-dev/infra/apps_infra
@@ -1469,6 +1509,23 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi refresh --yes --parallel 1 --stack local-dev.
 ```
 
 The app databases in the new cluster are empty regardless: restore from a dump with [`pg-restore.sh`](#backing-up-and-restoring-postgres) if you have one. The previous cluster's volumes may still be on disk as dangling volumes, but there is no supported way to reattach them to a new k3d cluster — treat them as lost and reclaim the space with `docker volume prune`.
+
+### `local-infra-apps` fails with `401 Client Error` on a SCIM resource
+
+```
+pulumi-python:dynamic:Resource (olapps-scim-service-provider-config):
+  error: Traceback (most recent call last):
+  ...
+  requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://sso.ol.mit.test/realms/master/protocol/openid-connect/token
+```
+
+The SCIM resources are Pulumi dynamic resources, and they read Keycloak with the client credentials stored in their own state. After the cluster is replaced those credentials belong to the old Keycloak, so the refresh fails with 401 on every run instead of dropping them the way it drops the provider-backed resources.
+
+`start.sh` removes them from the apps-infra state when it detects a replaced cluster, and moves the cluster marker only once that succeeds. A checkout whose marker was moved by a `start.sh` from before that change never gets the cleanup, so run it by hand from the repository root. The next `local-infra-apps` run recreates them:
+
+```bash
+python3 local-dev/scripts/pulumi-drop-dynamic-resources.py local-dev/infra/apps_infra local-dev.apps-infra.Dev
+```
 
 ### `local-infra-apps` fails with `409 Conflict` on a Keycloak object
 
@@ -1549,10 +1606,10 @@ PULUMI_CONFIG_PASSPHRASE='' pulumi stack output --stack local-dev.apps-infra.Dev
 ### TLS certificate not trusted
 
 ```bash
-mkcert -install   # Install the mkcert root CA into your OS trust store
+CAROOT="${XDG_DATA_HOME:-$HOME/.local/share}/ol-local-dev/ca" mkcert -install   # Install local-dev's root CA into your OS trust store
 ```
 
-Then restart your browser. The cert was generated with the correct wildcard SANs but the root CA must be in your OS trust store.
+Then restart your browser. Without `CAROOT`, mkcert installs its own default root, which local-dev no longer issues from. If that directory is missing, run `./local-dev/scripts/setup.sh --skip-hosts` instead.
 
 ### App pods stuck in `ImagePullBackOff` with `number of layers and diffIDs don't match`
 
@@ -1824,7 +1881,7 @@ Your Windows browser reads `C:\Windows\System32\drivers\etc\hosts`, not WSL's `/
 
 ### TLS certificate not trusted in Windows browser
 
-The mkcert root CA is installed in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
+`setup.sh` installs local-dev's root CA in the WSL Linux trust store only. Windows browsers need the CA imported into the Windows Root store. Run the `certutil` command printed by `setup.sh` in an **elevated** Windows PowerShell:
 
 ```powershell
 certutil -addstore Root '<path printed by setup.sh>'

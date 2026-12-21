@@ -42,6 +42,9 @@ postgres_role_statements = {
         "revoke": [
             # Remove the user from the pre-existing rds_superuser role
             Template("""REVOKE "rds_superuser" FROM "{{name}}";"""),
+            # REASSIGN OWNED needs the privileges of the user it reassigns from, so
+            # the app role has to be a member of the user first.
+            Template("""GRANT "{{name}}" TO ${app_name} WITH ADMIN OPTION;"""),
             # Change ownership to the app role for anything that might belong to this user
             Template("""SET ROLE ${app_name};"""),
             Template("""REASSIGN OWNED BY "{{name}}" TO "${app_name}";"""),

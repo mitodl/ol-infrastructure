@@ -271,7 +271,6 @@ vault_env_path = (
 heroku_vars = {
     "AKISMET_BLOG_URL": "https://discussions-rc.odl.mit.edu",
     "ALLOWED_HOSTS": '["*"]',
-    "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
     "CSAIL_BASE_URL": "https://cap.csail.mit.edu/",
     "DUPLICATE_COURSES_URL": "https://raw.githubusercontent.com/mitodl/open-resource-blacklists/master/duplicate_courses.yml",
     "EDX_API_ACCESS_TOKEN_URL": "https://api.edx.org/oauth2/v1/access_token",
@@ -379,7 +378,8 @@ secret_operations_env_mit_open_saml = vault.generic.get_secret_output(
     opts=InvokeOptions(parent=mit_open_vault_iam_role),
 )
 secret_operations_env_tika_access_token = vault.generic.get_secret_output(
-    path=f"secret-operations/{vault_env_path}/tika/access-token",
+    # The tika stack writes only this path; the env-scoped copies are stale.
+    path="secret-operations/tika/access-token",
     opts=InvokeOptions(parent=mit_open_vault_iam_role),
 )
 

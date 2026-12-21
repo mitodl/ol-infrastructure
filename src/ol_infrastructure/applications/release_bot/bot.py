@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,7 +14,10 @@ from zoneinfo import ZoneInfo
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
+import renovate_health
+import security_fix_owners
 import slack_channels
+import slack_text
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
@@ -136,11 +139,6 @@ def _describe_in_flight(in_flight: dict[str, Any]) -> str:
     return f"<{in_flight['url']}|{in_flight['version']}>{when}"
 
 
-def _slack_escape(text: str) -> str:
-    """Escape the three characters Slack mrkdwn treats as control syntax."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
     """Render one unreleased commit as a Slack bullet.
 
@@ -156,7 +154,7 @@ def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
         ref = f"<{commit['url']}|{commit['sha'][:8]}>"
     else:
         ref = f"`{commit['sha'][:8]}`"
-    return f"• {ref} {_slack_escape(title)} — {_slack_escape(commit['author'])}"
+    return f"• {ref} {slack_text.escape(title)} — {slack_text.escape(commit['author'])}"
 
 
 def _omitted_note(omitted: int | None) -> str | None:
@@ -229,7 +227,7 @@ def _resolve_app(repos, app_name, subcommand=None):
     """
     if app_name not in repos:
         if app_name or subcommand is None:
-            problem = f"Unknown app `{_slack_escape(app_name)}`."
+            problem = f"Unknown app `{slack_text.escape(app_name)}`."
         else:
             problem = f"`/doof {subcommand}` needs an app."
         hint = f"\n{_usage_hint(repos, subcommand)}" if subcommand else ""
@@ -265,7 +263,7 @@ async def _cmd_release(repos, ack, respond, command, context):
         if len(options) != 2 or options[0].lower() != _SUPERSEDE:  # noqa: PLR2004
             await _refuse(
                 respond,
-                f"Unrecognised option `{_slack_escape(' '.join(options))}`. "
+                f"Unrecognised option `{slack_text.escape(' '.join(options))}`. "
                 f"{_usage_hint(repos, 'release')}\n"
                 f"To replace a release that is already in flight, add "
                 f"`{_SUPERSEDE} <version>` naming it.",
@@ -302,7 +300,7 @@ async def _guard_release_start(
     if in_flight and supersede != in_flight["version"]:
         version = in_flight["version"]
         changed = (
-            f"You confirmed `{_slack_escape(supersede)}`, but that is not what is "
+            f"You confirmed `{slack_text.escape(supersede)}`, but that is not what is "
             "in flight now. "
             if supersede is not None
             else ""
@@ -532,7 +530,7 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     if issue is None:
         status = "✅ no open release"
     else:
-        issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
+        issue_text = f"<{issue['url']}|{slack_text.escape(issue['title'])}>"
         checked, total = github.checklist_status(issue["body"])
         # A gate with no checklist items (an infrastructure-only gate whose
         # changes list no pull requests) would read "0/0 checked": noise.
@@ -726,7 +724,7 @@ async def _promote(  # noqa: PLR0913
         text = (
             f"⚠️ <@{user}> promoted `{app_name}` {issue['title']} with "
             f"{len(unchecked)} unchecked box(es), skipping the checklist: "
-            f"{_slack_escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
+            f"{slack_text.escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
         )
         await respond(text)
         await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
@@ -758,16 +756,16 @@ async def _close_for_promote(
         return None
     issue = issues[0]
     unchecked = github.unchecked_items(issue["body"])
+    client = _slack_app.client if _slack_app else None
     if unchecked and not override:
-        client = _slack_app.client if _slack_app else None
         await _refuse(
             respond, await _unchecked_refusal(client, app_name, issue, unchecked)
         )
         return None
-    user = context["user_id"]
-    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    name = await slack_users.display_name(client, context["user_id"])
+    comment = f"Promoted to Production by {name} via `/doof promote`."
     if override:
-        comment = _override_comment(user, reason, unchecked)
+        comment = _override_comment(name, reason, unchecked)
     try:
         if override:
             await github.override_and_close(cfg.repo, issue["number"], comment)
@@ -792,14 +790,14 @@ async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str])
     )
 
 
-def _override_comment(user: str, reason: str, unchecked: list[str]) -> str:
+def _override_comment(name: str, reason: str, unchecked: list[str]) -> str:
     """Record on the issue who skipped its checklist, why, and what was skipped."""
     # An indented code block: an @mention typed in Slack must not notify
     # anyone on GitHub, and no line of it can end the block early.
     quoted = "\n".join(f"    {line}" for line in reason.splitlines())
     skipped = "\n".join(unchecked) or "(none)"
     return (
-        f"Promoted to Production by <@{user}> via `/doof promote ... override`, "
+        f"Promoted to Production by {name} via `/doof promote ... override`, "
         f"skipping the checklist (`{github.CHECKLIST_OVERRIDE_LABEL}`).\n\n"
         f"Reason:\n\n{quoted}\n\nUnchecked when promoted:\n{skipped}"
     )
@@ -1331,7 +1329,10 @@ async def _close_from_button(  # noqa: PLR0913
         await github.close_release_issue(
             cfg.repo,
             matching[0]["number"],
-            comment=f"Promoted to Production by <@{user_id}> via Slack button.",
+            comment=(
+                "Promoted to Production by "
+                f"{await slack_users.display_name(client, user_id)} via Slack button."
+            ),
         )
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
@@ -1681,7 +1682,7 @@ async def _cmd_hotfix(repos, ack, respond, command, context):
         if not refs:
             problem = "`/doof hotfix` needs the commit to hotfix."
         else:
-            names = ", ".join(f"`{_slack_escape(ref)}`" for ref in bad)
+            names = ", ".join(f"`{slack_text.escape(ref)}`" for ref in bad)
             verb = "is not a commit SHA" if len(bad) == 1 else "are not commit SHAs"
             problem = f"{names} {verb}."
         await _refuse(respond, f"{problem}\n{_usage_hint(repos, 'hotfix')}")
@@ -2248,7 +2249,7 @@ def _attribution(command: dict[str, Any], context: dict[str, Any] | None) -> str
     # Escape after cutting, or the cut lands mid-entity. The echo is whatever
     # someone typed and it goes inside a code span, so a backtick in it would
     # close the span and let the rest render as mrkdwn.
-    invocation = _slack_escape(invocation).replace("`", "'")
+    invocation = slack_text.escape(invocation).replace("`", "'")
     return f"<@{user}> requested `{invocation}`"
 
 
@@ -3086,6 +3087,117 @@ _POLLERS = {
     _RELEASE_PROGRESS_POLLER: _RELEASE_PROGRESS_POLL_SECONDS,
 }
 
+# Security fix owners (security_fix_owners.py, hq#14414). Added to _POLLERS
+# only when its own GitHub App is configured, so `/doof uptime` doesn't report
+# a job that was never started as overdue. The poll only checks whether the
+# day's pass is due; the pass itself runs once a weekday.
+_SECURITY_FIX_OWNERS_POLLER = "security-fix-owners"
+_SECURITY_FIX_OWNERS_POLL_SECONDS = 300
+
+
+async def _run_security_fix_owners(repos: list[str], settings) -> bool:
+    """Make sure every pilot repo's open fixes have owners; log what happened."""
+    results = await asyncio.to_thread(security_fix_owners.run_sync, repos, settings)
+    for line in security_fix_owners.summarize(results, assign=settings.assign):
+        log.info("Security fix owners: %s", line)
+    posted = await _post_security_follow_ups(results, settings)
+    healthy = await _run_renovate_health(repos, settings)
+    return (
+        posted
+        and healthy
+        and not any(
+            result.error
+            or result.assign_failures
+            or result.comment_failures
+            or result.follow_up_error
+            for result in results
+        )
+    )
+
+
+async def _run_renovate_health(repos: list[str], settings) -> bool:
+    """On the health weekday, check Renovate in every repo and post any problems.
+
+    Returns False when a repo couldn't be checked or the post failed.
+    """
+    if _now().astimezone(settings.timezone).weekday() != settings.health_weekday:
+        return True
+    results = await asyncio.to_thread(
+        renovate_health.run_sync, repos, settings.stale_days
+    )
+    text = renovate_health.health_text(results)
+    if text is None:
+        log.info("Renovate health: every repo looks healthy")
+    elif not settings.health_post or _slack_app is None:
+        for line in text.splitlines():
+            log.info("Renovate health (not posted): %s", line)
+    else:
+        try:
+            channel = await slack_channels.resolve(
+                _slack_app.client, settings.health_channel
+            )
+            await _slack_app.client.chat_postMessage(channel=channel, text=text)
+        except Exception:
+            log.exception(
+                "Failed to post Renovate health to %s", settings.health_channel
+            )
+            return False
+    return not any(result.error for result in results)
+
+
+async def _post_security_follow_ups(results, settings) -> bool:
+    """Comment this pass's assigned and past-due fixes on today's standup post.
+
+    One comment per pass, and none when there is nothing to report. A dry run
+    logs the comment instead. Returns False when posting failed.
+    """
+    now = _now()
+    # With assign off, the picks were never made, so the comment says so.
+    text = security_fix_owners.discussion_text(
+        results, now, assigned_for_real=settings.assign, settings=settings
+    )
+    if text is None:
+        return True
+    if not settings.post:
+        for line in text.splitlines():
+            log.info("Security fix standup comment (not posted): %s", line)
+        return True
+    day = now.astimezone(settings.timezone).date()
+    try:
+        url = await asyncio.to_thread(
+            security_fix_owners.post_discussion_comment, text, day, settings
+        )
+    except Exception:
+        log.exception(
+            "Failed to comment security fixes on the %s standup discussion",
+            settings.discussion_repo,
+        )
+        return False
+    log.info("Security fix standup comment posted: %s", url)
+    return True
+
+
+async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
+    last_run: date | None = None
+    # The heartbeat reports the last real pass, not the idle polls around it,
+    # so a failed morning pass stays visible in `/doof uptime` all day.
+    last_ok = True
+    while True:
+        now = _now()
+        if security_fix_owners.is_due(now, last_run, settings):
+            # One attempt a day: a failed repo or PR is logged, and the next
+            # weekday's pass picks it up again.
+            last_run = now.astimezone(settings.timezone).date()
+            # Beat before the pass too, so a long pass doesn't read as overdue.
+            _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (_now(), last_ok)
+            try:
+                last_ok = await _run_security_fix_owners(repos, settings)
+            except Exception:
+                log.exception("Security fix owners pass failed")
+                last_ok = False
+        _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (datetime.now(tz=UTC), last_ok)
+        await asyncio.sleep(_SECURITY_FIX_OWNERS_POLL_SECONDS)
+
 
 async def _report_unreachable_channels(app, repos) -> None:
     """Log configured channels the bot cannot post to, at boot.
@@ -3141,6 +3253,33 @@ async def _report_unusable_user_overrides(app) -> None:
         )
 
 
+def _start_security_fix_owners() -> None:
+    """Start the security fix owners poller if its own GitHub App is configured."""
+    if not security_fix_owners.is_configured():
+        log.info(
+            "Security fix owners job is off: SECURITY_FIXES_GITHUB_APP_* is not set"
+        )
+        return
+    repos = config.load_security_fixes_repos()
+    settings = security_fix_owners.load_settings()
+    log.info(
+        "Security fix owners job on for %s repo(s), weekdays at %s %s, "
+        "committers from the last %s days (%s); standup comments in %s (%s); "
+        "Renovate health in #%s (%s)",
+        len(repos),
+        settings.run_at.strftime("%H:%M"),
+        settings.timezone.key,
+        settings.committer_days,
+        "assigning" if settings.assign else "dry run",
+        settings.discussion_repo,
+        "posting" if settings.post else "logged only",
+        settings.health_channel,
+        "posting" if settings.health_post else "logged only",
+    )
+    _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
+    asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006
+
+
 async def main():
     app, repos = create_app()
     # Channel reachability is checked across every registered app, including
@@ -3157,6 +3296,7 @@ async def main():
     )
     asyncio.create_task(_poll_ready_to_promote_loop(app, watched))  # noqa: RUF006
     asyncio.create_task(_poll_release_progress_loop(app, watched))  # noqa: RUF006
+    _start_security_fix_owners()
     handler = AsyncSocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     await handler.start_async()
 

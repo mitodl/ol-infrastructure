@@ -6,6 +6,7 @@ described as data. It proves the description reproduces that file for each
 stack's shape; a difference here is a change to what deployed stacks get, so
 regenerate the fixture only on purpose. QA's ``secret-ops-sso-mitlearn-memory``
 entry was removed on purpose when mit-learn stopped writing learner memory.
+``POSTHOG_PERSONAL_API_KEY`` was removed on purpose: mit-learn never read it.
 """
 
 import json

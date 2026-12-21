@@ -133,7 +133,7 @@ keycloak_provider = keycloak.Provider(
     client_id="admin-cli",  # built-in admin client for username/password auth
     username=KEYCLOAK_ADMIN_USERNAME,
     password=KEYCLOAK_ADMIN_PASSWORD,
-    tls_insecure_skip_verify=True,  # mkcert CA not trusted by provider runtime
+    tls_insecure_skip_verify=True,  # local-dev root not trusted by provider runtime
     initial_login=False,  # Keycloak must be ready before realm resources run
     # Creating the olapps realm takes about 5s even on a warm Keycloak, which is
     # the provider's default timeout. A create that times out still lands in
