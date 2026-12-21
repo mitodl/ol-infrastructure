@@ -70,7 +70,7 @@ def test_ec2_sink_file_is_a_bounded_loki_sink() -> None:
     assert sink["type"] == "loki"
     assert sink["endpoint"] == "https://telemetry-archive-qa.ol.mit.edu"
     assert sink["buffer"]["when_full"] == "drop_newest"
-    assert sink["healthcheck"] is False
+    assert sink["healthcheck"] == {"enabled": False}
     assert sink["request"]["retry_attempts"] == ta.VECTOR_SINK_RETRY_ATTEMPTS
     assert sink["auth"]["user"] == "${ARCHIVE_PUSH_USERNAME}"
 
@@ -115,7 +115,7 @@ def test_ec2_metric_sink_file_is_a_bounded_remote_write_sink() -> None:
     assert sink["endpoint"] == "https://telemetry-archive-qa.ol.mit.edu/api/v1/push"
     assert sink["inputs"] == [ta.HOST_METRICS_INPUT]
     assert sink["buffer"]["when_full"] == "drop_newest"
-    assert sink["healthcheck"] is False
+    assert sink["healthcheck"] == {"enabled": False}
     assert sink["auth"]["user"] == "${ARCHIVE_PUSH_USERNAME}"
 
 
