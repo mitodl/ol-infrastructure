@@ -316,6 +316,11 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ssl_required="external",
         offline_session_idle_timeout="168h",
         organizations_enabled=True,
+        # Fine-grained admin permissions v2, which openmetadata_team_sync.py
+        # uses to grant its service account membership of named groups only.
+        # Holders of realm-management roles keep what those roles give: every
+        # check in Keycloak 26.8 tests the roles before any permission.
+        admin_permissions_enabled=True,
         sso_session_idle_timeout="2h",
         sso_session_max_lifespan="24h",
         opts=resource_options,

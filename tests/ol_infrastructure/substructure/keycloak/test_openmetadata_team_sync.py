@@ -1,4 +1,9 @@
-"""The team-sync client calls the Admin API, so its token needs the audience."""
+"""What the OpenMetadata team-sync client may do in the ol-data-platform realm.
+
+Its token needs the Admin API audience, and its grants must stop at reading users
+and changing membership of the declared team groups: manage-users would let the
+client's secret map any non-admin realm role, ol-platform-admin included.
+"""
 
 import asyncio
 
@@ -17,6 +22,7 @@ from ol_infrastructure.substructure.keycloak.client_policies import (
 from ol_infrastructure.substructure.keycloak.openmetadata_team_sync import (
     create_openmetadata_team_sync_resources,
 )
+from ol_infrastructure.substructure.open_metadata.access_control import TEAMS
 
 
 class _RecordingMocks(pulumi.runtime.Mocks):
@@ -32,7 +38,7 @@ class _RecordingMocks(pulumi.runtime.Mocks):
 
     def call(self, args: pulumi.runtime.MockCallArgs):
         if args.token == "keycloak:openid/getClient:getClient":  # noqa: S105
-            return {"id": "realm-management-id"}
+            return {"id": f"{args.args['clientId']}-id"}
         return {}
 
 
@@ -49,6 +55,7 @@ def mocks():
             keycloak_url="https://keycloak.example",
             realm=realm,
             enabled=True,
+            existing_team_group_ids={"analytics": "existing-analytics-id"},
         )
 
     register()
@@ -64,3 +71,65 @@ def test_team_sync_client_gets_admin_api_scope_by_default(mocks):
     ]
     assert ADMIN_API_SCOPE_NAME in defaults.inputs["defaultScopes"]
     assert {"basic", "roles"} <= set(defaults.inputs["defaultScopes"])
+
+
+def _named(mocks, name):
+    (resource,) = [r for r in mocks.resources if r.name == name]
+    return resource
+
+
+def test_service_account_reads_users_but_cannot_manage_them(mocks):
+    """view-users is its only realm-management role; manage-users maps roles."""
+    roles = {
+        r.inputs["role"]
+        for r in mocks.resources
+        if r.typ == "keycloak:openid/clientServiceAccountRole:ClientServiceAccountRole"
+    }
+    assert roles == {"view-users"}
+
+
+def test_group_membership_is_granted_on_the_team_groups_only(mocks):
+    """The group permission names each declared team's group and nothing else."""
+    team_groups = {
+        r.name: r
+        for r in mocks.resources
+        if r.typ == "keycloak:index/group:Group"
+        and r.inputs.get("parentId") == "ol-data-platform-openmetadata-teams-group_id"
+    }
+    assert {r.inputs["name"] for r in team_groups.values()} == {
+        team.name for team in TEAMS
+    }
+    groups_permission = _named(mocks, "ol-openmetadata-team-sync-groups-permission")
+    assert set(groups_permission.inputs["groupIds"]) == {
+        f"{name}_id" for name in team_groups
+    }
+    assert groups_permission.inputs["scopes"] == ["manage-membership"]
+
+
+def test_no_permission_grants_role_mapping_or_management(mocks):
+    """Only the two membership scopes are granted, both to the sync account."""
+    permissions = [
+        r
+        for r in mocks.resources
+        if r.typ
+        in {
+            "keycloak:index/usersAdminPermissions:UsersAdminPermissions",
+            "keycloak:index/groupAdminPermissions:GroupAdminPermissions",
+        }
+    ]
+    assert sorted(scope for r in permissions for scope in r.inputs["scopes"]) == [
+        "manage-group-membership",
+        "manage-membership",
+    ]
+    policy = _named(mocks, "ol-openmetadata-team-sync-admin-policy")
+    assert policy.inputs["resourceServerId"] == "admin-permissions-id"
+    for permission in permissions:
+        assert permission.inputs["policies"] == [f"{policy.name}_id"]
+
+
+def test_existing_team_groups_are_imported(mocks):
+    """A group the job made before Pulumi owned it is adopted, not recreated."""
+    analytics = _named(mocks, "ol-data-platform-openmetadata-team-analytics-group")
+    b2b = _named(mocks, "ol-data-platform-openmetadata-team-b2b-group")
+    assert analytics.resource_id == "ol-data-platform/existing-analytics-id"
+    assert not b2b.resource_id

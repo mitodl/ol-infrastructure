@@ -6,11 +6,13 @@ Teams to Keycloak groups. Team membership is assigned by hand in the
 OpenMetadata UI. This makes the ``ol-data-platform`` realm hold one group per
 team, with exactly the members the team has in OpenMetadata. The teams are the
 ones ``access_control.py`` declares in ``TEAMS``; the stack passes their names
-in ``OM_TEAMS``. Each becomes a child of the parent group named by
-``KEYCLOAK_PARENT_GROUP_ID``, which the keycloak substructure stack owns. This
-job owns every child of that parent: it creates a missing one, and deletes one
-whose team is no longer declared, so a dropped team does not keep members who
-can no longer be removed in OpenMetadata.
+in ``OM_TEAMS``. Each is a child of the parent group named by
+``KEYCLOAK_PARENT_GROUP_ID``. The keycloak substructure stack declares the
+parent and its children from the same ``TEAMS``, and grants this job's service
+account membership changes on those children only, so the job writes members
+and nothing else. A declared team with no group stops this half before any
+write; a child with no declared team is left alone, since the keycloak stack
+deletes it once the team is dropped.
 
 Keycloak roles to OpenMetadata roles. OpenMetadata sets a user's roles from the
 ``roles`` claim only when they log in (AuthenticationCodeFlowHandler
@@ -85,14 +87,12 @@ class GroupPlan:
     """The changes that bring one Keycloak group in line with its team.
 
     :param team: The OpenMetadata team name, which is also the group name.
-    :param create: Whether the group has to be created first.
     :param add: Keycloak user ids to add.
     :param remove: Keycloak user ids to remove.
     :param unmatched: Emails of team members with no Keycloak account.
     """
 
     team: str
-    create: bool
     add: frozenset[str]
     remove: frozenset[str]
     unmatched: frozenset[str]
@@ -103,11 +103,9 @@ class SyncPlan:
     """Every change one run makes.
 
     :param groups: One entry per declared team, in name order.
-    :param delete: Names of child groups whose team is no longer declared.
     """
 
     groups: tuple[GroupPlan, ...]
-    delete: tuple[str, ...]
 
 
 def plan_sync(
@@ -120,7 +118,7 @@ def plan_sync(
     :param desired: Each declared team's member emails, lower-cased.
     :param keycloak_ids_by_email: The Keycloak user id for each member email
         that has an account. Emails missing here are reported as unmatched.
-    :param current: Each existing child group's member ids, by group name.
+    :param current: Each declared team's group member ids, by group name.
     :returns: The plan; applying it to an already mirrored realm changes nothing.
     :rtype: SyncPlan
     """
@@ -132,11 +130,10 @@ def plan_sync(
             for email in emails
             if email in keycloak_ids_by_email
         )
-        present = current.get(team, frozenset())
+        present = current[team]
         groups.append(
             GroupPlan(
                 team=team,
-                create=team not in current,
                 add=wanted - present,
                 remove=present - wanted,
                 unmatched=frozenset(
@@ -144,10 +141,7 @@ def plan_sync(
                 ),
             )
         )
-    return SyncPlan(
-        groups=tuple(groups),
-        delete=tuple(sorted(set(current) - set(desired))),
-    )
+    return SyncPlan(groups=tuple(groups))
 
 
 @dataclass(frozen=True)
@@ -273,12 +267,6 @@ class GroupTarget(Protocol):
     def user_id_by_email(self, email: str) -> str | None:
         """Return the id of the user with this email, or None."""
 
-    def create_child_group(self, name: str) -> str:
-        """Create a child of the parent group and return its id."""
-
-    def delete_group(self, group_id: str) -> None:
-        """Delete a group."""
-
     def add_member(self, group_id: str, user_id: str) -> None:
         """Add a user to a group."""
 
@@ -320,13 +308,22 @@ def sync(teams: Sequence[str], source: TeamSource, target: GroupTarget) -> SyncP
     :param target: Keycloak, or a stand-in.
     :returns: The plan that was applied.
     :rtype: SyncPlan
+    :raises SyncError: If a declared team has no group, which the keycloak
+        substructure stack creates and this job may not.
     """
-    desired = {team: source.member_emails(team) for team in teams}
     group_ids = target.child_groups()
+    missing = sorted(set(teams) - set(group_ids))
+    if missing:
+        msg = (
+            f"no Keycloak group for team(s) {', '.join(missing)}: apply the"
+            " keycloak substructure stack, which declares them"
+        )
+        raise SyncError(msg)
+    desired = {team: source.member_emails(team) for team in teams}
     labels: dict[str, str] = {}
     current: dict[str, frozenset[str]] = {}
-    for name, group_id in group_ids.items():
-        members = target.group_members(group_id)
+    for name in teams:
+        members = target.group_members(group_ids[name])
         labels.update(members)
         current[name] = frozenset(members)
     keycloak_ids_by_email: dict[str, str] = {}
@@ -337,9 +334,6 @@ def sync(teams: Sequence[str], source: TeamSource, target: GroupTarget) -> SyncP
             labels[user_id] = email
 
     plan = plan_sync(desired, keycloak_ids_by_email, current)
-    for name in plan.delete:
-        target.delete_group(group_ids[name])
-        _log(f"[done] group {name}: deleted, its team is no longer declared")
     for group in plan.groups:
         _apply_group(group, group_ids, labels, target)
     return plan
@@ -394,13 +388,10 @@ def reconcile_roles(
 
 def _apply_group(
     group: GroupPlan,
-    group_ids: dict[str, str],
+    group_ids: Mapping[str, str],
     labels: Mapping[str, str],
     target: GroupTarget,
 ) -> None:
-    if group.create:
-        group_ids[group.team] = target.create_child_group(group.team)
-        _log(f"[done] group {group.team}: created")
     group_id = group_ids[group.team]
     for user_id in sorted(group.add):
         target.add_member(group_id, user_id)
@@ -410,7 +401,7 @@ def _apply_group(
         _log(f"[done] group {group.team}: removed {labels[user_id]}")
     for email in sorted(group.unmatched):
         _log(f"[skip] group {group.team}: {email} has no Keycloak account")
-    if not (group.create or group.add or group.remove):
+    if not (group.add or group.remove):
         _log(f"[ok]   group {group.team}: already mirrors the team")
 
 
@@ -623,21 +614,13 @@ class Keycloak:
         }
 
     # Needs only view on the user (RoleMapperResource.getCompositeRealmRoleMappings
-    # in Keycloak 26.7.4), which manage-users covers. The client-role variant
+    # in Keycloak 26.8.3), which view-users covers. The client-role variant
     # would also need view-clients.
     def effective_realm_roles(self, user_id: str) -> frozenset[str]:
         roles = self._request(
             "GET", f"/users/{user_id}/role-mappings/realm/composite"
         ).json()
         return frozenset(role["name"] for role in roles)
-
-    def create_child_group(self, name: str) -> str:
-        return self._request(
-            "POST", f"/groups/{self.parent_group_id}/children", json={"name": name}
-        ).json()["id"]
-
-    def delete_group(self, group_id: str) -> None:
-        self._request("DELETE", f"/groups/{group_id}")
 
     def add_member(self, group_id: str, user_id: str) -> None:
         self._request("PUT", f"/users/{user_id}/groups/{group_id}")

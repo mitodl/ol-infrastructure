@@ -202,3 +202,9 @@ config:
       authentication_token:
         secure: v1:kDZRbqo76iCYpTGk:VVakUHhcGzUjZteFp/P7xAqRGTopj7TySAOCnoHIMJrCqFCFTc9/c6HJttaDlWdB22+UxfyuxCk=
   keycloak_realm:openmetadata-clients-enabled: false
+  # The team groups the sync job created before Pulumi declared them, adopted
+  # on the first apply. Safe to delete once that apply has run.
+  keycloak_realm:openmetadata-team-group-ids:
+    analytics: 6ee2f4ea-b43d-4be0-aec3-a7be9b78b981
+    b2b: e75c0bd5-b662-4fac-86ca-4cc8c2d74087
+    data-platform: dd686bea-f5e6-4337-938d-1d58feac05ae

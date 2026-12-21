@@ -121,6 +121,9 @@ create_openmetadata_team_sync_resources(
     keycloak_url,
     ol_data_platform_realm,
     enabled=openmetadata_clients_enabled,
+    existing_team_group_ids=keycloak_realm_config.get_object(
+        "openmetadata-team-group-ids", {}
+    ),
 )
 create_openmetadata_provisioner_resources(
     keycloak_provider,
