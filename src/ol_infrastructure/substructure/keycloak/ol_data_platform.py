@@ -236,6 +236,8 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     mit_touchstone_cert: str,
     session_secret_for: Callable[[str], str],
     fetch_realm_public_key_partial,
+    *,
+    openmetadata_clients_enabled: bool,
 ):
     """Create the OL Data Platform realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -605,7 +607,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         client_secret=keycloak_realm_config.get(
             "ol-data-platform-openmetadata-client-secret"
         ),
-        enabled=True,
+        enabled=openmetadata_clients_enabled,
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
         **MANAGED_CLIENT_ARGS,

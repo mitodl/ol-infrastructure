@@ -201,3 +201,4 @@ config:
     - authentication_type: BEARER
       authentication_token:
         secure: v1:TN2gY8gq8KzftmNh:XmIPuJBoyqCNnevfCzZaEKlRZHVeDy2z5+GXa1Wov2uAPK4TD1W2BmFIhre+70VdRMfWghzp2Ts=
+  keycloak_realm:openmetadata-clients-enabled: true
