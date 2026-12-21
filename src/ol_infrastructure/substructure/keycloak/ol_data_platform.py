@@ -20,6 +20,7 @@ from ol_infrastructure.substructure.keycloak.org_flows import (
 from ol_infrastructure.substructure.keycloak.passkey_flow import (
     create_passkey_browser_flow,
 )
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
 
 # StarRocks forwards the user's ID token to the Iceberg REST catalog under
 # iceberg.catalog.security=JWT and never refreshes it, and Keycloak expires the ID
@@ -335,15 +336,9 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         resource_options.merge(ResourceOptions(depends_on=[ol_data_platform_realm])),
     )
 
-    keycloak.RealmEvents(
+    create_realm_events(
         "ol-data-platform-realm-events",
         realm_id=ol_data_platform_realm.realm,
-        events_enabled=True,
-        events_expiration=604800,
-        admin_events_enabled=True,
-        admin_events_details_enabled=True,
-        enabled_event_types=[],
-        events_listeners=["jboss-logging"],
     )
 
     # RealmUserProfile replaces the whole profile, so the four attributes
