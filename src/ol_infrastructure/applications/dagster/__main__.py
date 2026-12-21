@@ -3675,6 +3675,15 @@ dagster_learn_embeddings_run_limit = dagster_config.get_int(
 if dagster_learn_embeddings_run_limit is None:
     dagster_learn_embeddings_run_limit = 1
 
+# Has the run launcher hold each code location's runs to its own service account.
+# Off by default because an image whose launcher lacks the option can't load
+# dagster.yaml. Before a stack turns it on, its daemon, webserver and code location
+# images must have the option, and no queued or running run may still name an
+# older image, since a run keeps the image it was created with.
+dagster_check_run_service_accounts = (
+    dagster_config.get_bool("check_run_service_accounts") or False
+)
+
 # Custom Dagster instance ConfigMap with dynamic credentials support
 # Note: We create this before the Helm release so it gets proper ownership
 dagster_instance_yaml = (
@@ -3686,6 +3695,20 @@ dagster_instance_yaml = (
     .replace("EVENT_LOG_MAX_OVERFLOW", str(dagster_event_log_max_overflow))
     .replace("LEARN_EMBEDDINGS_RUN_LIMIT", str(dagster_learn_embeddings_run_limit))
 )
+if dagster_check_run_service_accounts:
+    # A location's workspace name is its deployment's name (dagsterWebserver's
+    # workspace.servers below), and a release's service account is the release's.
+    code_location_service_accounts = json.dumps(
+        {
+            deployment["name"]: release_name
+            for release_name, deployments in deployments_by_release.items()
+            for deployment in deployments
+        }
+    )
+    dagster_instance_yaml = dagster_instance_yaml.replace(
+        "# CODE_LOCATION_SERVICE_ACCOUNTS",
+        f"code_location_service_accounts: {code_location_service_accounts}",
+    )
 # The daemon and webserver mount dagster.yaml from the dagster-instance
 # ConfigMap via subPath, which kubelet never live-refreshes, and the chart's
 # built-in checksum/dagster-instance rollout trigger hashes only its OWN
