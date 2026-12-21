@@ -171,7 +171,7 @@ config:
     authentication_list:
     - authentication_type: BEARER
       authentication_token:
-        secure: v1:GFTtU+8s043CbTYY:AoVrwqMDcCSUZkg89QS2OppmQmKyYfWHlJ0oAtGRcLinbt+HB1n0yVWLoEJc8xN2
+        secure: v1:ro/1asBXOM+4ssuY:BI7vfBCJOuJQw4dtXQQuVtsXIH3/O3VRL/Ct3+8Ai8ucMWaR+JuaESc91vG9q1/juJRrqb8Lo6I=
   - realm: olapps
     name: ol-mitxonline-scim
     base_url: https://api.mitxonline.mit.edu/scim/v2
