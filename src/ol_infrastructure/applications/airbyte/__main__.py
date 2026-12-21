@@ -1039,6 +1039,10 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                     "requests": {"memory": "1Gi", "cpu": "300m"},
                     "limits": {"memory": "2Gi", "cpu": "500m"},
                 },
+                # The server takes about a minute to start on this CPU limit.
+                # The chart's 30 second delay kills it at about that point, so
+                # it restarts until one start happens to be fast enough.
+                "livenessProbe": {"initialDelaySeconds": 180},
                 "httpIdleTimeout": "20m",
                 "extraEnv": [  # How long to attempt new source schema discovery
                     {"name": "READ_TIMEOUT", "value": "30m"},
