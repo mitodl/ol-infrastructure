@@ -994,8 +994,11 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
 # sessions. Without keysSecret the chart uses the keypair bundled in the image,
 # which every OpenMetadata install shares, so a token minted by any of them
 # would verify here. The key lives in this stack's state, encrypted with the
-# stack's KMS key. Replacing it invalidates every token the server has issued,
-# so the bot tokens in secret-openmetadata/<bot> have to be regenerated after.
+# stack's KMS key. Replacing it invalidates every token the server has issued:
+# run `./bootstrap/openmetadata-ops.sh regenerate-bot-tokens --skip-current` in
+# the server pod, then re-run the substructure stack so secret-openmetadata/<bot>
+# picks the new tokens up. The chart has no checksum annotation for this Secret,
+# so a later key replacement also needs a rollout restart of the Deployment.
 open_metadata_jwt_key = tls.PrivateKey(
     f"open-metadata-{stack_info.name}-jwt-signing-key",
     algorithm="RSA",
