@@ -444,8 +444,10 @@ def create_k8s_resources(  # noqa: C901
 
     # Instructor report downloads, course exports and openedx-learning media are
     # presigned S3 URLs that browsers use directly, so objects in these buckets
-    # stay readable and writable from outside the cluster's VPC. The tracking
-    # log bucket and everything else the role can reach do not.
+    # stay readable from outside the cluster's VPC. Nothing else the role can
+    # do, including writes to these buckets, works from outside. Studio's
+    # presigned video uploads would need s3:PutObject on VIDEO_UPLOAD_PIPELINE's
+    # VEM_S3_BUCKET, which is not configured.
     edxapp_network_perimeter_policy = iam.Policy(
         f"ol-{stack_info.env_prefix}-edxapp-network-perimeter-{stack_info.env_suffix}",
         name=f"{env_name}-edxapp-network-perimeter",

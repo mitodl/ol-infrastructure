@@ -318,7 +318,7 @@ def cluster_network_perimeter_policy_document(
     The cluster's shared perimeter policy denies every call from outside the
     VPC, which breaks presigned URLs that browsers use. A role that hands them
     out gets its own policy from this document instead, which leaves only those
-    objects readable and writable from outside.
+    objects readable from outside.
 
     :param cluster_stack: The EKS stack of the cluster the role trusts.
     :param presigned_s3_object_arns: Objects the role presigns URLs for.

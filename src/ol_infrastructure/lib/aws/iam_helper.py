@@ -310,11 +310,11 @@ def oidc_trust_policy_template(
     }
 
 
+# Downloads only. Leaving presigned uploads open from outside the VPC would let
+# a stolen credential overwrite the objects too.
 EKS_PRESIGNED_S3_ACTIONS = (
     "s3:GetObject",
     "s3:GetObjectVersion",
-    "s3:PutObject",
-    "s3:UploadPart",
 )
 
 
@@ -351,8 +351,8 @@ def eks_network_perimeter_policy_document(
 
     A presigned S3 URL is signed with the issuing role's credentials but sent by
     the browser that receives it, so S3 sees the browser's address. For a role
-    that hands out presigned URLs, ``presigned_s3_object_arns`` leaves object
-    reads and uploads on those objects usable from anywhere.
+    that hands out presigned download URLs, ``presigned_s3_object_arns`` leaves
+    object reads on those objects usable from anywhere.
 
     :param source_ips: The VPC's NAT gateway addresses and IPv6 range.
     :param vpc_id: The cluster's VPC.

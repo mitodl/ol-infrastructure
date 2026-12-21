@@ -33,6 +33,8 @@ def test_presigned_exemption_covers_only_the_named_objects():
         source_ips=SOURCE_IPS, vpc_id=VPC_ID, presigned_s3_object_arns=presigned
     )["Statement"]
     assert other_actions["NotAction"] == list(EKS_PRESIGNED_S3_ACTIONS)
+    # A stolen credential must not be able to overwrite the presigned objects.
+    assert not [action for action in EKS_PRESIGNED_S3_ACTIONS if "Put" in action]
     assert other_actions["Resource"] == "*"
     assert unpresigned_objects["Action"] == list(EKS_PRESIGNED_S3_ACTIONS)
     assert unpresigned_objects["NotResource"] == presigned
