@@ -29,7 +29,6 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.scripts import (
     assert_gate_names_deploy,
     label_gate_issue,
 )
-from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "ol-analytics-api"
 REPO = f"mitodl/{APP}"
@@ -100,7 +99,7 @@ def test_assertion_reads_the_ol_infra_commit_the_job_deploys():
     assert f"ol-infra-{APP}-revision" in {i["name"] for i in task["config"]["inputs"]}
 
 
-def test_legacy_pipelines_are_untouched(legacy_app):  # noqa: F811
+def test_legacy_pipelines_are_untouched(legacy_app):
     """Legacy pipelines have no release gate, so they get no check."""
     pipeline = json.loads(build_app_pipeline(legacy_app).model_dump_json())
     assert ASSERT_GATE_TASK_NAME not in json.dumps(pipeline)

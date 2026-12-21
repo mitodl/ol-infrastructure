@@ -28,7 +28,6 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.scripts import (
     classify_promotion,
 )
 from tests.ol_concourse.git_helpers import run_git as _git
-from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "ol-analytics-api"
 PULUMI = f"pulumi-ol-application-{APP}"
@@ -233,7 +232,7 @@ def test_every_release_workflow_app_gets_the_preview(app_name):
     assert _index(plan, "task", CLASSIFY_TASK_NAME) > 0
 
 
-def test_legacy_pipelines_are_untouched(legacy_app):  # noqa: F811
+def test_legacy_pipelines_are_untouched(legacy_app):
     """Legacy pipelines have no release issue, so they get none of it."""
     pipeline = json.dumps(json.loads(build_app_pipeline(legacy_app).model_dump_json()))
     assert CLASSIFY_TASK_NAME not in pipeline

@@ -18,7 +18,6 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     build_app_pipeline,
     pipeline_params,
 )
-from tests.ol_concourse.legacy_app import legacy_app  # noqa: F401
 
 APP = "learn-ai"
 BRANCH_NAMES = ("release", "release-candidate")
@@ -140,7 +139,7 @@ def test_apps_without_a_frontend_are_unchanged():
         assert not [n for n in names if "-frontend-" in n]
 
 
-def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch, legacy_app):  # noqa: F811
+def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch, legacy_app):
     """The legacy shape has no Deployments, so it would silently drop the jobs."""
     monkeypatch.setitem(
         pipeline_params,

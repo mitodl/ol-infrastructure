@@ -1,4 +1,7 @@
-"""A legacy (release-candidate/release-branch) app for tests of the legacy shape.
+"""Shared fixtures for the Concourse pipeline tests.
+
+``legacy_app``: a legacy (release-candidate/release-branch) app for tests of the
+legacy shape.
 
 Every app in ``bridge.settings.apps.APPS`` runs the release-resource workflow
 since mit-learn flipped, so no real app builds ``_build_legacy_app_pipeline``
