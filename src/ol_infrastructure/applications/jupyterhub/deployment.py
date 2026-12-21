@@ -70,6 +70,8 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     allow_image_override = jupyterhub_deployment_config.get(
         "allow_image_override", stack_info.env_suffix != "production"
     )
+    # Set only on the tmp-authenticator hub, which fails to start without it.
+    olapps_issuer = jupyterhub_deployment_config.get("olapps_issuer")
     # The name Fastly reaches APISIX by, once the deployment has a Fastly service.
     origin_domain = (
         jupyterhub_deployment_config["origin_domain"]
@@ -309,6 +311,27 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
+    route_hosts = [domain_name, *([origin_domain] if origin_domain else [])]
+    hub_routes = []
+    if olapps_issuer:
+        # The tmp authenticator reads the access token to tell olapps accounts
+        # apart. Only /hub/* gets it: the rest goes to learners' notebook pods.
+        hub_oidc_plugin = oidc.get_full_oidc_plugin_config(unauth_action="auth")
+        hub_oidc_plugin["config"]["set_access_token_header"] = True
+        hub_routes.append(
+            OLApisixRouteConfig(
+                route_name=f"{base_name}-hub",
+                priority=1,
+                shared_plugin_config_name=shared_plugins.resource_name,
+                plugins=[hub_oidc_plugin],
+                hosts=route_hosts,
+                paths=["/hub/*"],
+                backend_service_name="proxy-public",
+                backend_service_port="http",
+                websocket=True,
+            )
+        )
+
     # APISIX Route
     OLApisixRoute(
         name=f"ol-{base_name}-k8s-apisix-route-{stack_info.env_suffix}",
@@ -316,6 +339,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         k8s_labels=application_labels,
         ingress_class_name=apisix_ingress_class,
         route_configs=[
+            *hub_routes,
             OLApisixRouteConfig(
                 route_name=base_name,
                 priority=0,
@@ -323,7 +347,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 plugins=[
                     oidc.get_full_oidc_plugin_config(unauth_action="auth"),
                 ],
-                hosts=[domain_name, *([origin_domain] if origin_domain else [])],
+                hosts=route_hosts,
                 paths=["/*"],
                 backend_service_name="proxy-public",
                 backend_service_port="http",
@@ -448,6 +472,13 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                             "name": "ALLOW_IMAGE_OVERRIDE",
                             "value": str(allow_image_override).lower(),
                         },
+                        # The tmp authenticator checks the gateway's access token
+                        # against this realm.
+                        *(
+                            [{"name": "OLAPPS_ISSUER", "value": olapps_issuer}]
+                            if olapps_issuer
+                            else []
+                        ),
                     ],
                     "extraFiles": {
                         "mit_learn_svg": {
