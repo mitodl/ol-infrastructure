@@ -172,6 +172,11 @@ path "secret-data/superset_service_account" {
 path "secret-data/dagster-http-auth-password" {
   capabilities = ["read"]
 }
+# The Airbyte instance admin client credential, which the lakehouse code
+# location exchanges for an Airbyte API token. The airbyte stack writes it.
+path "secret-airbyte/data/dagster-api-client" {
+  capabilities = ["read"]
+}
 path "secret-data/dagster-dbt-creds" {
   capabilities = ["read"]
 }
