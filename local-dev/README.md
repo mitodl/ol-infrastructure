@@ -47,7 +47,7 @@ This environment runs the MIT Learn application stack as Kubernetes workloads in
 | Grafana | `https://grafana.mit.test` | Logs from every service in the cluster (1-week retention) |
 | Qdrant dashboard | `https://qdrant.mit.test/dashboard` | Browse and query the vector collections (see [Inspect vectors](#inspect-vectors-qdrant-dashboard)) |
 | OCW theme dev server | `https://ocw-dev.learn.mit.test` | The ocw-hugo-themes dev server, run on your machine (see below) |
-| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A mit-learn worktree's frontend, served from a pod per slot (see [Serve a mit-learn worktree's frontend](#serve-a-mit-learn-worktrees-frontend)) |
+| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A learn-frontend worktree, served from a pod per slot (see [Serve a learn-frontend worktree](#serve-a-learn-frontend-worktree)) |
 
 The main app hostnames mirror production with `mit.edu` swapped for `mit.test` (`learn.mit.edu` → `learn.mit.test`, `sso.ol.mit.edu` → `sso.ol.mit.test`), so URLs, CSRF cookies, and OIDC redirect URIs have the same shape as in deployed environments; Open edX, ocw-studio, and the local-only services use local names. `.test` is reserved (RFC 2606) and never resolves on the public internet, so a hostname missing from `/etc/hosts` fails to resolve rather than reaching someone else's server.
 
@@ -348,9 +348,9 @@ No host toolchain? The dev container has everything installed — run them there
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -c 'cd /app && yarn test useToggle'
 ```
 
-### Serve a mit-learn worktree's frontend
+### Serve a learn-frontend worktree
 
-`learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
+`learn.mit.test` serves the main learn-frontend checkout. To see a worktree, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a learn-frontend worktree:
 
 ```bash
 uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list        # which worktree each slot serves

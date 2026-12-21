@@ -3,9 +3,9 @@
 # requires-python = ">=3.12"
 # dependencies = ["cyclopts>=4.4.0"]
 # ///
-"""Serve a mit-learn worktree's frontend at `https://wtN.learn.<root domain>`.
+"""Serve a learn-frontend worktree at `https://wtN.learn.<root domain>`.
 
-Run from inside a mit-learn worktree:
+Run from inside a learn-frontend worktree:
 
     uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py list
     uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py serve wtN
@@ -186,11 +186,11 @@ def pod_manifest(
     template = deployment["spec"]["template"]["spec"]
     source = template["containers"][0]
     if ":tilt-" not in source["image"]:
-        # Without a mit-learn checkout, Tilt runs the published production
+        # Without a learn-frontend checkout, Tilt runs the published production
         # image, which has neither node_modules nor yarn's cache.
         message = (
             f"deployment/mitlearn-nextjs runs the published image {source['image']}; "
-            "slots need the image Tilt builds from a mit-learn checkout"
+            "slots need the image Tilt builds from a learn-frontend checkout"
         )
         raise SlotError(message)
     origin = f"https://{slot}.learn.{root_domain}"
@@ -366,9 +366,9 @@ def _worktree() -> Path:
     ).stdout.strip()
     if (
         not toplevel
-        or re.split(r"[/:]", origin.removesuffix(".git"))[-1] != "mit-learn"
+        or re.split(r"[/:]", origin.removesuffix(".git"))[-1] != "learn-frontend"
     ):
-        message = "run this from inside a mit-learn worktree"
+        message = "run this from inside a learn-frontend worktree"
         raise SlotError(message, 2)
     return Path(toplevel).resolve()
 

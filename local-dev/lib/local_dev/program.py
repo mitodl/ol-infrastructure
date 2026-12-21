@@ -21,7 +21,7 @@ ROOT_DOMAIN_DEFAULT = "mit.test"
 
 
 def frontend_slot_origins(root_domain: str) -> list[str]:
-    """Return the origins of the mit-learn worktree frontend slots.
+    """Return the origins of the learn-frontend worktree slots.
 
     local-dev/apps/mit-learn/frontend-slots.yaml serves them; an app that
     learn.<root domain> calls cross-origin has to allow these too.
