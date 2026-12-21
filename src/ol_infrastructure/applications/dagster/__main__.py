@@ -4157,11 +4157,15 @@ if dagster_config.get_bool("network_policies_enabled"):
         )
 
     # The webserver serves GraphQL without authentication, so only the gateway
-    # that enforces OIDC may reach it, plus the OpenMetadata ingestion job that
-    # reads asset metadata over GraphQL (substructure/open_metadata,
-    # scripts/dagster_metadata.py). Run workers, the daemon and the code servers
-    # never call it. Nothing scrapes it: the ServiceMonitors cover pgbouncer and
-    # the SQL exporter only.
+    # that enforces OIDC may reach it. Run workers, the daemon and the code
+    # servers never call it. Nothing scrapes it: the ServiceMonitors cover
+    # pgbouncer and the SQL exporter only.
+    #
+    # OpenMetadata's Dagster ingestion (substructure/open_metadata,
+    # scripts/dagster_metadata.py) is the one in-cluster caller, and it is left
+    # out on purpose: OpenMetadata runs test-connection workflows that fetch
+    # URLs a user supplies, so admitting its pods admits whoever can drive
+    # OpenMetadata. That ingestion fails until it reads Dagster another way.
     _network_policy(
         "dagster-webserver-ingress",
         {"component": "dagster-webserver"},
@@ -4174,13 +4178,6 @@ if dagster_config.get_bool("network_policies_enabled"):
                             "app.kubernetes.io/component": "gateway",
                         },
                         namespace="operations",
-                    ),
-                    _peer(
-                        {
-                            "app.kubernetes.io/name": "openmetadata",
-                            "app.kubernetes.io/component": "ingestion",
-                        },
-                        namespace="open-metadata",
                     ),
                 ],
                 ports=[kubernetes.networking.v1.NetworkPolicyPortArgs(port=3000)],
