@@ -454,21 +454,24 @@ mitx_staging_to_mitx_peer = OLVPCPeeringConnection(
 # the December 2026 compromise, pod-to-service connections and DNS lookups of
 # exfiltration hosts left no record anywhere.
 audit_logs_config = Config("vpc_audit_logs")
-if audit_logs_config.get_bool("enabled"):
-    aws_account_id = get_caller_identity().account_id
-    audit_logs_bucket_name = f"ol-vpc-audit-logs-{stack_info.env_suffix}"
-    # Delivery for both log types runs as delivery.logs.amazonaws.com. AWS
-    # attaches a grant like this itself when a caller that can write the bucket
-    # policy creates a flow log, so it is declared here to keep the policy in
-    # Pulumi. Flow logs write under AWSLogs/aws-account-id=<id>/ (Hive-style)
-    # and Resolver under AWSLogs/<id>/, so the grant covers AWSLogs/.
-    log_delivery_principal = {"Service": "delivery.logs.amazonaws.com"}
-    log_delivery_condition = {"StringEquals": {"aws:SourceAccount": aws_account_id}}
-    audit_logs_bucket_arn = f"arn:aws:s3:::{audit_logs_bucket_name}"
-    audit_logs_bucket = OLBucket(
-        audit_logs_bucket_name,
+
+
+def log_delivery_bucket(
+    bucket_name: str, write_prefix: str, write_condition: dict[str, Any]
+) -> OLBucket:
+    """Create an S3 bucket that delivery.logs.amazonaws.com writes vended logs to.
+
+    :param bucket_name: Name of the bucket.
+    :param write_prefix: Key prefix the service writes under, ending in ``/``.
+    :param write_condition: Condition on the service's s3:PutObject grant.
+    :returns: The bucket.
+    :rtype: OLBucket
+    """
+    bucket_arn = f"arn:aws:s3:::{bucket_name}"
+    return OLBucket(
+        bucket_name,
         S3BucketConfig(
-            bucket_name=audit_logs_bucket_name,
+            bucket_name=bucket_name,
             server_side_encryption_enabled=True,
             sse_algorithm="AES256",
             bucket_key_enabled=True,
@@ -490,21 +493,24 @@ if audit_logs_config.get_bool("enabled"):
                         {
                             "Sid": "AWSLogDeliveryWrite",
                             "Effect": "Allow",
-                            "Principal": log_delivery_principal,
+                            "Principal": {"Service": "delivery.logs.amazonaws.com"},
                             "Action": "s3:PutObject",
-                            "Resource": f"{audit_logs_bucket_arn}/AWSLogs/*",
-                            # No s3:x-amz-acl condition: Resolver's documented
-                            # grant has none, and BucketOwnerEnforced ignores
-                            # ACLs anyway.
-                            "Condition": log_delivery_condition,
+                            "Resource": f"{bucket_arn}/{write_prefix}*",
+                            "Condition": write_condition,
                         },
                         {
                             "Sid": "AWSLogDeliveryAclCheck",
                             "Effect": "Allow",
-                            "Principal": log_delivery_principal,
-                            "Action": ["s3:GetBucketAcl", "s3:ListBucket"],
-                            "Resource": audit_logs_bucket_arn,
-                            "Condition": log_delivery_condition,
+                            "Principal": {"Service": "delivery.logs.amazonaws.com"},
+                            "Action": "s3:GetBucketAcl",
+                            "Resource": bucket_arn,
+                            "Condition": {
+                                "StringEquals": {
+                                    "aws:SourceAccount": write_condition[
+                                        "StringEquals"
+                                    ]["aws:SourceAccount"]
+                                }
+                            },
                         },
                     ],
                 }
@@ -515,6 +521,35 @@ if audit_logs_config.get_bool("enabled"):
                 "business_unit": "operations",
             },
         ),
+    )
+
+
+if audit_logs_config.get_bool("enabled"):
+    aws_account_id = get_caller_identity().account_id
+    # One bucket per log type. Creating a flow log as a caller that can read
+    # and write the bucket policy makes AWS replace the whole policy with its
+    # own flow-log grant, which would drop Resolver's grant from a shared
+    # bucket. Each policy here mirrors that service's documented grant, so a
+    # replacement changes nothing that delivery depends on.
+    flow_logs_bucket = log_delivery_bucket(
+        f"ol-vpc-flow-logs-{stack_info.env_suffix}",
+        write_prefix=f"AWSLogs/aws-account-id={aws_account_id}/",
+        write_condition={
+            "StringEquals": {
+                "aws:SourceAccount": aws_account_id,
+                "s3:x-amz-acl": "bucket-owner-full-control",
+            },
+            "ArnLike": {
+                "aws:SourceArn": (
+                    f"arn:aws:logs:{Config('aws').require('region')}:{aws_account_id}:*"
+                )
+            },
+        },
+    )
+    dns_query_logs_bucket = log_delivery_bucket(
+        f"ol-vpc-dns-query-logs-{stack_info.env_suffix}",
+        write_prefix=f"AWSLogs/{aws_account_id}/",
+        write_condition={"StringEquals": {"aws:SourceAccount": aws_account_id}},
     )
 
     # The v5 fields that tell pod traffic apart: with prefix delegation a pod's
@@ -551,9 +586,9 @@ if audit_logs_config.get_bool("enabled"):
     resolver_query_log_config = route53.ResolverQueryLogConfig(
         f"ol-vpc-dns-query-logs-{stack_info.env_suffix}",
         name=f"ol-vpc-dns-query-logs-{stack_info.env_suffix}",
-        destination_arn=audit_logs_bucket.bucket_v2.arn,
+        destination_arn=dns_query_logs_bucket.bucket_v2.arn,
         tags={"OU": "operations", "Environment": f"operations-{stack_info.env_suffix}"},
-        opts=ResourceOptions(depends_on=[audit_logs_bucket]),
+        opts=ResourceOptions(depends_on=[dns_query_logs_bucket]),
     )
     for audited_vpc in (
         applications_vpc,
@@ -566,7 +601,7 @@ if audit_logs_config.get_bool("enabled"):
             vpc_id=audited_vpc.olvpc.id,
             traffic_type="ALL",
             log_destination_type="s3",
-            log_destination=audit_logs_bucket.bucket_v2.arn,
+            log_destination=flow_logs_bucket.bucket_v2.arn,
             log_format=" ".join(f"${{{field}}}" for field in flow_log_fields),
             max_aggregation_interval=600,
             destination_options=ec2.FlowLogDestinationOptionsArgs(
@@ -577,7 +612,7 @@ if audit_logs_config.get_bool("enabled"):
             tags=audited_vpc.vpc_config.merged_tags(
                 {"Name": f"{audited_vpc.vpc_config.vpc_name}-flow-log"}
             ),
-            opts=ResourceOptions(depends_on=[audit_logs_bucket]),
+            opts=ResourceOptions(depends_on=[flow_logs_bucket]),
         )
         route53.ResolverQueryLogConfigAssociation(
             f"{audited_vpc.vpc_config.vpc_name}-dns-query-log-association",
@@ -587,7 +622,7 @@ if audit_logs_config.get_bool("enabled"):
     export(
         "vpc_audit_logs",
         {
-            "bucket_name": audit_logs_bucket.bucket_v2.bucket,
-            "bucket_arn": audit_logs_bucket.bucket_v2.arn,
+            "flow_logs_bucket_name": flow_logs_bucket.bucket_v2.bucket,
+            "dns_query_logs_bucket_name": dns_query_logs_bucket.bucket_v2.bucket,
         },
     )
