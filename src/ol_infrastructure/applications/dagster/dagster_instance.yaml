@@ -140,9 +140,16 @@ schedule_storage:
       params:
         connect_timeout: 30
 
+# K8sRunLauncher applies a run's dagster-k8s/config tag to its pod, and the tag
+# accepts any container or pod field, so whoever launches a run could replace its
+# command or image. TagRestrictedK8sRunLauncher (ol-data-platform,
+# packages/ol-orchestrate-lib/src/ol_orchestrate/lib/k8s_run_launcher.py) refuses
+# to launch a run whose tags set anything but resources, an allowed env var or a
+# node selector. Every process that loads this file needs an image with that
+# module, so roll the daemon, webserver and code location images first.
 run_launcher:
-  module: dagster_k8s
-  class: K8sRunLauncher
+  module: ol_orchestrate.lib.k8s_run_launcher
+  class: TagRestrictedK8sRunLauncher
   config:
     run_k8s_config:
       container_config:
