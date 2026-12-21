@@ -62,22 +62,12 @@ AZURE_TOKEN_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange"  # noqa: S105
 #   mitlearn    applications/mit_learn/__main__.py (mitlearn_service_account)
 #   learn-ai    applications/learn_ai/__main__.py (learn_ai_service_account)
 #   mitxonline  applications/edxapp/k8s_resources.py (edxapp_service_account_name)
-#   dagster-ml  applications/dagster/__main__.py (dagster_user_code_service_account)
-#
-# dagster-user-code is shared by every Dagster code location, because the
-# user-deployments chart names one ServiceAccount for the whole release. So the subject
-# alone does not confine this identity to ml: only ml's deployment mounts the projected
-# token, and that is a convention, not a boundary: any code location's deployment
-# config can mount the same projected volume. Run tags can't, because
-# TagRestrictedK8sRunLauncher refuses tags that add volumes, so it takes a change to
-# a code location's config.
-# The reach is OpenAI User on this one account, the same kind of exposure the shared
-# IRSA role already has for Bedrock.
+#   dagster-ml  applications/dagster/__main__.py (ML_USER_CODE_RELEASE)
 CONSUMER_SUBJECTS = {
     "mitlearn": ("applications", "mitlearn", "mitlearn-app"),
     "learn-ai": ("applications", "learn-ai", "learn-ai-admin"),
     "mitxonline": ("applications", "mitxonline-openedx", "mitxonline-edxapp-vault"),
-    "dagster-ml": ("data", "dagster", "dagster-user-code"),
+    "dagster-ml": ("data", "dagster", "dagster-ml"),
 }
 
 # One StackReference per cluster any consumer runs on. The issuer is indexed exactly as

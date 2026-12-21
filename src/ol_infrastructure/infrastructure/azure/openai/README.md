@@ -13,7 +13,7 @@ Services account and one user-assigned managed identity:
 | mit-learn | `ol-openai-mitlearn-{env}` | `system:serviceaccount:mitlearn:mitlearn-app` |
 | learn-ai | `ol-openai-learn-ai-{env}` | `system:serviceaccount:learn-ai:learn-ai-admin` |
 | edxapp / mitxonline | `ol-openai-mitxonline-{env}` | `system:serviceaccount:mitxonline-openedx:mitxonline-edxapp-vault` |
-| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-user-code` |
+| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-ml` |
 
 Each account gets a deployment of `gpt-4o`, `gpt-5-mini`, `gpt-5.2`, `gpt-5.4`,
 `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-6-luna`, and `gpt-6-sol`. `gpt-5-mini` stands in for

@@ -87,40 +87,37 @@ config:
         # ("does not exist"), so it is left out until a real group is chosen.
         # roles/owner does NOT confer it (verified 2026-08-19).
       # Vertex AI (Gemini) for the Dagster ml code location, one account per
-      # tier. The member is the eks-workloads pool subject for the
-      # dagster-user-code Kubernetes service account on that tier's data
-      # cluster; the "<provider>::" prefix comes from the pool's subject
-      # mapping (components/gcp/project.py). Every Dagster code location runs
-      # as dagster-user-code, so any of them can project that token and become
-      # this account. Same scope as Dagster's Bedrock grant. Narrowing it needs
-      # a separate Kubernetes SA per code location.
+      # tier. The member is the eks-workloads pool subject for ml's own
+      # Kubernetes service account, dagster-ml, on that tier's data cluster; the
+      # "<provider>::" prefix comes from the pool's subject mapping
+      # (components/gcp/project.py).
     - account_id: dagster-ml-production
       display_name: Dagster ml Production
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-ml
     - account_id: dagster-ml-qa
       display_name: Dagster ml QA
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-ml
     - account_id: dagster-ml-ci
       display_name: Dagster ml CI
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-ci::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-ci::system:serviceaccount:dagster:dagster-ml
       # The Dagster data_loading code location's dlt sources that read the GA4
       # and Search Console exports in this project's BigQuery, the Search
       # Analytics API, and (production only) the GA4 Data and Admin APIs. Same
-      # federation and the same dagster-user-code scope as
-      # dagster-ml above, so ml can become this account and data_loading can
-      # become dagster-ml once both mount a token. QA reads the same production exports, because there
+      # federation, but the subject is dagster-user-code, which every code
+      # location except ml and lakehouse runs as, so any of those can become
+      # this account. QA reads the same production exports, because there
       # is no other copy. dataViewer is project-wide because the datasets are
       # created by the GA4 link and the Search Console export, not by this
       # stack. The Search Analytics and GA4 APIs need no GCP role: a property
@@ -165,6 +162,7 @@ config:
         eks_stack: data.Production
         allowed_subjects:
         - system:serviceaccount:dagster:dagster-user-code
+        - system:serviceaccount:dagster:dagster-ml
         # Disabled by hand 2026-12-21 during the December 2026 data platform
         # compromise, after dagster-user-code tokens were replayed from outside
         # AWS. Re-enabling it is part of restoring Dagster, a human decision.
@@ -174,11 +172,13 @@ config:
         eks_stack: data.QA
         allowed_subjects:
         - system:serviceaccount:dagster:dagster-user-code
+        - system:serviceaccount:dagster:dagster-ml
       - provider_id: data-ci
         display_name: EKS data CI
         eks_stack: data.CI
         allowed_subjects:
         - system:serviceaccount:dagster:dagster-user-code
+        - system:serviceaccount:dagster:dagster-ml
       # The tier a credential serves is carried in its own name and restrictions,
       # not in the stack it is declared from. See README.md -- splitting these
       # across CI/QA/Production stacks would buy naming, not isolation, because
