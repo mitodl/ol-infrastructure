@@ -444,16 +444,22 @@ role_call_input_paths = {
 }
 
 
-def role_call_as_alarm(alarm_name: str, description: str) -> str:
+def role_call_as_alarm(
+    rule_name: str, alarm_name: str, alarm_key: str, description: str
+) -> str:
     """Shape a CloudTrail API call as a CloudWatch alarm for Rootly.
 
-    The Rootly CloudWatch sources key alerts on the alarm name, so the name
-    should hold what identifies one incident (e.g. the role session and the
-    address it called from), not anything that differs per call. Values are
-    substituted unescaped, so the template leaves out fields the caller
-    chooses freely, such as the user agent, that could break the JSON.
+    Rootly keys CloudWatch alerts on the alarm ARN, so the ARN carries what
+    identifies one incident (e.g. the role session and the address it called
+    from) and repeat calls update the same alert instead of paging again. The
+    name stays fixed per rule: the CloudWatch sources demote alarms whose name
+    contains "-qa-" or "-ci-", and a stolen QA credential is not less urgent.
+    Values are substituted unescaped, so the template leaves out fields the
+    caller chooses freely, such as the user agent, that could break the JSON.
 
-    :param alarm_name: The alarm name template.
+    :param rule_name: The EventBridge rule's name.
+    :param alarm_name: The alarm name.
+    :param alarm_key: The input template that identifies one incident.
     :param description: The alarm description.
     :returns: The input template.
     :rtype: str
@@ -461,7 +467,9 @@ def role_call_as_alarm(alarm_name: str, description: str) -> str:
     return json.dumps(
         {
             "AlarmName": alarm_name,
-            "AlarmArn": "arn:aws:cloudtrail:<region>:<account>:event/<id>",
+            "AlarmArn": (
+                f"arn:aws:events:{home_region}:<account>:rule/{rule_name}/{alarm_key}"
+            ),
             "AlarmDescription": description,
             "AWSAccountId": "<account>",
             "NewStateValue": "ALARM",
@@ -495,7 +503,9 @@ cloudtrail_page_rules = [
         ),
         role_call_input_paths,
         role_call_as_alarm(
-            "Workload credentials used outside our VPCs: <principal> from <source>",
+            "workload-credentials-outside-vpc",
+            "Workload credentials used outside our VPCs",
+            "<principal>/<source>",
             "An EKS workload or node role session called AWS from outside our VPCs",
         ),
     ),
@@ -514,7 +524,9 @@ cloudtrail_page_rules = [
             "principal": "$.detail.userIdentity.userName",
         },
         role_call_as_alarm(
-            "Service account token used outside our VPCs: <principal> from <source>",
+            "service-account-token-outside-vpc",
+            "Service account token used outside our VPCs",
+            "<principal>/<source>",
             "An EKS service account token was exchanged for AWS credentials "
             "from outside our VPCs",
         ),
@@ -539,7 +551,9 @@ cloudtrail_page_rules = [
         ),
         role_call_input_paths,
         role_call_as_alarm(
-            "Workload role attempted an IAM change: <principal>",
+            "workload-role-iam-change",
+            "Workload role attempted an IAM change",
+            "<principal>",
             "An EKS workload or node role session called a mutating IAM API",
         ),
     ),
