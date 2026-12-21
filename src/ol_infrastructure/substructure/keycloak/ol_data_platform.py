@@ -605,7 +605,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         client_secret=keycloak_realm_config.get(
             "ol-data-platform-openmetadata-client-secret"
         ),
-        enabled=True,
+        enabled=keycloak_realm_config.require_bool("openmetadata-clients-enabled"),
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
         **MANAGED_CLIENT_ARGS,

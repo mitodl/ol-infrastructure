@@ -112,11 +112,20 @@ ol_data_platform_realm = create_ol_data_platform_realm(
     session_secret_for,
     fetch_realm_public_key_partial,
 )
+openmetadata_clients_enabled = keycloak_realm_config.require_bool(
+    "openmetadata-clients-enabled"
+)
 create_openmetadata_team_sync_resources(
-    keycloak_provider, keycloak_url, ol_data_platform_realm
+    keycloak_provider,
+    keycloak_url,
+    ol_data_platform_realm,
+    enabled=openmetadata_clients_enabled,
 )
 create_openmetadata_provisioner_resources(
-    keycloak_provider, keycloak_url, ol_data_platform_realm
+    keycloak_provider,
+    keycloak_url,
+    ol_data_platform_realm,
+    enabled=openmetadata_clients_enabled,
 )
 # Only the Production realm signs tokens the Production Opik accepts, and every
 # environment traces there, so this stack writes the client to all their Vaults.
