@@ -390,7 +390,7 @@ def setup_grafana(
         return
 
     grafana_vault_secrets = read_yaml_secrets(
-        Path(f"alloy/grafana.{stack_info.env_suffix}.yaml")
+        Path(f"vector/grafana.{stack_info.env_suffix}.yaml")
     )
     # Wrapped so the Release's values hold ciphertext in state, not the key.
     grafana_cloud_api_key = Output.secret(
