@@ -577,12 +577,39 @@ def test_only_admins_define_what_runs_an_ingestion_pod() -> None:
     }
     assert rules["workflow"] == ("deny", {"All"})
     assert rules["bot"] == ("deny", {"All"})
+    # A pipeline create inherits its service's owners, so every create
+    # operation the server can ask for has to be denied, including the
+    # Automator one.
     assert rules["ingestionPipeline"] == (
         "deny",
-        {"Create", "Delete", "Deploy", "EditAll"},
+        {
+            "BulkCreate",
+            "Create",
+            "CreateIngestionPipelineAutomator",
+            "Delete",
+            "Deploy",
+            "EditAll",
+        },
     )
-    assert "Trigger" not in rules["ingestionPipeline"][1]
-    for service in ("databaseService", "dashboardService", "pipelineService"):
+    assert rules["app"] == ("deny", {"Create", "Delete", "Deploy", "EditAll"})
+    assert all("Trigger" not in operations for _, operations in rules.values())
+    services = {resource for resource in rules if resource.endswith("Service")}
+    assert services == {
+        "apiService",
+        "dashboardService",
+        "databaseService",
+        "driveService",
+        "llmService",
+        "mcpService",
+        "messagingService",
+        "metadataService",
+        "mlmodelService",
+        "pipelineService",
+        "searchService",
+        "securityService",
+        "storageService",
+    }
+    for service in services:
         assert rules[service] == ("deny", {"Create", "Delete", "EditAll"})
 
 

@@ -102,23 +102,29 @@ POLICIES: list[OpenMetadataPolicySpec] = [
             ),
         ],
     ),
-    # A test-connection workflow or a deployed ingestion pipeline runs a pod,
+    # A test-connection workflow, an ingestion pipeline or an app run is a pod,
     # under the ingestion service account and its IRSA role, that connects to
-    # whatever host the connection names. Trigger authorizes a test connection
-    # with EditAll on the named service (WorkflowResource.authorizeTestConnection),
+    # whatever host its config names. Trigger authorizes a test connection with
+    # EditAll on the named service (WorkflowResource.authorizeTestConnection),
     # and OrganizationPolicy's isOwner() rule grants All on anything a user's team
-    # owns, so team ownership of a service or pipeline was enough to run one.
-    # Creating these is already admin-only (isOwner() is false on a create with
-    # no parent), and bot tokens need EditAll on the bot's own user, so the bot
-    # rule only keeps that true if ownership or the defaults change. Stewards
-    # keep Trigger, which runs a pipeline as an admin defined it.
+    # owns, including a new pipeline, whose create inherits its service's owners
+    # (CreateResourceContext.getOwners). So team ownership of a service was
+    # enough to write a pipeline and run it. Workflows, services, apps and bots
+    # have no parent, so creating them is already admin-only; the rules keep it
+    # so if ownership or the defaults change.
+    #
+    # In a deny, EditAll matches every Edit operation, so non-admins also lose
+    # description, tag and owner edits on services and pipelines, and enabling
+    # or disabling a pipeline. A connection PATCH is authorized as EditAll, so
+    # there is no narrower rule. Stewards keep Trigger, which runs a pipeline or
+    # app as an admin defined it.
     OpenMetadataPolicySpec(
         name="AdminOnlyConnectionsPolicy",
         display_name="Admin Only Connections Policy",
         description=(
-            "Leaves services, ingestion pipeline definitions, automation "
+            "Leaves services, ingestion pipeline definitions, apps, automation "
             "workflows and bots to admins, because each runs a pod that "
-            "connects wherever its connection points."
+            "connects wherever its config points."
         ),
         rules=[
             OpenMetadataPolicyRule(
@@ -133,7 +139,10 @@ POLICIES: list[OpenMetadataPolicySpec] = [
             ),
             OpenMetadataPolicyRule(
                 name="AdminOnlyConnectionsPolicy-Bots",
-                description="Deny every operation on bots, including their tokens.",
+                description=(
+                    "Deny every operation on bots. Their tokens are authorized "
+                    "on the bot's user, which only admins can edit."
+                ),
                 effect="deny",
                 resources=["bot"],
                 operations=["All"],
@@ -153,6 +162,24 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                 ),
                 effect="deny",
                 resources=["ingestionPipeline"],
+                # An Automator pipeline is created with its own operation
+                # (IngestionPipelineResource.getOperationForPipelineType).
+                operations=[
+                    "BulkCreate",
+                    "Create",
+                    "CreateIngestionPipelineAutomator",
+                    "Delete",
+                    "Deploy",
+                    "EditAll",
+                ],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Apps",
+                description=(
+                    "Deny installing, configuring, deploying or removing an app."
+                ),
+                effect="deny",
+                resources=["app"],
                 operations=["Create", "Delete", "Deploy", "EditAll"],
             ),
         ],
