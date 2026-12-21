@@ -38,6 +38,10 @@ from bridge.lib.magic_numbers import (
     MAXIMUM_K8S_NAME_LENGTH,
 )
 from bridge.lib.versions import NGINX_VERSION
+from ol_infrastructure.lib.apisix_gateway import (
+    GATEWAY_NAMESPACE,
+    GATEWAY_POD_LABELS,
+)
 from ol_infrastructure.lib.aws.eks_helper import cached_image_uri, ecr_image_uri
 from ol_infrastructure.lib.k8s_vpa import make_vpa
 from ol_infrastructure.lib.ol_types import (
@@ -465,13 +469,8 @@ class OLApplicationK8sWebappIngressConfig(BaseModel):
     agent admits the node's own address. Egress is not restricted.
     """
 
-    gateway_namespace: str = "operations"
-    gateway_pod_labels: dict[str, str] = Field(
-        default={
-            "app.kubernetes.io/name": "apache-apisix",
-            "app.kubernetes.io/component": "gateway",
-        }
-    )
+    gateway_namespace: str = GATEWAY_NAMESPACE
+    gateway_pod_labels: dict[str, str] = Field(default=GATEWAY_POD_LABELS)
     metrics_scraper_namespace: str = "grafana"
 
 

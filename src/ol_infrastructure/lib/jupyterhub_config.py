@@ -10,8 +10,9 @@ from typing import Any
 
 from pulumi import Output
 
-from ol_infrastructure.components.services.k8s import (
-    OLApplicationK8sWebappIngressConfig,
+from ol_infrastructure.lib.apisix_gateway import (
+    GATEWAY_NAMESPACE,
+    GATEWAY_POD_LABELS,
 )
 from ol_infrastructure.lib.ol_types import AlertTier, Component, K8sGlobalLabels
 
@@ -173,7 +174,6 @@ def proxy_ingress_from_gateway() -> dict[str, Any]:
     :returns: The Helm values block.
     :rtype: dict[str, Any]
     """
-    gateway = OLApplicationK8sWebappIngressConfig()
     return {
         "allowedIngressPorts": [],
         "ingress": [
@@ -182,10 +182,10 @@ def proxy_ingress_from_gateway() -> dict[str, Any]:
                     {
                         "namespaceSelector": {
                             "matchLabels": {
-                                "kubernetes.io/metadata.name": gateway.gateway_namespace
+                                "kubernetes.io/metadata.name": GATEWAY_NAMESPACE
                             }
                         },
-                        "podSelector": {"matchLabels": gateway.gateway_pod_labels},
+                        "podSelector": {"matchLabels": GATEWAY_POD_LABELS},
                     }
                 ],
                 "ports": [{"port": "http", "protocol": "TCP"}],
