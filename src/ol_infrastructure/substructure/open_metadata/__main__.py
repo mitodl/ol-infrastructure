@@ -415,6 +415,10 @@ _EXIT_HANDLER_SPEC = {
 # Supported by the ingestion-base image; passed through as LOG_FORMAT env var.
 _LOG_FORMAT_ENV = {"name": "LOG_FORMAT", "value": "json"}
 
+# Without a deadline, the operator launches each job's last missed run as soon as
+# it resumes, so ending a long suspension would start every job at once.
+_STARTING_DEADLINE_SECONDS = 600
+
 
 def _bot_jwt_env(bot_secret_name: str) -> dict[str, object]:
     """Return the env-var entry that injects the OM bot JWT from a K8s secret.
@@ -513,6 +517,7 @@ def _make_cronjob(  # noqa: PLR0913
             # The chart hardcodes one operator replica, so scaling the operator
             # to 0 lasts only until the next upgrade of the Helm release.
             "suspend": om_config.get_bool("suspend_ingestion", default=False),
+            "startingDeadlineSeconds": _STARTING_DEADLINE_SECONDS,
             "omJobSpec": {
                 "mainPodSpec": {
                     "image": INGESTION_IMAGE,
