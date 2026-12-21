@@ -115,9 +115,8 @@ config:
       # The Dagster data_loading code location's dlt sources that read the GA4
       # and Search Console exports in this project's BigQuery, the Search
       # Analytics API, and (production only) the GA4 Data and Admin APIs. Same
-      # federation, but the subject is dagster-user-code, which every code
-      # location except ml and lakehouse runs as, so any of those can become
-      # this account. QA reads the same production exports, because there
+      # federation, and the subject is data_loading's own service account,
+      # dagster-data-loading. QA reads the same production exports, because there
       # is no other copy. dataViewer is project-wide because the datasets are
       # created by the GA4 link and the Search Console export, not by this
       # stack. The Search Analytics and GA4 APIs need no GCP role: a property
@@ -130,7 +129,7 @@ config:
       - roles/bigquery.readSessionUser
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-data-loading
     - account_id: dagster-loading-qa
       display_name: Dagster data_loading QA
       project_roles:
@@ -138,7 +137,7 @@ config:
       - roles/bigquery.readSessionUser
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-data-loading
     project_iam_members:
       # Search Console's bulk export writes as this Google-managed account,
       # with the two roles its setup page names. The GA4 link grants its own
@@ -161,7 +160,7 @@ config:
         display_name: EKS data Production
         eks_stack: data.Production
         allowed_subjects:
-        - system:serviceaccount:dagster:dagster-user-code
+        - system:serviceaccount:dagster:dagster-data-loading
         - system:serviceaccount:dagster:dagster-ml
         # Disabled by hand 2026-12-21 during the December 2026 data platform
         # compromise, after dagster-user-code tokens were replayed from outside
@@ -171,13 +170,12 @@ config:
         display_name: EKS data QA
         eks_stack: data.QA
         allowed_subjects:
-        - system:serviceaccount:dagster:dagster-user-code
+        - system:serviceaccount:dagster:dagster-data-loading
         - system:serviceaccount:dagster:dagster-ml
       - provider_id: data-ci
         display_name: EKS data CI
         eks_stack: data.CI
         allowed_subjects:
-        - system:serviceaccount:dagster:dagster-user-code
         - system:serviceaccount:dagster:dagster-ml
       # The tier a credential serves is carried in its own name and restrictions,
       # not in the stack it is declared from. See README.md -- splitting these
