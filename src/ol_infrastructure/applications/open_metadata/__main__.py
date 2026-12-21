@@ -998,9 +998,9 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
 # run `./bootstrap/openmetadata-ops.sh regenerate-bot-tokens --skip-current` in
 # the server pod once it serves the new key, then `pulumi up --refresh` the
 # substructure stack, which reads the bot tokens only on refresh, so
-# secret-openmetadata/<bot> picks the new ones up. The chart has no checksum
-# annotation for this Secret, so a later key replacement also needs a rollout
-# restart of the Deployment.
+# secret-openmetadata/<bot> picks the new ones up. Leave --expiry at its
+# Unlimited default: the substructure stack refuses a system bot token that
+# expires.
 open_metadata_jwt_key = tls.PrivateKey(
     f"open-metadata-{stack_info.name}-jwt-signing-key",
     algorithm="RSA",
@@ -1063,6 +1063,9 @@ open_metadata_application = kubernetes.helm.v3.Release(
             "commonLabels": k8s_labels.workload_labels(alert_tier=AlertTier.notify),
             "podAnnotations": {
                 "ol.mit.edu/om-auth-config": _auth_config_hash,
+                # The chart has no checksum annotation for the keys Secret, so
+                # without this a replaced key would not restart the server.
+                "ol.mit.edu/om-jwt-key-id": open_metadata_jwt_key_id,
             },
             "openmetadata": {
                 "config": {
