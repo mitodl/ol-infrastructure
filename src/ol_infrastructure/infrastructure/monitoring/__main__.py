@@ -271,25 +271,6 @@ guardduty_warning_rule = cloudwatch.EventRule(
 # Most of a credential thief's calls are reads, which CloudTrail delivers to
 # EventBridge only for rules in the ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
 # state.
-def vpc_ipv4_source_wildcard(cidr: str) -> str:
-    """Match the private source addresses of a VPC's /16 IPv4 block.
-
-    Calls through one of the VPC's interface endpoints carry the caller's
-    private address. Only our own VPCs' blocks are allowed: an endpoint in
-    someone else's VPC also logs a private address.
-
-    :param cidr: The VPC's IPv4 CIDR block.
-    :returns: An EventBridge wildcard pattern for addresses in the block.
-    :rtype: str
-    """
-    vpc_ipv4_prefix_length = 16
-    network = ipaddress.IPv4Network(cidr)
-    if network.prefixlen != vpc_ipv4_prefix_length:
-        msg = f"Can't express {cidr} as a source address wildcard"
-        raise ValueError(msg)
-    return ".".join(str(network.network_address).split(".")[:2]) + ".*"
-
-
 def vpc_ipv6_source_wildcard(cidr: str) -> str:
     """Match the source addresses of a VPC's /56 IPv6 block as CloudTrail writes them.
 
@@ -333,7 +314,6 @@ eks_vpcs = [
 in_vpc_or_aws_sources = Output.all(*eks_vpcs).apply(
     lambda vpcs: [
         *sorted({ip for vpc in vpcs for ip in vpc["k8s_nat_gateway_public_ips"]}),
-        *sorted({vpc_ipv4_source_wildcard(vpc["cidr"]) for vpc in vpcs}),
         *sorted({vpc_ipv6_source_wildcard(vpc["cidr_v6"]) for vpc in vpcs}),
         "*.amazonaws.com",
         "AWS Internal",
@@ -372,6 +352,13 @@ node_role_session_except_cluster_auth = [
     {**node_role_session, "eventName": [{"anything-but": "GetCallerIdentity"}]},
     {**node_role_session, "userAgent": [{"anything-but": "Go-http-client/1.1"}]},
 ]
+# A call through a VPC endpoint logs the caller's private address, which a VPC
+# in another account can share. The account that owns the endpoint tells ours
+# apart, and the caller can't set it.
+not_through_our_endpoint = [
+    {"vpcEndpointAccountId": [{"exists": False}]},
+    {"vpcEndpointAccountId": [{"anything-but": aws_account_id}]},
+]
 service_account_token_exchange = {
     "eventSource": ["sts.amazonaws.com"],
     "eventName": ["AssumeRoleWithWebIdentity"],
@@ -386,15 +373,18 @@ def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
     :returns: The JSON event pattern.
     :rtype: Output[str]
     """
-    # EventBridge rejects an $or with fewer than two branches.
-    callers = {"$or": list(sessions)} if len(sessions) > 1 else sessions[0]
+    callers = [
+        {**session, **endpoint}
+        for session in sessions
+        for endpoint in not_through_our_endpoint
+    ]
     return in_vpc_or_aws_sources.apply(
         lambda sources: json.dumps(
             {
                 **cloudtrail_api_call,
                 "detail": {
                     "sourceIPAddress": [{"anything-but": {"wildcard": sources}}],
-                    **callers,
+                    "$or": callers,
                 },
             }
         )
