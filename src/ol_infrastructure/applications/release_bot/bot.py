@@ -2553,9 +2553,12 @@ class ReleaseProgressState:
     process's last poll and this one's first (learn-frontend 2026.12.22.1 on
     RC, 75s before a bot redeploy). So a first observation still announces a
     deployment that succeeded within `_RESTART_ANNOUNCE_WINDOW` before
-    `started_at`. The cost is a rare duplicate, when the previous process did
-    poll after that deploy, instead of a silent miss on every bot redeploy
-    that lands just after an app deploy.
+    `started_at`. The cost is a duplicate post (and, on RC, a repeat
+    @-mention of the authors) when the previous process had already polled
+    that deploy: almost always for one in the older half of the window, and
+    for one the old pod polls during the rollout overlap. That needs a bot
+    redeploy within a few minutes of an app deploy, and a repeated message is
+    cheaper than a release nobody was told about.
 
     `nagged_at` only stops repeat posts within one daily reminder window.
     The window itself is what limits a stuck release to one reminder a day

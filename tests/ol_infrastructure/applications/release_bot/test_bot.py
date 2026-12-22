@@ -1486,6 +1486,41 @@ async def test_first_poll_announces_a_deploy_that_landed_just_before_the_restart
 
 
 @pytest.mark.usefixtures("_no_release_issue")
+async def test_a_failed_post_on_a_recent_first_observation_is_retried(
+    repos, slack_app, monkeypatch
+):
+    """The retry restores `previous`, which is None on a first observation."""
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                bot.github.RC_ENVIRONMENT: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    "RC",
+                    deployed_at=state.started_at - timedelta(seconds=75),
+                )
+            }
+        ),
+    )
+    slack_app.client.chat_postMessage = AsyncMock(
+        side_effect=[RuntimeError("slack down"), None]
+    )
+
+    assert not await bot._announce_deployments(slack_app, repos, state)
+    assert state.last_version[("my-app", "RC")] is None
+
+    assert await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+    assert state.last_version[("my-app", "RC")] == "2026.12.22.1"
+
+    await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+
+
+@pytest.mark.usefixtures("_no_release_issue")
 async def test_first_poll_seeds_a_deploy_older_than_the_restart_window(
     repos, slack_app, monkeypatch
 ):
