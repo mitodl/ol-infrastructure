@@ -155,6 +155,7 @@ def create(
                 datas=rd(lookup_expr(_NON_PROD_CLUSTERS)),
             ),
             alerting.RuleGroupRuleArgs(
+                # saas/rootly matches this name to page at any hour.
                 name="PodLookedUpExfiltrationServiceCritical",
                 condition="C",
                 for_="0m",
