@@ -12,6 +12,9 @@ downloaded keys:
   ``gcp.recaptcha.EnterpriseKey``
 * **workload identity pools and their OIDC providers** --
   ``gcp.iam.WorkloadIdentityPool`` / ``WorkloadIdentityPoolProvider``
+* **Data Access audit logs and the log bucket that keeps them** --
+  ``gcp.projects.IAMAuditConfig``, ``gcp.logging.ProjectBucketConfig`` /
+  ``ProjectSink``
 
 It deliberately does *not* create the project itself. ``mitol01``, the
 consolidation target, already exists; whether further ``mitol`` projects can be
@@ -58,6 +61,9 @@ from ol_infrastructure.lib.ol_types import GCPBase
 
 RECAPTCHA_SERVICE = "recaptchaenterprise.googleapis.com"
 RECAPTCHA_ADMIN_ROLE = "roles/recaptchaenterprise.admin"
+LOGGING_SERVICE = "logging.googleapis.com"
+LOGGING_CONFIG_ROLE = "roles/logging.configWriter"
+DATA_ACCESS_LOG_TYPES = ("ADMIN_READ", "DATA_READ", "DATA_WRITE")
 # A principal from a pool whose provider maps google.subject to
 # "<provider_id>::" + assertion.sub. Groups: project number, pool, provider, sub.
 FEDERATED_SUBJECT_MEMBER = re.compile(
@@ -300,6 +306,19 @@ class OLGCPWorkloadIdentityPoolConfig(BaseModel):
     _validate_pool_id = field_validator("pool_id")(validate_workload_identity_id)
 
 
+class OLGCPAuditLogConfig(BaseModel):
+    """Which APIs write Data Access audit logs, and how long audit logs are kept.
+
+    Google writes Admin Activity logs for every API and keeps them 400 days.
+    Data Access logs, which record reads, token exchanges and model calls, are
+    off for most APIs until enabled, and the ``_Default`` bucket keeps them 30
+    days.
+    """
+
+    data_access_services: list[str] = Field(min_length=1)
+    retention_days: int = Field(gt=30, le=3650)
+
+
 class OLGCPProjectConfig(GCPBase):
     """Configuration for the resources managed inside one GCP project."""
 
@@ -314,6 +333,7 @@ class OLGCPProjectConfig(GCPBase):
     workload_identity_pools: list[OLGCPWorkloadIdentityPoolConfig] = Field(
         default_factory=list
     )
+    audit_logs: OLGCPAuditLogConfig | None = None
     # Required whenever api_keys are declared. The API Keys API identifies a
     # project by NUMBER, so a key read back from GCP always carries the number
     # in its `project` field. Declaring the id instead produces a permanent
@@ -578,12 +598,65 @@ class OLGCPProject(ComponentResource):
                 ),
             )
 
+        self._create_audit_logs(name, config, child_opts)
+
         self.register_outputs(
             {
                 "project_id": config.project_id,
                 "service_account_emails": self.service_account_emails,
             }
         )
+
+    def _create_audit_logs(
+        self, name: str, config: OLGCPProjectConfig, opts: ResourceOptions
+    ) -> None:
+        """Enable Data Access logs and copy all audit logs to a retained bucket."""
+        if config.audit_logs is None:
+            return
+        # As for reCAPTCHA keys: the stack's own identity needs this role, and
+        # the apply that adds the grant can fail here until IAM propagates, then
+        # pass on a re-run.
+        depends_on: list[Resource] = [
+            grant
+            for (_, role), grant in self.project_role_grants.items()
+            if role == LOGGING_CONFIG_ROLE
+        ]
+        if LOGGING_SERVICE in self.services:
+            depends_on.append(self.services[LOGGING_SERVICE])
+        logging_opts = opts.merge(ResourceOptions(depends_on=depends_on))
+        bucket = gcp.logging.ProjectBucketConfig(
+            f"{name}-audit-log-bucket",
+            project=config.project_id,
+            location="global",
+            bucket_id="audit-logs",
+            description="Cloud Audit Logs, kept for investigations.",
+            retention_days=config.audit_logs.retention_days,
+            opts=logging_opts.merge(ResourceOptions(protect=True)),
+        )
+        # A sink to a bucket in its own project needs no writer grant.
+        sink = gcp.logging.ProjectSink(
+            f"{name}-audit-log-sink",
+            name="audit-logs",
+            project=config.project_id,
+            destination=bucket.id.apply(
+                lambda bucket_id: f"logging.googleapis.com/{bucket_id}"
+            ),
+            filter='logName:"cloudaudit.googleapis.com"',
+            unique_writer_identity=True,
+            opts=logging_opts,
+        )
+        for service in config.audit_logs.data_access_services:
+            gcp.projects.IAMAuditConfig(
+                f"{name}-audit-config-{service.replace('.', '-')}",
+                project=config.project_id,
+                service=service,
+                audit_log_configs=[
+                    gcp.projects.IAMAuditConfigAuditLogConfigArgs(log_type=log_type)
+                    for log_type in DATA_ACCESS_LOG_TYPES
+                ],
+                # A sink copies only what is logged after it exists.
+                opts=opts.merge(ResourceOptions(depends_on=[sink])),
+            )
 
 
 def credential_opts(
@@ -627,6 +700,7 @@ def adoption_opts(opts: ResourceOptions, import_id: str | None) -> ResourceOptio
 __all__ = [
     "APIKeyRestrictionType",
     "OLGCPAPIKeyConfig",
+    "OLGCPAuditLogConfig",
     "OLGCPOIDCProviderConfig",
     "OLGCPProject",
     "OLGCPProjectConfig",

@@ -54,6 +54,21 @@ config:
       # Google's setup lists both, so both are declared.
     - sts.googleapis.com
     - iamcredentials.googleapis.com
+      # Holds the audit logs below. Enabled by hand 2026-12-21, during the
+      # December 2026 data platform compromise.
+    - logging.googleapis.com
+      # The attacker's Vertex AI calls in that compromise left no record,
+      # because Data Access logs were off. sts records which workload
+      # exchanged a token, iam which service account it became, and aiplatform
+      # the model calls made with it. iam also covers iamcredentials, which
+      # Google does not let you enable separately:
+      # https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds
+    audit_logs:
+      retention_days: 365
+      data_access_services:
+      - aiplatform.googleapis.com
+      - iam.googleapis.com
+      - sts.googleapis.com
     service_accounts:
       # The stack's own automation identity, adopted so the federation wiring
       # is reviewable here instead of living as console clicks nobody can
@@ -70,6 +85,8 @@ config:
       # recaptcha_keys; every refresh of a key needs it.
       project_roles:
       - roles/recaptchaenterprise.admin
+        # Creates the audit log bucket and sink. Keep it while audit_logs is set.
+      - roles/logging.configWriter
       iam_members:
         # Which workload may exchange its identity for this account's token.
         # The provider's attribute condition already restricts this to the
