@@ -288,6 +288,14 @@ gcloud logging read 'logName:"cloudaudit.googleapis.com%2Fdata_access"' \
 Google does not log a token exchange that fails because the token or request
 was invalid.
 
+Applying this replaces any audit config a listed service already has. A preview
+doesn't show that, with or without `--refresh`, because the existing config isn't
+in the stack's state. Before adding a service, look for one:
+
+```bash
+gcloud projects get-iam-policy mitol01 --format='yaml(auditConfigs)'
+```
+
 ## Credentials
 
 The provider is always built through

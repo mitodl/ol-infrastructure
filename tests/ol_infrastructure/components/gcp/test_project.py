@@ -754,6 +754,8 @@ class TestAuditLogs:
         assert bucket["opts"].protect is True
 
         def check(destination):
+            # The mocks make up the part after the slash. The real id is
+            # projects/<project>/locations/global/buckets/audit-logs.
             assert destination == "logging.googleapis.com/test-audit-log-bucket_id"
 
         return sink["destination"].apply(check)
