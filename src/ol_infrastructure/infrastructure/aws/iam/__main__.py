@@ -290,6 +290,7 @@ export(
 # fix in QA before checking it off there, so libraries don't get one.
 IMPACT_REPORT_REPOS = sorted(set(SECURITY_PILOT_REPOS) & release_workflow_repos())
 # GitHub's numeric ID for the mitodl org, part of the immutable OIDC subject.
+# Re-derive with `gh api /orgs/mitodl --jq .id`.
 MITODL_GITHUB_ORG_ID = 7918516
 
 
