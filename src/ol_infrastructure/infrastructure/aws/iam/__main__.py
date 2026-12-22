@@ -284,8 +284,9 @@ export(
 )
 
 # The impact report on Renovate security and lock file PRs in the Secure SDLC
-# pilot app repos (https://github.com/mitodl/hq/issues/14917) asks Bedrock for
-# a short summary of what changed. Pull requests from forks get no OIDC token.
+# pilot app repos (https://github.com/mitodl/hq/issues/14917) asks a Claude
+# model on Bedrock for a short summary of what changed. Pull requests from
+# forks get no OIDC token.
 # The pilot repos that have a release issue: the report is read when testing a
 # fix in QA before checking it off there, so libraries don't get one.
 IMPACT_REPORT_REPOS = sorted(set(SECURITY_PILOT_REPOS) & release_workflow_repos())
@@ -344,10 +345,10 @@ impact_report_role = iam.Role(
 )
 impact_report_bedrock_policy = {
     "Version": IAM_POLICY_VERSION,
-    "Statement": bedrock_invoke_statements(
-        account_id,
-        inference_profiles=["us.anthropic.claude-haiku-5-5"],
-    ),
+    # Any Anthropic model, so switching models is a change to the workflow's
+    # IMPACT_REPORT_MODEL_ID variable rather than to this policy. The role is
+    # only reachable from pull_request runs in these repos; the exposure is spend.
+    "Statement": bedrock_invoke_statements(account_id, vendor="anthropic"),
 }
 lint_iam_policy(
     impact_report_bedrock_policy, parliament_config=BEDROCK_PARLIAMENT_CONFIG
