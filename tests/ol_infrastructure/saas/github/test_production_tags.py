@@ -6,7 +6,6 @@ org owners, for a hand-made recovery) through.
 """
 
 import asyncio
-import dataclasses
 from typing import Any
 
 import pulumi
@@ -63,20 +62,35 @@ def test_every_repo_that_writes_production_tags_protects_them(app):
 def test_the_release_workflow_repos_are_exactly_the_opted_in_apps(monkeypatch):
     """A registered app that has not opted in is left out of the set.
 
-    Every app has opted in since mit-learn flipped, so this re-registers one as
-    legacy to check the rule itself. What leaving a repo out does to its
-    rulesets is the next test.
+    Checked against a registry of its own, so moving a real app back to the
+    legacy workflow does not fail this test. What leaving a repo out does to
+    its rulesets is the next tests.
     """
-    assert release_workflow_repos() == {github_repo(app) for app in APPS}
-
-    monkeypatch.setitem(
-        apps.APPS,
-        "xpro",
-        dataclasses.replace(apps.APPS["xpro"], release_resource_workflow=False),
+    monkeypatch.setattr(
+        apps,
+        "APPS",
+        {
+            "modern": apps.AppRegistration(release_resource_workflow=True),
+            "legacy": apps.AppRegistration(),
+            "elsewhere": apps.AppRegistration(
+                github_repo="mitodl/other", release_resource_workflow=True
+            ),
+        },
     )
 
-    assert github_repo("xpro") not in release_workflow_repos()
-    assert github_repo("mitxonline") in release_workflow_repos()
+    assert release_workflow_repos() == frozenset({"mitodl/modern", "mitodl/other"})
+
+
+def test_a_repo_on_the_workflow_gets_the_release_bot_bypass(monkeypatch):
+    monkeypatch.setattr(
+        rulesets, "_RELEASE_WORKFLOW_REPOS", frozenset({"mitodl/mitxpro"})
+    )
+
+    assert rulesets._required_checks_bypass("mitxpro") == [
+        *rulesets._BYPASS,
+        rulesets._RELEASE_BOT_BYPASS,
+    ]
+    assert list(_build({"name": "mitxpro"})) == ["mitodl-repo-production-tags-mitxpro"]
 
 
 def test_a_repo_off_the_workflow_gets_no_release_bot_bypass(monkeypatch):
