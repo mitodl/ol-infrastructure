@@ -811,6 +811,9 @@ k8s_env_vars: dict[str, str | int] = {
     "BATCH_UPDATE_RATE_LIMIT": "2/m",
     "CLIENT_ELASTICSEARCH_URL": "/api/v0/search/",
     "CRONTAB_DISCUSSIONS_SYNC": "0 9 * * *",
+    # Disables the scheduled batch refresh of learner enrollments, certificates and
+    # grades from the courseware backends (edX.org and MITx Online).
+    "EDX_BATCH_UPDATES_ENABLED": "False",
     "FEATURE_ENABLE_PROGRAM_LETTER": "True",
     "FEATURE_FINAL_GRADE_ALGORITHM": "v1",
     "FEATURE_MITXONLINE_LOGIN": "True",
