@@ -952,14 +952,17 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # who deleted it.
                     "defaultUrl": "/lab/tree/notebooks/getting_started.py",
                     "startTimeout": 300,
-                    # The chart lets a server connect to the hub, the proxy, DNS
-                    # and any public address. Private addresses and the metadata
-                    # service get DNS only. Notebooks also need the two in-cluster
+                    # The chart lets a server connect to the hub, the proxy and
+                    # DNS. Its nonPrivateIPs rule would add every port on every
+                    # public address, so it is off and HTTPS is admitted here.
+                    # Clone over HTTPS, not SSH. Notebooks also need the two in-cluster
                     # Services aliased in hostAliases below. The gateway carries
                     # the hub API and the notebook publisher.
                     "networkPolicy": {
                         "enabled": True,
+                        "egressAllowRules": {"nonPrivateIPs": False},
                         "egress": [
+                            k8s_egress.public_https_rule(),
                             k8s_egress.pods_rule(
                                 {"app.kubernetes.io/component": "fe"},
                                 [STARROCKS_FE_QUERY_PORT],
