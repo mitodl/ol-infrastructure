@@ -227,6 +227,7 @@ airbyte_app_policy_document = {
         # Airbyte names every secret it persists airbyte_workspace_<id>_secret_<id>.
         # It tags them with awsSecretManager.tags below (OU=data), which other
         # secrets in the account can carry too, so scope by name, not by tag.
+        # The launcher's secret store check writes airbyte_diagnostic_<id>_v1.
         {
             "Effect": "Allow",
             "Action": [
@@ -239,7 +240,8 @@ airbyte_app_policy_document = {
             ],
             "Resource": [
                 f"arn:aws:secretsmanager:{aws_config.region}:{aws_account.account_id}"
-                ":secret:airbyte_workspace_*"
+                f":secret:{prefix}_*"
+                for prefix in ("airbyte_workspace", "airbyte_diagnostic")
             ],
         },
     ],
@@ -1073,6 +1075,10 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                     "requests": {"memory": "500Mi", "cpu": "100m"},
                     "limits": {"memory": "1Gi", "cpu": "200m"},
                 },
+                # The launcher takes about 45 seconds to start on this CPU
+                # limit. The chart's defaults kill it after three failed
+                # probes, at about 50 seconds.
+                "livenessProbe": {"initialDelaySeconds": 120},
             },
             "metrics": {
                 "enabled": False,
