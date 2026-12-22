@@ -16,6 +16,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
     OLVaultK8SResourcesConfig,
 )
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
 from ol_infrastructure.lib.ol_types import AWSBase, K8sGlobalLabels
 from ol_infrastructure.lib.pulumi_helper import StackInfo, parse_stack
@@ -172,9 +173,9 @@ class OLEKSAuthBinding(ComponentResource):
                         name=sa_name,
                         namespace=config.namespace,
                         labels=config.k8s_labels.model_dump(),
-                        annotations={
-                            "eks.amazonaws.com/role-arn": self.irsa_role.arn,
-                        },
+                        annotations=irsa_service_account_annotations(
+                            self.irsa_role.arn
+                        ),
                     ),
                     opts=ResourceOptions(parent=self),
                 )

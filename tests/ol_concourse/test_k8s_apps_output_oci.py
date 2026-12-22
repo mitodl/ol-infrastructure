@@ -19,7 +19,9 @@ from typing import Any
 import pytest
 
 from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
+    _build_legacy_app_pipeline,
     build_app_pipeline,
+    pipeline_params,
 )
 
 APP = "micromasters"
@@ -59,9 +61,14 @@ def test_image_builds_output_oci_and_push_the_layout_directory(job_name):
 
 
 def test_legacy_rc_build_with_sourcemaps_outputs_oci():
-    """The legacy RC build outputs OCI too, even for an app with a Sentry upload."""
+    """The legacy RC build outputs OCI too, even for an app with a Sentry upload.
+
+    Built directly: the one app with a Sentry upload is on the release-resource
+    workflow, so build_app_pipeline no longer routes it to the legacy shape.
+    """
+    legacy = _build_legacy_app_pipeline(SOURCEMAPS_APP, pipeline_params[SOURCEMAPS_APP])
     job = _job(
-        build_app_pipeline(SOURCEMAPS_APP).model_dump_json(),
+        legacy.model_dump_json(),
         f"build-{SOURCEMAPS_APP}-image-from-release_candidate",
     )
     _assert_oci_output(*_build_and_puts(job, SOURCEMAPS_APP))

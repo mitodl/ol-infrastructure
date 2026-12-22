@@ -463,9 +463,8 @@ def get_deployment_overrides(env_prefix: str) -> ConfigDict:
         "PLATFORM_NAME": "MITx Residential",
         "PLATFORM_DESCRIPTION": "MITx Residential",
         "MITX_REDIRECT_ENABLED": False,
-        "EMAIL_HOST": "outgoing.mit.edu",
-        "EMAIL_PORT": 587,
-        "EMAIL_USE_TLS": True,
+        "AWS_SES_SEND_MESSAGE_TAGS": {f"edxapp-{env_prefix}": "true"},
+        "EMAIL_BACKEND": "django_ses.SESBackend",
         "COURSE_MODE_DEFAULTS": {
             "name": "Honor",
             "android_sku": None,

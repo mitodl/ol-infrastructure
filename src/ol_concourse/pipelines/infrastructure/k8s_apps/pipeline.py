@@ -276,7 +276,7 @@ pipeline_params = {
         app_name="mit-learn",
         build_target="production",
         refresh_stack=False,
-        description="Builds the MIT Learn Django/API backend image and deploys it to Kubernetes via Pulumi, following the legacy release-candidate/release-branch workflow.",
+        description="Builds the MIT Learn Django/API backend image and deploys it to Kubernetes via Pulumi, following the modernized GitHub Release/Deployment workflow.",
     ),
     "ocw-studio": AppPipelineParams(
         app_name="ocw-studio",

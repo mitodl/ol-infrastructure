@@ -19,7 +19,6 @@ SOPS_DIR = Path(__file__).parents[4] / "src/bridge/secrets/learn_ai"
 # The test cannot see the program: a key it starts adding fails the program's own
 # check, while one it stops adding stays here until someone removes it.
 PROGRAM_ADDED_KEYS = {
-    "POSTHOG_PERSONAL_API_KEY",
     "POSTHOG_PROJECT_API_KEY",
     "SENTRY_DSN",
 }

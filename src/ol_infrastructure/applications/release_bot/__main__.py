@@ -24,6 +24,7 @@ from pulumi import Config, export, log, runtime
 from bridge.secrets.sops import read_yaml_secrets
 from bridge.settings.apps import APPS
 from bridge.settings.apps import github_repo as app_github_repo
+from bridge.settings.apps import release_bot_name as app_release_bot_name
 from bridge.settings.apps import release_job_names as app_release_job_names
 from bridge.settings.apps import (
     release_resource_workflow as app_release_resource_workflow,
@@ -97,7 +98,10 @@ release_stuck_after_hours = bot_config.get("release_stuck_after_hours")
 # config override below still lets a specific stack diverge if it ever needs
 # to (e.g. testing against a fork).
 default_repos_config = {
-    app_name: {
+    # Keyed by the name the bot shows and accepts; "app" keeps the registry
+    # key, which names the pipeline's resources and release gate issues.
+    app_release_bot_name(app_name): {
+        "app": app_name,
         "pipeline": f"{app_name}-pipeline",
         "repo": app_github_repo(app_name),
         "branch": app_repo_main_branch(app_name),

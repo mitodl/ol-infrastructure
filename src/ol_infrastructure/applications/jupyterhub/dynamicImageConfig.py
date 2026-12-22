@@ -1,11 +1,25 @@
+import asyncio
 import json
 import os
+import time
+from collections import defaultdict, deque
 from urllib.parse import urlparse
 
+import jwt
 from jupyterhub.utils import get_accepted_mimetype
 from kubespawner import KubeSpawner
 from tmpauthenticator import TmpAuthenticateHandler, TmpAuthenticator
 from tornado import web
+
+ALLOW_IMAGE_OVERRIDE = os.environ["ALLOW_IMAGE_OVERRIDE"] == "true"
+
+# Every /hub/tmplogin mints a user and a pod. The gateway only lets in olapps
+# accounts, which anyone can register, so cap the users each account can mint.
+# The hub runs one replica, so an in-process count covers every request.
+TMPLOGIN_LIMIT = 20
+ONE_HOUR_SECONDS = 3600
+TMPLOGIN_WINDOW_SECONDS = ONE_HOUR_SECONDS
+tmplogins_by_account: defaultdict[str, deque[float]] = defaultdict(deque)
 
 GPU_NODE_AFFINITY_LIST = [
     {
@@ -100,15 +114,14 @@ class QueryStringKubeSpawner(KubeSpawner):
             # with query string meaning must be URL encoded i.e.
             # notebook=Assignment_2_Prediction_with_LogReg_%26_CART_%26_XGBoost.ipynb
             notebook = self.handler.get_query_argument("notebook", "")
-            tag = self.handler.get_query_argument("tag", "").lower()
-
-            # needs_gpu indicates whether the user wants a GPU-enabled environment
-            # Its only intended use is to request a GPU when authoring courses
-            needs_gpu = self.handler.get_query_argument("needs_gpu", default=False)
+            # tag references anything in the ECR registry, and needs_gpu puts
+            # the pod on a GPU node, so the Production learner hub ignores both.
+            tag = ""
+            needs_gpu = False
+            if ALLOW_IMAGE_OVERRIDE:
+                tag = self.handler.get_query_argument("tag", "").lower()
+                needs_gpu = self.handler.get_query_argument("needs_gpu", default=False)
             if course in KNOWN_COURSES or tag:
-                # Specifying tag will let you effectively
-                # reference anything in the ECR registry
-                # Is this an issue? If so, we should gate it to QA/CI envs or remove it.
                 self.image = (
                     image_base.format(tag) if tag else image_base.format(course)
                 )
@@ -182,7 +195,64 @@ class OrphanAwareTmpLoginHandler(TmpAuthenticateHandler):
         raise web.HTTPError(424, message)
 
 
+async def gateway_account(request):
+    """Return the email of the olapps account the gateway logged in.
+
+    The gateway forwards the session's access token on /hub/* routes.  Notebook
+    pods can reach the hub without the gateway, so the token's signature and
+    issuer are checked rather than trusted.  Email rather than sub: the
+    gateway's client (ol-mitlearn-client) leaves out the "basic" scope, which
+    adds sub.
+
+    :param request: The Tornado request.
+    :returns: The account's email, or None for a missing or invalid token.
+    :rtype: str | None
+    """
+    token = request.headers.get("X-Access-Token", "")
+    try:
+        # PyJWKClient fetches the keys with blocking I/O on a cache miss.
+        key = await asyncio.to_thread(olapps_jwks.get_signing_key_from_jwt, token)
+        claims = jwt.decode(
+            token,
+            key.key,
+            algorithms=["RS256"],
+            issuer=OLAPPS_ISSUER,
+            leeway=30,
+            options={"verify_aud": False},
+        )
+    except jwt.PyJWTError:
+        return None
+    email = claims.get("email")
+    return email if isinstance(email, str) and email else None
+
+
+def allow_tmplogin(account, now):
+    recent = tmplogins_by_account[account]
+    while recent and recent[0] <= now - TMPLOGIN_WINDOW_SECONDS:
+        recent.popleft()
+    if len(recent) >= TMPLOGIN_LIMIT:
+        return False
+    recent.append(now)
+    return True
+
+
 class OrphanAwareTmpAuthenticator(TmpAuthenticator):
+    async def authenticate(self, handler, data):
+        # Every route to a new user comes through here: /hub/tmplogin, and
+        # POST /hub/login, which TmpAuthenticator answers with a user too.
+        account = await gateway_account(handler.request)
+        if account is None:
+            raise web.HTTPError(403, "Open the notebook from your MIT Learn course.")
+        if not allow_tmplogin(account, time.monotonic()):
+            self.log.warning("tmplogin limit reached for %s", account)
+            raise web.HTTPError(
+                429, "Too many notebooks started from this account. Try again later."
+            )
+        user = await super().authenticate(handler, data)
+        # Nothing else ties a tmp user to the account that minted it.
+        self.log.info("tmp user %s minted for %s", user["name"], account)
+        return user
+
     def get_handlers(self, _app):
         # S108: a URL route, not a filesystem path.
         return [("/tmplogin", OrphanAwareTmpLoginHandler)]  # noqa: S108
@@ -192,6 +262,14 @@ class OrphanAwareTmpAuthenticator(TmpAuthenticator):
 # This file is shared with the shared-password authoring hub, so only the tmp
 # deployment (hub.config, loaded before extraConfig) gets the swap.
 if c.JupyterHub.authenticator_class == "tmp":  # ty: ignore[unresolved-reference]  # noqa: F821
+    OLAPPS_ISSUER = os.environ["OLAPPS_ISSUER"]
+    # An hour's cache rides out a short SSO outage; a token signed with a key
+    # the cache lacks (after a rotation) still triggers a refetch.
+    olapps_jwks = jwt.PyJWKClient(
+        f"{OLAPPS_ISSUER}/protocol/openid-connect/certs",
+        lifespan=ONE_HOUR_SECONDS,
+        timeout=5,
+    )
     c.JupyterHub.authenticator_class = OrphanAwareTmpAuthenticator  # ty: ignore[unresolved-reference]  # noqa: F821
 c.JupyterHub.spawner_class = QueryStringKubeSpawner  # ty: ignore[unresolved-reference]  # noqa: F821
 c.Authenticator.allow_all = True  # ty: ignore[unresolved-reference]  # noqa: F821

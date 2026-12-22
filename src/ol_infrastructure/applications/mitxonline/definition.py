@@ -445,6 +445,7 @@ def application_config(bindings: MitxonlineBindings) -> OLApplicationK8sConfig:
         manage_celery_autoscalers=cluster.autoscalers,
         manage_webapp_memory_vpa=cluster.autoscalers,
         manage_pod_monitor=cluster.pod_monitors,
+        webapp_ingress_config=cluster.webapp_ingress,
     )
 
 

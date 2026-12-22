@@ -321,6 +321,7 @@ def application_config(bindings: LearnAiBindings) -> OLApplicationK8sConfig:
         manage_celery_autoscalers=cluster.autoscalers,
         manage_webapp_memory_vpa=cluster.autoscalers,
         manage_pod_monitor=cluster.pod_monitors,
+        webapp_ingress_config=cluster.webapp_ingress,
     )
 
 
@@ -465,6 +466,12 @@ def _canvas_route(
                 config={
                     "header": "canvas_token",
                 },
+            ),
+            # key-auth accepts the key of any consumer in the cluster, e.g.
+            # Tika's. APISIX names this one "<namespace>_<name>".
+            OLApisixPluginConfig(
+                name="consumer-restriction",
+                config={"whitelist": [f"{NAMESPACE}_{CANVAS_AGENT_CONSUMER_NAME}"]},
             ),
         ],
         hosts=hosts,

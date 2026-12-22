@@ -1376,13 +1376,20 @@ async def test_ready_to_promote_writes_the_ops_label(repos, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _deployment(deployment_id: int, version: str, environment: str) -> dict[str, Any]:
+def _deployment(
+    deployment_id: int,
+    version: str,
+    environment: str,
+    deployed_at: datetime | None = None,
+) -> dict[str, Any]:
     return {
         "id": deployment_id,
         "version": version,
         "sha": "abc123",
         "environment": environment,
-        "deployed_at": datetime.now(tz=UTC),
+        # Well before any test's poller started, so a first observation seeds
+        # it, unless a test passes a time inside the restart window.
+        "deployed_at": deployed_at or datetime.now(tz=UTC) - timedelta(days=1),
         "url": "",
     }
 
@@ -1435,6 +1442,111 @@ async def test_first_poll_seeds_instead_of_announcing(repos, slack_app, monkeypa
     slack_app.client.chat_postMessage.assert_not_called()
     assert state.last_version[("my-app", "RC")] == "2026.9.2.1"
     assert state.last_version[("my-app", "Production")] == "2026.9.1.1"
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+@pytest.mark.parametrize(
+    "environment", [bot.github.RC_ENVIRONMENT, bot.github.PRODUCTION_ENVIRONMENT]
+)
+async def test_first_poll_announces_a_deploy_that_landed_just_before_the_restart(
+    repos, slack_app, monkeypatch, environment
+):
+    """A deploy between the old process's last poll and this one's first is news.
+
+    Regression: learn-frontend 2026.12.22.1 reached RC at 16:13:39Z and the
+    bot's replacement pod started at 16:14:54Z. The old pod polls every 120s
+    and had not polled since, and the new pod seeded the version on its first
+    poll, so nobody announced the release.
+    """
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                environment: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    environment,
+                    deployed_at=state.started_at - timedelta(seconds=75),
+                )
+            }
+        ),
+    )
+
+    await bot._announce_deployments(slack_app, repos, state)
+
+    slack_app.client.chat_postMessage.assert_called_once()
+    assert "2026.12.22.1" in slack_app.client.chat_postMessage.call_args.kwargs["text"]
+    assert state.last_version[("my-app", environment)] == "2026.12.22.1"
+
+    # Announced once: the next poll sees the same version.
+    await bot._announce_deployments(slack_app, repos, state)
+    slack_app.client.chat_postMessage.assert_called_once()
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+async def test_a_failed_post_on_a_recent_first_observation_is_retried(
+    repos, slack_app, monkeypatch
+):
+    """The retry restores `previous`, which is None on a first observation."""
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                bot.github.RC_ENVIRONMENT: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    "RC",
+                    deployed_at=state.started_at - timedelta(seconds=75),
+                )
+            }
+        ),
+    )
+    slack_app.client.chat_postMessage = AsyncMock(
+        side_effect=[RuntimeError("slack down"), None]
+    )
+
+    assert not await bot._announce_deployments(slack_app, repos, state)
+    assert state.last_version[("my-app", "RC")] is None
+
+    assert await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+    assert state.last_version[("my-app", "RC")] == "2026.12.22.1"
+
+    await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+async def test_first_poll_seeds_a_deploy_older_than_the_restart_window(
+    repos, slack_app, monkeypatch
+):
+    """Just outside the window, the previous process had time to announce it."""
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                bot.github.RC_ENVIRONMENT: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    "RC",
+                    deployed_at=state.started_at
+                    - bot._RESTART_ANNOUNCE_WINDOW
+                    - timedelta(seconds=1),
+                )
+            }
+        ),
+    )
+
+    await bot._announce_deployments(slack_app, repos, state)
+
+    slack_app.client.chat_postMessage.assert_not_called()
+    assert state.last_version[("my-app", "RC")] == "2026.12.22.1"
 
 
 async def test_new_rc_deployment_announces_version_and_release_issue(
@@ -5986,3 +6098,101 @@ async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
     (call,) = client.chat_postMessage.await_args_list
     assert "couldn't check it (403)" in call.kwargs["text"]
     resolve.assert_awaited_once_with(ANY, "devops-warnings")
+
+
+# ---------------------------------------------------------------------------
+# an app the bot knows by another name than its pipeline's
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def renamed_repos():
+    """Return an app Doof calls `learn-front` and its pipeline `my-app-nextjs`."""
+    return {
+        "learn-front": bot_config.AppConfig(
+            app="my-app-nextjs",
+            pipeline="my-app-nextjs-pipeline",
+            repo="mitodl/learn-front",
+            branch="main",
+            channel="C123",
+            release_workflow=True,
+        )
+    }
+
+
+@pytest.mark.parametrize("typed", ["learn-front", "my-app-nextjs"])
+async def test_a_renamed_app_answers_to_both_names_and_shows_its_bot_name(
+    typed, renamed_repos, slack, monkeypatch
+):
+    """Messages use the bot's name; Concourse still gets the pipeline's names."""
+    calls = []
+    monkeypatch.setattr(bot.github, "in_flight_release", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        bot.concourse,
+        "check_resource",
+        AsyncMock(side_effect=lambda p, r: calls.append(("check", p, r))),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=_record_trigger(calls))
+    )
+
+    bot._release_requesters.clear()
+
+    await bot._cmd_doof(
+        renamed_repos,
+        slack.ack,
+        slack.respond,
+        _command(f"release {typed}"),
+        {"user_id": "UDANA"},
+    )
+
+    assert calls == [
+        ("check", "my-app-nextjs-pipeline", "my-app-nextjs-release"),
+        ("trigger", "my-app-nextjs-pipeline", "build-my-app-nextjs-release-image"),
+    ]
+    assert "Release triggered for `learn-front`" in slack.said
+    # One app, one key: the ready-to-promote message finds its requester.
+    assert bot._release_requesters == {"learn-front": "UDANA"}
+    bot._release_requesters.clear()
+
+
+async def test_a_promote_button_posted_under_the_pipeline_name_still_works(
+    renamed_repos, promote_api
+):
+    """Buttons already in Slack carry the old name; clicking one must promote."""
+    say = AsyncMock()
+
+    await bot._handle_promote_button(
+        renamed_repos,
+        AsyncMock(),
+        _promote_body(app_name="my-app-nextjs"),
+        say,
+        AsyncMock(),
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    promote_api.check_resource.assert_awaited_once_with(
+        "my-app-nextjs-pipeline", "my-app-nextjs-release-gate"
+    )
+    assert "approved `learn-front`" in str(say.call_args.args[0])
+
+
+async def test_a_renamed_apps_gate_issues_keep_their_pipeline_titles(
+    renamed_repos, refusals
+):
+    """The pipeline titles gate issues by its own name, not the bot's."""
+    lookup, app = refusals
+    state = bot.ReleaseProgressState()
+    await bot._announce_refusals(app, renamed_repos, state)
+    lookup.return_value = [_refused_issue(title="Release my-app-nextjs 2026.9.5.1")]
+
+    await bot._announce_refusals(app, renamed_repos, state)
+
+    app.client.chat_postMessage.assert_awaited_once()
+    assert "`learn-front`" in app.client.chat_postMessage.call_args.kwargs["text"]
+
+
+def test_canonical_app_maps_a_pipeline_name_to_the_bots_name(renamed_repos):
+    assert bot_config.canonical_app(renamed_repos, "my-app-nextjs") == "learn-front"
+    assert bot_config.canonical_app(renamed_repos, "learn-front") == "learn-front"
+    assert bot_config.canonical_app(renamed_repos, "nope") == "nope"

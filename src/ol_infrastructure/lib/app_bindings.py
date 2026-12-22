@@ -18,6 +18,7 @@ from ol_infrastructure.components.services.apisix import (
 )
 from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryWorkerConfig,
+    OLApplicationK8sWebappIngressConfig,
 )
 
 
@@ -45,6 +46,9 @@ class ClusterCapabilities(BaseModel):
     vault_auth_name: str | None = None
     autoscalers: bool = True
     pod_monitors: bool = True
+    webapp_ingress: OLApplicationK8sWebappIngressConfig | None = (
+        OLApplicationK8sWebappIngressConfig()
+    )
 
 
 def validate_queue_sizing(

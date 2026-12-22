@@ -28,6 +28,9 @@ config:
     AI_MIT_CONTENTFILE_URL: "https://api.learn.mit.edu/api/v1/contentfiles/"
     AI_MIT_SEARCH_URL: "https://api.learn.mit.edu/api/v0/vector_learning_resources_search/"
     AI_PROMPT_CACHE_FUNCTION: "ai_chatbots.utils.get_django_cache"
+    # Internal note with the learner's MITx Online details on Contact us
+    # tickets (learn-ai#264, #276). Needs the LEARNER_API_* settings below.
+    AI_SUPPORT_LEARNER_NOTE: "true"
     # Support ticket routing (learn-ai#218). Off unless the
     # support_ticket_routing_enabled PostHog flag says on. If the flag
     # is missing or PostHog is unreachable, routing defaults off once

@@ -310,8 +310,6 @@ heroku_vars = {
     "OPEN_DISCUSSIONS_DB_CONN_MAX_AGE": "0",
     "OPEN_DISCUSSIONS_DB_DISABLE_SSL": "True",
     "OPEN_DISCUSSIONS_DEFAULT_SITE_KEY": "micromasters",
-    "OPEN_DISCUSSIONS_EMAIL_PORT": "587",
-    "OPEN_DISCUSSIONS_EMAIL_TLS": "True",
     "OPEN_DISCUSSIONS_FROM_EMAIL": "MIT ODL Discussions <odl-discussions-support@mit.edu>",
     "OPEN_DISCUSSIONS_FRONTPAGE_DIGEST_MAX_POSTS": "10",
     "OPEN_DISCUSSIONS_REDDIT_VALIDATE_SSL": "True",
@@ -347,10 +345,6 @@ secret_global_mailgun_api_key = vault.generic.get_secret_output(
     path="secret-global/mailgun",
     opts=InvokeOptions(parent=mit_open_vault_iam_role),
 )
-secret_operations_global_mit_smtp = vault.generic.get_secret_output(
-    path="secret-operations/global/mit-smtp",
-    opts=InvokeOptions(parent=mit_open_vault_iam_role),
-)
 # Previously a hard-coded/manually-populated Vault secret; now sourced from
 # the ol-infrastructure-sentry stack output.
 vault.generic.Secret(
@@ -378,7 +372,8 @@ secret_operations_env_mit_open_saml = vault.generic.get_secret_output(
     opts=InvokeOptions(parent=mit_open_vault_iam_role),
 )
 secret_operations_env_tika_access_token = vault.generic.get_secret_output(
-    path=f"secret-operations/{vault_env_path}/tika/access-token",
+    # The tika stack writes only this path; the env-scoped copies are stale.
+    path="secret-operations/tika/access-token",
     opts=InvokeOptions(parent=mit_open_vault_iam_role),
 )
 
@@ -494,15 +489,6 @@ sensitive_heroku_vars = {
     ),
     "OPENSEARCH_HTTP_AUTH": secret_mit_open_env_elasticsearch.data.apply(
         lambda data: "{}".format(data["http_auth"])
-    ),
-    "OPEN_DISCUSSIONS_EMAIL_HOST": secret_operations_global_mit_smtp.data.apply(
-        lambda data: "{}".format(data["relay_host"])
-    ),
-    "OPEN_DISCUSSIONS_EMAIL_PASSWORD": secret_operations_global_mit_smtp.data.apply(
-        lambda data: "{}".format(data["relay_password"])
-    ),
-    "OPEN_DISCUSSIONS_EMAIL_USER": secret_operations_global_mit_smtp.data.apply(
-        lambda data: "{}".format(data["relay_username"])
     ),
     "OPEN_DISCUSSIONS_JWT_SECRET": secret_mit_open_env_jwt_secret.data.apply(
         lambda data: "{}".format(data["value"])

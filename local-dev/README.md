@@ -47,7 +47,7 @@ This environment runs the MIT Learn application stack as Kubernetes workloads in
 | Grafana | `https://grafana.mit.test` | Logs from every service in the cluster (1-week retention) |
 | Qdrant dashboard | `https://qdrant.mit.test/dashboard` | Browse and query the vector collections (see [Inspect vectors](#inspect-vectors-qdrant-dashboard)) |
 | OCW theme dev server | `https://ocw-dev.learn.mit.test` | The ocw-hugo-themes dev server, run on your machine (see below) |
-| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A mit-learn worktree's frontend, served from a pod per slot (see [Serve a mit-learn worktree's frontend](#serve-a-mit-learn-worktrees-frontend)) |
+| Worktree frontend slots | `https://wt1.learn.mit.test` … `wt4` | A learn-frontend worktree, served from a pod per slot (see [Serve a learn-frontend worktree](#serve-a-learn-frontend-worktree)) |
 
 The main app hostnames mirror production with `mit.edu` swapped for `mit.test` (`learn.mit.edu` → `learn.mit.test`, `sso.ol.mit.edu` → `sso.ol.mit.test`), so URLs, CSRF cookies, and OIDC redirect URIs have the same shape as in deployed environments; Open edX, ocw-studio, and the local-only services use local names. `.test` is reserved (RFC 2606) and never resolves on the public internet, so a hostname missing from `/etc/hosts` fails to resolve rather than reaching someone else's server.
 
@@ -336,10 +336,10 @@ It starts a short-lived pod from the image of the app's running Deployment, copi
 
 Verified on macOS with OrbStack, running a mitxonline and a mit-learn suite at `-n 4` at the same time. The pods' memory limits (3Gi for mitxonline, 5Gi for mit-learn, plus 64Mi for Valkey) fit `-n 4`; with more workers pytest can be killed for memory, and the script says so. Linux and WSL2 are unverified.
 
-Frontend (jest) tests don't need the cluster at all — run them from your mit-learn checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
+Frontend (jest) tests don't need the cluster at all — run them from your learn-frontend checkout on the host, if you have its JS toolchain set up there (node + corepack + `yarn install`):
 
 ```bash
-cd ../mit-learn && yarn test useToggle   # the argument is a jest pattern
+cd ../learn-frontend && yarn test useToggle   # the argument is a jest pattern
 ```
 
 No host toolchain? The dev container has everything installed — run them there instead:
@@ -348,9 +348,9 @@ No host toolchain? The dev container has everything installed — run them there
 kubectl --context local-dev exec -it -n mit-learn deploy/mitlearn-nextjs -- sh -c 'cd /app && yarn test useToggle'
 ```
 
-### Serve a mit-learn worktree's frontend
+### Serve a learn-frontend worktree
 
-`learn.mit.test` serves the main checkout. To see a worktree's frontend, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a mit-learn worktree:
+`learn.mit.test` serves the main learn-frontend checkout. To see a worktree, against the same backend, serve it in one of four slots, `https://wt1.learn.mit.test` to `https://wt4.learn.mit.test`, by running `local-dev/scripts/frontend-slot.py` from a learn-frontend worktree:
 
 ```bash
 uv run ~/dev/ol-infrastructure/local-dev/scripts/frontend-slot.py list        # which worktree each slot serves
@@ -1661,7 +1661,7 @@ If `k3d-registry.localhost` has that address, run `docker stop k3d-registry.loca
 
 The Next.js build needs ~4 GB of memory. If it OOMs:
 - Increase the Docker VM memory allocation (see [Prerequisites](#prerequisites))
-- Or skip the build: with no `mit-learn` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image (and the published backend image) instead of building
+- Or skip the build: with no `learn-frontend` checkout next to `ol-infrastructure`, Tilt runs the published `mitodl/mit-learn-nextjs-app` image instead of building it (and with no `mit-learn` checkout, the published backend image)
 
 ### Image push retries forever on the last layer
 

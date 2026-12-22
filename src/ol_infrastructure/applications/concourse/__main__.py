@@ -44,6 +44,10 @@ from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.infrastructure.monitoring.s3_data_events import (
+    ARCHIVE_BUCKET_NAME,
+    TRAIL_NAME,
+)
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib import telemetry_archive
 from ol_infrastructure.lib.aws.ec2_helper import (
@@ -820,6 +824,22 @@ for worker_def in concourse_config.get_object("workers") or []:
                                 f"{service}:*" for service in boundary_other_services
                             ],
                             "Resource": "*",
+                        },
+                        # Without its bucket policy CloudTrail can't write S3
+                        # data events to the archive. The deny is here because
+                        # this role can edit its own attached policies. It does
+                        # not cover a role this one creates and assumes, since
+                        # new roles aren't required to carry a boundary.
+                        {
+                            "Effect": "Deny",
+                            "Action": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy"],
+                            "Resource": f"arn:aws:s3:::{ARCHIVE_BUCKET_NAME}",
+                        },
+                        # UpdateTrail can point the trail at another bucket.
+                        {
+                            "Effect": "Deny",
+                            "Action": "cloudtrail:UpdateTrail",
+                            "Resource": f"arn:aws:cloudtrail:*:*:trail/{TRAIL_NAME}",
                         },
                     ],
                 },

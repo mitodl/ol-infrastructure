@@ -151,6 +151,8 @@ def create(grafana_secrets: dict[str, Any], resource_opts: ResourceOptions) -> N
             # ahead of those rules being routed anywhere, so that promoting them
             # really is only a matter of adding a `severity` label.
             "matched_host",
+            # log_rules/exfil_dns.py aggregates by the domain looked up.
+            "domain",
             # Same reasoning for the CronJob staleness rules in
             # metric_rules/eks_general.py, which aggregate `max by (cluster,
             # namespace, cronjob)`. `job_name` above identifies an individual Job

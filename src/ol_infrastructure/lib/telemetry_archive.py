@@ -191,8 +191,9 @@ def _bounded_vector_sink(
             "password": f"${{{password_env}}}",
         },
         # The EC2 unit's ExecStartPre `vector validate` runs sink healthchecks;
-        # an unreachable archive must not keep Vector from starting.
-        "healthcheck": False,
+        # an unreachable archive must not keep Vector from starting. Vector 0.64
+        # rejects the bare boolean form.
+        "healthcheck": {"enabled": False},
         "buffer": {
             "type": "memory",
             "max_events": VECTOR_SINK_BUFFER_MAX_EVENTS,

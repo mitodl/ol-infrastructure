@@ -861,3 +861,90 @@ class TestOLBucketTransitionDefaultMinimumObjectSizeResource:
         return pulumi.Output.from_input(
             bucket_lifecycle.transition_default_minimum_object_size
         ).apply(check)
+
+
+LOCK_TEST_TAGS = {
+    "OU": "operations",
+    "Environment": "test",
+    "Application": "test-app",
+    "Owner": "test-owner",
+}
+
+
+class TestS3BucketConfigObjectLockValidation:
+    """Object Lock needs a retention period and enabled versioning."""
+
+    def test_lock_is_off_by_default(self):
+        config = S3BucketConfig(bucket_name="test-lock-default", tags=LOCK_TEST_TAGS)
+        assert config.object_lock_mode is None
+
+    def test_lock_needs_retention_days(self):
+        with pytest.raises(ValueError, match="object_lock_retention_days"):
+            S3BucketConfig(
+                bucket_name="test-lock-no-days",
+                versioning_enabled=True,
+                object_lock_mode="COMPLIANCE",
+                tags=LOCK_TEST_TAGS,
+            )
+
+    def test_retention_days_need_a_mode(self):
+        with pytest.raises(ValueError, match="needs object_lock_mode"):
+            S3BucketConfig(
+                bucket_name="test-lock-no-mode",
+                versioning_enabled=True,
+                object_lock_retention_days=30,
+                tags=LOCK_TEST_TAGS,
+            )
+
+    def test_lock_needs_versioning_enabled(self):
+        with pytest.raises(ValueError, match="versioning Enabled"):
+            S3BucketConfig(
+                bucket_name="test-lock-suspended",
+                versioning_status="Suspended",
+                object_lock_mode="GOVERNANCE",
+                object_lock_retention_days=30,
+                tags=LOCK_TEST_TAGS,
+            )
+
+
+class TestOLBucketObjectLockResource:
+    """OLBucket turns Object Lock on at creation only when asked."""
+
+    @pulumi.runtime.test
+    def test_no_lock_by_default(self):
+        bucket = OLBucket(
+            "test-no-lock",
+            config=S3BucketConfig(bucket_name="test-no-lock", tags=LOCK_TEST_TAGS),
+        )
+        assert bucket.bucket_object_lock is None
+
+        def check(enabled):
+            assert not enabled
+
+        return bucket.bucket_v2.object_lock_enabled.apply(check)
+
+    @pulumi.runtime.test
+    def test_lock_with_default_retention(self):
+        bucket = OLBucket(
+            "test-lock",
+            config=S3BucketConfig(
+                bucket_name="test-lock",
+                versioning_enabled=True,
+                object_lock_mode="COMPLIANCE",
+                object_lock_retention_days=400,
+                tags=LOCK_TEST_TAGS,
+            ),
+        )
+        lock = bucket.bucket_object_lock
+        assert lock is not None
+
+        def check(args):
+            enabled, rule = args
+            assert enabled is True
+            retention = rule["default_retention"]
+            assert retention["mode"] == "COMPLIANCE"
+            assert retention["days"] == 400
+
+        return pulumi.Output.all(bucket.bucket_v2.object_lock_enabled, lock.rule).apply(
+            check
+        )

@@ -54,6 +54,7 @@ from ol_infrastructure.components.services.vault import (
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
@@ -372,11 +373,9 @@ label_studio_release = kubernetes.helm.v3.Release(
                 "serviceAccount": {
                     "create": True,
                     "name": SERVICE_ACCOUNT_NAME,
-                    "annotations": {
-                        "eks.amazonaws.com/role-arn": (
-                            label_studio_auth_binding.irsa_role.arn
-                        ),
-                    },
+                    "annotations": irsa_service_account_annotations(
+                        label_studio_auth_binding.irsa_role.arn
+                    ),
                 },
                 # Exposed through the ApisixRoute below.
                 "ingress": {"enabled": False},

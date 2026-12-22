@@ -103,7 +103,7 @@ LOCAL_ENV_DEFAULTS = {
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
     "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
-    # The pair each deployed stack sets, plus mit-learn's worktree frontend
+    # The pair each deployed stack sets, plus the learn-frontend worktree
     # slots. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.
@@ -298,7 +298,10 @@ bindings = definition.MitxonlineBindings(
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
-        registry="direct", autoscalers=False, pod_monitors=False
+        registry="direct",
+        autoscalers=False,
+        pod_monitors=False,
+        webapp_ingress=None,
     ),
     image_repository=repository,
     min_replicas=1,

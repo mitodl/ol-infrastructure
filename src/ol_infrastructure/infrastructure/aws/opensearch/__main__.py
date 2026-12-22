@@ -57,6 +57,10 @@ availability_zone_count = min(cluster_size, 3)
 is_public_web = search_config.get_bool("public_web") or False
 is_secured_cluster = search_config.get_bool("secured_cluster") or False
 openai_connector_setup = search_config.get_bool("openai_connector_enabled") or False
+# For domains no application signs requests to, e.g. ones kept only until they
+# are retired.
+require_signed_requests = search_config.get_bool("require_signed_requests") or False
+current_identity = aws.get_caller_identity()
 
 # If there are additional_trusted_subnets specified,
 # verify they are from our VPCs and not the internet
@@ -217,7 +221,14 @@ search_domain_policy = aws.opensearch.DomainPolicy(
                 "Statement": [
                     {
                         "Effect": "Allow",
-                        "Principal": {"AWS": "*"},
+                        # Naming the account instead of "*" makes the domain
+                        # refuse unsigned requests. Only IAM principals in the
+                        # account whose own policy allows es:ESHttp* get in.
+                        "Principal": {
+                            "AWS": f"arn:aws:iam::{current_identity.account_id}:root"
+                            if require_signed_requests
+                            else "*"
+                        },
                         "Action": "es:ESHttp*",
                         "Resource": f"{arn}/*",
                     }
@@ -319,7 +330,6 @@ if openai_connector_setup:
         ),
     )
 
-    current_identity = aws.get_caller_identity()
     connector_management_role = aws.iam.Role(
         "opensearch-connector-management-role",
         assume_role_policy={

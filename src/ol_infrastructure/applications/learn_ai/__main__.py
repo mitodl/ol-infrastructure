@@ -35,7 +35,11 @@ from ol_infrastructure.applications.learn_ai.vault_secrets import (
 )
 from ol_infrastructure.applications.learn_ai.vcl import learn_ai_snippets
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
-from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.components.aws.eks import (
+    OLEKSTrustRole,
+    OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
+)
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services import appdb
 from ol_infrastructure.components.services.apisix import (
@@ -67,6 +71,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     default_psg_egress_args,
     get_default_psg_ingress_args,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
@@ -326,6 +331,7 @@ learn_ai_trust_role_config = OLEKSTrustRoleConfig(
     policy_operator="StringEquals",
     role_name="learn_ai",
     service_account_identifier=f"system:serviceaccount:{learn_ai_namespace}:{learn_ai_service_account_name}",
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 
@@ -345,9 +351,7 @@ learn_ai_service_account = kubernetes.core.v1.ServiceAccount(
         name=learn_ai_service_account_name,
         namespace=learn_ai_namespace,
         labels=k8s_global_labels,
-        annotations={
-            "eks.amazonaws.com/role-arn": learn_ai_trust_role.role.arn,
-        },
+        annotations=irsa_service_account_annotations(learn_ai_trust_role.role.arn),
     ),
     automount_service_account_token=False,
 )
@@ -499,7 +503,6 @@ if stack_info.env_suffix != "ci":
     learn_ai_vault_secrets.update(
         {
             "POSTHOG_PROJECT_API_KEY": mitlearn_posthog_secrets["project_api_key"],
-            "POSTHOG_PERSONAL_API_KEY": mitlearn_posthog_secrets["personal_api_key"],
         }
     )
 learn_ai_vault_mount = vault.Mount(

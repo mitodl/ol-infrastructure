@@ -13,7 +13,7 @@ Services account and one user-assigned managed identity:
 | mit-learn | `ol-openai-mitlearn-{env}` | `system:serviceaccount:mitlearn:mitlearn-app` |
 | learn-ai | `ol-openai-learn-ai-{env}` | `system:serviceaccount:learn-ai:learn-ai-admin` |
 | edxapp / mitxonline | `ol-openai-mitxonline-{env}` | `system:serviceaccount:mitxonline-openedx:mitxonline-edxapp-vault` |
-| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-user-code` |
+| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-ml` |
 
 Each account gets a deployment of `gpt-4o`, `gpt-5-mini`, `gpt-5.2`, `gpt-5.4`,
 `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-6-luna`, and `gpt-6-sol`. `gpt-5-mini` stands in for
@@ -160,8 +160,8 @@ Check current usage against them with `az cognitiveservices usage list -l eastus
 limit 10200 (2026-11-25). Microsoft does not document its capacity unit, but a
 deployment's `rateLimits` show 1 unit as 1 request and 1K tokens per minute, so the
 default of 5 allows 5 requests a minute. Production sets it to 4500 through
-`model_capacities`, and QA to 400 through `consumer_model_capacities`, for each of
-learn-ai and mitlearn. CI keeps 5.
+`model_capacities`, and QA to 400 through `consumer_model_capacities`, for each of learn-ai and mitlearn.
+
 
 Quota is pooled **per model and version, per deployment type** — not one pool shared by
 all models. These are `GlobalStandard` deployments, and [Microsoft's

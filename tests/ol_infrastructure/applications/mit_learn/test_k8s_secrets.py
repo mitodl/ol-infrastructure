@@ -6,6 +6,11 @@ described as data. It proves the description reproduces that file for each
 stack's shape; a difference here is a change to what deployed stacks get, so
 regenerate the fixture only on purpose. QA's ``secret-ops-sso-mitlearn-memory``
 entry was removed on purpose when mit-learn stopped writing learner memory.
+``POSTHOG_PERSONAL_API_KEY`` was removed on purpose: mit-learn never read it.
+The ``mitopen`` secret's ``restart_targets`` were added on purpose, so a rotated
+value in secret-mitlearn/secrets rolls the Deployments that read it.
+Every stack's ``secret-ops-mit-smtp-static-secret`` was removed on purpose: the
+shared mail login it held is disabled.
 """
 
 import json

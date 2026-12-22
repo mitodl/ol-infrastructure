@@ -21,6 +21,15 @@ from ol_infrastructure.applications.edxapp.config_builder import (
 from ol_infrastructure.components.aws.cache import OLAmazonCache
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
+# What the shared LMS celery worker consumes. high_mem is absent because it has a
+# dedicated worker. ora_workflow_update is where edx-platform routes the ORA
+# workflow tasks that the update_ora_workflows management command queues.
+LMS_DEFAULT_WORKER_CELERY_QUEUES = (
+    "edx.lms.core.default",
+    "edx.lms.core.high",
+    "edx.lms.core.ora_workflow_update",
+)
+
 # Served only by the dedicated CMS export celery worker (k8s_resources.py). Git
 # auto-exports and S3 course exports take tens of seconds to minutes, so on
 # edx.cms.core.default they held up Studio's short publish tasks.
@@ -785,6 +794,11 @@ def create_k8s_configmaps(  # noqa: PLR0915
         )
     )
 
+    # cms/envs/production.py routes block structure cache updates to an LMS
+    # queue, but only finds one if this YAML key names lms. It
+    # adds that queue to CMS CELERY_QUEUES, so every CMS worker needs --queues.
+    cms_general_config_content["ALTERNATE_WORKER_QUEUES"] = "lms"
+
     cms_general_config_content["FEATURES"] = cms_features
 
     cms_general_config_map = kubernetes.core.v1.ConfigMap(
@@ -842,7 +856,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
         "ACE_ENABLED_POLICIES": ["bulk_email_optout"],
         "ACE_ROUTING_KEY": "edx.lms.core.default",
         "ADMIN": ["MITx Stacktrace Recipients", "cuddle-bunnies@mit.edu"],
-        "API_ACCESS_FROM_EMAIL": "api-requests@example.com",
+        "API_ACCESS_FROM_EMAIL": edxapp_config.require("sender_email_address"),
         "API_ACCESS_MANAGER_EMAIL": "api-access@example.com",
         "API_DOCUMENTATION_URL": "http://course-catalog-api-guide.readthedocs.io/en/latest/",
         "AUDIT_CERT_CUTOFF_DATE": None,
@@ -859,6 +873,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
         "GOOGLE_ANALYTICS_TRACKING_ID": "",
         "GOOGLE_SITE_VERIFICATION_ID": "",
         "HTTPS": "on",
+        "LMS_COMM_DEFAULT_FROM_EMAIL": edxapp_config.require("sender_email_address"),
         "LTI_AGGREGATE_SCORE_PASSBACK_DELAY": 60,
         "LTI_USER_EMAIL_DOMAIN": "lti.example.com",
         "MAILCHIMP_NEW_USER_LIST_ID": None,

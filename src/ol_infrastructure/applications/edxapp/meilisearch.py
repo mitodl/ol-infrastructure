@@ -321,6 +321,48 @@ def create_meilisearch_resources(
         },
     )
 
+    # The CI clusters run no metrics collector, so there is nothing to scrape it.
+    scrape_metrics = stack_info.env_suffix != "ci"
+    if scrape_metrics:
+        # Alloy resolves the ServiceMonitor's bearer token itself, and its
+        # cluster-wide role has no access to Secrets (substructure/aws/eks/grafana.py).
+        scrape_role = kubernetes.rbac.v1.Role(
+            f"ol-{stack_info.env_prefix}-edxapp-meilisearch-scrape-role-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name="meilisearch-metrics-scrape",
+                namespace=namespace,
+                labels=k8s_global_labels,
+            ),
+            rules=[
+                kubernetes.rbac.v1.PolicyRuleArgs(
+                    api_groups=[""],
+                    resources=["secrets"],
+                    resource_names=[master_key_secret_name],
+                    verbs=["get"],
+                )
+            ],
+        )
+        kubernetes.rbac.v1.RoleBinding(
+            f"ol-{stack_info.env_prefix}-edxapp-meilisearch-scrape-role-binding-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name="meilisearch-metrics-scrape",
+                namespace=namespace,
+                labels=k8s_global_labels,
+            ),
+            role_ref=kubernetes.rbac.v1.RoleRefArgs(
+                api_group="rbac.authorization.k8s.io",
+                kind="Role",
+                name=scrape_role.metadata.name,
+            ),
+            subjects=[
+                kubernetes.rbac.v1.SubjectArgs(
+                    kind="ServiceAccount",
+                    name="grafana-k8s-monitoring-alloy-metrics",
+                    namespace="grafana",
+                )
+            ],
+        )
+
     meilisearch_values: dict[str, Any] = {
         "auth": {
             "existingMasterKeySecret": master_key_secret_name,
@@ -365,10 +407,9 @@ def create_meilisearch_resources(
             ).hexdigest(),
         },
         # Enabling this also sets MEILI_EXPERIMENTAL_ENABLE_METRICS in the chart's
-        # ConfigMap. /metrics needs a key, hence the Secret above. The CI clusters
-        # run no metrics collector, so there is nothing to scrape it there.
+        # ConfigMap. /metrics needs a key, hence the Secret above.
         "serviceMonitor": {
-            "enabled": stack_info.env_suffix != "ci",
+            "enabled": scrape_metrics,
             # Same discovery label as the dagster and clickhouse ServiceMonitors
             "additionalLabels": {"release": "prometheus"},
         },

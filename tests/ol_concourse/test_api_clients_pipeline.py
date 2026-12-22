@@ -228,8 +228,8 @@ def test_a_prerelease_commits_nothing_and_publishes_under_next(variant):
 
 
 def test_the_tag_variants_are_the_release_resource_apps():
-    assert TAG_VARIANTS == ["ol-analytics-api", "mitxonline"]
-    assert BRANCH_VARIANTS == ["mit-learn"]
+    assert TAG_VARIANTS == ["ol-analytics-api", "mit-learn", "mitxonline"]
+    assert BRANCH_VARIANTS == []
 
 
 def test_the_production_tag_regex_matches_only_promoted_releases():

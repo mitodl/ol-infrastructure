@@ -190,21 +190,21 @@ and then the same services are declared in `enabled_services` so they stay
 enabled and the fact is recorded. Add to that list whenever a new managed
 resource type brings its own API.
 
-The automation account's own project roles are bootstrap too. They are granted
-by a project Owner, never by the stack, so the account cannot widen its own
-access through a config change. `pulumi-gcp@mitol01` needs
+Most of the automation account's own project roles are bootstrap too, granted
+by a project Owner. The stack grants the account two more through
+`project_roles`: `recaptchaenterprise.admin` for `recaptcha_keys` and
+`logging.configWriter` for `audit_logs`. It can do that because it holds
+`resourcemanager.projectIamAdmin`, so the account can widen its own access.
+`pulumi-gcp@mitol01` needs
 `iam.serviceAccountAdmin`, `resourcemanager.projectIamAdmin`,
 `serviceusage.apiKeysAdmin` and `serviceusage.serviceUsageAdmin` (granted
 before the stack existed), plus `iam.workloadIdentityPoolAdmin` once a project
-declares `workload_identity_pools` and `recaptchaenterprise.admin` once it
-declares `recaptcha_keys`:
+declares `workload_identity_pools`:
 
 ```bash
-for role in roles/iam.workloadIdentityPoolAdmin roles/recaptchaenterprise.admin; do
-  gcloud projects add-iam-policy-binding mitol01 \
-    --member=serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com \
-    --role="$role" --condition=None
-done
+gcloud projects add-iam-policy-binding mitol01 \
+  --member=serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com \
+  --role=roles/iam.workloadIdentityPoolAdmin --condition=None
 ```
 
 Note this is invisible from `gcloud`: `gcloud services api-keys list` succeeds
@@ -271,6 +271,30 @@ UUID, so reading the wrong one appears to work right up until it doesn't.
 `restrictions` is mandatory on every API key. The component refuses an
 unrestricted one rather than accepting the estate's current default of no
 restriction at all.
+
+### Audit logs
+
+`audit_logs` turns on Data Access audit logs for the services it lists and
+copies every audit log in the project to the `audit-logs` log bucket, kept for
+`retention_days`. The bucket is not locked, so anyone who can act as
+`pulumi-gcp@mitol01` can still delete it. To read a token exchange or a Vertex AI call:
+
+```bash
+gcloud logging read 'logName:"cloudaudit.googleapis.com%2Fdata_access"' \
+  --project mitol01 --location global --bucket audit-logs --view _AllLogs \
+  --freshness 1d
+```
+
+Google does not log a token exchange that fails because the token or request
+was invalid.
+
+Applying this replaces any audit config a listed service already has. A preview
+doesn't show that, with or without `--refresh`, because the existing config isn't
+in the stack's state. Before adding a service, look for one:
+
+```bash
+gcloud projects get-iam-policy mitol01 --format='yaml(auditConfigs)'
+```
 
 ## Credentials
 
@@ -355,6 +379,17 @@ projected Kubernetes token, so there is no key material at rest.
   Principals are pool-scoped, and every cluster issues the same `sub` for the
   same namespace and service account, so without the prefix a grant meant for
   production would also admit CI.
+- Each provider lists `allowed_subjects`, which becomes its attribute
+  condition (`assertion.sub in [...]`). A token for any other service account
+  on the cluster is refused at the exchange, so it cannot reach a grant made to
+  the whole pool either. Add a subject here before binding it below; the
+  stack refuses a binding to a subject its provider does not allow.
+  Attribute conditions see only the token's claims, so they cannot restrict
+  where an exchange comes from: a stolen token for an allowed subject still
+  works until it expires.
+- `disabled: true` refuses every exchange through a provider and keeps its
+  config. `data-production` is disabled after the December 2026 data platform
+  compromise until Dagster is restored.
 - Grant `roles/iam.workloadIdentityUser` on a Google service account to
   `principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/<provider_id>::system:serviceaccount:<namespace>:<name>`.
 - The pod projects a token whose audience is
@@ -520,8 +555,8 @@ and `search_console_api` in ol-data-platform's `src/ol_dlt/ol_dlt/sources/`)
 copy them into the lake. A fourth, `ga4_api`, reads GA4 history from the Data
 API for MIT Learn and for OCW, which has no export (step 4). This stack enables the BigQuery, BigQuery Storage,
 Search Console and GA4 Data and Admin APIs, creates `dagster-loading-production` and
-`dagster-loading-qa` (federated from the data clusters' `dagster-user-code`
-service account, like `dagster-ml-*`), and grants Search Console's export
+`dagster-loading-qa` (federated from the data clusters' `dagster-data-loading`
+service account), and grants Search Console's export
 account the roles its setup asks for. The links themselves are made by hand,
 after this stack is deployed, by people who hold the Google-side roles:
 

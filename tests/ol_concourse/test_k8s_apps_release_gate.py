@@ -99,9 +99,9 @@ def test_assertion_reads_the_ol_infra_commit_the_job_deploys():
     assert f"ol-infra-{APP}-revision" in {i["name"] for i in task["config"]["inputs"]}
 
 
-def test_legacy_pipelines_are_untouched():
+def test_legacy_pipelines_are_untouched(legacy_app):
     """Legacy pipelines have no release gate, so they get no check."""
-    pipeline = json.loads(build_app_pipeline("mit-learn").model_dump_json())
+    pipeline = json.loads(build_app_pipeline(legacy_app).model_dump_json())
     assert ASSERT_GATE_TASK_NAME not in json.dumps(pipeline)
 
 

@@ -33,10 +33,6 @@ path "secret-operations/mailgun" {
   capabilities = ["read"]
 }
 
-path "secret-operations/mit-smtp" {
-  capabilities = ["read"]
-}
-
 # vault-secrets-operator is a little more particular about
 # managing its own leases, give it the permissions it needs
 # for dynamic secret renewals / revocation without giving

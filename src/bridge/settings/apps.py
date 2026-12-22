@@ -54,10 +54,10 @@ class AppRegistration:
         ahead of the first ``## `` line, which in a file managed by another
         tool lands between that tool's anchor and its heading and duplicates
         the release. ``ol-analytics-api`` does this -- scriv collects
-        hand-written fragments during the version bump. An app that shares a
-        repo with another registered app (``mit-learn-nextjs``) must also set
-        it False until the two have separate changelogs, or both flows would
-        write the one file.
+        hand-written fragments during the version bump. Two registered apps
+        sharing one repo would also have to set it False, or both flows would
+        write the one file; none does since mit-learn-nextjs moved to
+        ``mitodl/learn-frontend``.
     :param release_kind: What a release of this app ships. ``"k8s"`` builds a
         container image and deploys it with the app's Pulumi stacks. ``"tag"``
         deploys nothing: its consumers check the repository out at a tag. RC
@@ -66,6 +66,13 @@ class AppRegistration:
         creates (ocw-hugo-themes and ocw-hugo-projects, read by ocw-studio's
         site pipelines). The two kinds have different pipelines and job names;
         the release bot reads the names from here.
+    :param release_bot_name: The name the release bot uses for this app: in
+        every Slack message and as the ``<app>`` of a ``/doof`` command. Only
+        set it when the people releasing the app know it by another name than
+        its registry key (``mit-learn-nextjs`` is the ``learn-frontend``
+        repository). The registry key still names everything the pipeline
+        creates -- the Concourse pipeline, its jobs and resources, and the
+        release gate issue titles -- and Doof keeps accepting it in commands.
     """
 
     github_repo: str | None = None
@@ -74,6 +81,7 @@ class AppRegistration:
     release_resource_workflow: bool = False
     release_changelog: bool = True
     release_kind: Literal["k8s", "tag"] = "k8s"
+    release_bot_name: str | None = None
 
 
 APPS: dict[str, AppRegistration] = {
@@ -85,15 +93,18 @@ APPS: dict[str, AppRegistration] = {
         slack_channel="product-micromasters",
         release_resource_workflow=True,
     ),
-    "mit-learn": AppRegistration(slack_channel="product-mit-learn"),
-    # mit-learn-nextjs shares mit-learn's repo *and* Slack channel -- they are
-    # independently versioned pipelines/release issues (different issue_prefix,
-    # different checklists) that both draw from the same commit history, so
-    # the same channel will see two separate "ready to promote" notifications
-    # for a change that touches both frontend and backend. Not reconciled
-    # into a single release flow here; flagging as a known wrinkle.
+    "mit-learn": AppRegistration(
+        slack_channel="product-mit-learn", release_resource_workflow=True
+    ),
+    # The MIT Learn frontend, split out of mit-learn into its own repository
+    # (https://github.com/mitodl/hq/discussions/14733). It keeps mit-learn's
+    # Slack channel; the release bot names the app in every message, by its
+    # repository's name.
     "mit-learn-nextjs": AppRegistration(
-        github_repo="mitodl/mit-learn", slack_channel="product-mit-learn"
+        github_repo="mitodl/learn-frontend",
+        slack_channel="product-mit-learn",
+        release_resource_workflow=True,
+        release_bot_name="learn-frontend",
     ),
     "mitxonline": AppRegistration(
         slack_channel="product-mitx-online", release_resource_workflow=True
@@ -169,6 +180,12 @@ def release_kind(app_name: str) -> Literal["k8s", "tag"]:
     return entry.release_kind if entry else "k8s"
 
 
+def release_bot_name(app_name: str) -> str:
+    """Return the name the release bot uses for the given app; see AppRegistration."""
+    entry = APPS.get(app_name)
+    return entry.release_bot_name or app_name if entry else app_name
+
+
 #: Production tags of a tag-only release are this prefix plus the version.
 PRODUCTION_TAG_PREFIX = "production/"
 
@@ -233,8 +250,9 @@ def release_workflow_repos() -> frozenset[str]:
     is deliberate and it over-grants on purpose (decision: Tobias, 2026-09-01). The
     actual opt-in is ``AppRegistration.release_resource_workflow`` above, which
     defaults to ``False`` and is set only on the apps already migrated -- so the
-    consumer below also grants a bypass on legacy apps such as ``mit-learn``, for an
-    App that does not yet finish their releases.
+    consumer below also grants a bypass on any legacy app registered here, for an
+    App that does not yet finish its releases. Since mit-learn flipped, every
+    registered app has opted in, so the two sets are the same.
 
     The trade is pre-provisioning against a rollout that would otherwise need a
     GitHub ruleset edit interleaved with every pipeline flip -- and that edit is the
@@ -248,8 +266,8 @@ def release_workflow_repos() -> frozenset[str]:
     installed on. Narrow this to opted-in apps once the rollout finishes -- by then
     the two sets are the same and the over-grant is free to drop.
 
-    Deduplicated, because two app entries can share one repo -- ``mit-learn`` and
-    ``mit-learn-nextjs`` are independently versioned pipelines over the same
-    ``mitodl/mit-learn`` history.
+    Deduplicated, because two app entries could share one repo, as ``mit-learn``
+    and ``mit-learn-nextjs`` did until the frontend moved to
+    ``mitodl/learn-frontend``.
     """
     return frozenset(github_repo(app_name) for app_name in APPS)

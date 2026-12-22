@@ -13,8 +13,9 @@ No realm role maps to Admin; admins come from initialAdmins.  The claim
 replaces the roles a user holds at login, and the team-keycloak-sync job
 applies the same mapping every hour, so roles assigned in the UI to anyone but
 an admin or a user with no Keycloak account do not survive the next run.  On
-top of their own roles every user inherits DataConsumer and OrganizationPolicy
-from the Organization team, and a team's members inherit its defaultRoles.
+top of their own roles every user inherits the DataConsumer role and the
+ORGANIZATION_POLICIES below from the Organization team, and a team's members
+inherit its defaultRoles.
 
 DataEngineer and DataContributor are the custom roles the claim names.  They
 grant only what DataConsumer does not: DataConsumer already lets everyone
@@ -47,6 +48,50 @@ _DATA_ASSET_RESOURCES: list[str] = [
     "table",
     "topic",
 ]
+
+# Entity types that hold a connection: credentials and a host the ingestion
+# pods reach.
+_SERVICE_RESOURCES: list[str] = [
+    "apiService",
+    "dashboardService",
+    "databaseService",
+    "driveService",
+    "llmService",
+    "mcpService",
+    "messagingService",
+    "metadataService",
+    "mlmodelService",
+    "pipelineService",
+    "searchService",
+    "securityService",
+    "storageService",
+]
+
+# The roles OpenMetadata 2.1.2 seeds for bots (json/data/role/*Bot*Role.json).
+# Bots skip their own teams' policies, but when a team owns the resource the
+# server still applies that team's deny rules, up through Organization, to any
+# caller outside the team (SubjectContext.getPolicies), bots included. No rule
+# function tests whether the caller is a bot (isBotUser() tests the resource),
+# and the seeded bots carry only their own role, so name them all. The bots
+# this repo creates get DefaultBotRole from the server. A bot role added
+# upstream fails closed: that bot gets 403 on team-owned resources.
+_BOT_ROLES: list[str] = [
+    "ApplicationBotImpersonationRole",
+    "ApplicationBotRole",
+    "AutoClassificationBotRole",
+    "BotImpersonationRole",
+    "BotNonAdminImpersonationRole",
+    "DataQualityBotRole",
+    "DefaultBotRole",
+    "GovernanceBotRole",
+    "IngestionBotRole",
+    "LineageBotRole",
+    "ProfilerBotRole",
+    "QualityBotRole",
+    "ScimBotRole",
+    "UsageBotRole",
+]
+_NOT_A_BOT = "!hasAnyRole({})".format(", ".join(f"'{role}'" for role in _BOT_ROLES))
 
 POLICIES: list[OpenMetadataPolicySpec] = [
     # The default policies give everyone ViewAll on every resource, and an
@@ -81,6 +126,93 @@ POLICIES: list[OpenMetadataPolicySpec] = [
                 effect="deny",
                 resources=["eventsubscription"],
                 operations=["All"],
+            ),
+        ],
+    ),
+    # A test-connection workflow, an ingestion pipeline or an app run is a pod,
+    # under the ingestion service account and its IRSA role, that connects to
+    # whatever host its config names. Trigger authorizes a test connection with
+    # EditAll on the named service (WorkflowResource.authorizeTestConnection),
+    # and OrganizationPolicy's isOwner() rule grants All on anything a user's team
+    # owns, including a new pipeline, whose create inherits its service's owners
+    # (CreateResourceContext.getOwners). So team ownership of a service was
+    # enough to write a pipeline and run it. Workflows, services, apps and bots
+    # have no parent, so creating them is already admin-only; the rules keep it
+    # so if ownership or the defaults change.
+    #
+    # In a deny, EditAll matches every Edit operation, so non-admins also lose
+    # description, tag and owner edits on services and pipelines, and enabling
+    # or disabling a pipeline. A connection PATCH is authorized as EditAll, so
+    # there is no narrower rule. Stewards keep Trigger, which runs a pipeline or
+    # app as an admin defined it.
+    OpenMetadataPolicySpec(
+        name="AdminOnlyConnectionsPolicy",
+        display_name="Admin Only Connections Policy",
+        description=(
+            "Leaves services, ingestion pipeline definitions, apps, automation "
+            "workflows and bots to admins, because each runs a pod that "
+            "connects wherever its config points."
+        ),
+        rules=[
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Workflows",
+                description=(
+                    "Deny every operation on automation workflows such as test "
+                    "connections."
+                ),
+                effect="deny",
+                condition=_NOT_A_BOT,
+                resources=["workflow"],
+                operations=["All"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Bots",
+                description=(
+                    "Deny every operation on bots. Their tokens are authorized "
+                    "on the bot's user, which only admins can edit."
+                ),
+                effect="deny",
+                condition=_NOT_A_BOT,
+                resources=["bot"],
+                operations=["All"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Services",
+                description="Deny creating, changing or deleting a service.",
+                effect="deny",
+                condition=_NOT_A_BOT,
+                resources=_SERVICE_RESOURCES,
+                operations=["Create", "Delete", "EditAll"],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-IngestionPipelines",
+                description=(
+                    "Deny creating, changing, deploying or deleting an ingestion "
+                    "pipeline."
+                ),
+                effect="deny",
+                condition=_NOT_A_BOT,
+                resources=["ingestionPipeline"],
+                # An Automator pipeline is created with its own operation
+                # (IngestionPipelineResource.getOperationForPipelineType).
+                operations=[
+                    "BulkCreate",
+                    "Create",
+                    "CreateIngestionPipelineAutomator",
+                    "Delete",
+                    "Deploy",
+                    "EditAll",
+                ],
+            ),
+            OpenMetadataPolicyRule(
+                name="AdminOnlyConnectionsPolicy-Apps",
+                description=(
+                    "Deny installing, configuring, deploying or removing an app."
+                ),
+                effect="deny",
+                condition=_NOT_A_BOT,
+                resources=["app"],
+                operations=["Create", "Delete", "Deploy", "EditAll"],
             ),
         ],
     ),
@@ -387,7 +519,11 @@ ROLES: list[OpenMetadataRoleSpec] = [
 
 # Every user inherits the Organization team's policies.  OrganizationPolicy is
 # the one the server seeds there (owner-based edit rights); it stays.
-ORGANIZATION_POLICIES: list[str] = ["HideAlertDestinationsPolicy", "OrganizationPolicy"]
+ORGANIZATION_POLICIES: list[str] = [
+    "AdminOnlyConnectionsPolicy",
+    "HideAlertDestinationsPolicy",
+    "OrganizationPolicy",
+]
 
 # Each is a Group (the only team type that can own assets and hold users) under
 # Organization.  Asset ownership and alert routing refer to these names, so

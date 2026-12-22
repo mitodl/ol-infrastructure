@@ -36,6 +36,9 @@ config:
     # Reads support replies the phrase lists miss (learn-ai#209). QA only until
     # an off-list reply is checked in Opik here.
     AI_SUPPORT_DECISION_MODEL: "azure-decision:Decision-1.1"
+    # Internal note with the learner's MITx Online details on Contact us
+    # tickets (learn-ai#264, #276). Needs the LEARNER_API_* settings below.
+    AI_SUPPORT_LEARNER_NOTE: "true"
     # Support ticket routing (learn-ai#218). Off unless the
     # support_ticket_routing_enabled PostHog flag says on. If the flag
     # is missing or PostHog is unreachable, routing defaults off once

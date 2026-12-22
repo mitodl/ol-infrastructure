@@ -1,8 +1,9 @@
 """Keycloak side of the OpenMetadata team membership sync.
 
 The om-ingest-team-keycloak-sync CronOMJob (substructure/open_metadata) mirrors
-each OpenMetadata team into a child of the group declared here. The children
-and their members are written by that job, not by Pulumi.
+each OpenMetadata team into a child of the group declared here. Pulumi owns the
+groups, one per team in ``access_control.TEAMS``; the job writes only their
+members.
 
 These groups are separate from the client roles on ``ol-open_metadata-client``,
 which feed OpenMetadata's ``roles`` claim. Nothing here maps a role to a group,
@@ -10,15 +11,20 @@ so membership grants no access until a consumer is wired to it.
 """
 
 import json
+from collections.abc import Mapping
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import InvokeOptions, Output, ResourceOptions
 
+from ol_infrastructure.substructure.keycloak.admin_permissions import (
+    create_service_account_policy,
+)
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
 )
+from ol_infrastructure.substructure.open_metadata.access_control import TEAMS
 
 REALM_NAME = "ol-data-platform"
 
@@ -27,12 +33,18 @@ def create_openmetadata_team_sync_resources(
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
     realm: keycloak.Realm,
+    *,
+    enabled: bool,
+    existing_team_group_ids: Mapping[str, str],
 ) -> None:
-    """Declare the parent group, the sync job's client, and its Vault secret.
+    """Declare the team groups, the sync job's client and grants, and its secret.
 
     :param keycloak_provider: Provider for the Keycloak instance.
     :param keycloak_url: Base URL of the Keycloak instance.
-    :param realm: The ``ol-data-platform`` realm.
+    :param realm: The ``ol-data-platform`` realm, with admin permissions enabled.
+    :param enabled: Whether the sync job's client may authenticate.
+    :param existing_team_group_ids: Ids of team groups that already exist in
+        Keycloak, by team name, to import instead of create.
     """
     resource_options = ResourceOptions(provider=keycloak_provider)
 
@@ -43,14 +55,42 @@ def create_openmetadata_team_sync_resources(
         opts=resource_options,
     )
 
+    # Declared here rather than created by the job, because a fine-grained
+    # permission names its groups by id and does not reach a group's children
+    # (GroupPermissionsV2 evaluates only the group asked about), so a group the
+    # job made at run time could not be covered without granting every group in
+    # the realm. The job created them before that, so a stack whose realm still
+    # has them lists their ids in config and adopts them with their members.
+    # Attributes are left to Keycloak: the Production realm's SCIM extension
+    # stamps a meta.created attribute on each group.
+    team_groups = [
+        keycloak.Group(
+            f"ol-data-platform-openmetadata-team-{team.name}-group",
+            realm_id=realm.id,
+            parent_id=parent_group.id,
+            name=team.name,
+            opts=resource_options.merge(
+                ResourceOptions(
+                    ignore_changes=["attributes"],
+                    import_=(
+                        f"{REALM_NAME}/{existing_team_group_ids[team.name]}"
+                        if team.name in existing_team_group_ids
+                        else None
+                    ),
+                )
+            ),
+        )
+        for team in TEAMS
+    ]
+
     # Client-credentials only: no human logs in as this, so there is no redirect
-    # URI and a leaked secret buys only what the role below grants.
+    # URI and a leaked secret buys only what the grants below allow.
     sync_client = keycloak.openid.Client(
         "ol-data-platform-openmetadata-team-sync-client",
         name="ol-data-platform-openmetadata-team-sync-client",
         realm_id=realm.id,
         client_id="ol-openmetadata-team-sync",
-        enabled=True,
+        enabled=enabled,
         access_type="CONFIDENTIAL",
         service_accounts_enabled=True,
         standard_flow_enabled=False,
@@ -69,32 +109,69 @@ def create_openmetadata_team_sync_resources(
         opts=resource_options,
     )
 
-    # manage-users is the one realm-management role that allows creating
-    # groups and changing membership, and in Keycloak 26 it also covers
-    # viewing users and groups, so view-users and query-groups would add
-    # nothing. It is realm-wide: it can edit any user in the realm. The same
-    # job's role half reads each user's effective realm roles, which needs only
-    # view on the user, so this covers it too.
+    # view-users covers every read the job makes: listing users and the team
+    # groups' children and members, and each user's effective realm roles
+    # (UserResource.getRoleMappings checks view on the user). It is read-only.
+    # The job used to hold manage-users, which also lets its holder map any
+    # non-admin realm role to any user (RolePermissionsV2.canMapRole), so this
+    # client's secret alone could grant ol-platform-admin.
     realm_management_client = keycloak.openid.get_client(
         realm_id=REALM_NAME,
         client_id="realm-management",
         opts=InvokeOptions(provider=keycloak_provider),
     )
-    keycloak.openid.ClientServiceAccountRole(
-        "ol-openmetadata-team-sync-service-account-manage-users",
+    view_users_role = keycloak.openid.ClientServiceAccountRole(
+        "ol-openmetadata-team-sync-service-account-view-users",
         realm_id=realm.id,
         service_account_user_id=sync_client.service_account_user_id,
         client_id=realm_management_client.id,
-        role="manage-users",
+        role="view-users",
         opts=resource_options,
     )
+
+    # Adding or removing a member needs manage-group-membership on the user and
+    # manage-membership on the group (UserResource.joinGroup and
+    # removeMembership check both), so the user grant alone reaches no group.
+    # Neither scope maps roles.
+    sync_policy = create_service_account_policy(
+        "ol-openmetadata-team-sync-admin-policy",
+        keycloak_provider=keycloak_provider,
+        realm_name=REALM_NAME,
+        realm=realm,
+        client=sync_client,
+        policy_name="ol-openmetadata-team-sync-service-account",
+        description="The OpenMetadata team sync job's service account",
+        lookup_depends_on=[view_users_role],
+    )
+    keycloak.UsersAdminPermissions(
+        "ol-openmetadata-team-sync-users-permission",
+        realm_id=realm.id,
+        name="ol-openmetadata-team-sync-user-group-membership",
+        description="Lets the OpenMetadata team sync change users' group membership",
+        scopes=["manage-group-membership"],
+        policies=[sync_policy.id],
+        opts=resource_options,
+    )
+    # An empty group list would make this permission cover every group in the
+    # realm.
+    if team_groups:
+        keycloak.GroupAdminPermissions(
+            "ol-openmetadata-team-sync-groups-permission",
+            realm_id=realm.id,
+            name="ol-openmetadata-team-sync-team-membership",
+            description="Lets the OpenMetadata team sync add and remove team members",
+            group_ids=[group.id for group in team_groups],
+            scopes=["manage-membership"],
+            policies=[sync_policy.id],
+            opts=resource_options,
+        )
 
     # Read by the open_metadata application stack into the om-team-keycloak-sync
     # Kubernetes secret. Filed in OpenMetadata's own kv mount, which that stack
     # creates, rather than secret-operations/sso/ with the other clients:
     # an application policy with a broad secret-operations grant (as
     # odl_video_service's secret-operations/* was) would reach it, and this
-    # secret can edit any user in the realm.
+    # secret can read every user in the realm.
     vault.generic.Secret(
         "ol-data-platform-openmetadata-team-sync-vault-credentials",
         path="secret-openmetadata/keycloak-team-sync",

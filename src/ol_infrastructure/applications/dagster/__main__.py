@@ -24,6 +24,7 @@ from pulumi import (
     Alias,
     Config,
     Output,
+    Resource,
     ResourceOptions,
     StackReference,
     export,
@@ -44,6 +45,7 @@ from ol_infrastructure.components.applications.eks import (
     OLEKSAuthBindingConfig,
 )
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
+from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services.apisix import (
     OLApisixOIDCConfig,
@@ -66,16 +68,19 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     ecr_image_uri,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
     data_lake_glue_resources,
+    lint_iam_policy,
 )
 from ol_infrastructure.lib.aws.rds_helper import postgres_max_connections
 from ol_infrastructure.lib.azure_workload_identity import (
@@ -519,10 +524,12 @@ edxorg_program_credentials_role_assumption = {
 # profile can route to -- a region wildcard covers that without
 # hardcoding any model's current destination list, which AWS can change.
 #
-# The Dagster IRSA role is shared by every code location's pods (all
-# deploy under the single "dagster-user-code" service account), so this
-# grants Bedrock access repo-wide, not just to ml -- there is currently
-# no per-code-location IAM scoping in this stack.
+# Only ml's own role (dagster_ml_trust_role below) gets this.
+#
+# No aws-marketplace actions: Bedrock subscribes the account to a third-party
+# model the first time anyone invokes it, and a run pod shouldn't be able to take
+# out subscriptions. Moving ml to a model this account has never used takes one
+# invocation by a person with those permissions first.
 dagster_bedrock_permissions = [
     {
         "Effect": "Allow",
@@ -535,23 +542,6 @@ dagster_bedrock_permissions = [
             f"arn:aws:bedrock:*:{aws_account.account_id}:inference-profile/*",
         ],
     },
-    {
-        # Invoking a Bedrock model backed by an AWS Marketplace product for
-        # the first time in an account makes Bedrock auto-initiate a
-        # subscription on the caller's behalf -- that auto-subscribe call
-        # fails with AccessDeniedException without these. No per-model
-        # resource scoping: aws-marketplace:ViewSubscriptions/Unsubscribe
-        # aren't ARN-scopable, and scoping Subscribe to a specific model's
-        # ProductId would defeat the point of the vendor-unscoped grant
-        # above -- an infra change every time a new model/vendor is picked.
-        "Effect": "Allow",
-        "Action": [
-            "aws-marketplace:Subscribe",
-            "aws-marketplace:Unsubscribe",
-            "aws-marketplace:ViewSubscriptions",
-        ],
-        "Resource": "*",
-    },
 ]
 
 # Combine all IAM permissions for Kubernetes IRSA role
@@ -561,6 +551,13 @@ dagster_iam_policy_document = {
         *dagster_s3_permissions,
         *athena_permissions,
         edxorg_program_credentials_role_assumption,
+    ],
+}
+dagster_ml_iam_policy_document = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": [
+        *dagster_s3_permissions,
+        *athena_permissions,
         *dagster_bedrock_permissions,
     ],
 }
@@ -1012,6 +1009,34 @@ dagster_db_vault_backend = OLVaultDatabaseBackend(dagster_db_vault_backend_confi
 # Kubernetes Deployment using Helm
 # ============================================================================
 
+# The user-deployments chart runs every code location in a release, and the runs
+# they launch, as one service account, so a location that needs an identity of its
+# own gets a release of its own. The release and the service account share a name.
+DEFAULT_USER_CODE_RELEASE = "dagster-user-code"
+# Bedrock, Vertex AI and Azure OpenAI
+ML_USER_CODE_RELEASE = "dagster-ml"
+# k8s_job_executor: the run worker creates a Job per step. No other location
+# touches the Kubernetes API; run pods are created by the daemon, as "dagster".
+LAKEHOUSE_USER_CODE_RELEASE = "dagster-lakehouse"
+# BigQuery and the Google Analytics and Search Console APIs
+DATA_LOADING_USER_CODE_RELEASE = "dagster-data-loading"
+USER_CODE_RELEASE_BY_LOCATION = {
+    "ml": ML_USER_CODE_RELEASE,
+    "lakehouse": LAKEHOUSE_USER_CODE_RELEASE,
+    "data_loading": DATA_LOADING_USER_CODE_RELEASE,
+}
+USER_CODE_RELEASES = [
+    DEFAULT_USER_CODE_RELEASE,
+    ML_USER_CODE_RELEASE,
+    LAKEHOUSE_USER_CODE_RELEASE,
+    DATA_LOADING_USER_CODE_RELEASE,
+]
+
+# Dagster pipelines can run for several hours (e.g. bulk edxorg S3 loads).
+# The AWS default of 1 hour causes ExpiredToken errors mid-pipeline.
+# 12 hours (the AWS maximum) gives ample headroom for all workloads.
+DAGSTER_IRSA_SESSION_SECONDS = 43200
+
 # OLEKSAuthBinding for IRSA and Vault K8s auth
 dagster_auth_binding = OLEKSAuthBinding(
     OLEKSAuthBindingConfig(
@@ -1024,20 +1049,61 @@ dagster_auth_binding = OLEKSAuthBinding(
         cluster_name=cluster_stack.require_output("cluster_name"),
         cluster_identities=cluster_stack.require_output("cluster_identities"),
         vault_auth_endpoint=cluster_stack.require_output("vault_auth_endpoint"),
-        irsa_service_account_name=["dagster", "dagster-user-code"],
+        irsa_service_account_name=[
+            "dagster",
+            DEFAULT_USER_CODE_RELEASE,
+            LAKEHOUSE_USER_CODE_RELEASE,
+            DATA_LOADING_USER_CODE_RELEASE,
+        ],
         vault_sync_service_account_names=[
             "dagster",
             "dagster-vault",
-            "dagster-user-code",
+            *USER_CODE_RELEASES,
         ],
         k8s_labels=k8s_global_labels,
         parliament_config=parliament_config,
-        # Dagster pipelines can run for several hours (e.g. bulk edxorg S3 loads).
-        # The AWS default of 1 hour causes ExpiredToken errors mid-pipeline.
-        # 12 hours (the AWS maximum) gives ample headroom for all workloads.
-        irsa_max_session_duration=43200,
+        irsa_max_session_duration=DAGSTER_IRSA_SESSION_SECONDS,
     )
 )
+
+dagster_ml_iam_policy = iam.Policy(
+    f"dagster-ml-policy-{stack_info.env_suffix}",
+    name=f"dagster-ml-policy-{stack_info.env_suffix}",
+    path=f"/ol-data/dagster-ml-policy-{stack_info.env_suffix}/",
+    policy=lint_iam_policy(
+        dagster_ml_iam_policy_document,
+        stringify=True,
+        parliament_config=parliament_config,
+    ),
+    description="AWS access for the Dagster ml code location, including Bedrock",
+    tags=aws_config.tags,
+)
+dagster_ml_trust_role = OLEKSTrustRole(
+    f"dagster-ml-irsa-trust-role-{stack_info.env_suffix}",
+    role_config=OLEKSTrustRoleConfig(
+        account_id=aws_account.account_id,
+        cluster_name=cluster_stack.require_output("cluster_name"),
+        cluster_identities=cluster_stack.require_output("cluster_identities"),
+        description="Trust role for the Dagster ml code location",
+        policy_operator="StringEquals",
+        role_name=ML_USER_CODE_RELEASE,
+        service_account_name=ML_USER_CODE_RELEASE,
+        service_account_namespace=dagster_namespace,
+        max_session_duration=DAGSTER_IRSA_SESSION_SECONDS,
+        tags=aws_config.tags,
+    ),
+)
+dagster_ml_iam_policy_attachment = iam.RolePolicyAttachment(
+    f"dagster-ml-irsa-policy-attach-{stack_info.env_suffix}",
+    policy_arn=dagster_ml_iam_policy.arn,
+    role=dagster_ml_trust_role.role.name,
+)
+user_code_role_arns = {
+    DEFAULT_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
+    LAKEHOUSE_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
+    DATA_LOADING_USER_CODE_RELEASE: dagster_auth_binding.irsa_role.arn,
+    ML_USER_CODE_RELEASE: dagster_ml_trust_role.role.arn,
+}
 
 if dagster_auth_binding.iam_policy is None:
     msg = "Dagster's auth binding must create an IAM policy for the Vault AWS role"
@@ -1053,28 +1119,6 @@ dagster_vault_iam_role = vault.aws.SecretBackendRole(
 
 
 # Create Vault secrets for Dagster configuration
-dagster_static_secrets = OLVaultK8SSecret(
-    f"dagster-k8s-static-secrets-{stack_info.env_suffix}",
-    resource_config=OLVaultK8SStaticSecretConfig(
-        dest_secret_labels=k8s_global_labels.model_dump(),
-        dest_secret_name="dagster-static-secrets",  # pragma: allowlist secret  # noqa: S106
-        exclude_raw=True,
-        excludes=[".*"],
-        labels=k8s_global_labels.model_dump(),
-        mount="secret-data",
-        mount_type="kv-v1",
-        name="dagster-static-secrets",
-        namespace=dagster_namespace,
-        path="dagster-http-auth-password",
-        refresh_after="1m",
-        templates={
-            "DAGSTER_AIRBYTE_AUTH": '{{ printf "dagster:%s" (get .Secrets "dagster_unhashed_password") }}',  # pragma: allowlist secret  # noqa: E501
-        },
-        vaultauth=dagster_auth_binding.vault_k8s_resources.auth_name,
-    ),
-    opts=ResourceOptions(depends_on=[dagster_auth_binding]),
-)
-
 dagster_dbt_secrets = OLVaultK8SSecret(
     f"dagster-k8s-dbt-secrets-{stack_info.env_suffix}",
     resource_config=OLVaultK8SStaticSecretConfig(
@@ -1242,9 +1286,9 @@ if stack_info.env_suffix == "production":
         opts=ResourceOptions(delete_before_replace=True),
     )
 
-# Sentry DSN for the code locations and run workers. Kept as its own secret
-# rather than folded into dagster-static-secrets because an OLVaultK8SSecret
-# reads a single Vault path, and the DSN is owned by the sentry stack.
+# Sentry DSN for the code locations and run workers. Its own secret because an
+# OLVaultK8SSecret reads a single Vault path, and the DSN is owned by the sentry
+# stack.
 dagster_sentry_secrets = OLVaultK8SSecret(
     f"dagster-k8s-sentry-secrets-{stack_info.env_suffix}",
     resource_config=OLVaultK8SStaticSecretConfig(
@@ -3108,9 +3152,12 @@ code_locations: list[CodeLocation] = [
 # replica took to come back after a node termination on 2026-11-18.
 multi_replica_locations = {"legacy_openedx", "lakehouse", "data_loading", "ml"}
 
-deployments = []
+deployments_by_release: dict[str, list[dict[str, Any]]] = {
+    release_name: [] for release_name in USER_CODE_RELEASES
+}
 for location in code_locations:
     name = location["name"]
+    release_name = USER_CODE_RELEASE_BY_LOCATION.get(name, DEFAULT_USER_CODE_RELEASE)
     module = location["module"]
     port = location["port"]
 
@@ -3179,10 +3226,8 @@ for location in code_locations:
             "failureThreshold": 3,
             "initialDelaySeconds": 60,
         },
-        "annotations": dagster_auth_binding.irsa_role.arn.apply(
-            lambda arn: {
-                "eks.amazonaws.com/role-arn": arn,
-            }
+        "annotations": irsa_service_account_annotations(
+            user_code_role_arns[release_name]
         ),
         "resources": {
             "requests": {
@@ -3229,7 +3274,6 @@ for location in code_locations:
             *dagster_run_worker_otel_env(name),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
             {"name": "dagster-sentry-secrets"},
@@ -3302,9 +3346,9 @@ for location in code_locations:
 
     # The chart copies volumes, volumeMounts, and env into the container context
     # K8sRunLauncher applies to run workers, so ml's runs get the Azure token as well as
-    # its code server. No other code location mounts the Azure token, which is what
-    # keeps this identity to ml while every location shares the dagster-user-code
-    # ServiceAccount.
+    # its code server. The federated credential names ml's own service account
+    # (infrastructure/azure/openai), so a token for another location's account is
+    # refused.
     #
     # LLM_AZURE_ENDPOINT is the name ml's definitions.py reads. Its azure_openai client
     # authenticates with an Entra token from DefaultAzureCredential, and only when
@@ -3497,7 +3541,7 @@ for location in code_locations:
             }
         }
 
-    deployments.append(deployment)
+    deployments_by_release[release_name].append(deployment)
 
 # Referenced by run_launcher.config.run_k8s_config.pod_spec_config in
 # dagster_instance.yaml -- see the rationale there. A pod naming a
@@ -3609,6 +3653,26 @@ dagster_learn_embeddings_run_limit = dagster_config.get_int(
 if dagster_learn_embeddings_run_limit is None:
     dagster_learn_embeddings_run_limit = 1
 
+# Has the run launcher hold each code location's runs to its own service account.
+# Off by default because an image whose launcher lacks the option can't load
+# dagster.yaml. Before a stack turns it on, its daemon, webserver and code location
+# images must have the option, and no queued or running run may still name an
+# older image, since a run keeps the image it was created with.
+dagster_check_run_service_accounts = (
+    dagster_config.get_bool("check_run_service_accounts") or False
+)
+
+# Has the run coordinator record who launched each run, from the X-Userinfo header
+# APISIX sets. Off by default, with the same rollout order as the option above:
+# an image without the class can't load dagster.yaml.
+if dagster_config.get_bool("record_run_launchers"):
+    dagster_run_coordinator = (
+        "ol_orchestrate.lib.run_coordinator",
+        "AttributedRunCoordinator",
+    )
+else:
+    dagster_run_coordinator = ("dagster.core.run_coordinator", "QueuedRunCoordinator")
+
 # Custom Dagster instance ConfigMap with dynamic credentials support
 # Note: We create this before the Helm release so it gets proper ownership
 dagster_instance_yaml = (
@@ -3616,10 +3680,26 @@ dagster_instance_yaml = (
     .parent.joinpath("dagster_instance.yaml")
     .read_text()
     .replace("MAX_CONCURRENT_RUNS", str(dagster_max_concurrent_runs))
+    .replace("RUN_COORDINATOR_MODULE", dagster_run_coordinator[0])
+    .replace("RUN_COORDINATOR_CLASS", dagster_run_coordinator[1])
     .replace("EVENT_LOG_POOL_SIZE", str(dagster_event_log_pool_size))
     .replace("EVENT_LOG_MAX_OVERFLOW", str(dagster_event_log_max_overflow))
     .replace("LEARN_EMBEDDINGS_RUN_LIMIT", str(dagster_learn_embeddings_run_limit))
 )
+if dagster_check_run_service_accounts:
+    # A location's workspace name is its deployment's name (dagsterWebserver's
+    # workspace.servers below), and a release's service account is the release's.
+    code_location_service_accounts = json.dumps(
+        {
+            deployment["name"]: release_name
+            for release_name, deployments in deployments_by_release.items()
+            for deployment in deployments
+        }
+    )
+    dagster_instance_yaml = dagster_instance_yaml.replace(
+        "# CODE_LOCATION_SERVICE_ACCOUNTS",
+        f"code_location_service_accounts: {code_location_service_accounts}",
+    )
 # The daemon and webserver mount dagster.yaml from the dagster-instance
 # ConfigMap via subPath, which kubelet never live-refreshes, and the chart's
 # built-in checksum/dagster-instance rollout trigger hashes only its OWN
@@ -3660,9 +3740,9 @@ dagster_helm_values = {
     "serviceAccount": {
         "create": True,
         "name": "dagster",
-        "annotations": {
-            "eks.amazonaws.com/role-arn": dagster_auth_binding.irsa_role.arn,
-        },
+        "annotations": irsa_service_account_annotations(
+            dagster_auth_binding.irsa_role.arn
+        ),
     },
     # Dagster webserver (UI)
     "dagsterWebserver": {
@@ -3676,6 +3756,7 @@ dagster_helm_values = {
             "enabled": True,
             "servers": [
                 {"host": deployment["name"], "port": deployment["port"]}
+                for deployments in deployments_by_release.values()
                 for deployment in deployments
             ],
         },
@@ -3749,7 +3830,6 @@ dagster_helm_values = {
             *dagster_otel_env("dagster-webserver", dagster_k8s_image_tag_or_digest),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
         ],
@@ -3839,7 +3919,6 @@ dagster_helm_values = {
             *dagster_otel_env("dagster-daemon", dagster_k8s_image_tag_or_digest),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
         ],
@@ -3916,7 +3995,6 @@ dagster_helm_values = {
                     "AWS_DEFAULT_REGION=us-east-1",
                 ],
                 "envSecrets": [
-                    {"name": "dagster-static-secrets"},
                     {"name": "dagster-dbt-secrets"},
                     {"name": "dagster-postgresql-secret"},
                 ],
@@ -3927,6 +4005,148 @@ dagster_helm_values = {
         },
     },
 }
+
+CODE_SERVER_PORTS = {location["name"]: location["port"] for location in code_locations}
+
+# What Dagster's pods may connect to. The December 2026 attacker's payloads ran
+# in run pods and from there scanned the cluster's services and reached the
+# Kubernetes API and the node metadata service. Policies add up, so a pod that
+# none of the narrower ones selects gets DNS and nothing else. That includes
+# Jobs started by hand in this namespace: give them the run_worker component
+# label if they need what a run does.
+HTTP_PORT = 80
+OTLP_HTTP_PORT = 4318
+QDRANT_PORTS = [6333, 6334]
+STARROCKS_FE_QUERY_PORT = 9030
+dagster_egress_policies = []
+if dagster_config.get_bool("network_policies_enabled"):
+    pgbouncer_egress_rule = k8s_egress.pods_rule(
+        {"component": "pgbouncer"}, [DEFAULT_POSTGRES_PORT]
+    )
+    otlp_egress_rule = k8s_egress.pods_rule(
+        {"app.kubernetes.io/name": "alloy-receiver"},
+        [OTLP_HTTP_PORT],
+        namespace="grafana",
+    )
+    kubernetes_api_egress_rule = k8s_egress.kubernetes_api_rule(
+        data_vpc["k8s_service_subnet_cidr"]
+    )
+    data_vpc_postgres_egress_rule = k8s_egress.vpc_rule(
+        data_vpc["cidr"],
+        [DEFAULT_POSTGRES_PORT],
+        except_cidrs=k8s_pod_subnet_cidrs,
+    )
+    # Code servers and the runs they define load the same code, so they get the
+    # same rules: a common set, then what a single code location needs on top.
+    user_code_egress_rules = [
+        k8s_egress.public_https_rule(),
+        pgbouncer_egress_rule,
+        otlp_egress_rule,
+        k8s_egress.pods_rule(
+            {"app.kubernetes.io/component": "fe"},
+            [STARROCKS_FE_QUERY_PORT],
+            namespace="starrocks",
+        ),
+    ]
+    application_database_egress_rules = k8s_egress.application_database_rules(
+        network_stack
+    )
+    code_location_egress_rules = {
+        # Many podcast feeds are listed at http:// addresses. Superset's database
+        # is in the data VPC and Keycloak's in the operations VPC.
+        "data-loading": [
+            k8s_egress.public_tcp_rule([HTTP_PORT]),
+            *application_database_egress_rules,
+            data_vpc_postgres_egress_rule,
+            k8s_egress.vpc_rule(
+                operations_vpc["cidr"],
+                [DEFAULT_POSTGRES_PORT],
+                except_cidrs=operations_vpc["k8s_pod_subnet_cidrs"],
+            ),
+        ],
+        "legacy-openedx": application_database_egress_rules,
+        "ml": [k8s_egress.public_tcp_rule(QDRANT_PORTS)],
+    }
+    dagster_egress_policies = [
+        k8s_egress.egress_policy(
+            f"dagster-{policy_name}-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=f"dagster-{policy_name}",
+                namespace=dagster_namespace,
+                labels=k8s_global_labels.model_dump(),
+            ),
+            pod_selector=pod_selector,
+            rules=rules,
+        )
+        for policy_name, pod_selector, rules in (
+            (
+                "default-egress",
+                kubernetes.meta.v1.LabelSelectorArgs(),
+                [k8s_egress.dns_rule()],
+            ),
+            (
+                "control-plane-egress",
+                k8s_egress.label_in(
+                    "component", ["dagster-webserver", "dagster-daemon"]
+                ),
+                [
+                    k8s_egress.public_https_rule(),
+                    kubernetes_api_egress_rule,
+                    pgbouncer_egress_rule,
+                    otlp_egress_rule,
+                    k8s_egress.pods_rule(
+                        {
+                            "app.kubernetes.io/name": "dagster-user-deployments",
+                            "component": "user-deployments",
+                        },
+                        list(CODE_SERVER_PORTS.values()),
+                    ),
+                ],
+            ),
+            (
+                "code-server-egress",
+                k8s_egress.label_in("component", ["user-deployments"]),
+                user_code_egress_rules,
+            ),
+            (
+                "run-egress",
+                k8s_egress.label_in(
+                    "app.kubernetes.io/component", ["run_worker", "step_worker"]
+                ),
+                user_code_egress_rules,
+            ),
+            # lakehouse's runs start a pod per step (k8s_job_executor).
+            (
+                "lakehouse-run-egress",
+                kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels={
+                        "app.kubernetes.io/component": "run_worker",
+                        "dagster/code-location": "lakehouse",
+                    }
+                ),
+                [kubernetes_api_egress_rule],
+            ),
+            *(
+                (
+                    f"{location}-{workload}-egress",
+                    kubernetes.meta.v1.LabelSelectorArgs(
+                        match_labels={location_label: location}
+                    ),
+                    rules,
+                )
+                for location, rules in code_location_egress_rules.items()
+                for workload, location_label in (
+                    ("run", "dagster/code-location"),
+                    ("code-server", "deployment"),
+                )
+            ),
+            (
+                "database-egress",
+                k8s_egress.label_in("component", ["pgbouncer", "sql-exporter"]),
+                [data_vpc_postgres_egress_rule],
+            ),
+        )
+    ]
 
 # Deploy Dagster using Helm
 # Note: Using local vendored chart with JSON schema files removed.
@@ -3955,27 +4175,32 @@ dagster_helm_release = kubernetes.helm.v3.Release(
     opts=ResourceOptions(
         depends_on=[
             dagster_db_secret,
-            dagster_static_secrets,
             dagster_dbt_secrets,
             dagster_auth_binding,
             dagster_run_priority_class,
+            *dagster_egress_policies,
         ]
     ),
 )
 
 # Deploy Dagster user code separately - one deployment per code location
-dagster_user_code_service_account = kubernetes.core.v1.ServiceAccount(
-    f"dagster-user-code-service-account-{stack_info.env_suffix}",
-    metadata=kubernetes.meta.v1.ObjectMetaArgs(
-        name="dagster-user-code",
-        namespace=dagster_namespace,
-        annotations={
-            "eks.amazonaws.com/role-arn": dagster_auth_binding.irsa_role.arn,
-        },
-        labels=k8s_global_labels.model_dump(),
-    ),
-)
+dagster_user_code_service_accounts = {
+    release_name: kubernetes.core.v1.ServiceAccount(
+        f"{release_name}-service-account-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=release_name,
+            namespace=dagster_namespace,
+            annotations=irsa_service_account_annotations(
+                user_code_role_arns[release_name]
+            ),
+            labels=k8s_global_labels.model_dump(),
+        ),
+    )
+    for release_name in USER_CODE_RELEASES
+}
 
+# Vault's Kubernetes auth reviews a login token with the token itself, so each
+# account whose pods log in to Vault needs this.
 dagster_user_code_cluster_role_binding = kubernetes.rbac.v1.ClusterRoleBinding(
     f"dagster-user-code-cluster-role-binding-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -3990,55 +4215,150 @@ dagster_user_code_cluster_role_binding = kubernetes.rbac.v1.ClusterRoleBinding(
     subjects=[
         kubernetes.rbac.v1.SubjectArgs(
             kind="ServiceAccount",
-            name="dagster-user-code",
+            name=release_name,
             namespace=dagster_namespace,
-        ),
+        )
+        for release_name in USER_CODE_RELEASES
     ],
 )
 
-dagster_user_code_values = {
-    "global": {"serviceAccountName": "dagster-user-code"},
-    "deployments": deployments,
-    "serviceAccount": {
-        "create": False,
-        "name": "dagster-user-code",
-    },
+# The chart's Role lets lakehouse create and patch Jobs and pods, and RBAC can't
+# limit which service account they run as. Jobs are checked as well as pods
+# because a Job's pods are created by the Job controller, not by lakehouse.
+LAKEHOUSE_POD_SPECS = {
+    "jobs": ("batch", "object.spec.template.spec"),
+    "pods": ("", "object.spec"),
 }
-
-dagster_user_code_chart_path = str(
-    Path(__file__).parent
-    / "helm-charts"
-    / f"dagster-user-deployments-{DAGSTER_CHART_VERSION}-noschema.tgz"
-)
-dagster_user_code_release = kubernetes.helm.v3.Release(
-    f"dagster-user-code-release-{stack_info.env_suffix}",
-    kubernetes.helm.v3.ReleaseArgs(
-        name="dagster-user-code",
-        namespace=dagster_namespace,
-        chart="dagster-user-deployments",
-        version=DAGSTER_CHART_VERSION,
-        cleanup_on_fail=True,
-        max_history=10,
-        disable_openapi_validation=True,
-        values=dagster_user_code_values,
-        repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
-            repo="https://dagster-io.github.io/helm"
+lakehouse_admission_policy_bindings = []
+for resource, (api_group, pod_spec) in LAKEHOUSE_POD_SPECS.items():
+    policy_name = f"{LAKEHOUSE_USER_CODE_RELEASE}-{resource}-service-account"
+    lakehouse_policy = kubernetes.admissionregistration.v1.ValidatingAdmissionPolicy(
+        f"{policy_name}-admission-policy-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=policy_name, labels=k8s_global_labels.model_dump()
         ),
-    ),
-    opts=ResourceOptions(
-        depends_on=[
-            dagster_static_secrets,
-            dagster_dbt_secrets,
-            dagster_db_secret,
-            dagster_user_code_service_account,
-            dagster_user_code_cluster_role_binding,
-            dagster_helm_release,
-            aws_profile_configmap,
-            edxorg_gcp_secret,
-            *(credential.configmap for credential in gcp_credentials.values()),
-        ]
-    ),
+        spec=kubernetes.admissionregistration.v1.ValidatingAdmissionPolicySpecArgs(
+            failure_policy="Fail",
+            match_constraints=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+                resource_rules=[
+                    kubernetes.admissionregistration.v1.NamedRuleWithOperationsArgs(
+                        api_groups=[api_group],
+                        api_versions=["*"],
+                        operations=["CREATE", "UPDATE"],
+                        resources=[resource],
+                    )
+                ]
+            ),
+            match_conditions=[
+                kubernetes.admissionregistration.v1.MatchConditionArgs(
+                    name="requested-by-lakehouse",
+                    expression=(
+                        "request.userInfo.username == 'system:serviceaccount:"
+                        f"{dagster_namespace}:{LAKEHOUSE_USER_CODE_RELEASE}'"
+                    ),
+                )
+            ],
+            validations=[
+                kubernetes.admissionregistration.v1.ValidationArgs(
+                    expression=(
+                        f"has({pod_spec}.serviceAccountName) && "
+                        f"{pod_spec}.serviceAccountName == "
+                        f"'{LAKEHOUSE_USER_CODE_RELEASE}'"
+                    ),
+                    message=(
+                        f"{LAKEHOUSE_USER_CODE_RELEASE} may only run {resource} as "
+                        "itself"
+                    ),
+                )
+            ],
+        ),
+    )
+    lakehouse_admission_policy_bindings.append(
+        kubernetes.admissionregistration.v1.ValidatingAdmissionPolicyBinding(
+            f"{policy_name}-admission-policy-binding-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=policy_name, labels=k8s_global_labels.model_dump()
+            ),
+            spec=kubernetes.admissionregistration.v1.ValidatingAdmissionPolicyBindingSpecArgs(
+                policy_name=lakehouse_policy.metadata.name,
+                validation_actions=["Deny"],
+                match_resources=kubernetes.admissionregistration.v1.MatchResourcesArgs(
+                    namespace_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                        match_labels={"kubernetes.io/metadata.name": dagster_namespace}
+                    )
+                ),
+            ),
+        )
+    )
+
+
+def dagster_user_code_helm_release(
+    release_name: str, depends_on: list[Resource]
+) -> kubernetes.helm.v3.Release:
+    """Deploy the code locations that share one service account.
+
+    :param release_name: The Helm release, and the service account it runs as.
+    :param depends_on: Resources the release waits for beyond the shared ones.
+    :returns: The Helm release.
+    :rtype: kubernetes.helm.v3.Release
+    """
+    return kubernetes.helm.v3.Release(
+        f"{release_name}-release-{stack_info.env_suffix}",
+        kubernetes.helm.v3.ReleaseArgs(
+            name=release_name,
+            namespace=dagster_namespace,
+            chart="dagster-user-deployments",
+            version=DAGSTER_CHART_VERSION,
+            cleanup_on_fail=True,
+            max_history=10,
+            disable_openapi_validation=True,
+            values={
+                "global": {"serviceAccountName": release_name},
+                "deployments": deployments_by_release[release_name],
+                "serviceAccount": {"create": False, "name": release_name},
+                # A Role that creates and deletes Jobs and pods in the namespace.
+                "rbacEnabled": release_name == LAKEHOUSE_USER_CODE_RELEASE,
+            },
+            repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
+                repo="https://dagster-io.github.io/helm"
+            ),
+        ),
+        opts=ResourceOptions(
+            depends_on=[
+                dagster_dbt_secrets,
+                dagster_db_secret,
+                dagster_user_code_service_accounts[release_name],
+                dagster_user_code_cluster_role_binding,
+                dagster_helm_release,
+                aws_profile_configmap,
+                edxorg_gcp_secret,
+                *(credential.configmap for credential in gcp_credentials.values()),
+                *depends_on,
+            ]
+        ),
+    )
+
+
+# The chart names each location's Service after the location alone, and Helm
+# refuses to create one another release owns. The default release goes first, so
+# that it has let go of a Service before the location's own release creates it.
+dagster_user_code_release = dagster_user_code_helm_release(
+    DEFAULT_USER_CODE_RELEASE, depends_on=[]
 )
+dagster_user_code_releases = [
+    dagster_user_code_release,
+    dagster_user_code_helm_release(
+        ML_USER_CODE_RELEASE,
+        depends_on=[dagster_user_code_release, dagster_ml_iam_policy_attachment],
+    ),
+    dagster_user_code_helm_release(
+        LAKEHOUSE_USER_CODE_RELEASE,
+        depends_on=[dagster_user_code_release, *lakehouse_admission_policy_bindings],
+    ),
+    dagster_user_code_helm_release(
+        DATA_LOADING_USER_CODE_RELEASE, depends_on=[dagster_user_code_release]
+    ),
+]
 
 # Run and step workers are Job pods, and Jobs have no scale subresource, so a
 # budget with maxUnavailable can't count its expected pods: the disruption
@@ -4066,7 +4386,9 @@ dagster_run_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
             },
         ),
     ),
-    opts=ResourceOptions(depends_on=[dagster_helm_release, dagster_user_code_release]),
+    opts=ResourceOptions(
+        depends_on=[dagster_helm_release, *dagster_user_code_releases]
+    ),
 )
 
 # Step pods, launched by k8s_job_executor (lakehouse), carry
@@ -4089,16 +4411,17 @@ dagster_step_worker_pdb = kubernetes.policy.v1.PodDisruptionBudget(
             },
         ),
     ),
-    opts=ResourceOptions(depends_on=[dagster_helm_release, dagster_user_code_release]),
+    opts=ResourceOptions(
+        depends_on=[dagster_helm_release, *dagster_user_code_releases]
+    ),
 )
 
 # Run workers execute code-location code, so anything that can launch a run (the
 # webserver's GraphQL API checks no token; only the APISIX route does) runs code as
-# the dagster-user-code service account. Without a NetworkPolicy any pod in the
+# a code location's service account. Without a NetworkPolicy any pod in the
 # cluster, and any run worker, can reach the webserver, the code servers and
 # pgbouncer. These policies admit traffic only from the components that need it.
 # Kubelet probes come from the node, which NetworkPolicy always admits.
-CODE_SERVER_PORTS = {location["name"]: location["port"] for location in code_locations}
 if dagster_config.get_bool("network_policies_enabled"):
 
     def _peer(
@@ -4257,13 +4580,15 @@ dagster_code_server_pdbs = [
             unhealthy_pod_eviction_policy="AlwaysAllow",
             selector=kubernetes.meta.v1.LabelSelectorArgs(
                 match_labels={
-                    "app.kubernetes.io/instance": "dagster-user-code",
+                    "app.kubernetes.io/instance": USER_CODE_RELEASE_BY_LOCATION.get(
+                        deployment_name.replace("-", "_"), DEFAULT_USER_CODE_RELEASE
+                    ),
                     "component": "user-deployments",
                     "deployment": deployment_name,
                 },
             ),
         ),
-        opts=ResourceOptions(depends_on=[dagster_user_code_release]),
+        opts=ResourceOptions(depends_on=dagster_user_code_releases),
     )
     for deployment_name in sorted(
         location.replace("_", "-") for location in multi_replica_locations
@@ -4329,7 +4654,7 @@ dagster_apisix_route = OLApisixRoute(
     opts=ResourceOptions(
         depends_on=[
             dagster_helm_release,
-            dagster_user_code_release,
+            *dagster_user_code_releases,
             dagster_oidc_resources,
             dagster_shared_plugins,
         ]

@@ -14,12 +14,14 @@ import pytest
 
 from ol_infrastructure.components.gcp.project import (
     OLGCPAPIKeyConfig,
+    OLGCPAuditLogConfig,
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
     OLGCPProjectIAMMemberConfig,
     OLGCPRecaptchaKeyConfig,
     OLGCPServiceAccountConfig,
+    OLGCPServiceAccountIAMMemberConfig,
     OLGCPWorkloadIdentityPoolConfig,
     adoption_opts,
 )
@@ -533,6 +535,9 @@ class TestRecaptchaKeys:
         assert protected.recaptcha_keys["learn-rc"]._protect is True
 
 
+DAGSTER_SUBJECT = "system:serviceaccount:dagster:dagster-user-code"
+
+
 class TestWorkloadIdentityPools:
     """Federation from EKS clusters into one pool."""
 
@@ -554,6 +559,8 @@ class TestWorkloadIdentityPools:
                                 issuer_uri=pulumi.Output.from_input(
                                     f"https://oidc.example.com/id/{provider_id}"
                                 ),
+                                allowed_subjects=[DAGSTER_SUBJECT],
+                                disabled=provider_id == "data-production",
                             )
                             for provider_id in ("data-production", "data-ci")
                         ],
@@ -596,5 +603,165 @@ class TestWorkloadIdentityPools:
             OLGCPWorkloadIdentityPoolConfig(pool_id=bad_id, display_name="x")
         with pytest.raises(ValueError, match="provider_id"):
             OLGCPOIDCProviderConfig(
-                provider_id=bad_id, display_name="x", issuer_uri="https://x"
+                provider_id=bad_id,
+                display_name="x",
+                issuer_uri="https://x",
+                allowed_subjects=[DAGSTER_SUBJECT],
+            )
+
+    def test_provider_requires_subjects(self):
+        # An unconditioned provider exchanges every service account's token.
+        provider = {"provider_id": "data-ci", "display_name": "x", "issuer_uri": "x"}
+        with pytest.raises(ValueError, match="allowed_subjects"):
+            OLGCPOIDCProviderConfig.model_validate(provider)
+        with pytest.raises(ValueError, match="allowed_subjects"):
+            OLGCPOIDCProviderConfig.model_validate(provider | {"allowed_subjects": []})
+
+    @pytest.mark.parametrize(
+        ("member", "level", "error"),
+        [
+            ("1/eks-workloads/data-ci", "account", None),
+            ("1/eks-workloads/data-ci", "project", None),
+            ("1/eks-workloads/data-cl", "account", "does not declare"),
+            ("1/eks-workload/data-ci", "account", "does not declare"),
+            ("1/eks-workload/data-ci", "project", "does not declare"),
+            # Another project's pool is not this config's to check.
+            ("2/eks-workload/data-ci", "account", None),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "subject", [DAGSTER_SUBJECT, "system:serviceaccount:dagster:other"]
+    )
+    def test_binding_must_name_an_allowed_subject(self, member, level, error, subject):
+        # A binding the provider's condition refuses would fail only at exchange.
+        project_number, pool_id, provider_id = member.split("/")
+        principal = (
+            f"principal://iam.googleapis.com/projects/{project_number}/locations/"
+            f"global/workloadIdentityPools/{pool_id}/subject/{provider_id}::{subject}"
+        )
+        if error is None and subject != DAGSTER_SUBJECT and project_number == "1":
+            error = "allowed_subjects"
+        role = "roles/iam.workloadIdentityUser"
+
+        def build():
+            OLGCPProjectConfig(
+                project_id="test-project",
+                project_number="1",
+                labels=valid_labels(),
+                service_accounts=[
+                    OLGCPServiceAccountConfig(
+                        account_id="dagster-ml-ci",
+                        display_name="x",
+                        iam_members=[
+                            OLGCPServiceAccountIAMMemberConfig(
+                                role=role, member=principal
+                            )
+                        ]
+                        if level == "account"
+                        else [],
+                    )
+                ],
+                project_iam_members=[
+                    OLGCPProjectIAMMemberConfig(role=role, member=principal)
+                ]
+                if level == "project"
+                else [],
+                workload_identity_pools=[
+                    OLGCPWorkloadIdentityPoolConfig(
+                        pool_id="eks-workloads",
+                        display_name="x",
+                        oidc_providers=[
+                            OLGCPOIDCProviderConfig(
+                                provider_id="data-ci",
+                                display_name="x",
+                                issuer_uri="https://x",
+                                allowed_subjects=[DAGSTER_SUBJECT],
+                            )
+                        ],
+                    )
+                ],
+            )
+
+        if error is None:
+            build()
+        else:
+            with pytest.raises(ValueError, match=error):
+                build()
+
+    @pulumi.runtime.test
+    def test_condition_admits_only_allowed_subjects(self):
+        component = self.build_component()
+        provider = component.workload_identity_providers["eks-workloads/data-ci"]
+
+        def check(condition):
+            assert condition == f'assertion.sub in ["{DAGSTER_SUBJECT}"]'
+
+        return provider.attribute_condition.apply(check)
+
+    @pulumi.runtime.test
+    def test_disabled_flag_reaches_provider(self):
+        providers = self.build_component().workload_identity_providers
+
+        def check(flags):
+            assert flags == [True, False]
+
+        return pulumi.Output.all(
+            providers["eks-workloads/data-production"].disabled,
+            providers["eks-workloads/data-ci"].disabled,
+        ).apply(check)
+
+
+class TestAuditLogs:
+    """Data Access logs are off by default and kept 30 days when on."""
+
+    @pulumi.runtime.test
+    def test_each_service_logs_every_type_to_the_retained_bucket(self, monkeypatch):
+        created: dict[str, dict[str, Any]] = {}
+        for resource in (
+            gcp.projects.IAMAuditConfig,
+            gcp.logging.ProjectBucketConfig,
+            gcp.logging.ProjectSink,
+        ):
+            original = resource.__init__
+
+            def record(self, resource_name, *args, _original=original, **kwargs):
+                created[resource_name] = {**kwargs, "resource": self}
+                _original(self, resource_name, *args, **kwargs)
+
+            monkeypatch.setattr(resource, "__init__", record)
+
+        OLGCPProject(
+            "test",
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                audit_logs=OLGCPAuditLogConfig(
+                    data_access_services=["sts.googleapis.com"], retention_days=365
+                ),
+            ),
+        )
+
+        audit_config = created["test-audit-config-sts-googleapis-com"]
+        assert audit_config["service"] == "sts.googleapis.com"
+        assert {
+            log_config.log_type for log_config in audit_config["audit_log_configs"]
+        } == {"ADMIN_READ", "DATA_READ", "DATA_WRITE"}
+        sink = created["test-audit-log-sink"]
+        assert sink["filter"] == 'logName:"cloudaudit.googleapis.com"'
+        assert sink["resource"] in audit_config["opts"].depends_on
+        bucket = created["test-audit-log-bucket"]
+        assert bucket["retention_days"] == 365
+        assert bucket["opts"].protect is True
+
+        def check(destination):
+            # The mocks make up the part after the slash. The real id is
+            # projects/<project>/locations/global/buckets/audit-logs.
+            assert destination == "logging.googleapis.com/test-audit-log-bucket_id"
+
+        return sink["destination"].apply(check)
+
+    def test_retention_must_exceed_the_default_buckets(self):
+        with pytest.raises(ValueError, match="greater than 30"):
+            OLGCPAuditLogConfig(
+                data_access_services=["sts.googleapis.com"], retention_days=30
             )

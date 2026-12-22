@@ -114,8 +114,8 @@ def _apply_deployment_secret_overrides(
         secrets["CANVAS_ACCESS_TOKEN"] = '{{ get .Secrets "canvas_access_token" }}'
         secrets["YOUTUBE_API_KEY"] = '{{ get .Secrets "youtube_api_key" }}'
 
-    # xpro and mitx share email configuration
-    if env_prefix in ("xpro", "mitx"):
+    # Every other deployment sends through SES with its pod's IAM role
+    if env_prefix == "xpro":
         secrets["EMAIL_HOST_USER"] = '{{ get .Secrets "email_username" }}'
         secrets["EMAIL_HOST_PASSWORD"] = '{{ get .Secrets "email_password" }}'
 
@@ -370,32 +370,6 @@ def get_mongodb_credentials_template(
     yaml_template = secrets_dict_to_yaml_template(config)
 
     return yaml_template, "02-mongo-db-credentials.yaml"
-
-
-def get_mongodb_forum_template(replica_set: str, host_string: str) -> tuple[str, str]:
-    """Generate MongoDB forum template for vault.
-
-    Args:
-        replica_set: MongoDB replica set name
-        host_string: MongoDB host string
-
-    Returns:
-        Tuple of (template_string, template_name)
-    """
-    config = {
-        "FORUM_MONGODB_CLIENT_PARAMETERS": {
-            "authSource": "admin",
-            "host": host_string,
-            "port": 27017,
-            "replicaSet": replica_set,
-            "username": '{{ get .Secrets "username" }}',
-            "password": '{{ get .Secrets "password" }}',
-            "ssl": True,
-        }
-    }
-
-    yaml_template = secrets_dict_to_yaml_template(config)
-    return yaml_template, "03-mongo-db-forum-credentials.yaml"
 
 
 def get_general_secrets_yaml(

@@ -1,4 +1,7 @@
-from ol_infrastructure.lib.jupyterhub_config import jupyterhub_workload_labels
+from ol_infrastructure.lib.jupyterhub_config import (
+    jupyterhub_workload_labels,
+    proxy_ingress_from_gateway,
+)
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
     BusinessUnit,
@@ -58,3 +61,27 @@ def test_every_section_keeps_the_stack_labels():
 
     for values in jupyterhub_workload_labels(_labels(), AlertTier.notify).values():
         assert base.items() <= values.items()
+
+
+def test_proxy_http_port_opens_only_to_the_gateway_pods():
+    values = proxy_ingress_from_gateway()
+
+    # A non-empty list renders a rule with no "from", which admits every pod.
+    assert values["allowedIngressPorts"] == []
+    (rule,) = values["ingress"]
+    assert rule["ports"] == [{"port": "http", "protocol": "TCP"}]
+    # Both selectors in one peer: they must match together. As two peers they
+    # would admit the whole gateway namespace.
+    assert rule["from"] == [
+        {
+            "namespaceSelector": {
+                "matchLabels": {"kubernetes.io/metadata.name": "operations"}
+            },
+            "podSelector": {
+                "matchLabels": {
+                    "app.kubernetes.io/name": "apache-apisix",
+                    "app.kubernetes.io/component": "gateway",
+                }
+            },
+        }
+    ]

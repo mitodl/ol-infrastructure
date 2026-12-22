@@ -3,6 +3,7 @@
 # Every line needs a human decision before phase 2. The `fork` bucket
 # matters most: see docs/plans/github-org-pulumi-import.md §4.5.
 application:
+- learn-frontend
 - micromasters
 - mit-learn
 - mitxonline

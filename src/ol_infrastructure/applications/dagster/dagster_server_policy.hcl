@@ -1,9 +1,17 @@
-path "database-starrocks/creds/*" {
-  capabilities = ["read", "list"]
+# The lakehouse StarRocksResource's only role (vault_role defaults to admin).
+path "database-starrocks/creds/admin" {
+  capabilities = ["read"]
 }
 
-path "secret-global/*" {
-  capabilities = ["read", "list"]
+# Only the two secret-global entries a code location reads: the MIT Learn
+# webhook HMAC (delivery and openedx LearnApiClientFactory) and the Mailgun key
+# (ol_dlt mailgun source). Both are kv-v2 reads. The rest of secret-global holds
+# other applications' credentials.
+path "secret-global/data/shared_hmac" {
+  capabilities = ["read"]
+}
+path "secret-global/data/mailgun" {
+  capabilities = ["read"]
 }
 path "secret-operations/sso/dagster" {
   capabilities = ["read"]
@@ -18,12 +26,6 @@ path "mariadb-xpro/creds/readonly/*" {
 }
 path "mariadb-xpro/creds/readonly" {
   capabilities = ["read"]
-}
-path "mariadb-xpro/*" {
-  capabilities = ["read", "list"]
-}
-path "mariadb-xpro/" {
-  capabilities = ["read", "list"]
 }
 path "mariadb-mitx/creds/readonly/*" {
   capabilities = ["read"]
@@ -167,28 +169,12 @@ path "secret-data/pipelines" {
 path "secret-data/superset_service_account" {
   capabilities = ["read"]
 }
-path "secret-data/dagster-http-auth-password" {
+# The Airbyte instance admin client credential, which the lakehouse code
+# location exchanges for an Airbyte API token. The airbyte stack writes it.
+path "secret-airbyte/data/dagster-api-client" {
   capabilities = ["read"]
 }
 path "secret-data/dagster-dbt-creds" {
-  capabilities = ["read"]
-}
-path "secret-mitx/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-mitx/mongodb-forum" {
-  capabilities = ["read"]
-}
-path "secret-mitxonline/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-mitxonline/mongodb-forum" {
-  capabilities = ["read"]
-}
-path "secret-xpro/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-xpro/mongodb-forum" {
   capabilities = ["read"]
 }
 # X-Access-Token for the Tika service, needed by the openedx code location's
@@ -207,10 +193,4 @@ path "secret-operations/tika/access-token" {
 }
 path "sys/leases/renew" {
   capabilities = ["update"]
-}
-path "secret-mitlearn/*" {
-  capabilities = ["read"]
-}
-path "secret-mitlearn/data/*" {
-  capabilities = ["read"]
 }
