@@ -34,6 +34,9 @@ fields @timestamp, verb, user.username, responseObject.metadata.name
 | limit 1000
 ```
 
+Swap the namespace for the one you are investigating (`airbyte` and
+`open-metadata` hold the other two kinds of job pod).
+
 Keep `patch` in the filter. Airbyte creates its job pods with server-side apply,
 which is a `patch` that returns 201, so a search for `create` alone finds none of
 them.
