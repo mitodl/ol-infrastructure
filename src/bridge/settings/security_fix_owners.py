@@ -12,6 +12,7 @@ from bridge.settings.github.team_members import DEVOPS
 SECURITY_PILOT_REPOS: tuple[str, ...] = (
     "mitodl/mitxonline",
     "mitodl/mit-learn",
+    "mitodl/learn-frontend",
     "mitodl/learn-ai",
     "mitodl/ol-infrastructure",
     "mitodl/ol-django",
