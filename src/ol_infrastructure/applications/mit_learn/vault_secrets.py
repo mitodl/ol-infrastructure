@@ -109,18 +109,6 @@ def vault_secrets(
             env={"EMBEDLY_KEY": ("key",)},
         ),
         VaultSecret(
-            name="secret-ops-mit-smtp",
-            kind="static",
-            mount="secret-operations",
-            mount_type="kv-v1",
-            path="global/mit-smtp",
-            env={
-                "MITOL_EMAIL_HOST": ("relay_host",),
-                "MITOL_EMAIL_PASSWORD": ("relay_password",),
-                "MITOL_EMAIL_USER": ("relay_username",),
-            },
-        ),
-        VaultSecret(
             name="secret-ops-update-search-webhook",
             kind="static",
             mount="secret-operations",
