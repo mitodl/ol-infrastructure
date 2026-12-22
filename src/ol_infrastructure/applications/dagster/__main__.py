@@ -1119,28 +1119,6 @@ dagster_vault_iam_role = vault.aws.SecretBackendRole(
 
 
 # Create Vault secrets for Dagster configuration
-dagster_static_secrets = OLVaultK8SSecret(
-    f"dagster-k8s-static-secrets-{stack_info.env_suffix}",
-    resource_config=OLVaultK8SStaticSecretConfig(
-        dest_secret_labels=k8s_global_labels.model_dump(),
-        dest_secret_name="dagster-static-secrets",  # pragma: allowlist secret  # noqa: S106
-        exclude_raw=True,
-        excludes=[".*"],
-        labels=k8s_global_labels.model_dump(),
-        mount="secret-data",
-        mount_type="kv-v1",
-        name="dagster-static-secrets",
-        namespace=dagster_namespace,
-        path="dagster-http-auth-password",
-        refresh_after="1m",
-        templates={
-            "DAGSTER_AIRBYTE_AUTH": '{{ printf "dagster:%s" (get .Secrets "dagster_unhashed_password") }}',  # pragma: allowlist secret  # noqa: E501
-        },
-        vaultauth=dagster_auth_binding.vault_k8s_resources.auth_name,
-    ),
-    opts=ResourceOptions(depends_on=[dagster_auth_binding]),
-)
-
 dagster_dbt_secrets = OLVaultK8SSecret(
     f"dagster-k8s-dbt-secrets-{stack_info.env_suffix}",
     resource_config=OLVaultK8SStaticSecretConfig(
@@ -1308,9 +1286,9 @@ if stack_info.env_suffix == "production":
         opts=ResourceOptions(delete_before_replace=True),
     )
 
-# Sentry DSN for the code locations and run workers. Kept as its own secret
-# rather than folded into dagster-static-secrets because an OLVaultK8SSecret
-# reads a single Vault path, and the DSN is owned by the sentry stack.
+# Sentry DSN for the code locations and run workers. Its own secret because an
+# OLVaultK8SSecret reads a single Vault path, and the DSN is owned by the sentry
+# stack.
 dagster_sentry_secrets = OLVaultK8SSecret(
     f"dagster-k8s-sentry-secrets-{stack_info.env_suffix}",
     resource_config=OLVaultK8SStaticSecretConfig(
@@ -3296,7 +3274,6 @@ for location in code_locations:
             *dagster_run_worker_otel_env(name),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
             {"name": "dagster-sentry-secrets"},
@@ -3840,7 +3817,6 @@ dagster_helm_values = {
             *dagster_otel_env("dagster-webserver", dagster_k8s_image_tag_or_digest),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
         ],
@@ -3930,7 +3906,6 @@ dagster_helm_values = {
             *dagster_otel_env("dagster-daemon", dagster_k8s_image_tag_or_digest),
         ],
         "envSecrets": [
-            {"name": "dagster-static-secrets"},
             {"name": "dagster-dbt-secrets"},
             {"name": "dagster-postgresql-secret"},
         ],
@@ -4007,7 +3982,6 @@ dagster_helm_values = {
                     "AWS_DEFAULT_REGION=us-east-1",
                 ],
                 "envSecrets": [
-                    {"name": "dagster-static-secrets"},
                     {"name": "dagster-dbt-secrets"},
                     {"name": "dagster-postgresql-secret"},
                 ],
@@ -4188,7 +4162,6 @@ dagster_helm_release = kubernetes.helm.v3.Release(
     opts=ResourceOptions(
         depends_on=[
             dagster_db_secret,
-            dagster_static_secrets,
             dagster_dbt_secrets,
             dagster_auth_binding,
             dagster_run_priority_class,
@@ -4339,7 +4312,6 @@ def dagster_user_code_helm_release(
         ),
         opts=ResourceOptions(
             depends_on=[
-                dagster_static_secrets,
                 dagster_dbt_secrets,
                 dagster_db_secret,
                 dagster_user_code_service_accounts[release_name],
