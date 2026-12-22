@@ -25,8 +25,15 @@ config:
       # 250K tokens for the largest set on RC, which 100K could not fit. Production's
       # 6000 units plus this stay under the model's 10000-unit pool.
       gpt-6-sol: 1000
+      # 400 requests and 400K tokens a minute. At the default of 5, about 20 calls in
+      # a row got 429s (mitodl/hq#14983). Decision calls are small and cheap, so this
+      # is 4x the chat models' 100. Production's 2 x 4500 plus 2 x 400 here and 2 x 5
+      # in CI is 9810 of the model's 10200-unit pool.
+      Microsoft-Decision-1.1: 400
     mitlearn:
       gpt-6-luna: 100
+      # As learn-ai's above.
+      Microsoft-Decision-1.1: 400
   # Decision models are always pinned (see consumer_decision_models in __main__.py).
   # "1" is the only version Azure offers for it in eastus (2026-11-25).
   azure_openai:model_versions:
