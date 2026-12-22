@@ -6098,3 +6098,101 @@ async def test_renovate_health_posts_and_reports_unreadable_repos(monkeypatch):
     (call,) = client.chat_postMessage.await_args_list
     assert "couldn't check it (403)" in call.kwargs["text"]
     resolve.assert_awaited_once_with(ANY, "devops-warnings")
+
+
+# ---------------------------------------------------------------------------
+# an app the bot knows by another name than its pipeline's
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def renamed_repos():
+    """Return an app Doof calls `learn-front` and its pipeline `my-app-nextjs`."""
+    return {
+        "learn-front": bot_config.AppConfig(
+            app="my-app-nextjs",
+            pipeline="my-app-nextjs-pipeline",
+            repo="mitodl/learn-front",
+            branch="main",
+            channel="C123",
+            release_workflow=True,
+        )
+    }
+
+
+@pytest.mark.parametrize("typed", ["learn-front", "my-app-nextjs"])
+async def test_a_renamed_app_answers_to_both_names_and_shows_its_bot_name(
+    typed, renamed_repos, slack, monkeypatch
+):
+    """Messages use the bot's name; Concourse still gets the pipeline's names."""
+    calls = []
+    monkeypatch.setattr(bot.github, "in_flight_release", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        bot.concourse,
+        "check_resource",
+        AsyncMock(side_effect=lambda p, r: calls.append(("check", p, r))),
+    )
+    monkeypatch.setattr(
+        bot.concourse, "trigger_job", AsyncMock(side_effect=_record_trigger(calls))
+    )
+
+    bot._release_requesters.clear()
+
+    await bot._cmd_doof(
+        renamed_repos,
+        slack.ack,
+        slack.respond,
+        _command(f"release {typed}"),
+        {"user_id": "UDANA"},
+    )
+
+    assert calls == [
+        ("check", "my-app-nextjs-pipeline", "my-app-nextjs-release"),
+        ("trigger", "my-app-nextjs-pipeline", "build-my-app-nextjs-release-image"),
+    ]
+    assert "Release triggered for `learn-front`" in slack.said
+    # One app, one key: the ready-to-promote message finds its requester.
+    assert bot._release_requesters == {"learn-front": "UDANA"}
+    bot._release_requesters.clear()
+
+
+async def test_a_promote_button_posted_under_the_pipeline_name_still_works(
+    renamed_repos, promote_api
+):
+    """Buttons already in Slack carry the old name; clicking one must promote."""
+    say = AsyncMock()
+
+    await bot._handle_promote_button(
+        renamed_repos,
+        AsyncMock(),
+        _promote_body(app_name="my-app-nextjs"),
+        say,
+        AsyncMock(),
+    )
+
+    promote_api.close_release_issue.assert_awaited_once()
+    promote_api.check_resource.assert_awaited_once_with(
+        "my-app-nextjs-pipeline", "my-app-nextjs-release-gate"
+    )
+    assert "approved `learn-front`" in str(say.call_args.args[0])
+
+
+async def test_a_renamed_apps_gate_issues_keep_their_pipeline_titles(
+    renamed_repos, refusals
+):
+    """The pipeline titles gate issues by its own name, not the bot's."""
+    lookup, app = refusals
+    state = bot.ReleaseProgressState()
+    await bot._announce_refusals(app, renamed_repos, state)
+    lookup.return_value = [_refused_issue(title="Release my-app-nextjs 2026.9.5.1")]
+
+    await bot._announce_refusals(app, renamed_repos, state)
+
+    app.client.chat_postMessage.assert_awaited_once()
+    assert "`learn-front`" in app.client.chat_postMessage.call_args.kwargs["text"]
+
+
+def test_canonical_app_maps_a_pipeline_name_to_the_bots_name(renamed_repos):
+    assert bot_config.canonical_app(renamed_repos, "my-app-nextjs") == "learn-front"
+    assert bot_config.canonical_app(renamed_repos, "learn-front") == "learn-front"
+    assert bot_config.canonical_app(renamed_repos, "nope") == "nope"

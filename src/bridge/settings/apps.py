@@ -66,6 +66,13 @@ class AppRegistration:
         creates (ocw-hugo-themes and ocw-hugo-projects, read by ocw-studio's
         site pipelines). The two kinds have different pipelines and job names;
         the release bot reads the names from here.
+    :param release_bot_name: The name the release bot uses for this app: in
+        every Slack message and as the ``<app>`` of a ``/doof`` command. Only
+        set it when the people releasing the app know it by another name than
+        its registry key (``mit-learn-nextjs`` is the ``learn-frontend``
+        repository). The registry key still names everything the pipeline
+        creates -- the Concourse pipeline, its jobs and resources, and the
+        release gate issue titles -- and Doof keeps accepting it in commands.
     """
 
     github_repo: str | None = None
@@ -74,6 +81,7 @@ class AppRegistration:
     release_resource_workflow: bool = False
     release_changelog: bool = True
     release_kind: Literal["k8s", "tag"] = "k8s"
+    release_bot_name: str | None = None
 
 
 APPS: dict[str, AppRegistration] = {
@@ -90,11 +98,13 @@ APPS: dict[str, AppRegistration] = {
     ),
     # The MIT Learn frontend, split out of mit-learn into its own repository
     # (https://github.com/mitodl/hq/discussions/14733). It keeps mit-learn's
-    # Slack channel; the release bot names the app in every message.
+    # Slack channel; the release bot names the app in every message, by its
+    # repository's name.
     "mit-learn-nextjs": AppRegistration(
         github_repo="mitodl/learn-frontend",
         slack_channel="product-mit-learn",
         release_resource_workflow=True,
+        release_bot_name="learn-frontend",
     ),
     "mitxonline": AppRegistration(
         slack_channel="product-mitx-online", release_resource_workflow=True
@@ -168,6 +178,12 @@ def release_kind(app_name: str) -> Literal["k8s", "tag"]:
     """Return what a release of the given app ships; see AppRegistration."""
     entry = APPS.get(app_name)
     return entry.release_kind if entry else "k8s"
+
+
+def release_bot_name(app_name: str) -> str:
+    """Return the name the release bot uses for the given app; see AppRegistration."""
+    entry = APPS.get(app_name)
+    return entry.release_bot_name or app_name if entry else app_name
 
 
 #: Production tags of a tag-only release are this prefix plus the version.
