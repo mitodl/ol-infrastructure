@@ -15,8 +15,11 @@ from collections.abc import Mapping
 
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
-from pulumi import InvokeOptions, InvokeOutputOptions, Output, ResourceOptions
+from pulumi import InvokeOptions, Output, ResourceOptions
 
+from ol_infrastructure.substructure.keycloak.admin_permissions import (
+    create_service_account_policy,
+)
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
@@ -129,33 +132,16 @@ def create_openmetadata_team_sync_resources(
     # Adding or removing a member needs manage-group-membership on the user and
     # manage-membership on the group (UserResource.joinGroup and
     # removeMembership check both), so the user grant alone reaches no group.
-    # Neither scope maps roles. The admin-permissions client exists only once
-    # the realm has admin permissions enabled, hence the depends_on on the realm.
-    # A preview still runs the lookup when a dependency is only being updated or
-    # imported, as the realm and the team groups are on the apply that enables
-    # admin permissions, so it also waits on the view-users grant, which that
-    # apply creates.
-    admin_permissions_client = keycloak.openid.get_client_output(
-        realm_id=REALM_NAME,
-        client_id="admin-permissions",
-        opts=InvokeOutputOptions(
-            provider=keycloak_provider, depends_on=[realm, view_users_role]
-        ),
-    )
-    # Matches while the client has authorization services off: for a client
-    # that is a resource server, Keycloak takes the identity's id from the
-    # client rather than its service account (KeycloakIdentity), and this user
-    # policy would stop matching.
-    sync_policy = keycloak.openid.ClientUserPolicy(
+    # Neither scope maps roles.
+    sync_policy = create_service_account_policy(
         "ol-openmetadata-team-sync-admin-policy",
-        realm_id=realm.id,
-        resource_server_id=admin_permissions_client.id,
-        name="ol-openmetadata-team-sync-service-account",
+        keycloak_provider=keycloak_provider,
+        realm_name=REALM_NAME,
+        realm=realm,
+        client=sync_client,
+        policy_name="ol-openmetadata-team-sync-service-account",
         description="The OpenMetadata team sync job's service account",
-        users=[sync_client.service_account_user_id],
-        logic="POSITIVE",
-        decision_strategy="UNANIMOUS",
-        opts=resource_options,
+        lookup_depends_on=[view_users_role],
     )
     keycloak.UsersAdminPermissions(
         "ol-openmetadata-team-sync-users-permission",

@@ -24,28 +24,11 @@ from ol_infrastructure.substructure.keycloak.openmetadata_team_sync import (
     create_openmetadata_team_sync_resources,
 )
 from ol_infrastructure.substructure.open_metadata.access_control import TEAMS
+from tests.ol_infrastructure.recording_mocks import KeycloakRecordingMocks
 
 
-class _RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self) -> None:
-        self.resources: list[pulumi.runtime.MockResourceArgs] = []
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources.append(args)
-        outputs = dict(args.inputs)
-        if args.typ == "keycloak:openid/client:Client":
-            outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
-            outputs["serviceAccountUserId"] = f"{args.name}_service_account"
-        return [f"{args.name}_id", outputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):
-        if args.token == "keycloak:openid/getClient:getClient":  # noqa: S105
-            return {"id": f"{args.args['clientId']}-id"}
-        return {}
-
-
-def _record() -> _RecordingMocks:
-    recording = _RecordingMocks()
+def _record() -> KeycloakRecordingMocks:
+    recording = KeycloakRecordingMocks()
     pulumi.runtime.set_mocks(recording, preview=False)
 
     @pulumi.runtime.test

@@ -8,6 +8,9 @@ import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
 from pulumi_aws import iam
 
+from ol_infrastructure.substructure.keycloak.access_forge import (
+    create_access_forge_client,
+)
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
@@ -333,7 +336,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         opts=resource_options,
     )
 
-    create_staff_organizations(
+    staff_organizations = create_staff_organizations(
         "ol-data-platform",
         {"MIT": "mit.edu"},
         resource_options.merge(ResourceOptions(depends_on=[ol_data_platform_realm])),
@@ -732,6 +735,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # clients, because composite_roles needs every set of client role ids. A
     # stack with no StarRocks client roles configured (CI) gets no StarRocks
     # composites.
+    realm_roles: dict[str, keycloak.Role] = {}
     for resource_name, realm_role, client_role, description in (
         (
             "ol-platform-admin-role",
@@ -789,7 +793,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "lookup table only; held alongside a general role for anything else",
         ),
     ):
-        keycloak.Role(
+        realm_roles[realm_role] = keycloak.Role(
             resource_name,
             realm_id=ol_data_platform_realm.id,
             name=realm_role,
@@ -814,6 +818,14 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ],
             opts=resource_options,
         )
+
+    create_access_forge_client(
+        keycloak_provider,
+        ol_data_platform_realm,
+        realm_management_client_id=realm_mgmt_client.id,
+        realm_roles=realm_roles,
+        organizations=staff_organizations,
+    )
 
     vault.generic.Secret(
         "ol-data-platform-starrocks-client-vault-oidc-credentials",
