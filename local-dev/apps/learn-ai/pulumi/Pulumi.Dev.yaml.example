@@ -39,6 +39,16 @@ config:
     # URLs). Without it, those calls fail with "Illegal header value b'Bearer '".
     # LEARN_ACCESS_TOKEN: "..."  # pragma: allowlist secret
 
+    # Lets AskTIM answer from the signed-in learner's own records. The due-date
+    # answers need the openedx app running, with the cookie name set in
+    # apps/openedx/configmaps/lms-config.yaml.
+    # FEATURE_bot_account_tools_enabled: "True"
+    # LEARNER_API_LEARN_BASE_URL: "https://api.learn.mit.test/"
+    # LEARNER_API_LEARN_COOKIE_NAME: "mitlearn_apisix_session_dev"
+    # LEARNER_API_MITXONLINE_BASE_URL: "https://mitxonline.mit.test/"
+    # LEARNER_API_OPENEDX_BASE_URL: "https://lms.mit.test/"
+    # LEARNER_API_OPENEDX_COOKIE_NAME: "local-dev-edx-lms-sessionid"
+
     # Only with a learn-ai checkout, which builds the local-dev stage: the
     # published image has no debug_toolbar, so DEBUG crashes it at startup.
     # DEBUG: "True"
