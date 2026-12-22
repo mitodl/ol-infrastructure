@@ -32,6 +32,7 @@ from pulumi import Config, Output, ResourceOptions, export
 
 from ol_infrastructure.components.gcp.project import (
     OLGCPAPIKeyConfig,
+    OLGCPAuditLogConfig,
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
@@ -137,6 +138,11 @@ for project in managed_projects:
             workload_identity_pool_config(pool)
             for pool in project.get("workload_identity_pools") or []
         ],
+        audit_logs=(
+            OLGCPAuditLogConfig(**project["audit_logs"])
+            if "audit_logs" in project
+            else None
+        ),
     )
 
     gcp_projects[project_id] = OLGCPProject(

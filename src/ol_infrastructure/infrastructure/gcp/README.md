@@ -272,6 +272,21 @@ UUID, so reading the wrong one appears to work right up until it doesn't.
 unrestricted one rather than accepting the estate's current default of no
 restriction at all.
 
+### Audit logs
+
+`audit_logs` turns on Data Access audit logs for the services it lists and
+copies every audit log in the project to the `audit-logs` log bucket, kept for
+`retention_days`. To read a token exchange or a Vertex AI call:
+
+```bash
+gcloud logging read 'logName:"cloudaudit.googleapis.com%2Fdata_access"' \
+  --project mitol01 --location global --bucket audit-logs --view _AllLogs \
+  --freshness 1d
+```
+
+Google does not log a token exchange that fails because the token or request
+was invalid.
+
 ## Credentials
 
 The provider is always built through

@@ -14,6 +14,7 @@ import pytest
 
 from ol_infrastructure.components.gcp.project import (
     OLGCPAPIKeyConfig,
+    OLGCPAuditLogConfig,
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
@@ -708,3 +709,54 @@ class TestWorkloadIdentityPools:
             providers["eks-workloads/data-production"].disabled,
             providers["eks-workloads/data-ci"].disabled,
         ).apply(check)
+
+
+class TestAuditLogs:
+    """Data Access logs are off by default and kept 30 days when on."""
+
+    @pulumi.runtime.test
+    def test_each_service_logs_every_type_to_the_retained_bucket(self, monkeypatch):
+        created: dict[str, dict[str, Any]] = {}
+        for resource in (
+            gcp.projects.IAMAuditConfig,
+            gcp.logging.ProjectBucketConfig,
+            gcp.logging.ProjectSink,
+        ):
+            original = resource.__init__
+
+            def record(self, resource_name, *args, _original=original, **kwargs):
+                created[resource_name] = kwargs
+                _original(self, resource_name, *args, **kwargs)
+
+            monkeypatch.setattr(resource, "__init__", record)
+
+        OLGCPProject(
+            "test",
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                audit_logs=OLGCPAuditLogConfig(
+                    data_access_services=["sts.googleapis.com"], retention_days=365
+                ),
+            ),
+        )
+
+        audit_config = created["test-audit-config-sts-googleapis-com"]
+        assert audit_config["service"] == "sts.googleapis.com"
+        assert {
+            log_config.log_type for log_config in audit_config["audit_log_configs"]
+        } == {"ADMIN_READ", "DATA_READ", "DATA_WRITE"}
+        bucket = created["test-audit-log-bucket"]
+        assert bucket["retention_days"] == 365
+        assert bucket["opts"].protect is True
+
+        def check(destination):
+            assert destination == "logging.googleapis.com/test-audit-log-bucket_id"
+
+        return created["test-audit-log-sink"]["destination"].apply(check)
+
+    def test_retention_must_exceed_the_default_buckets(self):
+        with pytest.raises(ValueError, match="greater than 30"):
+            OLGCPAuditLogConfig(
+                data_access_services=["sts.googleapis.com"], retention_days=30
+            )
