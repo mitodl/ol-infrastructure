@@ -199,15 +199,12 @@ by a project Owner. The stack grants the account two more through
 `iam.serviceAccountAdmin`, `resourcemanager.projectIamAdmin`,
 `serviceusage.apiKeysAdmin` and `serviceusage.serviceUsageAdmin` (granted
 before the stack existed), plus `iam.workloadIdentityPoolAdmin` once a project
-declares `workload_identity_pools` and `recaptchaenterprise.admin` once it
-declares `recaptcha_keys`:
+declares `workload_identity_pools`:
 
 ```bash
-for role in roles/iam.workloadIdentityPoolAdmin roles/recaptchaenterprise.admin; do
-  gcloud projects add-iam-policy-binding mitol01 \
-    --member=serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com \
-    --role="$role" --condition=None
-done
+gcloud projects add-iam-policy-binding mitol01 \
+  --member=serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com \
+  --role=roles/iam.workloadIdentityPoolAdmin --condition=None
 ```
 
 Note this is invisible from `gcloud`: `gcloud services api-keys list` succeeds

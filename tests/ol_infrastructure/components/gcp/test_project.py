@@ -725,7 +725,7 @@ class TestAuditLogs:
             original = resource.__init__
 
             def record(self, resource_name, *args, _original=original, **kwargs):
-                created[resource_name] = kwargs
+                created[resource_name] = {**kwargs, "resource": self}
                 _original(self, resource_name, *args, **kwargs)
 
             monkeypatch.setattr(resource, "__init__", record)
@@ -748,6 +748,7 @@ class TestAuditLogs:
         } == {"ADMIN_READ", "DATA_READ", "DATA_WRITE"}
         sink = created["test-audit-log-sink"]
         assert sink["filter"] == 'logName:"cloudaudit.googleapis.com"'
+        assert sink["resource"] in audit_config["opts"].depends_on
         bucket = created["test-audit-log-bucket"]
         assert bucket["retention_days"] == 365
         assert bucket["opts"].protect is True
