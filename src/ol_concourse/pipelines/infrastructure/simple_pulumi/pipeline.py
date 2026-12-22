@@ -460,13 +460,14 @@ pipeline_params: dict[str, SimplePulumiParams] = {
         description=(
             "Deploys per-repository GitHub settings and branch-protection "
             "rulesets via Pulumi, including the release bot's required-checks "
-            "bypass for every repo in bridge.settings.apps."
+            "bypass for every app in bridge.settings.apps on the release workflow."
         ),
         category="core-platform",
         stages=["default"],
         topology="preview-gated",
-        # rulesets.py grants the release bot its required-checks bypass on every
-        # repo registered in bridge.settings.apps, so adding or removing an app
+        # rulesets.py grants the release bot its required-checks bypass on the
+        # repo of every app in bridge.settings.apps that sets
+        # release_resource_workflow, so adding, removing or flipping an app
         # there has to re-run this stack. The registry is outside
         # PULUMI_WATCHED_PATHS and this project's path.
         additional_watched_paths=["src/bridge/settings/apps.py"],

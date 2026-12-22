@@ -202,8 +202,9 @@ _RELEASE_BOT_BYPASS = github.RepositoryRulesetBypassActorArgs(
     bypass_mode="always",
 )
 
-#: "owner/repo" slugs from `bridge.settings.apps.APPS`, the registry the Concourse
-#: pipeline generator and the release bot already share. Read once at import.
+#: "owner/repo" slugs of the apps in `bridge.settings.apps.APPS` on the release
+#: workflow, the registry the Concourse pipeline generator and the release bot
+#: already share. Read once at import.
 _RELEASE_WORKFLOW_REPOS = release_workflow_repos()
 
 
@@ -212,24 +213,17 @@ def _required_checks_bypass(
 ) -> list[github.RepositoryRulesetBypassActorArgs]:
     """Bypass actors for one repo's required-status-checks ruleset.
 
-    The App is added ONLY to repos registered in `bridge.settings.apps.APPS`.
+    The App is added ONLY to repos of apps in `bridge.settings.apps.APPS` that set
+    `release_resource_workflow`, the ones whose releases it finishes.
     `ol-infrastructure` also requires `ci-gate` and correctly gets no entry: it is
     released by hand, so a bypass there would be privilege granted to an actor that
     never pushes to it.
 
-    THAT SET IS WIDER THAN THE REPOS ACTUALLY ON THE NEW WORKFLOW, deliberately.
-    `AppRegistration.release_resource_workflow` is the real opt-in and only the
-    apps already migrated set it, so a legacy app registered in `APPS` gets a
-    bypass here before the App releases it. Since mit-learn flipped, no
-    registered app is still legacy.
-    `release_workflow_repos()` carries the reasoning and the conditions for narrowing
-    it later; the short version is that pre-granting keeps a pipeline flip from
-    needing a privileged GitHub edit alongside it, which is the step that stranded a
-    shipped release once already.
-
-    Membership is derived rather than listed so the two cannot drift -- registering an
-    app in `APPS` is what grants it the bypass, and a repo that declares no
-    `required_status_checks` builds no ruleset here and needs nothing either way.
+    Membership is derived rather than listed so the two cannot drift -- flipping an
+    app's `release_resource_workflow` is what grants it the bypass, and a repo that
+    declares no `required_status_checks` builds no ruleset here and needs nothing
+    either way. `release_workflow_repos()` says why this used to cover every
+    registered app, and what a flip now has to wait for.
     """
     if f"mitodl/{name}" not in _RELEASE_WORKFLOW_REPOS:
         return _BYPASS
@@ -561,11 +555,10 @@ def build_production_tags(repo: dict[str, Any], repository: github.Repository) -
     published under that version, and promote_tag.py would treat every real
     release after it as older than the newest Production tag.
 
-    Built for every repo in `bridge.settings.apps.APPS`, not only those already
-    on the release-resource workflow, for the reason `_required_checks_bypass()`
-    gives: a pipeline flip then needs no ruleset edit alongside it. On a repo with
-    no Production tags yet, the ruleset blocks nothing anyone does. Not on an
-    archived repo, where GitHub refuses ruleset writes.
+    Built for every repo on the release-resource workflow
+    (`release_workflow_repos()`), the repos whose releases write Production tags.
+    On a repo with no Production tags yet, the ruleset blocks nothing anyone does.
+    Not on an archived repo, where GitHub refuses ruleset writes.
     """
     name = repo["name"]
     if f"mitodl/{name}" not in _RELEASE_WORKFLOW_REPOS or repo.get("archived"):
