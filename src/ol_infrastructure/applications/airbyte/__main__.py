@@ -932,9 +932,8 @@ airbyte_helm_release = kubernetes.helm.v3.Release(
                 # AWS SDK v1 (Java) uses AWS_REGION (not AWS_DEFAULT_REGION) in its
                 # EnvironmentVariableRegionProvider. Without this, WebIdentity/IRSA
                 # credential providers fall through to IMDS which is blocked in EKS.
-                "extraEnv": [
-                    {"name": "AWS_REGION", "value": aws_config.region},
-                ],
+                # The chart ignores global.extraEnv and reads env_vars instead.
+                "env_vars": {"AWS_REGION": aws_config.region},
                 # The gateway's OIDC login guards only the web host. The API
                 # host can't carry gateway auth, because Airbyte's own Bearer
                 # token needs the Authorization header, so Airbyte checks every
