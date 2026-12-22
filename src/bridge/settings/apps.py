@@ -228,30 +228,32 @@ DATA_PLATFORM_APP_ID = 5126620
 
 
 def release_workflow_repos() -> frozenset[str]:
-    """Return the "owner/repo" slugs slated for the ol-release-bot release workflow.
+    """Return the "owner/repo" slugs of apps on the ol-release-bot release workflow.
 
-    EVERY REGISTERED APP, NOT ONLY THE ONES ALREADY RUNNING THE NEW WORKFLOW. That
-    is deliberate and it over-grants on purpose (decision: Tobias, 2026-09-01). The
-    actual opt-in is ``AppRegistration.release_resource_workflow`` above, which
-    defaults to ``False`` and is set only on the apps already migrated -- so the
-    consumer below also grants a bypass on any legacy app registered here, for an
-    App that does not yet finish its releases. Since mit-learn flipped, every
-    registered app has opted in, so the two sets are the same.
+    Only apps that set ``AppRegistration.release_resource_workflow``. The
+    github-repositories stack grants the ol-release-bot App its bypass and builds
+    the ``production/*`` tag ruleset on exactly these repos, so a registered app
+    that has not opted in gets neither.
 
-    The trade is pre-provisioning against a rollout that would otherwise need a
-    GitHub ruleset edit interleaved with every pipeline flip -- and that edit is the
-    step that already went wrong once: ol-analytics-api's ``releases/2026.8.28.2``
-    shipped to production and then sat unmerged because the bypass was missing at
-    exactly this moment. Granting ahead means flipping a pipeline is a one-line
-    change with no privileged GitHub operation behind it.
+    Until every app had flipped (mit-learn, the last, on 2026-12-22), this returned
+    every registered app instead: an over-grant on purpose (decision: Tobias,
+    2026-09-01) so that a pipeline flip needed no privileged GitHub edit alongside
+    it, the step that stranded ol-analytics-api's ``releases/2026.8.28.2`` in
+    production unmerged when the bypass was missing. With nothing left to flip,
+    the over-grant bought nothing.
 
-    What it costs is bounded: the bypass only exists where a repo also declares
-    ``required_status_checks``, and the App still cannot act on a repo it is not
-    installed on. Narrow this to opted-in apps once the rollout finishes -- by then
-    the two sets are the same and the over-grant is free to drop.
+    SO FLIPPING AN APP NOW CHANGES ITS RULESETS. The github-repositories stack
+    watches this file and re-runs on the flip, behind its deploy gate. Approve that
+    deploy before the app's first release is cut: the release's ``finish`` pushes
+    the merge-back to the default branch as the App, which its required checks
+    refuse without the bypass.
 
     Deduplicated, because two app entries could share one repo, as ``mit-learn``
     and ``mit-learn-nextjs`` did until the frontend moved to
     ``mitodl/learn-frontend``.
     """
-    return frozenset(github_repo(app_name) for app_name in APPS)
+    return frozenset(
+        github_repo(app_name)
+        for app_name in APPS
+        if release_resource_workflow(app_name)
+    )

@@ -6,6 +6,7 @@ org owners, for a hand-made recovery) through.
 """
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import pulumi
@@ -18,12 +19,14 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
+from bridge.settings import apps
 from bridge.settings.apps import (
     APPS,
     PRODUCTION_TAG_PREFIX,
     RELEASE_BOT_APP_ID,
     github_repo,
     release_resource_workflow,
+    release_workflow_repos,
 )
 from ol_infrastructure.saas.github.repositories import archetypes, rulesets
 from tests.ol_infrastructure.recording_mocks import RecordingMocks
@@ -57,14 +60,29 @@ def test_every_repo_that_writes_production_tags_protects_them(app):
     assert list(_build({"name": name})) == [f"mitodl-repo-production-tags-{name}"]
 
 
-def test_a_registered_repo_not_yet_on_the_workflow_is_protected_too():
-    """Pre-provisioned, so flipping an app's pipeline needs no ruleset edit.
+def test_the_release_workflow_repos_are_exactly_the_opted_in_apps(monkeypatch):
+    """A registered app that has not opted in gets no bypass and no tag ruleset.
 
-    No registered app is legacy since mit-learn flipped, so this checks the
-    rule itself: the ruleset covers every repo in APPS, whatever its
-    ``release_resource_workflow`` says.
+    Every app has opted in since mit-learn flipped, so this re-registers one as
+    legacy to check the rule itself.
     """
-    assert {github_repo(app) for app in APPS} == rulesets._RELEASE_WORKFLOW_REPOS
+    assert release_workflow_repos() == {github_repo(app) for app in APPS}
+
+    monkeypatch.setitem(
+        apps.APPS,
+        "xpro",
+        dataclasses.replace(apps.APPS["xpro"], release_resource_workflow=False),
+    )
+
+    assert github_repo("xpro") not in release_workflow_repos()
+    assert github_repo("mitxonline") in release_workflow_repos()
+
+
+def test_a_repo_off_the_workflow_gets_no_release_bot_bypass(monkeypatch):
+    monkeypatch.setattr(rulesets, "_RELEASE_WORKFLOW_REPOS", frozenset())
+
+    assert rulesets._required_checks_bypass("mitxpro") == rulesets._BYPASS
+    assert list(_build({"name": "mitxpro"})) == []
 
 
 def test_only_the_release_bot_and_org_owners_may_write_them():
