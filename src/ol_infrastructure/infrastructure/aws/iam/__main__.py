@@ -345,10 +345,12 @@ impact_report_role = iam.Role(
 )
 impact_report_bedrock_policy = {
     "Version": IAM_POLICY_VERSION,
-    # Any Anthropic model, so switching models is a change to the workflow's
-    # IMPACT_REPORT_MODEL_ID variable rather than to this policy. The role is
-    # only reachable from pull_request runs in these repos; the exposure is spend.
-    "Statement": bedrock_invoke_statements(account_id, vendor="anthropic"),
+    # Every Claude Haiku version, so moving to a newer one is a change to the
+    # workflow's IMPACT_REPORT_MODEL_ID variable rather than to this policy,
+    # while costlier models stay out of reach if the role is misused.
+    "Statement": bedrock_invoke_statements(
+        account_id, model_families=["anthropic.claude-haiku"]
+    ),
 }
 lint_iam_policy(
     impact_report_bedrock_policy, parliament_config=BEDROCK_PARLIAMENT_CONFIG
