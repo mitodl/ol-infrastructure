@@ -8,6 +8,7 @@ from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import (
     AnonymousResource,
     Command,
+    Duration,
     GetStep,
     GroupConfig,
     Identifier,
@@ -22,7 +23,12 @@ from ol_concourse.lib.models.pipeline import (
     TaskConfig,
     TaskStep,
 )
-from ol_concourse.lib.resources import git_repo, github_release, registry_image
+from ol_concourse.lib.resources import (
+    git_repo,
+    github_release,
+    registry_image,
+    ssh_git_repo,
+)
 
 from bridge.settings.openedx.accessors import (
     fetch_application_version,
@@ -56,6 +62,8 @@ from ol_concourse.pipelines.versions_map import project_version_paths
 # count or age limit could expire an image that a stack still runs.
 EDXAPP_ECR_REPOSITORY = "mitodl/edxapp"
 
+SYSADMIN_PLUGIN_PATH = "src/edx_sysadmin"
+
 
 def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeline:
     """Build the edxapp image and deploy pipeline for ``release_names``.
@@ -83,6 +91,15 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
         branch="main",
         check_every="10m",
     )
+    # edx-sysadmin is built from this checkout in place of the release lehrer
+    # pins. Every other plugin still comes from its pin.
+    sysadmin_git_resource = ssh_git_repo(
+        name=Identifier("open-edx-plugins"),
+        uri="git@github.com:mitodl/open-edx-plugins-private",
+        branch="main",
+        paths=[SYSADMIN_PLUGIN_PATH],
+        private_key="((edx_private_source.open_edx_plugins_deploy_key))",
+    ).model_copy(update={"check_every": Duration("10m")})
 
     container_fragments = []
     pulumi_fragments = []
@@ -122,12 +139,12 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
             if edx_platform is None:
                 msg = f"No edx-platform version for {deployment_name} on {release_name}"
                 raise ValueError(msg)
-            edx_platform_git_resource = git_repo(
+            edx_platform_git_resource = ssh_git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-edx-platform"),
                 uri=edx_platform.git_origin,
                 branch=edx_platform.release_branch,
-                check_every="24h",
-            )
+                private_key="((edx_private_source.edx_platform_deploy_key))",
+            ).model_copy(update={"check_every": Duration("10m")})
             edx_platform_git_resources.append(edx_platform_git_resource)
             edx_platform_get_steps.append(
                 GetStep(
@@ -196,6 +213,11 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                 trigger=True,
                                 params={"depth": 1},
                             ),
+                            GetStep(
+                                get=sysadmin_git_resource.name,
+                                trigger=True,
+                                params={"depth": 1},
+                            ),
                             GetStep(get=nodejs_github_release.name, trigger=False),
                         ]
                     ),
@@ -223,6 +245,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                 Input(name=lehrer_git_resource.name),
                                 Input(name=edx_platform_git_resource.name),
                                 Input(name=theme_git_resource.name),
+                                Input(name=sysadmin_git_resource.name),
                             ],
                             outputs=[Output(name=Identifier("artifacts"))],
                             run=Command(
@@ -232,6 +255,8 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                     f"""source /docker-lib.sh;
                                     start_docker;
                                     echo "{release_name}-{deployment_name}-$(cat {edx_platform_git_resource.name}/.git/short_ref)" > artifacts/tag.txt;
+                                    mkdir -p plugin-source/src;
+                                    cp -r {sysadmin_git_resource.name}/{SYSADMIN_PLUGIN_PATH} plugin-source/src/;
                                     cd {lehrer_git_resource.name};
                                     RELEASE_NAME={release_name};
                                     DEPLOYMENT_NAME={deployment_name};
@@ -239,7 +264,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                     THEME_DIR="../{theme_git_resource.name}"
                                     PYTHON_VERSION="{edx_platform.runtime_version}"
                                     NODE_VERSION="((.:node_version))"
-                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION{js_env_args} export --path ../artifacts/image.tar;""",
+                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --plugin-source ../plugin-source --node-version $NODE_VERSION --python-version $PYTHON_VERSION{js_env_args} export --path ../artifacts/image.tar;""",
                                 ],
                             ),
                         ),
@@ -263,6 +288,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                 PipelineFragment(
                     resources=[
                         lehrer_git_resource,
+                        sysadmin_git_resource,
                         edx_registry_image_resource,
                         edx_pulumi_code,
                         nodejs_github_release,

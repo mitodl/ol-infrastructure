@@ -151,3 +151,23 @@ def test_cell_without_a_coordinate_fails(tmp_path: Path, key: str) -> None:
     manifest.write_text(yaml.safe_dump(document))
     with pytest.raises(BuildManifestMismatchError, match=rf"cells\[1\] lacks {key}"):
         check_build_manifest(manifest, TOPOLOGY)
+
+
+def test_builds_take_private_sources_with_their_deploy_keys(tmp_path: Path) -> None:
+    pipeline = build_edx_pipeline(RELEASES, write_manifest(tmp_path, TOPOLOGY))
+    sources = {resource.name: resource.source for resource in pipeline.resources}
+    platforms = [
+        source for name, source in sources.items() if name.endswith("-edx-platform")
+    ]
+    assert len(platforms) == len(TOPOLOGY)
+    for source in platforms:
+        assert source["uri"] == "git@github.com:mitodl/edx-platform-private"
+        assert source["private_key"] == "((edx_private_source.edx_platform_deploy_key))"
+    plugins = sources["open-edx-plugins"]
+    assert plugins["uri"] == "git@github.com:mitodl/open-edx-plugins-private"
+    assert plugins["private_key"] == (
+        "((edx_private_source.open_edx_plugins_deploy_key))"
+    )
+    for job in pipeline.jobs:
+        if job.name.endswith("-edxapp-image"):
+            assert "--plugin-source ../plugin-source " in job.model_dump_json()
