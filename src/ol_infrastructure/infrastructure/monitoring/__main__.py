@@ -13,6 +13,7 @@ from pulumi import (
     export,
 )
 from pulumi_aws import (
+    budgets,
     cloudwatch,
     get_caller_identity,
     get_region,
@@ -86,6 +87,68 @@ export(
         "critical_sns_topic_arn": critical_notifications_sns_topic.arn,
         "warning_sns_topic_arn": warning_notifications_sns_topic.arn,
     },
+)
+
+### Monthly Bedrock spend
+#
+# A cap on what a misused Bedrock role (e.g. the impact report's GitHub Actions
+# role, https://github.com/mitodl/hq/issues/14917) can spend unnoticed; the
+# account's cost anomaly alerts only fire at $1000. Bedrock spend ran $50-360 a
+# month from August to December 2026.
+#
+# Anthropic's and Cohere's models bill as AWS Marketplace services, one per
+# model ("Claude Opus 5.5 (Amazon Bedrock Edition)"), not under "Amazon
+# Bedrock". Matching the suffix counts a new model from its first call instead
+# of waiting for someone to add it to a list.
+BEDROCK_MONTHLY_BUDGET_USD = "150"
+# The same address as the account's cost anomaly alerts.
+BUDGET_ALERT_EMAIL = "odl-devops@mit.edu"
+bedrock_monthly_budget = budgets.Budget(
+    "monitoring-bedrock-monthly-budget",
+    name="bedrock-monthly",
+    budget_type="COST",
+    time_unit="MONTHLY",
+    limit_amount=BEDROCK_MONTHLY_BUDGET_USD,
+    limit_unit="USD",
+    filter_expression=budgets.BudgetFilterExpressionArgs(
+        ors=[
+            budgets.BudgetFilterExpressionOrArgs(
+                dimensions=budgets.BudgetFilterExpressionOrDimensionsArgs(
+                    key="SERVICE", values=["Amazon Bedrock"], match_options=["EQUALS"]
+                )
+            ),
+            budgets.BudgetFilterExpressionOrArgs(
+                dimensions=budgets.BudgetFilterExpressionOrDimensionsArgs(
+                    key="SERVICE",
+                    values=["(Amazon Bedrock Edition)"],
+                    match_options=["ENDS_WITH"],
+                )
+            ),
+        ]
+    ),
+    metrics="UnblendedCost",
+    notifications=[
+        # ACTUAL alerts work from day one; AWS needs about five weeks of history
+        # before the FORECASTED one can fire.
+        *(
+            budgets.BudgetNotificationArgs(
+                comparison_operator="GREATER_THAN",
+                notification_type="ACTUAL",
+                threshold=percent,
+                threshold_type="PERCENTAGE",
+                subscriber_email_addresses=[BUDGET_ALERT_EMAIL],
+            )
+            for percent in (80, 100)
+        ),
+        budgets.BudgetNotificationArgs(
+            comparison_operator="GREATER_THAN",
+            notification_type="FORECASTED",
+            threshold=100,
+            threshold_type="PERCENTAGE",
+            subscriber_email_addresses=[BUDGET_ALERT_EMAIL],
+        ),
+    ],
+    tags=aws_config.tags,
 )
 
 ### GuardDuty findings to the notification topics
