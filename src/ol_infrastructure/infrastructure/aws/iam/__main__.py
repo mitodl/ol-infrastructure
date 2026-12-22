@@ -280,3 +280,72 @@ export(
     "ocw_hugo_themes_pr_previews_role_arn",
     ocw_hugo_themes_pr_previews_role.arn,
 )
+
+# The impact report on Renovate security and lock file PRs in the Secure SDLC
+# pilot app repos (https://github.com/mitodl/hq/issues/14917) asks Bedrock for
+# a short summary of what changed. Pull requests from forks get no OIDC token.
+IMPACT_REPORT_REPOS = ("mitxonline", "mit-learn", "learn-frontend", "learn-ai")
+impact_report_token_conditions = {
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:aud": GITHUB_ACTIONS_OIDC_AUDIENCE,
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:sub": [
+        f"repo:mitodl/{repo}:pull_request" for repo in IMPACT_REPORT_REPOS
+    ],
+}
+impact_report_tags = AWSBase(
+    tags={"OU": BusinessUnit.operations, "Environment": Environment.operations}
+).tags
+impact_report_role = iam.Role(
+    "renovate-impact-report-role",
+    name="renovate-impact-report",
+    path="/ol-infrastructure/github-actions/",
+    description="Bedrock access for the impact report on Renovate security PRs.",
+    assume_role_policy=github_actions_oidc_provider.arn.apply(
+        lambda provider_arn: json.dumps(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": "sts:AssumeRoleWithWebIdentity",
+                        "Principal": {"Federated": provider_arn},
+                        "Condition": {"StringEquals": impact_report_token_conditions},
+                    }
+                ],
+            }
+        )
+    ),
+    tags=impact_report_tags,
+)
+impact_report_bedrock_policy = {
+    "Version": IAM_POLICY_VERSION,
+    "Statement": bedrock_invoke_statements(
+        account_id,
+        inference_profiles=["us.anthropic.claude-haiku-5-5"],
+    ),
+}
+lint_iam_policy(
+    impact_report_bedrock_policy, parliament_config=BEDROCK_PARLIAMENT_CONFIG
+)
+impact_report_bedrock_iam_policy = iam.Policy(
+    "renovate-impact-report-bedrock-policy",
+    name="renovate-impact-report-bedrock",
+    path="/ol-infrastructure/github-actions/",
+    description="Bedrock invoke for the impact report on Renovate security PRs.",
+    policy=json.dumps(impact_report_bedrock_policy),
+    tags=impact_report_tags,
+)
+iam.RolePolicyAttachment(
+    "renovate-impact-report-bedrock-policy-attachment",
+    role=impact_report_role.name,
+    policy_arn=impact_report_bedrock_iam_policy.arn,
+)
+# Each repo's impact report workflow reads the role ARN from this variable.
+for repo in IMPACT_REPORT_REPOS:
+    github.ActionsVariable(
+        f"{repo}-actions-variable-impact_report_aws_role_arn",
+        repository=repo,
+        variable_name="IMPACT_REPORT_AWS_ROLE_ARN",
+        value=impact_report_role.arn,
+        opts=ResourceOptions(provider=get_github_provider("mitodl")),
+    )
+export("renovate_impact_report_role_arn", impact_report_role.arn)
