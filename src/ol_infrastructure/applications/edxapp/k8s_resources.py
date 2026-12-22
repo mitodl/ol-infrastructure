@@ -36,6 +36,7 @@ from ol_infrastructure.applications.edxapp.k8s_autoscaling import (
 from ol_infrastructure.applications.edxapp.k8s_configmaps import (
     CMS_DUBBING_CELERY_QUEUE,
     CMS_EXPORT_CELERY_QUEUE,
+    LMS_DEFAULT_WORKER_CELERY_QUEUES,
     browser_origins,
     create_k8s_configmaps,
     uses_cms_dubbing_queue,
@@ -1706,7 +1707,7 @@ def create_k8s_resources(  # noqa: C901
                                 # served by the dedicated high-mem deployment below so
                                 # that long instructor-task reports are not killed by
                                 # the scale-down churn this deployment experiences.
-                                "--queues=edx.lms.core.default,edx.lms.core.high",
+                                f"--queues={','.join(LMS_DEFAULT_WORKER_CELERY_QUEUES)}",
                                 "--exclude-queues=edx.cms.core.default",
                                 "--concurrency=2",
                                 "--prefetch-multiplier=1",
@@ -2295,7 +2296,7 @@ def create_k8s_resources(  # noqa: C901
                                 "--max-tasks-per-child",
                                 "100",
                                 "--queues=edx.cms.core.default",
-                                "--exclude-queues=edx.lms.core.default,edx.lms.core.high,edx.lms.core.high_mem",
+                                f"--exclude-queues={','.join(LMS_DEFAULT_WORKER_CELERY_QUEUES)},edx.lms.core.high_mem",
                                 "--prefetch-multiplier=1",
                                 "--concurrency=2",
                                 *celery_prefetch_args,

@@ -21,6 +21,15 @@ from ol_infrastructure.applications.edxapp.config_builder import (
 from ol_infrastructure.components.aws.cache import OLAmazonCache
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
+# What the shared LMS celery worker consumes. high_mem is absent because it has a
+# dedicated worker. ora_workflow_update is where edx-platform routes the ORA
+# workflow tasks that the update_ora_workflows management command queues.
+LMS_DEFAULT_WORKER_CELERY_QUEUES = (
+    "edx.lms.core.default",
+    "edx.lms.core.high",
+    "edx.lms.core.ora_workflow_update",
+)
+
 # Served only by the dedicated CMS export celery worker (k8s_resources.py). Git
 # auto-exports and S3 course exports take tens of seconds to minutes, so on
 # edx.cms.core.default they held up Studio's short publish tasks.
