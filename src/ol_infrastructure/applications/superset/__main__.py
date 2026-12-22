@@ -7,7 +7,7 @@ from typing import Any
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
-from pulumi import Config, Output, ResourceOptions, export
+from pulumi import Config, Output, ResourceOptions, export, log
 from pulumi_aws import ec2, get_caller_identity, route53, ses
 
 from bridge.lib.magic_numbers import (
@@ -231,13 +231,25 @@ superset_app = OLEKSAuthBinding(
 superset_secrets = read_yaml_secrets(
     Path(f"superset/data.{stack_info.env_suffix}.yaml")
 )
-for path, data in superset_secrets.items():
-    vault.kv.SecretV2(
+# To rotate SECRET_KEY, move the old value to app-config.previous_secret_key in
+# SOPS. While that field exists, the init job re-encrypts the credentials Superset
+# stores in its database. Remove it once that has run, so pods drop the old key.
+rekey_in_progress = "previous_secret_key" in superset_secrets["app-config"]
+if rekey_in_progress:
+    log.warn(
+        "app-config.previous_secret_key is set, so this deploy re-encrypts Superset's"
+        " stored credentials. Remove it from SOPS once the init job has succeeded."
+    )
+reencrypt_command = "python /app/configs/reencrypt_secrets.py; "
+superset_vault_secrets = {
+    path: vault.kv.SecretV2(
         f"superset-vault-secret-{path}",
         mount=superset_vault_kv_path,
         name=path,
         data_json=json.dumps(data),
     )
+    for path, data in superset_secrets.items()
+}
 
 ########################################
 # Create SES Service For superset Emails #
@@ -550,6 +562,15 @@ app_config_secret = Output.all(
             path="app-config",
             templates={
                 "SECRET_KEY": '{{ get .Secrets "secret_key" }}',
+                **(
+                    {
+                        "PREVIOUS_SECRET_KEY": (
+                            '{{ get .Secrets "previous_secret_key" }}'
+                        )
+                    }
+                    if rekey_in_progress
+                    else {}
+                ),
                 # Optional Slack token for Alerts & Reports
                 "SLACK_API_TOKEN": '{{ get .Secrets "slack_token" | default "" }}',
                 "DB_PORT": str(kwargs["db_port"]),
@@ -562,7 +583,9 @@ app_config_secret = Output.all(
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(
-            delete_before_replace=True, depends_on=vault_k8s_resources
+            delete_before_replace=True,
+            # A sync that runs before the Vault write waits an hour for the next.
+            depends_on=[vault_k8s_resources, superset_vault_secrets["app-config"]],
         ),
     )
 )
@@ -669,6 +692,9 @@ superset_chart = kubernetes.helm.v3.Release(
         namespace=superset_namespace,
         cleanup_on_fail=True,
         max_history=10,
+        # Helm skips the init job if the rollout outlasts this. During a SECRET_KEY
+        # rotation that leaves the stored credentials unreadable.
+        timeout=2 * FIVE_MINUTES,
         repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
             repo="https://apache.github.io/superset",
         ),
@@ -710,6 +736,15 @@ superset_chart = kubernetes.helm.v3.Release(
                 "ol_governance_roles.json": (
                     _POLICY_DIR / "ol_governance_roles.json"
                 ).read_text(encoding="utf-8"),
+                **(
+                    {
+                        "reencrypt_secrets.py": (
+                            Path(__file__).parent / "reencrypt_secrets.py"
+                        ).read_text(encoding="utf-8")
+                    }
+                    if rekey_in_progress
+                    else {}
+                ),
             },
             # Override init command to load governance roles after superset init.
             # `flask fab import-roles` is idempotent: it creates missing roles and
@@ -723,6 +758,7 @@ superset_chart = kubernetes.helm.v3.Release(
                     "set -e; "
                     ". /app/pythonpath/superset_bootstrap.sh; "
                     "superset db upgrade; "
+                    f"{reencrypt_command if rekey_in_progress else ''}"
                     "superset init; "
                     "flask fab import-roles"
                     " --path /app/configs/ol_governance_roles.json",
@@ -862,7 +898,8 @@ superset_chart = kubernetes.helm.v3.Release(
             ],
         },
     ),
-    opts=ResourceOptions(depends_on=[logo_configmap]),
+    # The init job reads the app config Secret, so it has to be current first.
+    opts=ResourceOptions(depends_on=[logo_configmap, app_config_secret]),
 )
 
 celery_keda_scaling = kubernetes.apiextensions.CustomResource(
