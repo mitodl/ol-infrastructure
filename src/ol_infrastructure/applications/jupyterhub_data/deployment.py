@@ -49,6 +49,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib.apisix_gateway import (
@@ -490,6 +491,11 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
     )
 
+    # The hub reads the three secrets below into env vars at start-up. "hub" is the
+    # name the JupyterHub chart gives its Deployment. User servers keep running
+    # while it restarts.
+    hub_restart_targets = [OLVaultRestartTarget(kind="Deployment", name="hub")]
+
     # VaultStaticSecret: syncs ol-marimo-client OIDC credentials into the namespace
     # so the hub pod can read OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET from env vars.
     oidc_secret_name = "jupyterhub-data-oidc-secret"  # noqa: S105  # pragma: allowlist secret
@@ -507,11 +513,13 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             name=f"{base_name}-oidc-secret",
             namespace=namespace,
             path="sso/marimo",
-            refresh_after="1h",
+            # Logins fail from a client secret rotation until the hub has the new one.
+            refresh_after="1m",
             templates={
                 "OAUTH_CLIENT_ID": '{{ get .Secrets "client_id" }}',
                 "OAUTH_CLIENT_SECRET": '{{ get .Secrets "client_secret" }}',  # pragma: allowlist secret  # noqa: E501
             },
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
@@ -535,6 +543,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             namespace=namespace,
             path="jupyterhub-data/crypt-key",
             refresh_after="24h",
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
@@ -575,6 +584,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     f"{DEFAULT_POSTGRES_PORT}/{db_config.db_name}"
                 )
             },
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=app_vault_backend),
