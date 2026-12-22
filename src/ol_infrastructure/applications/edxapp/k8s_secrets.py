@@ -92,18 +92,30 @@ def create_k8s_secrets(
         namespace: Kubernetes namespace for secrets
         stack_info: Stack information (env_prefix, env_suffix)
         vault_k8s_resources: Vault Kubernetes authentication resources
-        restart_deployment_names: Deployment names to restart when DB
-            credentials are rotated by Vault (dynamic secrets only).
+        restart_deployment_names: Deployments VSO rolls when any of these
+            secrets changes in Vault.
 
     Returns:
         EdxappSecrets dataclass with all created secrets
     """
+    # Pods copy the YAML secrets into their settings file at start and mount the SSH
+    # key by subPath, which Kubernetes never refreshes, so every secret needs these.
+    restart_targets = (
+        [
+            OLVaultRestartTarget(kind="Deployment", name=n)
+            for n in restart_deployment_names
+        ]
+        if restart_deployment_names
+        else None
+    )
+
     # Create builder for secret creation
     builder = VaultSecretBuilder(
         stack_info=stack_info,
         namespace=namespace,
         k8s_global_labels=k8s_global_labels,
         vault_k8s_resources=vault_k8s_resources,
+        restart_targets=restart_targets,
     )
 
     # Define secret names  # pragma: allowlist secret
@@ -131,14 +143,6 @@ def create_k8s_secrets(
     webhook_tokens_secret_name = "17-webhook-tokens-yaml"  # pragma: allowlist secret
 
     # Database credentials secret (dynamic - depends on DB outputs)
-    _db_restart_targets = (
-        [
-            OLVaultRestartTarget(kind="Deployment", name=n)
-            for n in restart_deployment_names
-        ]
-        if restart_deployment_names
-        else None
-    )
     db_creds_secret = Output.all(
         address=edxapp_db.db_instance.address,
         port=edxapp_db.db_instance.port,
@@ -159,7 +163,7 @@ def create_k8s_secrets(
                     )[0],
                 },
                 vaultauth=vault_k8s_resources.auth_name,
-                restart_targets=_db_restart_targets,
+                restart_targets=restart_targets,
             ),
             opts=builder.get_common_options(),
         )
@@ -186,7 +190,7 @@ def create_k8s_secrets(
                     )[0],
                 },
                 vaultauth=vault_k8s_resources.auth_name,
-                restart_targets=_db_restart_targets,
+                restart_targets=restart_targets,
             ),
             opts=builder.get_common_options(),
         )
@@ -217,6 +221,7 @@ def create_k8s_secrets(
                     )[0],
                 },
                 vaultauth=vault_k8s_resources.auth_name,
+                restart_targets=restart_targets,
             ),
             opts=builder.get_common_options(),
         )
@@ -246,6 +251,7 @@ def create_k8s_secrets(
                     ),
                 },
                 vaultauth=vault_k8s_resources.auth_name,
+                restart_targets=restart_targets,
             ),
             opts=builder.get_common_options(),
         )

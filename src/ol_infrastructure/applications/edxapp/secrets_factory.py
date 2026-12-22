@@ -14,6 +14,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
@@ -41,6 +42,7 @@ class VaultSecretBuilder:
         namespace: str,
         k8s_global_labels: dict[str, str],
         vault_k8s_resources: OLVaultK8SResources,
+        restart_targets: list[OLVaultRestartTarget] | None = None,
     ):
         """Initialize secret builder with common parameters.
 
@@ -49,11 +51,13 @@ class VaultSecretBuilder:
             namespace: Kubernetes namespace for secrets
             k8s_global_labels: Labels to apply to all secrets
             vault_k8s_resources: Vault Kubernetes authentication resources
+            restart_targets: Workloads VSO rolls when a static secret changes
         """
         self.stack_info = stack_info
         self.namespace = namespace
         self.k8s_global_labels = k8s_global_labels
         self.vault_k8s_resources = vault_k8s_resources
+        self.restart_targets = restart_targets
 
     def get_resource_name(self, name: str) -> str:
         """Generate Pulumi resource name for secrets.
@@ -113,6 +117,7 @@ class VaultSecretBuilder:
                 path=path,
                 templates=templates,
                 vaultauth=self.vault_k8s_resources.auth_name,
+                restart_targets=self.restart_targets,
             ),
             opts=self.get_common_options(),
         )
