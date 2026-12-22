@@ -242,11 +242,15 @@ def release_workflow_repos() -> frozenset[str]:
     production unmerged when the bypass was missing. With nothing left to flip,
     the over-grant bought nothing.
 
-    SO FLIPPING AN APP NOW CHANGES ITS RULESETS. The github-repositories stack
-    watches this file and re-runs on the flip, behind its deploy gate. Approve that
-    deploy before the app's first release is cut: the release's ``finish`` pushes
-    the merge-back to the default branch as the App, which its required checks
-    refuse without the bypass.
+    SO FLIPPING AN APP NOW CHANGES ITS RULESETS: the App's bypass and the
+    ``production/*`` tag protection both follow the flag. The github-repositories
+    stack watches this file and re-runs on the flip, behind its deploy gate.
+    Approve that deploy before the app's first release finishes: the release's
+    ``finish`` pushes the merge-back to the default branch as the App, which its
+    required checks refuse without the bypass. Flipping an app back to False
+    deletes its ``production-tags`` ruleset, which is created with
+    ``protect=True``, so run ``pulumi state unprotect`` on it first or that deploy
+    fails.
 
     Deduplicated, because two app entries could share one repo, as ``mit-learn``
     and ``mit-learn-nextjs`` did until the frontend moved to

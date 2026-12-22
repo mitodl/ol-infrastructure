@@ -61,10 +61,11 @@ def test_every_repo_that_writes_production_tags_protects_them(app):
 
 
 def test_the_release_workflow_repos_are_exactly_the_opted_in_apps(monkeypatch):
-    """A registered app that has not opted in gets no bypass and no tag ruleset.
+    """A registered app that has not opted in is left out of the set.
 
     Every app has opted in since mit-learn flipped, so this re-registers one as
-    legacy to check the rule itself.
+    legacy to check the rule itself. What leaving a repo out does to its
+    rulesets is the next test.
     """
     assert release_workflow_repos() == {github_repo(app) for app in APPS}
 
