@@ -42,6 +42,9 @@ from ol_infrastructure.applications.edxapp.k8s_configmaps import (
     uses_cms_dubbing_queue,
     uses_cms_export_queue,
 )
+from ol_infrastructure.applications.edxapp.k8s_network_policies import (
+    create_cms_celery_egress_policy,
+)
 from ol_infrastructure.applications.edxapp.k8s_secrets import create_k8s_secrets
 from ol_infrastructure.applications.edxapp.meilisearch import (
     create_meilisearch_resources,
@@ -2726,6 +2729,15 @@ def create_k8s_resources(  # noqa: C901
             stack_info=stack_info,
             cms_dubbing_celery_deployment=cms_dubbing_celery_deployment,
         )
+
+    create_cms_celery_egress_policy(
+        stack_info=stack_info,
+        namespace=namespace,
+        labels=k8s_global_labels,
+        # __main__.py picks the MariaDB subnet group by the same setting.
+        database_vpc=cluster_vpc if edxapp_config.get_bool("move_db") else edxapp_vpc,
+        cache_vpc=edxapp_vpc,
+    )
 
     # Create celery autoscaling resources (ScaledObjects for Redis-based scaling).
     # Webapp ScaledObjects are managed by the OLApplicationK8s component instances above.
