@@ -811,6 +811,9 @@ k8s_env_vars: dict[str, str | int] = {
     "BATCH_UPDATE_RATE_LIMIT": "2/m",
     "CLIENT_ELASTICSEARCH_URL": "/api/v0/search/",
     "CRONTAB_DISCUSSIONS_SYNC": "0 9 * * *",
+    # Disables the scheduled batch refresh of learner enrollments, certificates and
+    # grades from the courseware backends (edX.org and MITx Online).
+    "EDX_BATCH_UPDATES_ENABLED": "False",
     "FEATURE_ENABLE_PROGRAM_LETTER": "True",
     "FEATURE_FINAL_GRADE_ALGORITHM": "v1",
     "FEATURE_MITXONLINE_LOGIN": "True",
@@ -819,6 +822,9 @@ k8s_env_vars: dict[str, str | int] = {
     "FEATURE_OPEN_DISCUSSIONS_USER_SYNC": "True",
     "FEATURE_OPEN_DISCUSSIONS_USER_UPDATE": "False",
     "FEATURE_PROGRAM_RECORD_LINK": "True",
+    # Disables the tasks that freeze final grades. Requires a MicroMasters release that
+    # supports this setting; older releases ignore it.
+    "FINAL_GRADE_FREEZE_ENABLED": "False",
     "MICROMASTERS_ADMIN_EMAIL": "cuddle-bunnies@mit.edu",
     "MICROMASTERS_DB_CONN_MAX_AGE": "0",
     "MICROMASTERS_ECOMMERCE_EMAIL": "cuddle-bunnies@mit.edu",
