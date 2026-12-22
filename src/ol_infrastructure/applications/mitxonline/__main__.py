@@ -652,7 +652,7 @@ secret_names, optional_secret_names, secret_resources = create_mitxonline_k8s_se
     redis_password=redis_config.require("password"),
     redis_cache=redis_cache,
     starrocks_mount=starrocks_vault_mount,
-    starrocks_restart_targets=[
+    restart_targets=[
         OLVaultRestartTarget(kind="Deployment", name=name)
         for name in definition.deployment_names(
             mitxonline_sizing,

@@ -573,8 +573,8 @@ vault_k8s_resources = OLVaultK8SResources(
 db_instance_name = f"ocw-studio-db-applications-{stack_info.env_suffix}"
 rds_endpoint = f"{db_instance_name}.cbnm7ajau6mi.us-east-1.rds.amazonaws.com:{DEFAULT_POSTGRES_PORT}"
 
-# All deployments that consume the secret-ocw-studio application secrets and
-# need a rolling restart when those secrets change. Names must match the
+# Every Deployment that reads the app's Vault secrets and needs a rolling restart
+# when one changes. Names must match the
 # deterministic naming in OLApplicationK8s (application_name="ocw-studio").
 ocw_studio_restart_deployment_names = [
     "ocw-studio-app",  # webapp

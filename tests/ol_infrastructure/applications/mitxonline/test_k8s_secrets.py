@@ -50,7 +50,7 @@ def capture(module: ModuleType, starrocks_mount: str | None = None) -> dict[str,
             redis_password="redis-password",  # pragma: allowlist secret
             redis_cache=cache,
             starrocks_mount=starrocks_mount,
-            starrocks_restart_targets=[
+            restart_targets=[
                 OLVaultRestartTarget(kind="Deployment", name=name)
                 for name in DEPLOYMENTS
             ],
@@ -73,8 +73,7 @@ def test_the_vso_resources_match_main_before_the_description():
 
 def test_starrocks_credentials_are_an_optional_dynamic_secret():
     """With a StarRocks mount, the read-only credentials are one more dynamic
-    secret, which pods mount as optional so it cannot hold up a rollout, and
-    whose rotation restarts the Deployments, which read it through envFrom.
+    secret, which pods mount as optional so it cannot hold up a rollout.
     """
     from ol_infrastructure.applications.mitxonline import (  # noqa: PLC0415
         k8s_secrets,
@@ -98,11 +97,17 @@ def test_starrocks_credentials_are_an_optional_dynamic_secret():
         ["STARROCKS_USER", vso_template(("username",))],
         ["STARROCKS_PASSWORD", vso_template(("password",))],
     ]
-    assert starrocks["restart_targets"] == [
-        {"kind": "Deployment", "name": name} for name in DEPLOYMENTS
-    ]
-    assert [
-        config["resource_name"]
+
+
+def test_a_change_to_any_vault_secret_restarts_the_deployments():
+    """Pods read every one through envFrom, which is fixed at pod start."""
+    from ol_infrastructure.applications.mitxonline import (  # noqa: PLC0415
+        k8s_secrets,
+    )
+
+    captured = capture(k8s_secrets, starrocks_mount="database-starrocks")
+    targets = [{"kind": "Deployment", "name": name} for name in DEPLOYMENTS]
+    assert {
+        config["resource_name"]: config["restart_targets"]
         for config in captured["vso_secrets"]
-        if config["restart_targets"]
-    ] == [starrocks["resource_name"]]
+    } == {config["resource_name"]: targets for config in captured["vso_secrets"]}
