@@ -32,9 +32,9 @@ _OL_ROUTING_LABEL_KEYS = ",".join(
 _READ_VERBS = ["get", "list", "watch"]
 # The Alloy chart's default ClusterRole rules minus "configmaps" and "secrets",
 # which it grants in every namespace. alloy-logs is a DaemonSet, so with them
-# any node holds a token that reads every Secret in the cluster. Helm replaces
-# lists, so the rules to keep have to be spelled out: re-check them against
-# collectors/upstream/alloy-values.yaml when bumping the chart.
+# any node holds a token that reads every Secret in the cluster. Re-check these
+# against rbac.rules and rbac.clusterRules in the chart's
+# collectors/upstream/alloy-values.yaml when bumping it.
 _ALLOY_CLUSTER_RULES: list[dict[str, Any]] = [
     {"apiGroups": api_groups, "resources": resources, "verbs": _READ_VERBS}
     for api_groups, resources in (
@@ -52,8 +52,9 @@ _ALLOY_CLUSTER_RULES: list[dict[str, Any]] = [
         ),
         ([""], ["events"]),
         (["apps", "extensions"], ["replicasets"]),
+        ([""], ["nodes", "nodes/pods", "nodes/metrics"]),
     )
-]
+] + [{"nonResourceURLs": ["/metrics"], "verbs": ["get"]}]
 _GRAFANA_NAMESPACE = "grafana"
 _RELEASE_NAME = "grafana-k8s-monitoring"
 # Every Alloy instance the chart creates. The last one is the tail-sampling
@@ -68,6 +69,55 @@ _ALLOY_SERVICE_ACCOUNTS = [
         "gc-otlp-endpoint-sampler",
     )
 ]
+
+
+def _alloy_subjects() -> list[dict[str, str]]:
+    """List every Alloy instance's service account as a binding subject.
+
+    :returns: RBAC subjects, one per Alloy instance.
+    :rtype: list[dict[str, str]]
+    """
+    return [
+        {
+            "kind": "ServiceAccount",
+            "name": service_account,
+            "namespace": _GRAFANA_NAMESPACE,
+        }
+        for service_account in _ALLOY_SERVICE_ACCOUNTS
+    ]
+
+
+def _collector_cluster_access() -> list[dict[str, Any]]:
+    """Grant the Alloy instances the cluster-wide reads that discovery needs.
+
+    The operator would create a ClusterRole per instance itself, but for that it
+    needs ``bind`` and ``escalate`` on ClusterRoles, which makes its token
+    equivalent to cluster-admin.
+
+    :returns: a ClusterRole and its ClusterRoleBinding, for the chart's
+        ``extraObjects``.
+    :rtype: list[dict[str, Any]]
+    """
+    name = f"{_RELEASE_NAME}-alloy-collectors"
+    return [
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": name},
+            "rules": _ALLOY_CLUSTER_RULES,
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": name},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": name,
+            },
+            "subjects": _alloy_subjects(),
+        },
+    ]
 
 
 def _destination_secret_access(destinations: list[str]) -> list[dict[str, Any]]:
@@ -110,14 +160,7 @@ def _destination_secret_access(destinations: list[str]) -> list[dict[str, Any]]:
                 "kind": "Role",
                 "name": name,
             },
-            "subjects": [
-                {
-                    "kind": "ServiceAccount",
-                    "name": service_account,
-                    "namespace": _GRAFANA_NAMESPACE,
-                }
-                for service_account in _ALLOY_SERVICE_ACCOUNTS
-            ],
+            "subjects": _alloy_subjects(),
         },
     ]
 
@@ -1185,7 +1228,13 @@ def setup_grafana(
                 },
                 # The operator's chart has no value that labels its Deployment
                 # object, only the pod.
-                "alloy-operator": {"podLabels": alloy_operator_labels},
+                "alloy-operator": {
+                    "podLabels": alloy_operator_labels,
+                    # Roles in this namespace instead of ClusterRoles. The
+                    # collectors' own ClusterRole is in extraObjects.
+                    "ownNamespaceOnly": True,
+                    "rbac": {"createClusterRoles": False},
+                },
                 # v4: kepler and kube-state-metrics moved to telemetryServices;
                 #     opencost moved here from clusterMetrics
                 "telemetryServices": {
@@ -1302,15 +1351,17 @@ def setup_grafana(
                             "extraLabels": collector_labels,
                             "podLabels": collector_labels,
                         },
-                        "rbac": {"rules": _ALLOY_CLUSTER_RULES},
+                        "rbac": {"create": False},
                     },
                 },
                 # In the release, not separate Pulumi resources, so that Helm
-                # creates the grant before the operator drops the cluster-wide
-                # one.
-                "extraObjects": _destination_secret_access(
-                    metrics_destinations + logs_destinations + otlp_destinations
-                ),
+                # creates the grants before the operator drops its own.
+                "extraObjects": [
+                    *_collector_cluster_access(),
+                    *_destination_secret_access(
+                        metrics_destinations + logs_destinations + otlp_destinations
+                    ),
+                ],
                 "collectors": {
                     "alloy-metrics": {
                         "presets": ["clustered", "statefulset"],
