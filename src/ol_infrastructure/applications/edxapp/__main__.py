@@ -1307,6 +1307,7 @@ k8s_resources = create_k8s_resources(
     stack_info=stack_info,
     vault_config=Config("vault"),
     vault_policy=edxapp_vault_policy,
+    edxapp_vault_secret=edxapp_secrets,
     azure_openai_stack=azure_openai_stack,
     course_dubbing_mediaconvert=course_dubbing_mediaconvert,
 )

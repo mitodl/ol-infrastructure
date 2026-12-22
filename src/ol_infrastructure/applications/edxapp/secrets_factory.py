@@ -8,7 +8,7 @@ when creating OLVaultK8SSecret resources, reducing code from 500+ lines to ~200.
 from collections.abc import Callable
 from typing import Any, Literal
 
-from pulumi import Output, ResourceOptions
+from pulumi import Output, Resource, ResourceOptions
 
 from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
@@ -86,6 +86,7 @@ class VaultSecretBuilder:
         templates: dict[str, str],
         mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
         resource_name: str | None = None,
+        depends_on: list[Resource] | None = None,
     ) -> OLVaultK8SSecret:
         """Create a static Vault secret (no Output.apply wrapper needed).
 
@@ -97,6 +98,7 @@ class VaultSecretBuilder:
             templates: Dict of filename -> template content
             mount_type: Vault mount type (kv-v1 or kv-v2)
             resource_name: Optional override for Pulumi resource name (defaults to name)
+            depends_on: Extra resources to apply before this secret
 
         Returns:
             OLVaultK8SSecret resource
@@ -119,7 +121,9 @@ class VaultSecretBuilder:
                 vaultauth=self.vault_k8s_resources.auth_name,
                 restart_targets=self.restart_targets,
             ),
-            opts=self.get_common_options(),
+            opts=ResourceOptions.merge(
+                self.get_common_options(), ResourceOptions(depends_on=depends_on)
+            ),
         )
 
     def create_dynamic(
