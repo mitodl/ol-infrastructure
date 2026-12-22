@@ -7,7 +7,7 @@ from typing import Any
 
 import pulumi_kubernetes as kubernetes
 import pulumi_vault as vault
-from pulumi import Config, Output, ResourceOptions, export
+from pulumi import Config, Output, ResourceOptions, export, log
 from pulumi_aws import ec2, get_caller_identity, route53, ses
 
 from bridge.lib.magic_numbers import (
@@ -235,6 +235,11 @@ superset_secrets = read_yaml_secrets(
 # SOPS. While that field exists, the init job re-encrypts the credentials Superset
 # stores in its database. Remove it once that has run, so pods drop the old key.
 rekey_in_progress = "previous_secret_key" in superset_secrets["app-config"]
+if rekey_in_progress:
+    log.warn(
+        "app-config.previous_secret_key is set, so this deploy re-encrypts Superset's"
+        " stored credentials. Remove it from SOPS once the init job has succeeded."
+    )
 reencrypt_command = "python /app/configs/reencrypt_secrets.py; "
 superset_vault_secrets = {
     path: vault.kv.SecretV2(
@@ -687,6 +692,9 @@ superset_chart = kubernetes.helm.v3.Release(
         namespace=superset_namespace,
         cleanup_on_fail=True,
         max_history=10,
+        # Helm skips the init job if the rollout outlasts this. During a SECRET_KEY
+        # rotation that leaves the stored credentials unreadable.
+        timeout=2 * FIVE_MINUTES,
         repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
             repo="https://apache.github.io/superset",
         ),
