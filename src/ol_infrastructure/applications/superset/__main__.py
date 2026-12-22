@@ -35,6 +35,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -456,6 +457,19 @@ superset_redis_cache = OLAmazonCache(redis_cache_config)
 # K8s/Vault resources (service account + VaultAuth/Connection)
 vault_k8s_resources = superset_app.vault_k8s_resources
 
+# Every Superset process reads the secrets below through envFrom, so a pod keeps
+# the value it started with until it restarts. The names are the Deployments the
+# Helm chart creates for release "superset".
+env_secret_restart_targets = [
+    OLVaultRestartTarget(kind="Deployment", name=name)
+    for name in (
+        "superset",
+        "superset-worker",
+        "superset-celerybeat",
+        "superset-mcp",
+    )
+]
+
 # DB dynamic creds secret for Superset
 db_creds_secret_name = "superset-db-creds"  # pragma: allowlist secret  # noqa: S105
 db_creds_secret = Output.all(
@@ -479,6 +493,7 @@ db_creds_secret = Output.all(
                 "DB_PASS": "{{ .Secrets.password }}",
                 "DB_NAME": f"{db['db_name']}",
             },
+            restart_targets=env_secret_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(
@@ -506,6 +521,7 @@ redis_password_secret = OLVaultK8SSecret(
             "REDIS_PASSWORD": '{{ get .Secrets "token" }}',
         },
         refresh_after="1h",
+        restart_targets=env_secret_restart_targets,
         vaultauth=vault_k8s_resources.auth_name,
     ),
     opts=ResourceOptions(delete_before_replace=True, depends_on=vault_k8s_resources),
@@ -542,6 +558,7 @@ app_config_secret = Output.all(
                 "REDIS_PORT": str(DEFAULT_REDIS_PORT),
             },
             refresh_after="1h",
+            restart_targets=env_secret_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(
@@ -570,6 +587,7 @@ oidc_secret = OLVaultK8SSecret(
             "OIDC_CLIENT_SECRET": '{{ get .Secrets "client_secret" }}',
         },
         refresh_after="1h",
+        restart_targets=env_secret_restart_targets,
         vaultauth=vault_k8s_resources.auth_name,
     ),
     opts=ResourceOptions(delete_before_replace=True, depends_on=vault_k8s_resources),
@@ -596,6 +614,7 @@ if stack_info.name != "CI":
                 "STARROCKS_USER": "{{ .Secrets.username }}",
                 "STARROCKS_PASS": "{{ .Secrets.password }}",
             },
+            restart_targets=env_secret_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(
