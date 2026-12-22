@@ -8,9 +8,8 @@ flow logs can't: traffic leaving the VPC carries the node's address.
 
 These rules see only what CoreDNS logs:
 
-- Clusters where ``eks:coredns_query_logging`` is on. As of 2026-12-22 that is
-  data-qa alone, so the Production rule returns nothing until it is turned on
-  there.
+- Clusters where ``eks:coredns_query_logging`` is on: data-qa and
+  data-production.
 - Lookups that go through CoreDNS. A payload that connects to an IP address,
   or asks another resolver (the VPC's, a public one, DNS over HTTPS), makes
   none. Neither does a host-network pod with the default ``dnsPolicy``.
