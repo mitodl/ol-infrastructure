@@ -822,6 +822,9 @@ k8s_env_vars: dict[str, str | int] = {
     "FEATURE_OPEN_DISCUSSIONS_USER_SYNC": "True",
     "FEATURE_OPEN_DISCUSSIONS_USER_UPDATE": "False",
     "FEATURE_PROGRAM_RECORD_LINK": "True",
+    # Disables the tasks that freeze final grades. Requires a MicroMasters release that
+    # supports this setting; older releases ignore it.
+    "FINAL_GRADE_FREEZE_ENABLED": "False",
     "MICROMASTERS_ADMIN_EMAIL": "cuddle-bunnies@mit.edu",
     "MICROMASTERS_DB_CONN_MAX_AGE": "0",
     "MICROMASTERS_ECOMMERCE_EMAIL": "cuddle-bunnies@mit.edu",
