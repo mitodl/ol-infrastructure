@@ -2,8 +2,11 @@
 
 These workers parse course archives, fetch URLs that course authors supply (the
 course link checker, video thumbnails and transcripts) and push course exports to
-git, so they need the internet. The policy leaves them that, plus the backing
-services Studio is configured with, and refuses every other private address.
+git, so they need the internet. The policy leaves them that on a few ports, plus
+the backing services Studio is configured with. RDS and ElastiCache addresses
+change, so MariaDB and Redis are admitted by port across their VPC, and their
+security groups decide which instances answer. A course link on any other port
+fails the link checker.
 """
 
 import pulumi
@@ -31,9 +34,9 @@ MEILISEARCH_PORT = 7700
 SMTP_SUBMISSION_PORT = 587
 SSH_PORT = 22
 TYPESENSE_PORT = 8108
-# Where mongodb_atlas routes the VPC peering connection to Atlas. The
-# residential clusters are inside a peered VPC, so Atlas hostnames resolve to
-# these addresses there; the applications clusters reach Atlas publicly.
+# Where mongodb_atlas routes the VPC peering connection to Atlas. Atlas hostnames
+# resolve to these addresses from the peered VPC, which is where the mitx pods run.
+# The other deployments' pods run outside theirs and reach Atlas publicly.
 ATLAS_PEERING_CIDR = "192.168.248.0/21"
 
 
