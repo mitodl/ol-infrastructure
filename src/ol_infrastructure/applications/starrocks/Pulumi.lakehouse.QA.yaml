@@ -8,6 +8,9 @@ config:
   starrocks:root_password:
     secure: v1:IBmxL0ibUx/t/yPf:rgmpR1MHcJ95I8exxEk0VBQGw1PrZqM+HHuBpLPcv4kzErS53rmyjgO1JQPt6xhK7wXzM6DiB53hx1O0u6Xdiz+3RQ5fKdOiXNu/SnA+fUI=
   starrocks:oidc_enabled: "true"
+  # Holds the FEs while the CNs upgrade to 4.2.1. Remove it once every CN here runs
+  # 4.2.1.
+  starrocks:fe_version: 4.1.9
   starrocks:fe_config:
     replicas: 3
     # See the prod stack: FE's observed peak CPU is a small fraction of the

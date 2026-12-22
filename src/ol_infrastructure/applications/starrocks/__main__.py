@@ -583,6 +583,11 @@ fe_config = starrocks_config.get_object("fe_config") or {}
 # or one of three with another down) skips all this and exits at once, logging "can
 # only exit forcefully".
 fe_graceful_exit_seconds: int = fe_config.get("graceful_exit_seconds", 60)
+# StarRocks says to upgrade the CNs (or BEs) before the FEs, but the operator syncs
+# the FE first and one STARROCKS_VERSION feeds both. For a minor upgrade, set
+# starrocks:fe_version to the running version so STARROCKS_VERSION moves only the
+# CNs, then remove it to upgrade the FEs.
+fe_version: str = starrocks_config.get("fe_version") or STARROCKS_VERSION
 starrocks_cluster_name = f"{stack_info.env_prefix}-starrocks"
 # The operator names the FE ClusterIP Service after the cluster.
 fe_service_name = f"{starrocks_cluster_name}-fe-service"
@@ -604,7 +609,7 @@ starrocks_values: dict[str, Any] = {
     },
     "starrocksFESpec": {
         "replicas": fe_config.get("replicas", 3),
-        "image": {"tag": STARROCKS_VERSION},
+        "image": {"tag": fe_version},
         "serviceAccount": "starrocks",
         "runAsNonRoot": True,
         "nodeSelector": core_node_selector,
