@@ -166,15 +166,6 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
 
             # Docker image related resource setup
             edx_registry_image_resource = registry_image(
-                name=Identifier(f"edxapp-{release_name}-{deployment_name}-image"),
-                image_repository="mitodl/edxapp",
-                image_tag=f"{release_name}-{deployment_name}",
-                username="((dockerhub.username))",
-                password="((dockerhub.password))",  # noqa: S106
-            )
-            # The private copy. Deployments still pull the Docker Hub one, by
-            # digest, until every deployed image has been pushed here too.
-            edx_ecr_image_resource = registry_image(
                 name=Identifier(f"edxapp-{release_name}-{deployment_name}-image-ecr"),
                 image_repository=EDXAPP_ECR_REPOSITORY,
                 image_tag=f"{release_name}-{deployment_name}",
@@ -254,17 +245,6 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                         ),
                     ),
                     ensure_ecr_task(EDXAPP_ECR_REPOSITORY),
-                    # ECR first, so an image that reaches the deploy jobs (which
-                    # follow the Docker Hub resource) has been pushed here too.
-                    PutStep(
-                        put=edx_ecr_image_resource.name,
-                        inputs=[Identifier("artifacts")],
-                        params={
-                            "image": "artifacts/image.tar",
-                            "additional_tags": "artifacts/tag.txt",
-                        },
-                        no_get=True,
-                    ),
                     PutStep(
                         put=edx_registry_image_resource.name,
                         inputs=[Identifier("artifacts")],
@@ -272,6 +252,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                             "image": "artifacts/image.tar",
                             "additional_tags": "artifacts/tag.txt",
                         },
+                        no_get=True,
                     ),
                 ],
             )
@@ -283,7 +264,6 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                     resources=[
                         lehrer_git_resource,
                         edx_registry_image_resource,
-                        edx_ecr_image_resource,
                         edx_pulumi_code,
                         nodejs_github_release,
                         *theme_git_resources,

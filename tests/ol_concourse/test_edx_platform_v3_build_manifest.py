@@ -6,6 +6,7 @@ import pytest
 import yaml
 from ol_concourse.lib.models.pipeline import PutStep
 
+from ol_concourse.pipelines.constants import ECR_REGION
 from ol_concourse.pipelines.open_edx.edx_platform_v3.build_manifest import (
     LEHRER_BUILD_MANIFEST_PATH,
     SUPPORTED_BUILD_MANIFEST_VERSIONS,
@@ -37,11 +38,11 @@ def test_pipeline_builds_from_a_manifest_with_every_cell(tmp_path: Path) -> None
     assert pipeline.jobs
 
 
-def test_every_image_is_pushed_to_ecr_before_docker_hub(tmp_path: Path) -> None:
-    """Deploys follow the Docker Hub resource, so the ECR push must come first."""
+def test_images_are_pushed_only_to_ecr(tmp_path: Path) -> None:
+    """Each build pushes one image, to the private ECR repository."""
     pipeline = build_edx_pipeline(RELEASES, write_manifest(tmp_path, TOPOLOGY))
-    repositories = {
-        resource.name: resource.source["repository"]
+    images = {
+        resource.name: resource.source
         for resource in pipeline.resources
         if resource.type == "registry-image"
     }
@@ -50,8 +51,9 @@ def test_every_image_is_pushed_to_ecr_before_docker_hub(tmp_path: Path) -> None:
     for job in builds:
         puts = [step.put for step in job.plan if isinstance(step, PutStep)]
         hub = job.name.removeprefix("build-").removesuffix("-edxapp-image")
-        assert puts == [f"edxapp-{hub}-image-ecr", f"edxapp-{hub}-image"]
-        assert {repositories[put] for put in puts} == {"mitodl/edxapp"}
+        assert puts == [f"edxapp-{hub}-image-ecr"]
+        assert images[puts[0]]["repository"] == "mitodl/edxapp"
+        assert images[puts[0]]["aws_region"] == ECR_REGION
 
 
 def test_extra_cells_are_allowed(tmp_path: Path) -> None:

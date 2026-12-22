@@ -81,6 +81,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     cached_image_uri,
     check_cluster_namespace,
     default_psg_egress_args,
+    ecr_image_uri,
     get_default_psg_ingress_args,
     irsa_service_account_annotations,
 )
@@ -1055,7 +1056,7 @@ def create_k8s_resources(  # noqa: C901
             application_namespace=namespace,
             application_image_repository="mitodl/edxapp",
             application_image_digest=EDXAPP_DOCKER_IMAGE_DIGEST,
-            registry="dockerhub",
+            registry="ecr",
             application_config={
                 "SERVICE_VARIANT": "lms",
                 "DJANGO_SETTINGS_MODULE": "lms.envs.mitol.production",
@@ -1417,7 +1418,7 @@ def create_k8s_resources(  # noqa: C901
             application_namespace=namespace,
             application_image_repository="mitodl/edxapp",
             application_image_digest=EDXAPP_DOCKER_IMAGE_DIGEST,
-            registry="dockerhub",
+            registry="ecr",
             application_config={
                 "SERVICE_VARIANT": "cms",
                 "DJANGO_SETTINGS_MODULE": "cms.envs.mitol.production",
@@ -1677,7 +1678,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -1879,7 +1880,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -2034,7 +2035,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -2160,7 +2161,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "python"],
@@ -2275,7 +2276,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="cms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -2445,7 +2446,7 @@ def create_k8s_resources(  # noqa: C901
                         containers=[
                             kubernetes.core.v1.ContainerArgs(
                                 name="cms-edxapp",
-                                image=cached_image_uri(
+                                image=ecr_image_uri(
                                     f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                                 ),
                                 command=["opentelemetry-instrument", "celery"],
@@ -2644,7 +2645,7 @@ def create_k8s_resources(  # noqa: C901
                         containers=[
                             kubernetes.core.v1.ContainerArgs(
                                 name="cms-edxapp",
-                                image=cached_image_uri(
+                                image=ecr_image_uri(
                                     f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                                 ),
                                 command=["opentelemetry-instrument", "celery"],
