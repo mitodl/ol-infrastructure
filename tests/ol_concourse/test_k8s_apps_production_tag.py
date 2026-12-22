@@ -37,7 +37,6 @@ from ol_concourse.pipelines.libraries.configuration import (
 K8S_RELEASE_APPS = [
     app for app in APPS if release_resource_workflow(app) and release_kind(app) == "k8s"
 ]
-LEGACY_APPS = [app for app in APPS if not release_resource_workflow(app)]
 
 
 def _production_plan(app_name: str) -> list[dict[str, Any]]:
@@ -125,8 +124,7 @@ def test_production_does_not_refuse_a_rollback_before_deploying(app_name):
     assert CHECK_PROMOTE_TAG_TASK_NAME not in _step_names(_production_plan(app_name))
 
 
-@pytest.mark.parametrize("app_name", LEGACY_APPS)
-def test_a_legacy_app_writes_no_production_tag(app_name):
-    pipeline = json.loads(build_app_pipeline(app_name).model_dump_json())
+def test_a_legacy_app_writes_no_production_tag(legacy_app):
+    pipeline = json.loads(build_app_pipeline(legacy_app).model_dump_json())
     for job in pipeline["jobs"]:
         assert PROMOTE_TAG_TASK_NAME not in _step_names(job["plan"])
