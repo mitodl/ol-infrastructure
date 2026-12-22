@@ -8,6 +8,12 @@ from bridge.settings.openedx.types import (
     OpenEdxSupportedRelease,
 )
 
+# Every edx-platform build comes from this private repository. Its master is
+# upstream master plus our own commits, and its xpro/verawood is
+# mitodl/edx-platform's branch of that name plus the same commits. Nothing syncs
+# it: rebase both branches to pick up upstream changes.
+EDX_PLATFORM_ORIGIN = "git@github.com:mitodl/edx-platform-private"
+
 
 class OpenLearningOpenEdxDeployment(Enum):
     mitx = DeploymentEnvRelease(
@@ -99,10 +105,11 @@ ReleaseMap: dict[
                 # https://github.com/openedx/openedx-platform/pull/39514 and a
                 # follow-up of ours, which repoint course file links at the new
                 # run after a rerun or import. Upstream release/verawood commits
-                # don't reach this branch until it is rebased. Drop both
-                # overrides once release/verawood has the fix.
+                # don't reach this branch until it is rebased. Once release/verawood
+                # has the fix, push that branch to the private repository and drop
+                # the branch override.
                 branch_override="xpro/verawood",
-                origin_override="https://github.com/mitodl/edx-platform",
+                origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
                 application="edxapp_theme",
@@ -165,6 +172,7 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="master",
+                origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
                 application="edxapp_theme",
@@ -227,6 +235,7 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="master",
+                origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
                 application="edxapp_theme",
@@ -302,6 +311,7 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="master",
+                origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
                 application="edxapp_theme",
