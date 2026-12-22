@@ -18,6 +18,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
@@ -31,6 +32,7 @@ def _create_static_secret(
     path: str,
     templates: dict[str, str | Output[str]],
     vaultauth: str,
+    restart_targets: list[OLVaultRestartTarget],
     mount_type: Literal["kv-v1", "kv-v2"] = "kv-v2",
     opts: ResourceOptions | None = None,
 ) -> tuple[str, OLVaultK8SSecret]:
@@ -51,6 +53,7 @@ def _create_static_secret(
             exclude_raw=True,
             templates=templates,
             vaultauth=vaultauth,
+            restart_targets=restart_targets,
         ),
         opts=opts,
     )
@@ -66,6 +69,7 @@ def _create_dynamic_secret(
     path: str,
     templates: dict[str, str | Output[str]],
     vaultauth: str,
+    restart_targets: list[OLVaultRestartTarget],
     opts: ResourceOptions | None = None,
 ) -> tuple[str, OLVaultK8SSecret]:
     """Create an OLVaultK8SSecret resource for a dynamic Vault secret."""
@@ -84,6 +88,7 @@ def _create_dynamic_secret(
             exclude_raw=True,
             templates=templates,
             vaultauth=vaultauth,
+            restart_targets=restart_targets,
         ),
         opts=opts,
     )
@@ -99,6 +104,7 @@ def create_ovs_k8s_secrets(
     rds_endpoint: str,
     redis_auth_token: str,
     redis_cluster: OLAmazonCache,
+    restart_targets: list[OLVaultRestartTarget],
 ) -> tuple[list[str], list[OLVaultK8SSecret | kubernetes.core.v1.Secret]]:
     """Create all Kubernetes secrets required by the ODL Video Service application.
 
@@ -111,6 +117,9 @@ def create_ovs_k8s_secrets(
         rds_endpoint: The endpoint address of the RDS instance (host:port).
         redis_auth_token: The auth token for the Redis cluster.
         redis_cluster: The Redis cache resource for connection details.
+        restart_targets: Every Deployment that reads these secrets, for VSO to
+            roll when a value changes. They reach the pods through envFrom, which
+            is fixed at pod start.
 
     Returns:
         A tuple containing a list of the names of the created Kubernetes secrets
@@ -134,6 +143,7 @@ def create_ovs_k8s_secrets(
             "AWS_SECRET_ACCESS_KEY": '{{ get .Secrets "secret_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(aws_secret_name)
     secret_resources.append(aws_secret)
@@ -150,6 +160,7 @@ def create_ovs_k8s_secrets(
             "DATABASE_URL": f'postgres://{{{{ get .Secrets "username" }}}}:{{{{ get .Secrets "password" }}}}@{rds_endpoint}/odlvideo'
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(db_secret_name)
     secret_resources.append(db_secret)
@@ -209,6 +220,7 @@ def create_ovs_k8s_secrets(
             "VIDEO_S3_TRANSCODE_ENDPOINT": '{{ get .Secrets "transcode_endpoint" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(ovs_secrets_name)
     secret_resources.append(ovs_secrets)
@@ -227,6 +239,7 @@ def create_ovs_k8s_secrets(
             "CLOUDFRONT_PRIVATE_KEY": '{{ get .Secrets "value" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(cloudfront_secret_name)
     secret_resources.append(cloudfront_secret)
@@ -244,6 +257,7 @@ def create_ovs_k8s_secrets(
             "MAILGUN_KEY": '{{ get .Secrets "value" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(mailgun_secret_name)
     secret_resources.append(mailgun_secret)
@@ -271,6 +285,7 @@ def create_ovs_k8s_secrets(
             "KEYCLOAK_SVC_ADMIN_PASSWORD": '{{ get .Secrets "client_secret" }}',  # pragma: allowlist secret
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(keycloak_secret_name)
     secret_resources.append(keycloak_secret)

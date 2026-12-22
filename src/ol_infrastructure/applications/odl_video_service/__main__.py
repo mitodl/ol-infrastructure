@@ -64,12 +64,14 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
     OLVaultK8SResources,
     OLVaultK8SResourcesConfig,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
@@ -829,6 +831,29 @@ rds_endpoint = (
     f":{DEFAULT_POSTGRES_PORT}"
 )
 
+# Pydantic rejects a configured level outside the Literal the Celery configs accept.
+celery_log_level = cast(
+    'Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "FATAL"]',
+    (ovs_config.get("log_level") or "INFO").upper(),
+)
+ovs_celery_worker_configs = [
+    OLApplicationK8sCeleryWorkerConfig(
+        application_name="odl_video",
+        worker_name="celery",
+        log_level=celery_log_level,
+        resource_requests={"cpu": "100m", "memory": "3000Mi"},
+        resource_limits={"memory": "3000Mi"},
+        min_replicas=1,
+        max_replicas=3,
+    ),
+]
+ovs_celery_beat_config = OLApplicationK8sCeleryBeatConfig(
+    application_name="odl_video",
+    log_level=celery_log_level,
+    resource_requests={"cpu": "10m", "memory": "512Mi"},
+    resource_limits={"memory": "512Mi"},
+)
+
 # Create K8s secrets
 secret_names, secret_resources = create_ovs_k8s_secrets(
     stack_info=stack_info,
@@ -839,6 +864,14 @@ secret_names, secret_resources = create_ovs_k8s_secrets(
     rds_endpoint=rds_endpoint,
     redis_auth_token=redis_auth_token,
     redis_cluster=ovs_server_redis_cluster,
+    restart_targets=[
+        OLVaultRestartTarget(kind="Deployment", name=name)
+        for name in application_deployment_names(
+            application_name=Services.odl_video_service,
+            celery_worker_configs=ovs_celery_worker_configs,
+            celery_beat_config=ovs_celery_beat_config,
+        )
+    ],
 )
 
 # Merge stack-level config vars into the app env vars
@@ -921,12 +954,6 @@ cert_manager_certificate = OLCertManagerCert(
         dest_secret_name=tls_secret_name,
         dns_names=[default_domain],
     ),
-)
-
-# Pydantic rejects a configured level outside the Literal the Celery configs accept.
-celery_log_level = cast(
-    'Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "FATAL"]',
-    (ovs_config.get("log_level") or "INFO").upper(),
 )
 
 ovs_k8s_app = OLApplicationK8s(
@@ -1024,23 +1051,8 @@ ovs_k8s_app = OLApplicationK8s(
             # CELERY_BROKER_URL in k8s_secrets.py uses DB 0, not the default 1.
             database_index="0",
         ),
-        celery_worker_configs=[
-            OLApplicationK8sCeleryWorkerConfig(
-                application_name="odl_video",
-                worker_name="celery",
-                log_level=celery_log_level,
-                resource_requests={"cpu": "100m", "memory": "3000Mi"},
-                resource_limits={"memory": "3000Mi"},
-                min_replicas=1,
-                max_replicas=3,
-            ),
-        ],
-        celery_beat_config=OLApplicationK8sCeleryBeatConfig(
-            application_name="odl_video",
-            log_level=celery_log_level,
-            resource_requests={"cpu": "10m", "memory": "512Mi"},
-            resource_limits={"memory": "512Mi"},
-        ),
+        celery_worker_configs=ovs_celery_worker_configs,
+        celery_beat_config=ovs_celery_beat_config,
         webapp_deployment_aliases=[
             Alias(
                 name=f"ovs-deployment-{stack_info.env_suffix}",

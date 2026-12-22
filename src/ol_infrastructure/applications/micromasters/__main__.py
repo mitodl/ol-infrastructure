@@ -55,6 +55,7 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
@@ -64,6 +65,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -434,6 +436,52 @@ secret_micromasters_mount_type = (
     "kv-v2" if stack_info.env_suffix == "ci" else "kv-v1"
 )  # pragma: allowlist secret
 
+micromasters_celery_worker_configs = [
+    OLApplicationK8sCeleryWorkerConfig(
+        application_name="micromasters.celery:app",
+        queue_name="search",
+        queues=["search"],
+        resource_requests={"cpu": "50m", "memory": "512Mi"},
+        resource_limits={"memory": "512Mi"},
+    ),
+    OLApplicationK8sCeleryWorkerConfig(
+        application_name="micromasters.celery:app",
+        queue_name="exams",
+        queues=["exams"],
+        resource_requests={"cpu": "50m", "memory": "512Mi"},
+        resource_limits={"memory": "512Mi"},
+    ),
+    OLApplicationK8sCeleryWorkerConfig(
+        application_name="micromasters.celery:app",
+        queue_name="dashboard",
+        queues=["dashboard"],
+        resource_requests={"cpu": "50m", "memory": "512Mi"},
+        resource_limits={"memory": "512Mi"},
+    ),
+    OLApplicationK8sCeleryWorkerConfig(
+        application_name="micromasters.celery:app",
+        queue_name="default",
+        queues=["default"],
+        resource_requests={"cpu": "50m", "memory": "512Mi"},
+        resource_limits={"memory": "512Mi"},
+    ),
+]
+micromasters_celery_beat_config = OLApplicationK8sCeleryBeatConfig(
+    application_name="micromasters.celery:app",
+    resource_requests={"cpu": "10m", "memory": "384Mi"},
+    resource_limits={"memory": "384Mi"},
+)
+
+# Pods read these secrets through envFrom, which is fixed at pod start.
+secret_restart_targets = [
+    OLVaultRestartTarget(kind="Deployment", name=name)
+    for name in application_deployment_names(
+        application_name=Services.micromasters,
+        celery_worker_configs=micromasters_celery_worker_configs,
+        celery_beat_config=micromasters_celery_beat_config,
+    )
+]
+
 # Dynamic AWS credentials
 aws_creds_secret_name = "micromasters-aws-creds"  # noqa: S105  # pragma: allowlist secret
 aws_creds_secret = OLVaultK8SSecret(
@@ -453,6 +501,7 @@ aws_creds_secret = OLVaultK8SSecret(
             "AWS_SECRET_ACCESS_KEY": '{{ get .Secrets "secret_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -481,6 +530,7 @@ db_creds_secret = OLVaultK8SSecret(
             ),
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -505,6 +555,7 @@ edx_secret = OLVaultK8SSecret(
             "EDXORG_CLIENT_SECRET": '{{ get .Secrets "client_secret" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -528,6 +579,7 @@ google_secret = OLVaultK8SSecret(
             "GOOGLE_API_KEY": '{{ get .Secrets "api_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -555,6 +607,7 @@ mitxonline_secret = OLVaultK8SSecret(
             ),
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -579,6 +632,7 @@ opensearch_secret = OLVaultK8SSecret(
             "OPENSEARCH_URL": '{{ get .Secrets "url" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -602,6 +656,7 @@ open_discussions_secret = OLVaultK8SSecret(
             "OPEN_DISCUSSIONS_JWT_SECRET": '{{ get .Secrets "jwt_secret" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -625,6 +680,7 @@ open_exchange_rates_secret = OLVaultK8SSecret(
             "OPEN_EXCHANGE_RATES_APP_ID": '{{ get .Secrets "app_id" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -649,6 +705,7 @@ django_secret = OLVaultK8SSecret(
             "STATUS_TOKEN": '{{ get .Secrets "status_token" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -674,6 +731,7 @@ sentry_secret = OLVaultK8SSecret(
             "SENTRY_AUTH_TOKEN": '{{ get .Secrets "auth_token" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -697,6 +755,7 @@ sentry_dsn_secret = OLVaultK8SSecret(
             "SENTRY_DSN": '{{ get .Secrets "value" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
@@ -725,6 +784,7 @@ cybersource_secret = OLVaultK8SSecret(
             "CYBERSOURCE_SECURITY_KEY": '{{ get .Secrets "security_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -748,6 +808,7 @@ mailgun_secret = OLVaultK8SSecret(
             "MAILGUN_KEY": '{{ get .Secrets "api_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=secret_restart_targets,
     ),
     opts=secret_opts,
 )
@@ -920,41 +981,8 @@ micromasters_k8s_app = OLApplicationK8s(
             host=redis_cache.address,
             password=redis_config.require("password"),
         ),
-        celery_worker_configs=[
-            OLApplicationK8sCeleryWorkerConfig(
-                application_name="micromasters.celery:app",
-                queue_name="search",
-                queues=["search"],
-                resource_requests={"cpu": "50m", "memory": "512Mi"},
-                resource_limits={"memory": "512Mi"},
-            ),
-            OLApplicationK8sCeleryWorkerConfig(
-                application_name="micromasters.celery:app",
-                queue_name="exams",
-                queues=["exams"],
-                resource_requests={"cpu": "50m", "memory": "512Mi"},
-                resource_limits={"memory": "512Mi"},
-            ),
-            OLApplicationK8sCeleryWorkerConfig(
-                application_name="micromasters.celery:app",
-                queue_name="dashboard",
-                queues=["dashboard"],
-                resource_requests={"cpu": "50m", "memory": "512Mi"},
-                resource_limits={"memory": "512Mi"},
-            ),
-            OLApplicationK8sCeleryWorkerConfig(
-                application_name="micromasters.celery:app",
-                queue_name="default",
-                queues=["default"],
-                resource_requests={"cpu": "50m", "memory": "512Mi"},
-                resource_limits={"memory": "512Mi"},
-            ),
-        ],
-        celery_beat_config=OLApplicationK8sCeleryBeatConfig(
-            application_name="micromasters.celery:app",
-            resource_requests={"cpu": "10m", "memory": "384Mi"},
-            resource_limits={"memory": "384Mi"},
-        ),
+        celery_worker_configs=micromasters_celery_worker_configs,
+        celery_beat_config=micromasters_celery_beat_config,
         # django-health-check probes (#4874) 400 with DisallowedHost because
         # kube-probe sends the raw pod IP as the Host header, which isn't in
         # ALLOWED_HOSTS. Pin the probe's Host header to backend_domain
