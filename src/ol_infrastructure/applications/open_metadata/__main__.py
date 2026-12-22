@@ -167,6 +167,10 @@ open_metadata_initial_admins = [
     "quazi",
     OPENMETADATA_PROVISIONER_USERNAME,
 ]
+# Anonymous OAuth client registration at /mcp/register. While this is off, an MCP
+# client that has not registered yet (e.g. mcp-remote on its first connection)
+# needs a personal access token: 2.1.2 has no other way to issue a client ID.
+open_metadata_mcp_dynamic_client_registration = False
 # Used both for the chart's own ingestion pods and for the om-auth-config Job,
 # which borrows it for psycopg2 rather than carrying a second image.
 om_ingestion_image = (
@@ -882,10 +886,10 @@ open_metadata_assets_policy_attachment = iam.RolePolicyAttachment(
     opts=ResourceOptions(parent=open_metadata_irsa_role),
 )
 
-# Reconcile the two 2.0 session settings, clientType, useRolesFromProvider and
-# adminPrincipals into the database rows the server actually reads.  The
-# AUTHENTICATION_* entries in extraEnvs below and the authorizer Helm values only
-# bind on an install whose
+# Reconcile the two 2.0 session settings, clientType, useRolesFromProvider,
+# adminPrincipals and the MCP client registration switch into the database rows
+# the server actually reads.  The AUTHENTICATION_* entries in extraEnvs below and
+# the authorizer Helm values only bind on an install whose
 # `authenticationConfiguration` / `authorizerConfiguration` row does not exist
 # yet, because `SettingsCache.createDefaultConfiguration` seeds each row from the
 # YAML only when it is absent and `SecurityConfigurationManager` reads them back
@@ -912,6 +916,7 @@ _auth_config_hash = hashlib.sha256(
             open_metadata_provider_name,
             json.dumps(open_metadata_use_roles_from_provider),
             json.dumps(open_metadata_initial_admins),
+            json.dumps(open_metadata_mcp_dynamic_client_registration),
         ]
     ).encode()
 ).hexdigest()[:8]
@@ -976,6 +981,12 @@ open_metadata_auth_config_job = kubernetes.batch.v1.Job(
                             kubernetes.core.v1.EnvVarArgs(
                                 name="OM_ADMIN_PRINCIPALS",
                                 value=json.dumps(open_metadata_initial_admins),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_MCP_DYNAMIC_CLIENT_REGISTRATION_ENABLED",
+                                value=json.dumps(
+                                    open_metadata_mcp_dynamic_client_registration
+                                ),
                             ),
                         ],
                         env_from=[
