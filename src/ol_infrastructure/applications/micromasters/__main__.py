@@ -752,31 +752,6 @@ mailgun_secret = OLVaultK8SSecret(
     opts=secret_opts,
 )
 
-# Static secrets - MIT SMTP credentials
-mit_smtp_secret_name = "micromasters-mit-smtp-secret"  # noqa: S105  # pragma: allowlist secret
-mit_smtp_secret = OLVaultK8SSecret(
-    f"micromasters-{stack_info.env_suffix}-mit-smtp-secret",
-    resource_config=OLVaultK8SStaticSecretConfig(
-        name=mit_smtp_secret_name,
-        namespace=micromasters_namespace,
-        labels=k8s_global_labels,
-        dest_secret_name=mit_smtp_secret_name,
-        dest_secret_labels=k8s_global_labels,
-        mount="secret-operations",
-        mount_type="kv-v1",
-        path="mit-smtp",
-        excludes=[".*"],
-        exclude_raw=True,
-        templates={
-            "MICROMASTERS_EMAIL_HOST": '{{ get .Secrets "relay_host" }}',
-            "MICROMASTERS_EMAIL_PASSWORD": '{{ get .Secrets "relay_password" }}',
-            "MICROMASTERS_EMAIL_USER": '{{ get .Secrets "relay_username" }}',
-        },
-        vaultauth=vaultauth,
-    ),
-    opts=secret_opts,
-)
-
 # Redis credentials (plain K8s secret)
 redis_creds_secret_name = "micromasters-redis-creds"  # noqa: S105  # pragma: allowlist secret
 redis_creds_secret = kubernetes.core.v1.Secret(
@@ -812,7 +787,6 @@ k8s_secret_names = [
     sentry_secret_name,
     cybersource_secret_name,
     mailgun_secret_name,
-    mit_smtp_secret_name,
     redis_creds_secret_name,
     sentry_dsn_secret_name,
 ]
@@ -829,7 +803,6 @@ k8s_secret_resources = [
     sentry_secret,
     cybersource_secret,
     mailgun_secret,
-    mit_smtp_secret,
     redis_creds_secret,
     sentry_dsn_secret,
 ]
@@ -849,8 +822,6 @@ k8s_env_vars: dict[str, str | int] = {
     "MICROMASTERS_ADMIN_EMAIL": "cuddle-bunnies@mit.edu",
     "MICROMASTERS_DB_CONN_MAX_AGE": "0",
     "MICROMASTERS_ECOMMERCE_EMAIL": "cuddle-bunnies@mit.edu",
-    "MICROMASTERS_EMAIL_PORT": "587",
-    "MICROMASTERS_EMAIL_TLS": "True",
     "MICROMASTERS_FROM_EMAIL": "MITx MicroMasters <micromasters-support@mit.edu>",
     "MICROMASTERS_SUPPORT_EMAIL": "micromasters-support@mit.edu",
     "MICROMASTERS_USE_S3": "True",

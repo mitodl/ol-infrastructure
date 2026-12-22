@@ -38,9 +38,6 @@ path "secret-operations/global/embedly/*" {
 path "secret-operations/global/odlbot-github-access-token" {
   capabilities = ["read"]
 }
-path "secret-operations/global/mit-smtp" {
-  capabilities = ["read"]
-}
 path "secret-operations/global/update-search-data-webhook-key" {
   capabilities = ["read"]
 }

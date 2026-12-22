@@ -1390,8 +1390,6 @@ env_vars = {
     "MITOL_DB_CONN_MAX_AGE": 0,
     "MITOL_DB_DISABLE_SSL": "True",
     "MITOL_DEFAULT_SITE_KEY": "micromasters",
-    "MITOL_EMAIL_PORT": 587,
-    "MITOL_EMAIL_TLS": "True",
     "MITOL_ENVIRONMENT": env_name,
     "MITOL_FROM_EMAIL": "MIT Learn <mitopen-support@mit.edu>",
     "MITOL_FRONTPAGE_DIGEST_MAX_POSTS": 10,
@@ -1524,10 +1522,6 @@ secret_operations_global_odlbot_github_access_token = vault.generic.get_secret_o
 )
 secret_global_mailgun_api_key = vault.generic.get_secret_output(
     path="secret-global/mailgun",
-    opts=InvokeOptions(parent=mitlearn_vault_iam_role),
-)
-secret_operations_global_mit_smtp = vault.generic.get_secret_output(
-    path="secret-operations/global/mit-smtp",
     opts=InvokeOptions(parent=mitlearn_vault_iam_role),
 )
 secret_operations_global_update_search_data_webhook_key = (
