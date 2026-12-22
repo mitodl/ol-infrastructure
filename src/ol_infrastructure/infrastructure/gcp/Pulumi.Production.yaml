@@ -57,6 +57,8 @@ config:
       # Holds the audit logs below. Enabled by hand 2026-12-21, during the
       # December 2026 data platform compromise.
     - logging.googleapis.com
+      # Holds the misuse_alerts policies below.
+    - monitoring.googleapis.com
       # The attacker's Vertex AI calls in that compromise left no record,
       # because Data Access logs were off. sts records which workload
       # exchanged a token, iam which service account it became, and aiplatform
@@ -69,6 +71,19 @@ config:
       - aiplatform.googleapis.com
       - iam.googleapis.com
       - sts.googleapis.com
+      # Pages on-call through Rootly when one of this project's service accounts
+      # is used from outside the clusters listed here, or tries to change IAM,
+      # and when anyone creates a service account key. Only the data clusters
+      # federate into this project; add a cluster here when another one does.
+    misuse_alerts:
+      trusted_eks_stacks:
+      - data.CI
+      - data.QA
+      - data.Production
+        # Manages this project's IAM, from Concourse workers whose public
+        # addresses change.
+      exempt_service_accounts:
+      - pulumi-gcp
     service_accounts:
       # The stack's own automation identity, adopted so the federation wiring
       # is reviewable here instead of living as console clicks nobody can
@@ -87,6 +102,10 @@ config:
       - roles/recaptchaenterprise.admin
         # Creates the audit log bucket and sink. Keep it while audit_logs is set.
       - roles/logging.configWriter
+        # Creates the alert policies and their channel. Keep both while
+        # misuse_alerts is set.
+      - roles/monitoring.alertPolicyEditor
+      - roles/monitoring.notificationChannelEditor
       iam_members:
         # Which workload may exchange its identity for this account's token.
         # The provider's attribute condition already restricts this to the

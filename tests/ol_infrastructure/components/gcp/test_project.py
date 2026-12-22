@@ -15,6 +15,7 @@ import pytest
 from ol_infrastructure.components.gcp.project import (
     OLGCPAPIKeyConfig,
     OLGCPAuditLogConfig,
+    OLGCPMisuseAlertConfig,
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
@@ -24,6 +25,8 @@ from ol_infrastructure.components.gcp.project import (
     OLGCPServiceAccountIAMMemberConfig,
     OLGCPWorkloadIdentityPoolConfig,
     adoption_opts,
+    iam_change_filter,
+    outside_use_filter,
 )
 from ol_infrastructure.lib.ol_types import GCPBase
 
@@ -765,3 +768,86 @@ class TestAuditLogs:
             OLGCPAuditLogConfig(
                 data_access_services=["sts.googleapis.com"], retention_days=30
             )
+
+
+class TestMisuseAlerts:
+    """Someone using a workload's service account from elsewhere pages on-call."""
+
+    @staticmethod
+    def alert_config() -> OLGCPMisuseAlertConfig:
+        return OLGCPMisuseAlertConfig(
+            trusted_source_ranges=["192.0.2.1/32", "2001:db8::/56"],
+            exempt_service_accounts=["automation"],
+            webhook_url="https://alerts.example.com",
+            webhook_username="rootly",
+            webhook_password="unused",  # pragma: allowlist secret
+        )
+
+    def test_outside_use_filter(self):
+        principal = "protoPayload.authenticationInfo.principalEmail"
+        caller = "protoPayload.requestMetadata.callerIp"
+        assert outside_use_filter(
+            "proj", ["automation"], ["2001:db8::/56", "192.0.2.1/32"]
+        ) == (
+            '(log_id("cloudaudit.googleapis.com/data_access")'
+            ' OR log_id("cloudaudit.googleapis.com/activity"))'
+            f' AND {principal}=~"@proj\\.iam\\.gserviceaccount\\.com$"'
+            f' AND {principal}!="automation@proj.iam.gserviceaccount.com"'
+            f' AND ({caller}=~"^[0-9]+\\." OR {caller}:":")'
+            f' AND NOT (ip_in_net({caller}, "192.0.2.1/32")'
+            f' OR ip_in_net({caller}, "2001:db8::/56"))'
+        )
+
+    def test_outside_use_filter_needs_a_trusted_range(self):
+        with pytest.raises(ValueError, match="trusted source range"):
+            outside_use_filter("proj", [], [])
+
+    def test_exemption_does_not_cover_key_creation(self):
+        key_clause, workload_clause = iam_change_filter("proj", ["automation"]).split(
+            " OR (", 1
+        )
+        assert "CreateServiceAccountKey" in key_clause
+        assert "UploadServiceAccountKey" in key_clause
+        assert "automation" not in key_clause
+        assert '!="automation@proj.iam.gserviceaccount.com"' in workload_clause
+
+    def test_alerts_need_audit_logs(self):
+        with pytest.raises(ValueError, match="audit_logs must be set"):
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                misuse_alerts=self.alert_config(),
+            )
+
+    @pulumi.runtime.test
+    def test_policies_notify_the_channel(self, monkeypatch):
+        policies: dict[str, dict[str, Any]] = {}
+        original = gcp.monitoring.AlertPolicy.__init__
+
+        def record(self, resource_name, *args, **kwargs):
+            policies[resource_name] = kwargs
+            original(self, resource_name, *args, **kwargs)
+
+        monkeypatch.setattr(gcp.monitoring.AlertPolicy, "__init__", record)
+        OLGCPProject(
+            "test",
+            OLGCPProjectConfig(
+                project_id="test-project",
+                labels=valid_labels(),
+                audit_logs=OLGCPAuditLogConfig(
+                    data_access_services=["iam.googleapis.com"], retention_days=365
+                ),
+                misuse_alerts=self.alert_config(),
+            ),
+        )
+        assert set(policies) == {
+            "test-misuse-alert-outside-use",
+            "test-misuse-alert-iam-change",
+        }
+
+        def check(channels):
+            assert channels == ["test-misuse-alert-channel_id"] * len(policies)
+
+        return pulumi.Output.all(
+            *(policy["notification_channels"][0] for policy in policies.values())
+        ).apply(check)
