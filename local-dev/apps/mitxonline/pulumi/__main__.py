@@ -103,7 +103,7 @@ LOCAL_ENV_DEFAULTS = {
     # send them to production Learn.
     "MIT_LEARN_BASE_URL": f"https://learn.{root_domain}",
     "MIT_LEARN_API_BASE_URL": f"https://api.learn.{root_domain}",
-    # The pair each deployed stack sets, plus mit-learn's worktree frontend
+    # The pair each deployed stack sets, plus the learn-frontend worktree
     # slots. The gateway's cors plugin reads it too
     # (definition.cors_allow_origins), so Learn's pages can't call mitxonline
     # cross-origin without it.

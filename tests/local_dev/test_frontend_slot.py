@@ -161,12 +161,31 @@ def test_serve_refuses_a_slot_another_worktree_holds():
 
 
 def test_serve_refuses_a_published_frontend_image():
-    # Tilt runs the published production image when there is no mit-learn
+    # Tilt runs the published production image when there is no learn-frontend
     # checkout; it has no node_modules or yarn cache to build with.
     deployment = _deployment("mitodl/mit-learn-nextjs-app:0.12.3")
 
     with pytest.raises(frontend_slot.SlotError, match="published image"):
         frontend_slot.pod_manifest(deployment, "wt1", "mit.test", Path("/wt"))
+
+
+def test_serve_runs_from_a_learn_frontend_checkout(tmp_path, monkeypatch):
+    checkout = _repo(tmp_path / "wt")
+    _git(checkout, "remote", "add", "origin", "git@github.com:mitodl/learn-frontend")
+    monkeypatch.chdir(checkout)
+
+    assert frontend_slot._worktree() == checkout.resolve()
+
+
+def test_serve_refuses_a_checkout_of_another_repo(tmp_path, monkeypatch):
+    # mit-learn, the backend's repo, is the likeliest place to run this by
+    # mistake.
+    checkout = _repo(tmp_path / "wt")
+    _git(checkout, "remote", "add", "origin", "https://github.com/mitodl/mit-learn")
+    monkeypatch.chdir(checkout)
+
+    with pytest.raises(frontend_slot.SlotError, match="learn-frontend worktree"):
+        frontend_slot._worktree()
 
 
 def test_clearing_a_slot_keeps_only_installed_dependencies_and_the_build_cache(

@@ -36,7 +36,10 @@ if HAS_CHECKOUT:
             'frontends/',
             'package.json',
             '.yarnrc.yml',
-            '.yarn/',
+            # The image copies only .yarn/releases. The rest of .yarn/ is the
+            # host's install cache: listed here, each `yarn install` on the
+            # host would rebuild the image.
+            '.yarn/releases/',
             'yarn.lock',
         ],
         # node_modules: host installs are OS/arch-specific and must not reach
