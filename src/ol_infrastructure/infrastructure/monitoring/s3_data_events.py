@@ -106,12 +106,16 @@ def create_s3_data_events_trail(
             # the locked log file noncurrent. This deletes it the day after, by
             # which time its retention has ended.
             noncurrent_version_expiration_days=1,
+            # The Concourse worker's permissions boundary denies changing this
+            # policy (applications/concourse), so an admin applies any edit.
             bucket_policy_document=archive_bucket_policy(
                 ARCHIVE_BUCKET_NAME, trail_arn, account_id
             ),
             tags=aws_config.tags,
         ),
     )
+    # The same boundary denies UpdateTrail, so an admin also applies any edit to
+    # the trail's own settings. Event selectors and tags aren't covered.
     return cloudtrail.Trail(
         "s3-data-events-trail",
         name=TRAIL_NAME,
