@@ -20,7 +20,8 @@ Secret, so treat query results as credentials.
 
 ## Find a deleted pod's spec
 
-In CloudWatch Logs Insights, on the cluster's group:
+In CloudWatch Logs Insights, on the cluster's group. The namespace is `dagster`,
+`airbyte` or `open-metadata` for the pods above:
 
 ```text
 fields @timestamp, verb, user.username, responseObject.metadata.name
@@ -29,13 +30,10 @@ fields @timestamp, verb, user.username, responseObject.metadata.name
     and objectRef.resource = "pods"
     and not ispresent(objectRef.subresource)
     and responseStatus.code = 201
-    and objectRef.namespace = "dagster"
+    and objectRef.namespace = "<namespace>"
 | sort @timestamp asc
 | limit 1000
 ```
-
-Swap the namespace for the one you are investigating (`airbyte` and
-`open-metadata` hold the other two kinds of job pod).
 
 Keep `patch` in the filter. Airbyte creates its job pods with server-side apply,
 which is a `patch` that returns 201, so a search for `create` alone finds none of
@@ -93,13 +91,24 @@ kubectl --context <context> -n <namespace> get pod <pod> -o yaml > pod.yaml
 kubectl --context <context> -n <namespace> describe pod <pod> > describe.txt
 kubectl --context <context> -n <namespace> logs <pod> --all-containers --prefix --timestamps > logs.txt
 kubectl --context <context> -n <namespace> get events -o yaml > events.yaml
-sha256sum pod.yaml describe.txt logs.txt events.yaml > SHA256SUMS
 ```
 
-`kubectl logs` returns only the current container. If a container restarted, run
-it again with `--previous`.
+`kubectl logs` returns only the current container. For each container that
+restarted (`describe.txt` shows the count), save the previous one's output to its
+own file:
+
+```bash
+kubectl --context <context> -n <namespace> logs <pod> -c <container> --previous --timestamps > logs-previous-<container>.txt
+```
+
+Checksum everything once it is all collected:
+
+```bash
+sha256sum *.yaml *.txt > SHA256SUMS
+```
 
 ## Before the logs expire
 
-In an incident that will outlast the retention above, export the audit log for
-the window to the evidence store. The CI and QA groups have only 30 days.
+In an incident that will outlast the retention above, export both the audit log
+and the pods' output for the window to the evidence store. In QA both are gone
+after about 30 days. In Production the audit log goes first, after 90.
