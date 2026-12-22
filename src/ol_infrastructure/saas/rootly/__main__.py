@@ -4121,11 +4121,39 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
     name="Grafana Production Catch-All Route",
     owning_team_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
     rules=[
+        # A possible compromise pages at any hour, so this comes ahead of the
+        # data platform rule below, whose policy holds alerts until 09:00.
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "is_one_of",
+                            "propertyFieldName": "$.commonLabels.alertname",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValues": [
+                                "PodLookedUpExfiltrationServiceCritical"
+                            ],
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "96629210-cc41-4e57-b059-b182a0f01c5b",
+                    "targetType": "EscalationPolicy",
+                }
+            ],
+            "fallbackRule": False,
+            "name": "Exfiltration lookups to Default Escalation Policy",
+            "position": 1,
+        },
         # `cluster` is a grouping label in grafana_alerting/alertmanager.py, so
         # it reaches commonLabels for any rule that aggregates by it. Every
         # data-production rule does (dagster_*, clickhouse, eks_general).
         *data_platform_route_rules(
-            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 1
+            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 2
         ),
         {
             "destinations": [
@@ -4136,7 +4164,7 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
             ],
             "fallbackRule": True,
             "name": "Fallback Rule for Grafana Production Catch-All Route",
-            "position": len(DATA_PLATFORM_GRAFANA_CLUSTERS) + 1,
+            "position": len(DATA_PLATFORM_GRAFANA_CLUSTERS) + 2,
         },
     ],
     opts=rootly_opts,
