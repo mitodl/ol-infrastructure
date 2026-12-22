@@ -746,6 +746,8 @@ class TestAuditLogs:
         assert {
             log_config.log_type for log_config in audit_config["audit_log_configs"]
         } == {"ADMIN_READ", "DATA_READ", "DATA_WRITE"}
+        sink = created["test-audit-log-sink"]
+        assert sink["filter"] == 'logName:"cloudaudit.googleapis.com"'
         bucket = created["test-audit-log-bucket"]
         assert bucket["retention_days"] == 365
         assert bucket["opts"].protect is True
@@ -753,7 +755,7 @@ class TestAuditLogs:
         def check(destination):
             assert destination == "logging.googleapis.com/test-audit-log-bucket_id"
 
-        return created["test-audit-log-sink"]["destination"].apply(check)
+        return sink["destination"].apply(check)
 
     def test_retention_must_exceed_the_default_buckets(self):
         with pytest.raises(ValueError, match="greater than 30"):

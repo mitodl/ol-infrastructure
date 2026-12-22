@@ -613,17 +613,6 @@ class OLGCPProject(ComponentResource):
         """Enable Data Access logs and copy all audit logs to a retained bucket."""
         if config.audit_logs is None:
             return
-        for service in config.audit_logs.data_access_services:
-            gcp.projects.IAMAuditConfig(
-                f"{name}-audit-config-{service.replace('.', '-')}",
-                project=config.project_id,
-                service=service,
-                audit_log_configs=[
-                    gcp.projects.IAMAuditConfigAuditLogConfigArgs(log_type=log_type)
-                    for log_type in DATA_ACCESS_LOG_TYPES
-                ],
-                opts=opts,
-            )
         # As for reCAPTCHA keys: the stack's own identity needs this role, and
         # the apply that adds the grant can fail here until IAM propagates, then
         # pass on a re-run.
@@ -645,7 +634,7 @@ class OLGCPProject(ComponentResource):
             opts=logging_opts.merge(ResourceOptions(protect=True)),
         )
         # A sink to a bucket in its own project needs no writer grant.
-        gcp.logging.ProjectSink(
+        sink = gcp.logging.ProjectSink(
             f"{name}-audit-log-sink",
             name="audit-logs",
             project=config.project_id,
@@ -656,6 +645,18 @@ class OLGCPProject(ComponentResource):
             unique_writer_identity=True,
             opts=logging_opts,
         )
+        for service in config.audit_logs.data_access_services:
+            gcp.projects.IAMAuditConfig(
+                f"{name}-audit-config-{service.replace('.', '-')}",
+                project=config.project_id,
+                service=service,
+                audit_log_configs=[
+                    gcp.projects.IAMAuditConfigAuditLogConfigArgs(log_type=log_type)
+                    for log_type in DATA_ACCESS_LOG_TYPES
+                ],
+                # A sink copies only what is logged after it exists.
+                opts=opts.merge(ResourceOptions(depends_on=[sink])),
+            )
 
 
 def credential_opts(

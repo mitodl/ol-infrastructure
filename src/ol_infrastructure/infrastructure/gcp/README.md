@@ -190,9 +190,12 @@ and then the same services are declared in `enabled_services` so they stay
 enabled and the fact is recorded. Add to that list whenever a new managed
 resource type brings its own API.
 
-The automation account's own project roles are bootstrap too. They are granted
-by a project Owner, never by the stack, so the account cannot widen its own
-access through a config change. `pulumi-gcp@mitol01` needs
+Most of the automation account's own project roles are bootstrap too, granted
+by a project Owner. The stack grants the account two more through
+`project_roles`: `recaptchaenterprise.admin` for `recaptcha_keys` and
+`logging.configWriter` for `audit_logs`. It can do that because it holds
+`resourcemanager.projectIamAdmin`, so the account can widen its own access.
+`pulumi-gcp@mitol01` needs
 `iam.serviceAccountAdmin`, `resourcemanager.projectIamAdmin`,
 `serviceusage.apiKeysAdmin` and `serviceusage.serviceUsageAdmin` (granted
 before the stack existed), plus `iam.workloadIdentityPoolAdmin` once a project
@@ -276,7 +279,8 @@ restriction at all.
 
 `audit_logs` turns on Data Access audit logs for the services it lists and
 copies every audit log in the project to the `audit-logs` log bucket, kept for
-`retention_days`. To read a token exchange or a Vertex AI call:
+`retention_days`. The bucket is not locked, so anyone who can act as
+`pulumi-gcp@mitol01` can still delete it. To read a token exchange or a Vertex AI call:
 
 ```bash
 gcloud logging read 'logName:"cloudaudit.googleapis.com%2Fdata_access"' \
