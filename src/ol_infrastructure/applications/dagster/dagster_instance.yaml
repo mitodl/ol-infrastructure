@@ -494,9 +494,13 @@ event_log_storage:
 #     dagster:learn_embeddings_run_limit stack config, because it is sized
 #     against each environment's text-embedding-3-large deployment
 #     (Production 4, every other stack 1).
+#
+# __main__.py fills in the class: QueuedRunCoordinator, or where a stack sets
+# dagster:record_run_launchers, a subclass of it that tags and logs who launched
+# each run. Read the rollout order there before turning that on.
 run_coordinator:
-  module: dagster.core.run_coordinator
-  class: QueuedRunCoordinator
+  module: RUN_COORDINATOR_MODULE
+  class: RUN_COORDINATOR_CLASS
   config:
     max_concurrent_runs: MAX_CONCURRENT_RUNS
     # With check_run_service_accounts on, the launcher asks a run's code location

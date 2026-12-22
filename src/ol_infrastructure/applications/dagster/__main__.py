@@ -3662,6 +3662,17 @@ dagster_check_run_service_accounts = (
     dagster_config.get_bool("check_run_service_accounts") or False
 )
 
+# Has the run coordinator record who launched each run, from the X-Userinfo header
+# APISIX sets. Off by default, with the same rollout order as the option above:
+# an image without the class can't load dagster.yaml.
+if dagster_config.get_bool("record_run_launchers"):
+    dagster_run_coordinator = (
+        "ol_orchestrate.lib.run_coordinator",
+        "AttributedRunCoordinator",
+    )
+else:
+    dagster_run_coordinator = ("dagster.core.run_coordinator", "QueuedRunCoordinator")
+
 # Custom Dagster instance ConfigMap with dynamic credentials support
 # Note: We create this before the Helm release so it gets proper ownership
 dagster_instance_yaml = (
@@ -3669,6 +3680,8 @@ dagster_instance_yaml = (
     .parent.joinpath("dagster_instance.yaml")
     .read_text()
     .replace("MAX_CONCURRENT_RUNS", str(dagster_max_concurrent_runs))
+    .replace("RUN_COORDINATOR_MODULE", dagster_run_coordinator[0])
+    .replace("RUN_COORDINATOR_CLASS", dagster_run_coordinator[1])
     .replace("EVENT_LOG_POOL_SIZE", str(dagster_event_log_pool_size))
     .replace("EVENT_LOG_MAX_OVERFLOW", str(dagster_event_log_max_overflow))
     .replace("LEARN_EMBEDDINGS_RUN_LIMIT", str(dagster_learn_embeddings_run_limit))
