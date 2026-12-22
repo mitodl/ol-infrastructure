@@ -11,6 +11,9 @@ JWTs are injected the same way, from the Vault secrets this stack writes.
 CronOMJob pods authenticate to the OpenMetadata server API using the bot JWT
 token from the ``om-ingestion-bot`` K8s secret, and to data sources via
 connector-specific K8s secrets (``om-connector-{name}``).
+
+The om-server-config Job takes the same token from a Secret this stack writes
+(``om-server-config-token``).
 """
 
 import hashlib
