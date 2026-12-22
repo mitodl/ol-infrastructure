@@ -46,6 +46,7 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.infrastructure.monitoring.s3_data_events import (
     ARCHIVE_BUCKET_NAME,
+    TRAIL_NAME,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib import telemetry_archive
@@ -833,6 +834,12 @@ for worker_def in concourse_config.get_object("workers") or []:
                             "Effect": "Deny",
                             "Action": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy"],
                             "Resource": f"arn:aws:s3:::{ARCHIVE_BUCKET_NAME}",
+                        },
+                        # UpdateTrail can point the trail at another bucket.
+                        {
+                            "Effect": "Deny",
+                            "Action": "cloudtrail:UpdateTrail",
+                            "Resource": f"arn:aws:cloudtrail:*:*:trail/{TRAIL_NAME}",
                         },
                     ],
                 },

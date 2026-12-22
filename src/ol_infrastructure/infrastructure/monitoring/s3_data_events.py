@@ -114,6 +114,8 @@ def create_s3_data_events_trail(
             tags=aws_config.tags,
         ),
     )
+    # The same boundary denies UpdateTrail, so an admin also applies any edit to
+    # the trail's own settings. Event selectors and tags aren't covered.
     return cloudtrail.Trail(
         "s3-data-events-trail",
         name=TRAIL_NAME,
