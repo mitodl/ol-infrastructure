@@ -24,10 +24,18 @@ class RecordingMocks(pulumi.runtime.Mocks):
 
 
 class KeycloakRecordingMocks(RecordingMocks):
-    """RecordingMocks that also give each Keycloak client a fake secret."""
+    """RecordingMocks that also give each Keycloak client a secret, a service
+    account, and an id that ``keycloak.openid.get_client`` can look up.
+    """
 
     def new_resource(self, args: pulumi.runtime.MockResourceArgs):
         resource_id, outputs = super().new_resource(args)
         if args.typ == "keycloak:openid/client:Client":
             outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
+            outputs["serviceAccountUserId"] = f"{args.name}_service_account"
         return [resource_id, outputs]
+
+    def call(self, args: pulumi.runtime.MockCallArgs):
+        if args.token == "keycloak:openid/getClient:getClient":  # noqa: S105
+            return {"id": f"{args.args['clientId']}-id"}
+        return super().call(args)

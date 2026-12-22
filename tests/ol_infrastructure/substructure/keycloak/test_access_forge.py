@@ -16,37 +16,26 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 from ol_infrastructure.substructure.keycloak.access_forge import (
-    ASSIGNABLE_REALM_ROLES,
     create_access_forge_client,
 )
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
 )
+from tests.ol_infrastructure.recording_mocks import KeycloakRecordingMocks
 
+# Written out rather than imported, so that widening the grant fails a test.
+ASSIGNABLE_ROLES = {
+    "ol-data-analyst",
+    "ol-data-engineer",
+    "ol-instructor",
+    "ol-researcher",
+}
 SERVICE_ACCOUNT = "ol-data-platform-access-forge-client_service_account"
-
-
-class _RecordingMocks(pulumi.runtime.Mocks):
-    def __init__(self) -> None:
-        self.resources: list[pulumi.runtime.MockResourceArgs] = []
-
-    def new_resource(self, args: pulumi.runtime.MockResourceArgs):
-        self.resources.append(args)
-        outputs = dict(args.inputs)
-        if args.typ == "keycloak:openid/client:Client":
-            outputs["clientSecret"] = "test-secret"  # pragma: allowlist secret
-            outputs["serviceAccountUserId"] = f"{args.name}_service_account"
-        return [f"{args.name}_id", outputs]
-
-    def call(self, args: pulumi.runtime.MockCallArgs):
-        if args.token == "keycloak:openid/getClient:getClient":  # noqa: S105
-            return {"id": f"{args.args['clientId']}-id"}
-        return {}
 
 
 @pytest.fixture
 def mocks():
-    recording = _RecordingMocks()
+    recording = KeycloakRecordingMocks()
     pulumi.runtime.set_mocks(recording, preview=False)
 
     @pulumi.runtime.test
@@ -58,7 +47,7 @@ def mocks():
             realm_management_client_id="realm-management-id",
             realm_roles={
                 name: keycloak.Role(name, realm_id=realm.id, name=name)
-                for name in ("ol-platform-admin", *ASSIGNABLE_REALM_ROLES)
+                for name in ("ol-platform-admin", *ASSIGNABLE_ROLES)
             },
             organizations={
                 "MIT": keycloak.Organization("mit", realm="ol-data-platform")
@@ -84,14 +73,13 @@ def test_realm_management_roles_are_read_only(mocks):
     assert roles == {"view-users", "view-realm", "query-organizations"}
 
 
-def test_platform_admin_is_not_assignable(mocks):
-    """The role permission names the everyday roles and never the admin one."""
+def test_only_the_four_everyday_roles_are_assignable(mocks):
+    """ol-platform-admin in particular must stay out of the role permission."""
     permission = _named(mocks, "ol-access-forge-roles-permission")
     # Empty roleIds would mean every role in the realm.
     assert set(permission.inputs["roleIds"]) == {
-        f"{name}_id" for name in ASSIGNABLE_REALM_ROLES
+        f"{name}_id" for name in ASSIGNABLE_ROLES
     }
-    assert "ol-platform-admin" not in ASSIGNABLE_REALM_ROLES
     assert permission.inputs["scopes"] == ["map-role"]
 
 

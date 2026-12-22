@@ -160,6 +160,8 @@ def create_access_forge_client(
 
     # Copied into access-forge's GitHub Actions secrets by hand. Not written to
     # Vault: nothing there reads it, and it can create users and give them roles.
+    # Replacing the client generates a new secret, and onboarding fails until that
+    # one is copied over too.
     export(
         "access_forge_client",
         Output.secret(
