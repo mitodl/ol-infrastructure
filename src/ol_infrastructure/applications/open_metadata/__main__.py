@@ -162,7 +162,6 @@ open_metadata_provider_name = "MIT Open Learning"
 # the server only creates the admins at startup.
 open_metadata_initial_admins = [
     "tmacey",
-    "shaidar",
     "mas48",
     "cpatti",
     "quazi",
