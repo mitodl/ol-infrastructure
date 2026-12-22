@@ -7,6 +7,10 @@ the backing services Studio is configured with. RDS and ElastiCache addresses
 change, so MariaDB and Redis are admitted by port across their VPC, and their
 security groups decide which instances answer. A course link on any other port
 fails the link checker.
+
+The Kubernetes API's in-cluster address is refused, but its public endpoint is a
+public HTTPS address like any other. The EKS cluster's endpoint settings decide who
+can reach that one.
 """
 
 import pulumi

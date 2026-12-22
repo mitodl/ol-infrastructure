@@ -4,6 +4,7 @@ import ipaddress
 from typing import Any
 
 import pulumi
+import pulumi_kubernetes as kubernetes
 
 from ol_infrastructure.applications.edxapp.k8s_network_policies import (
     cms_celery_egress_rules,
@@ -27,15 +28,11 @@ def _allowed_ports(blocks: list[dict[str, Any]], address: str) -> set[int]:
     }
 
 
-@pulumi.runtime.test
-def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi.Output:
-    """MariaDB, Redis and Atlas answer on their own ports; the rest is refused."""
-    rules = cms_celery_egress_rules(
-        "mitxonline",
-        database_vpc=pulumi.Output.from_input(CLUSTER_VPC),
-        cache_vpc=pulumi.Output.from_input(EDXAPP_VPC),
-    )
-    blocks = [
+def _ip_blocks(
+    rules: list[kubernetes.networking.v1.NetworkPolicyEgressRuleArgs],
+) -> list[dict[str, Any]]:
+    """Collect the rules' address ranges as plain data Pulumi can resolve."""
+    return [
         {
             "cidr": peer.ip_block.cidr,
             "except": peer.ip_block.except_,
@@ -45,6 +42,17 @@ def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi
         for peer in rule.to
         if peer.ip_block
     ]
+
+
+@pulumi.runtime.test
+def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi.Output:
+    """MariaDB, Redis and Atlas answer on their own ports; the rest is refused."""
+    rules = cms_celery_egress_rules(
+        "mitxonline",
+        database_vpc=pulumi.Output.from_input(CLUSTER_VPC),
+        cache_vpc=pulumi.Output.from_input(EDXAPP_VPC),
+    )
+    blocks = _ip_blocks(rules)
 
     def check(resolved: list[dict[str, Any]]) -> None:
         assert _allowed_ports(resolved, "10.12.0.173") == {3306}
@@ -60,3 +68,36 @@ def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi
             assert _allowed_ports(resolved, refused) == set()
 
     return pulumi.Output.all(*blocks).apply(check)
+
+
+@pulumi.runtime.test
+def test_mariadb_and_redis_can_share_the_edxapp_vpc() -> pulumi.Output:
+    """Without move_db both live in the edxapp VPC, which has no pod subnets."""
+    vpc = pulumi.Output.from_input(EDXAPP_VPC)
+    rules = cms_celery_egress_rules("xpro", database_vpc=vpc, cache_vpc=vpc)
+
+    def check(resolved: list[dict[str, Any]]) -> None:
+        assert _allowed_ports(resolved, "10.21.2.76") == {3306, 6379}
+        assert _allowed_ports(resolved, "10.12.0.173") == set()
+
+    return pulumi.Output.all(*_ip_blocks(rules)).apply(check)
+
+
+def test_workers_reach_the_in_cluster_services_by_pod_label() -> None:
+    """The labels are the ones each service's pods carry in the cluster."""
+    vpc = pulumi.Output.from_input(EDXAPP_VPC)
+    rules = cms_celery_egress_rules("mitxonline", database_vpc=vpc, cache_vpc=vpc)
+    services = [
+        (peer.pod_selector.match_labels, [port.port for port in rule.ports])
+        for rule in rules
+        for peer in rule.to
+        if peer.pod_selector
+    ]
+
+    for labels, port in (
+        ({"ol.mit.edu/service": "codejail"}, 8000),
+        ({"app.kubernetes.io/name": "meilisearch"}, 7700),
+        ({"app": "mitxonline-ts-sts"}, 8108),
+        ({"app.kubernetes.io/name": "alloy-receiver"}, 4318),
+    ):
+        assert (labels, [port]) in services
