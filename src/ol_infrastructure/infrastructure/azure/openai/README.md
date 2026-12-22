@@ -157,8 +157,10 @@ embedder sends.
 Check current usage against them with `az cognitiveservices usage list -l eastus`.
 
 `Microsoft-Decision-1.1` draws on `AIServices.GlobalStandard.Microsoft-Decision-1.1`,
-limit 10200 (2026-11-25), and Microsoft does not document its capacity unit. Production
-sets it to 5000 through `model_capacities`, for each of learn-ai and mitlearn.
+limit 10200 (2026-11-25). Microsoft does not document its capacity unit, but a
+deployment's `rateLimits` show 1 unit as 1 request and 1K tokens per minute, so the
+default of 5 allows 5 requests a minute. Production sets it to 4500 through
+`model_capacities`, for each of learn-ai and mitlearn.
 
 Quota is pooled **per model and version, per deployment type** — not one pool shared by
 all models. These are `GlobalStandard` deployments, and [Microsoft's
