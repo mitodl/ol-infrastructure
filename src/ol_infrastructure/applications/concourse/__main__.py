@@ -826,7 +826,9 @@ for worker_def in concourse_config.get_object("workers") or []:
                         },
                         # Without its bucket policy CloudTrail can't write S3
                         # data events to the archive. The deny is here because
-                        # this role can edit its own attached policies.
+                        # this role can edit its own attached policies. It does
+                        # not cover a role this one creates and assumes, since
+                        # new roles aren't required to carry a boundary.
                         {
                             "Effect": "Deny",
                             "Action": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy"],
