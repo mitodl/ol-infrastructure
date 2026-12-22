@@ -26,10 +26,6 @@ path "secret-mitx/mongodb-edxapp" {
   capabilities = ["read"]
 }
 
-path "secret-operations/global/github-enterprise-ssh" {
-  capabilities = ["read"]
-}
-
 path "secret-mitx/mitx-wildcard-certificate" {
   capabilities = ["read"]
 }

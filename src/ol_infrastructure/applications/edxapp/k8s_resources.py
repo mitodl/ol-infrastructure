@@ -252,6 +252,7 @@ def create_k8s_resources(  # noqa: C901
     stack_info: StackInfo,
     vault_config: Config,
     vault_policy: vault.Policy,
+    edxapp_vault_secret: vault.generic.Secret,
     azure_openai_stack: StackReference | None = None,
     course_dubbing_mediaconvert: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -566,6 +567,7 @@ def create_k8s_resources(  # noqa: C901
         namespace=namespace,
         stack_info=stack_info,
         vault_k8s_resources=vault_k8s_resources,
+        edxapp_vault_secret=edxapp_vault_secret,
         restart_deployment_names=edxapp_restart_deployment_names,
     )
     configmaps = create_k8s_configmaps(

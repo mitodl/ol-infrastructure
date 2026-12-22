@@ -11,7 +11,7 @@ Refactored version: ~250 lines, fully DRY
 import textwrap
 from dataclasses import dataclass
 
-from pulumi import Config, Output, StackReference
+from pulumi import Config, Output, Resource, StackReference
 
 from ol_infrastructure.applications.edxapp.secrets_builder import (
     get_database_connections_template,
@@ -76,6 +76,7 @@ def create_k8s_secrets(
     namespace: str,
     stack_info: StackInfo,
     vault_k8s_resources: OLVaultK8SResources,
+    edxapp_vault_secret: Resource,
     restart_deployment_names: list[str] | None = None,
 ) -> EdxappSecrets:
     """Create all Kubernetes secrets for edxapp using registry pattern.
@@ -92,6 +93,7 @@ def create_k8s_secrets(
         namespace: Kubernetes namespace for secrets
         stack_info: Stack information (env_prefix, env_suffix)
         vault_k8s_resources: Vault Kubernetes authentication resources
+        edxapp_vault_secret: The Vault secret at secret-<env_prefix>/edxapp
         restart_deployment_names: Deployments VSO rolls when any of these
             secrets changes in Vault.
 
@@ -340,16 +342,18 @@ def create_k8s_secrets(
     else:
         lms_oauth_secret = None
 
-    # Git export SSH key secret (static, operations mount)
+    # Git import/export SSH key, one per deployment so each can be revoked alone
     git_export_ssh_key_secret = builder.create_static(
         name="git-export-ssh-key",
         resource_name="git-export-ssh-key",
         secret_name=git_export_ssh_key_secret_name,
-        mount="secret-operations",
-        path="global/github-enterprise-ssh",
+        mount=f"secret-{stack_info.env_prefix}",
+        path="edxapp",
         templates={
-            "private_key": '{{ get .Secrets "private_key" }}',
+            "private_key": '{{ get .Secrets "git_export_ssh_private_key" }}',
         },
+        # VSO renders a missing key as an empty file and only looks again an hour later.
+        depends_on=[edxapp_vault_secret],
     )
 
     # Translations providers secret (conditional - only for mitxonline)
