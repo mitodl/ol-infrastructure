@@ -9,3 +9,5 @@ config:
     secure: v1:N26+x5PLL2Teu2wf:8NVzfMjmFDD+rOZOMmWaSpSP6zbFIg+DbuWsiFOan4UdUuhHOG4wZDsjCJLWFafRKCXlRJq/CvBI5zw=
   vault:address: https://vault-ci.odl.mit.edu
   vault_server:env_namespace: operations.ci
+  open_metadata:fernet_keys:
+    secure: v1:XSK4mN7SQqiFX0fK:io8FI2aL7slNHv3aEpawaIq/aBQaTRiYw6LPSbnvgMTTVyVRlCO++Y+ugFdCKhT+ICASOyZn6H8gpa3cx49FYM4N0pWJV85veHWAYVDSd+cBB0BWpYtbNQXZN6sW9KbSIs5ExLGzM4sG

@@ -9,3 +9,5 @@ config:
   open_metadata:domain: "open-metadata-qa.ol.mit.edu"
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa
+  open_metadata:fernet_keys:
+    secure: v1:1ClPEl1XXbOxli4r:xWublaxCX8ScyZTbIlNT/uZpNehCZHupRSoRnRIaCogAVjf3Q1KLMUVQ9+wS+vi4yHSMumS1I5zhn8H++qgM4CE/MS72MhVd4wi5fSPvovGp2LXtPTU0Tt+EltulDAwMkF8lKXkXUZfg

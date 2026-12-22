@@ -1054,6 +1054,27 @@ open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
     lambda pem: hashlib.sha256(base64.b64decode(_pem_to_der_b64(pem))).hexdigest()[:32]
 )
 
+# The keys that encrypt the credentials OpenMetadata stores in its database, as a
+# comma-separated list. The server encrypts with the first and decrypts with any.
+# To replace the key, put a new one first and apply, which runs the re-encrypt Job
+# below; once that Job has succeeded, remove the old key and apply again.
+open_metadata_fernet_keys = open_metadata_config.require_secret("fernet_keys")
+open_metadata_fernet_keys_secret = kubernetes.core.v1.Secret(
+    f"open-metadata-{stack_info.name}-fernet-keys-secret",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="openmetadata-fernet-keys",
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+    ),
+    type="Opaque",
+    string_data={"FERNET_KEY": open_metadata_fernet_keys},
+)
+open_metadata_fernet_keys_hash = Output.unsecret(
+    open_metadata_fernet_keys.apply(
+        lambda keys: hashlib.sha256(keys.encode()).hexdigest()[:8]
+    )
+)
+
 # The December 2026 attacker used OpenMetadata's test-connection workflows, which
 # fetch a URL the caller supplies, to reach the Dagster webserver and other
 # services inside the cluster. These policies let each pod out to public HTTPS and
@@ -1191,6 +1212,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # The chart has no checksum annotation for the keys Secret, so
                 # without this a replaced key would not restart the server.
                 "ol.mit.edu/om-jwt-key-id": open_metadata_jwt_key_id,
+                "ol.mit.edu/om-fernet-keys": open_metadata_fernet_keys_hash,
             },
             "openmetadata": {
                 "config": {
@@ -1254,6 +1276,10 @@ open_metadata_application = kubernetes.helm.v3.Release(
                             "secretRef": open_metadata_jwt_keys_secret.metadata.name,
                         },
                         "keyId": open_metadata_jwt_key_id,
+                    },
+                    "fernetkey": {
+                        "secretRef": open_metadata_fernet_keys_secret.metadata.name,
+                        "secretKey": "FERNET_KEY",  # pragma: allowlist secret
                     },
                     "pipelineServiceClientConfig": {
                         "enabled": True,
@@ -1535,6 +1561,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             oidc_config_secret,
             oidc_helm_secret,
             open_metadata_jwt_keys_secret,
+            open_metadata_fernet_keys_secret,
             open_metadata_irsa_role,
             open_metadata_glue_policy_attachment,
             open_metadata_bedrock_policy_attachment,
@@ -1543,6 +1570,86 @@ open_metadata_application = kubernetes.helm.v3.Release(
             *connector_secrets,
             *open_metadata_egress_policies,
         ],
+    ),
+)
+
+# Follows the release, so the server can already read the new key when values start
+# moving to it. It is idempotent, and fails while any value is still on another key.
+_fernet_reencrypt_script = (
+    Path(__file__).parent / "scripts" / "om_fernet_reencrypt.py"
+).read_text()
+_fernet_reencrypt_script_hash = hashlib.sha256(
+    _fernet_reencrypt_script.encode()
+).hexdigest()[:8]
+open_metadata_fernet_reencrypt_job = kubernetes.batch.v1.Job(
+    f"open-metadata-{stack_info.name}-fernet-reencrypt-job",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=Output.concat(
+            "om-fernet-reencrypt-",
+            _fernet_reencrypt_script_hash,
+            "-",
+            open_metadata_fernet_keys_hash,
+        ),
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+    ),
+    spec=kubernetes.batch.v1.JobSpecArgs(
+        template=kubernetes.core.v1.PodTemplateSpecArgs(
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                labels={**k8s_global_labels, "app": "om-fernet-reencrypt"},
+            ),
+            spec=kubernetes.core.v1.PodSpecArgs(
+                restart_policy="Never",
+                security_context=kubernetes.core.v1.PodSecurityContextArgs(
+                    run_as_user=1000,
+                    run_as_group=1000,
+                    run_as_non_root=True,
+                ),
+                containers=[
+                    kubernetes.core.v1.ContainerArgs(
+                        name="om-fernet-reencrypt",
+                        image=om_ingestion_image,
+                        command=["python", "-c", _fernet_reencrypt_script],
+                        env=[
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_HOST",
+                                value=open_metadata_db.db_instance.address,
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_PORT",
+                                value=str(open_metadata_db_config.port),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_NAME",
+                                value=open_metadata_db_config.db_name,
+                            ),
+                        ],
+                        env_from=[
+                            kubernetes.core.v1.EnvFromSourceArgs(
+                                secret_ref=kubernetes.core.v1.SecretEnvSourceArgs(
+                                    name=secret_name,
+                                ),
+                            )
+                            for secret_name in (
+                                db_creds_secret_name,
+                                open_metadata_fernet_keys_secret.metadata.name,
+                            )
+                        ],
+                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
+                            requests={"cpu": "100m", "memory": "256Mi"},
+                            limits={"memory": "512Mi"},
+                        ),
+                    )
+                ],
+            ),
+        ),
+        backoff_limit=3,
+        ttl_seconds_after_finished=SECONDS_IN_ONE_DAY,
+    ),
+    opts=ResourceOptions(
+        parent=vault_k8s_resources,
+        delete_before_replace=True,
+        depends_on=[open_metadata_application, db_creds_secret],
     ),
 )
 
