@@ -1,0 +1,44 @@
+"""Tests for which CoreDNS log lines the exfiltration-service rule matches."""
+
+import re
+
+import pytest
+
+from ol_infrastructure.infrastructure.grafana_alerting.log_rules import exfil_dns
+
+
+def _domain_matched(name: str) -> str | None:
+    """Return the domain the rule reads from a CoreDNS line looking up ``name``."""
+    expr = exfil_dns.lookup_expr(".*-(production)")
+    line_filter, label_parser = re.findall(r"`([^`]*)`", expr)
+    assert line_filter == label_parser
+    line = (
+        f'[INFO] 10.2.159.109:54187 - 59718 "AAAA IN {name}. udp 44 false 512"'
+        " NOERROR qr,rd,ra 84 0.0021s"
+    )
+    match = re.search(line_filter, line)
+    return match["domain"] if match else None
+
+
+@pytest.mark.parametrize(
+    ("name", "domain"),
+    [
+        ("i8936rc1.requestcatcher.com", "requestcatcher.com"),
+        ("paste.rs", "paste.rs"),
+        ("c2VjcmV0.a.b.oast.fun", "oast.fun"),
+        ("0.tcp.ngrok.io", "ngrok.io"),
+        ("PaStE.rS", "PaStE.rS"),
+    ],
+)
+def test_a_listed_domain_and_its_subdomains_match(name: str, domain: str) -> None:
+    """The label is the listed domain, so a random subdomain adds no series."""
+    assert _domain_matched(name) == domain
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["notrequestcatcher.com", "paste.rs.example.com", "pasteXrs", "pypi.org"],
+)
+def test_other_names_do_not_match(name: str) -> None:
+    """Only the end of the name counts, on a label boundary."""
+    assert _domain_matched(name) is None
