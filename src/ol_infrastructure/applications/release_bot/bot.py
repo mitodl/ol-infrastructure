@@ -386,7 +386,9 @@ async def _release(respond, app_name, cfg, context, *, supersede: str | None = N
         # Triggering the build job without this makes the job bind whatever
         # version Concourse last recorded -- the *previous* release -- so the
         # new release reuses its version number and its commit list.
-        await concourse.check_resource(cfg.pipeline, f"{app_name}-release")
+        await concourse.check_resource(
+            cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release"
+        )
     except Exception:
         log.exception("Failed to force release resource check for %s", app_name)
         await respond(
@@ -850,7 +852,9 @@ async def _nudge_release_gate(app_name: str, cfg) -> str:
     url = _production_job_url(app_name, cfg)
     try:
         await asyncio.wait_for(
-            concourse.check_resource(cfg.pipeline, f"{app_name}-release-gate"),
+            concourse.check_resource(
+                cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release-gate"
+            ),
             _GATE_NUDGE_TIMEOUT_SECONDS,
         )
     except Exception:
@@ -1236,8 +1240,10 @@ async def _update_promote_message(client, body, status: str) -> None:
 async def _handle_promote_button(repos, ack, body, say, client):
     await ack()
     # The button's value is "{app}:{version}", so it doubles as the claim key.
-    value = body["actions"][0]["value"]
-    app_name, version = value.split(":", 1)
+    app_name, version = body["actions"][0]["value"].split(":", 1)
+    # A button posted before the app got its bot name carries its pipeline name.
+    app_name = config.canonical_app(repos, app_name)
+    value = f"{app_name}:{version}"
     if value in _promoting:
         await say(f"⏳ `{app_name}` `{version}` is already being promoted.")
         return
@@ -1257,6 +1263,7 @@ async def _promote_from_button(repos, body, say, client):
     instead.
     """
     app_name, version = body["actions"][0]["value"].split(":", 1)
+    app_name = config.canonical_app(repos, app_name)
     cfg, error = _resolve_app(repos, app_name)
     if cfg is None:
         await say(f"⚠️ {error}")
@@ -1713,7 +1720,9 @@ async def _hotfix(respond, app_name, cfg, refs, context):
     try:
         # Same reason as /doof release: without a check, the job binds the
         # version Concourse last recorded, which knows nothing of the request.
-        await concourse.check_resource(cfg.pipeline, f"{app_name}-release")
+        await concourse.check_resource(
+            cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release"
+        )
         build_url = await concourse.trigger_job(
             cfg.pipeline, config.job_name(app_name, cfg, "release_job")
         )
@@ -2287,7 +2296,12 @@ async def _cmd_doof(repos, ack, respond, command, context):
         await _cmd_help(repos, ack, respond, command, context)
         return
     subcommand, *rest = parts
-    sub_command = dict(command, text=rest[0] if rest else "")
+    args = rest[0].split(None, 1) if rest else []
+    if args:
+        # An app may be named by its pipeline name, e.g. `mit-learn-nextjs`
+        # for `learn-frontend`; every handler then sees the bot's name.
+        args[0] = config.canonical_app(repos, args[0])
+    sub_command = dict(command, text=" ".join(args))
     # Release state is for the whole channel; asking how to use the bot, or
     # whether it is alive, is not.
     if subcommand not in _PRIVATE_SUBCOMMANDS:
@@ -2401,7 +2415,7 @@ async def _notify_ready_to_promote(app, repos) -> bool:
             # pull requests. It names no version for the promote button, and
             # it is promoted by closing it.
             if not github.is_fully_checked(issue["body"]) or _is_infrastructure_gate(
-                app_name, issue["title"]
+                config.pipeline_app(app_name, cfg), issue["title"]
             ):
                 continue
             version = github.extract_version(issue["body"])
@@ -2913,7 +2927,7 @@ async def _announce_refusals(app, repos, state: ReleaseProgressState) -> bool:
             continue
         seeding = app_name not in state.refusals_seeded
         for issue in refused:
-            if not _is_gate_title(app_name, issue["title"]):
+            if not _is_gate_title(config.pipeline_app(app_name, cfg), issue["title"]):
                 continue
             key = (app_name, issue["number"])
             if key in state.refusals_announced:
@@ -3056,7 +3070,7 @@ async def _announce_stranded_approvals(app, repos, state: ReleaseProgressState) 
         for issue in closed:
             key = (app_name, issue["number"])
             if key in state.stranded_announced or not _overdue_approval(
-                app_name, issue, now
+                config.pipeline_app(app_name, cfg), issue, now
             ):
                 continue
             closed_at = issue["closed_at"]
