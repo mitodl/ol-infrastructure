@@ -1,9 +1,11 @@
 import json
 
 import pulumi_github as github
-from pulumi import ResourceOptions, export
+from pulumi import InvokeOptions, ResourceOptions, export
 from pulumi_aws import get_caller_identity, iam
 
+from bridge.settings.apps import release_workflow_repos
+from bridge.settings.security_fix_owners import SECURITY_PILOT_REPOS
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.iam_helper import (
     ADMIN_USERNAMES,
@@ -284,19 +286,34 @@ export(
 # The impact report on Renovate security and lock file PRs in the Secure SDLC
 # pilot app repos (https://github.com/mitodl/hq/issues/14917) asks Bedrock for
 # a short summary of what changed. Pull requests from forks get no OIDC token.
-# Repo -> the prefix of its OIDC token's sub claim. Newer repos use GitHub's
-# immutable subject (owner and repo IDs as well as names); check a repo's with
-# `gh api repos/mitodl/<repo>/actions/oidc/customization/sub`.
-IMPACT_REPORT_REPOS = {
-    "mitxonline": "repo:mitodl/mitxonline",
-    "mit-learn": "repo:mitodl/mit-learn",
-    "learn-frontend": "repo:mitodl@7918516/learn-frontend@1502554170",
-    "learn-ai": "repo:mitodl@7918516/learn-ai@1313995660",
-}
+# The pilot repos that have a release issue: the report is read when testing a
+# fix in QA before checking it off there, so libraries don't get one.
+IMPACT_REPORT_REPOS = sorted(set(SECURITY_PILOT_REPOS) & release_workflow_repos())
+# GitHub's numeric ID for the mitodl org, part of the immutable OIDC subject.
+MITODL_GITHUB_ORG_ID = 7918516
+
+
+def _pull_request_subjects(repo: str) -> list[str]:
+    """Return both sub claims a pull_request token from *repo* can carry.
+
+    Newer repos use GitHub's immutable subject, which adds the owner and repo
+    IDs to their names; older ones the plain one. Both name only this repo, so
+    trusting both keeps working if a repo switches.
+    """
+    repo_id = github.get_repository(
+        full_name=repo, opts=InvokeOptions(provider=get_github_provider("mitodl"))
+    ).repo_id
+    name = repo.split("/", 1)[1]
+    return [
+        f"repo:{repo}:pull_request",
+        f"repo:mitodl@{MITODL_GITHUB_ORG_ID}/{name}@{repo_id}:pull_request",
+    ]
+
+
 impact_report_token_conditions = {
     f"{GITHUB_ACTIONS_OIDC_ISSUER}:aud": GITHUB_ACTIONS_OIDC_AUDIENCE,
     f"{GITHUB_ACTIONS_OIDC_ISSUER}:sub": [
-        f"{prefix}:pull_request" for prefix in IMPACT_REPORT_REPOS.values()
+        sub for repo in IMPACT_REPORT_REPOS for sub in _pull_request_subjects(repo)
     ],
 }
 impact_report_tags = AWSBase(
@@ -349,9 +366,10 @@ iam.RolePolicyAttachment(
 )
 # Each repo's impact report workflow reads the role ARN from this variable.
 for repo in IMPACT_REPORT_REPOS:
+    repo_name = repo.split("/", 1)[1]
     github.ActionsVariable(
-        f"{repo}-actions-variable-impact_report_aws_role_arn",
-        repository=repo,
+        f"{repo_name}-actions-variable-impact_report_aws_role_arn",
+        repository=repo_name,
         variable_name="IMPACT_REPORT_AWS_ROLE_ARN",
         value=impact_report_role.arn,
         opts=ResourceOptions(provider=get_github_provider("mitodl")),
