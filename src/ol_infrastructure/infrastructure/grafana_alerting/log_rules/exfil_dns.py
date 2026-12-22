@@ -11,7 +11,13 @@ These rules see only what CoreDNS logs:
 - Clusters where ``eks:coredns_query_logging`` is on. As of 2026-12-22 that is
   data-qa alone, so the Production rule returns nothing until it is turned on
   there.
-- Lookups by name. A payload that connects to an IP address makes none.
+- Lookups that go through CoreDNS. A payload that connects to an IP address,
+  or asks another resolver (the VPC's, a public one, DNS over HTTPS), makes
+  none. Neither does a host-network pod with the default ``dnsPolicy``.
+
+The Production alert has its own rule in saas/rootly's Grafana Production
+Catch-All Route. Without it, an alert from data-production would wait for
+business hours.
 
 One lookup fires. In the first 12 hours of data-qa's log nothing looked up any
 of these domains. That log includes Dagster, whose podcast loads reach many
@@ -34,6 +40,7 @@ EXFILTRATION_DOMAINS = (
     "requestbin.com",
     "requestbin.net",
     "requestcatcher.com",
+    "requestrepo.com",
     "webhook.site",
     # Out-of-band interaction servers (interactsh, Burp Collaborator, dnslog)
     "burpcollaborator.net",
@@ -48,16 +55,23 @@ EXFILTRATION_DOMAINS = (
     "oastify.com",
     # Paste and anonymous file drops
     "0x0.st",
+    "catbox.moe",
+    "dpaste.com",
     "file.io",
     "gofile.io",
     "ix.io",
     "paste.ee",
     "paste.rs",
     "pastebin.com",
+    "rentry.co",
+    "temp.sh",
     "termbin.com",
+    "tmpfiles.org",
     "transfer.sh",
     # Tunnels
     "bore.pub",
+    "devtunnels.ms",
+    "lhr.life",
     "localhost.run",
     "loca.lt",
     "ngrok-free.app",
@@ -65,7 +79,9 @@ EXFILTRATION_DOMAINS = (
     "ngrok.app",
     "ngrok.dev",
     "ngrok.io",
+    "pinggy.link",
     "serveo.net",
+    "serveousercontent.com",
     "trycloudflare.com",
 )
 
@@ -74,7 +90,7 @@ _PROD_CLUSTERS = ".*-(production)"
 
 _SUMMARY = (
     "A pod in {{ $labels.cluster }} looked up {{ $labels.domain }}"
-    " ({{ $value }} lookups in 10 minutes)"
+    " ({{ $values.B.Value }} lookups in 10 minutes)"
 )
 
 _DESCRIPTION = (
@@ -85,8 +101,10 @@ _DESCRIPTION = (
     " Find the pod: search Loki for"
     ' {cluster="{{ $labels.cluster }}", container="coredns"}'
     ' |= "{{ $labels.domain }}". The address after [INFO] is the pod\'s. Then'
-    ' query kube_pod_info{pod_ip="<address>"} over the same time. A pod on the'
-    " host network shows its node's address instead. Save the pod's spec and logs"
+    ' query kube_pod_info{cluster="{{ $labels.cluster }}", pod_ip="<address>"}'
+    " over the same time. An address that belongs to a node is a pod on the host"
+    " network. Other pods may have looked up the same domain since this alert"
+    " fired, so list every address. Save the pod's spec and logs"
     " first, because Kubernetes deletes finished job pods."
 )
 
@@ -102,9 +120,10 @@ def lookup_expr(cluster_filter: str) -> str:
     :rtype: str
     """
     domains = "|".join(re.escape(domain) for domain in EXFILTRATION_DOMAINS)
-    # CoreDNS logs `"<type> IN <name>. <protocol> ...`. The name keeps the
-    # client's letter case, which some resolvers randomize.
-    lookup = rf"(?i) IN (?:[^ ]+\.)?(?P<domain>{domains})\. "
+    # CoreDNS logs `"<type> IN <name>. <protocol> ...`, with the name in lower
+    # case. A space inside a label is logged as `\ `, so the subdomain part has
+    # to accept escaped characters or a client could hide a lookup with one.
+    lookup = rf" IN (?:(?:[^ \\]|\\.)*\.)?(?P<domain>{domains})\. "
     return (
         "sum by (cluster, domain) (count_over_time("
         f'{{namespace="kube-system", container="coredns", cluster=~"{cluster_filter}"}}'

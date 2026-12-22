@@ -27,7 +27,8 @@ def _domain_matched(name: str) -> str | None:
         ("paste.rs", "paste.rs"),
         ("c2VjcmV0.a.b.oast.fun", "oast.fun"),
         ("0.tcp.ngrok.io", "ngrok.io"),
-        ("PaStE.rS", "PaStE.rS"),
+        (r"a\ b.x.oast.fun", "oast.fun"),
+        (r"a\\.oast.fun", "oast.fun"),
     ],
 )
 def test_a_listed_domain_and_its_subdomains_match(name: str, domain: str) -> None:
@@ -37,7 +38,13 @@ def test_a_listed_domain_and_its_subdomains_match(name: str, domain: str) -> Non
 
 @pytest.mark.parametrize(
     "name",
-    ["notrequestcatcher.com", "paste.rs.example.com", "pasteXrs", "pypi.org"],
+    [
+        "notrequestcatcher.com",
+        "paste.rs.example.com",
+        "pasteXrs",
+        "pypi.org",
+        r"a\.paste.rs.x.org",
+    ],
 )
 def test_other_names_do_not_match(name: str) -> None:
     """Only the end of the name counts, on a label boundary."""
