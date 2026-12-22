@@ -11,8 +11,13 @@ from bridge.settings.openedx.types import (
 # Every edx-platform build comes from this private repository. Its master is
 # upstream master plus our own commits, and its xpro/verawood is
 # mitodl/edx-platform's branch of that name plus the same commits. Nothing syncs
-# it: rebase both branches to pick up upstream changes.
+# it: rebase both branches to pick up upstream changes. mitx and mitx-staging build
+# from a third branch, below, so a commit of ours has to be added to all three.
 EDX_PLATFORM_ORIGIN = "git@github.com:mitodl/edx-platform-private"
+
+# Holds mitx and mitx-staging at upstream master commit dd5d4930201 plus our own
+# commits. Drop the branch overrides that use it to put them back on master.
+RESIDENTIAL_EDX_PLATFORM_BRANCH = "mitx/pinned-dd5d493"
 
 
 class OpenLearningOpenEdxDeployment(Enum):
@@ -235,6 +240,7 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="master",
+                branch_override=RESIDENTIAL_EDX_PLATFORM_BRANCH,
                 origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
@@ -311,6 +317,7 @@ ReleaseMap: dict[
                 application="edx-platform",
                 application_type="IDA",
                 release="master",
+                branch_override=RESIDENTIAL_EDX_PLATFORM_BRANCH,
                 origin_override=EDX_PLATFORM_ORIGIN,
             ),
             OpenEdxApplicationVersion(
