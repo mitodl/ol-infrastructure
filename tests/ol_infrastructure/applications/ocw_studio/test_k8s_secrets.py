@@ -5,6 +5,8 @@ k8s_secrets.py as it stood on main at 2c581b0e3, before the variables were
 described as data. It proves the description reproduces that file for each
 stack; a difference here is a change to what deployed stacks get, so
 regenerate the fixture only on purpose.
+Every secret's ``restart_targets`` were added on purpose afterwards, so a rotated
+value rolls the Deployments that read it.
 """
 
 import json

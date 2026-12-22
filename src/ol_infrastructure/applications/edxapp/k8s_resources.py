@@ -270,9 +270,9 @@ def create_k8s_resources(  # noqa: C901
     cms_dubbing_celery_deployment_name = f"{env_name}-edxapp-cms-dubbing-celery"
     lms_beat_deployment_name = f"{env_name}-edxapp-lms-beat"
 
-    # All deployments that consume MariaDB credentials and need to restart on rotation.
+    # All deployments that read the Vault secrets and need to restart when one changes.
     # Includes both OLApplicationK8s-managed webapps and hand-rolled celery/batch deployments.
-    edxapp_db_restart_deployment_names = [
+    edxapp_restart_deployment_names = [
         "lms-edxapp-app",  # LMS webapp (OLApplicationK8s application_name="lms-edxapp")
         "cms-edxapp-app",  # CMS webapp (OLApplicationK8s application_name="cms-edxapp")
         lms_celery_deployment_name,
@@ -282,9 +282,9 @@ def create_k8s_resources(  # noqa: C901
         f"{env_name}-edxapp-lms-process-scheduled-emails",
     ]
     if uses_cms_export_queue(stack_info):
-        edxapp_db_restart_deployment_names.append(cms_export_celery_deployment_name)
+        edxapp_restart_deployment_names.append(cms_export_celery_deployment_name)
     if uses_cms_dubbing_queue(stack_info):
-        edxapp_db_restart_deployment_names.append(cms_dubbing_celery_deployment_name)
+        edxapp_restart_deployment_names.append(cms_dubbing_celery_deployment_name)
 
     aws_account = aws.get_caller_identity()
 
@@ -566,7 +566,7 @@ def create_k8s_resources(  # noqa: C901
         namespace=namespace,
         stack_info=stack_info,
         vault_k8s_resources=vault_k8s_resources,
-        restart_deployment_names=edxapp_db_restart_deployment_names,
+        restart_deployment_names=edxapp_restart_deployment_names,
     )
     configmaps = create_k8s_configmaps(
         stack_info=stack_info,

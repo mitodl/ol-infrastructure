@@ -1858,15 +1858,14 @@ starrocks_vault_mount_path = (
     "database-starrocks" if env_vars.get("STARROCKS_HOST") else None
 )
 
-# The StarRocks and Opik credentials, and the app's own secret-mitlearn/secrets
-# (which holds the Qdrant key), reach the app through env_from_secret_names,
-# i.e. envFrom, so their values become pod environment variables fixed at pod
-# start. Re-rendering the Kubernetes Secret does not touch a running pod. Vault
-# rotates the StarRocks lease on its own (the StarRocks role's max TTL is six
-# months), so without these restart targets the rotation lands in the Secret,
-# Vault revokes the old StarRocks user with DROP USER, and beat keeps
-# authenticating as a user that no longer exists -- the sync stops until
-# something unrelated rolls the pods, and nothing reports it.
+# Every Vault secret reaches the app through env_from_secret_names, i.e. envFrom,
+# so its values become pod environment variables fixed at pod start. Re-rendering
+# the Kubernetes Secret does not touch a running pod. Vault rotates the StarRocks
+# lease on its own (the StarRocks role's max TTL is six months), so without these
+# restart targets the rotation lands in the Secret, Vault revokes the old
+# StarRocks user with DROP USER, and beat keeps authenticating as a user that no
+# longer exists -- the sync stops until something unrelated rolls the pods, and
+# nothing reports it.
 env_secret_restart_targets = [
     OLVaultRestartTarget(kind="Deployment", name=deployment_name)
     for deployment_name in application_deployment_names(

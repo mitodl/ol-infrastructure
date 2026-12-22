@@ -35,7 +35,7 @@ def create_mitxonline_k8s_secrets(  # noqa: PLR0913
     redis_password: str,
     redis_cache: OLAmazonCache,
     starrocks_mount: str | None,
-    starrocks_restart_targets: list[OLVaultRestartTarget],
+    restart_targets: list[OLVaultRestartTarget],
 ) -> tuple[list[str], list[str], list[OLVaultK8SSecret | kubernetes.core.v1.Secret]]:
     """Create all Kubernetes secrets required by the MITx Online application.
 
@@ -50,10 +50,10 @@ def create_mitxonline_k8s_secrets(  # noqa: PLR0913
     :param redis_cache: The app's Redis cache.
     :param starrocks_mount: The Vault StarRocks database engine's mount, or None
         to mint no StarRocks credentials.
-    :param starrocks_restart_targets: The Deployments that read the StarRocks
-        credentials, for VSO to roll when Vault replaces the StarRocks user.
-        Pods read them through ``envFrom``, so a pod left running would keep a
-        user Vault has dropped. The Postgres and static secrets get none.
+    :param restart_targets: Every Deployment that reads these secrets, for VSO
+        to roll when a value changes in Vault. Pods read them through
+        ``envFrom``, so a pod left running would keep the credential that was
+        replaced.
     :returns: The names of the Secrets pods require, in the order pods list
         them under ``envFrom``; the names of those pods mount as optional (the
         StarRocks credentials, which only the migrate_edx_data command reads, so
@@ -74,9 +74,11 @@ def create_mitxonline_k8s_secrets(  # noqa: PLR0913
         namespace=mitxonline_namespace,
         labels=k8s_global_labels,
         vaultauth=vaultauth,
-        restart_targets={STARROCKS_SECRET: starrocks_restart_targets}
-        if starrocks_mount
-        else None,
+        restart_targets={
+            secret.name: restart_targets
+            for secret in secrets
+            if secret.kind == "dynamic"
+        },
     )
 
     redis_creds_secret_name = "redis-creds"  # noqa: S105  # pragma: allowlist secret
@@ -106,6 +108,11 @@ def create_mitxonline_k8s_secrets(  # noqa: PLR0913
         namespace=mitxonline_namespace,
         labels=k8s_global_labels,
         vaultauth=vaultauth,
+        restart_targets={
+            secret.name: restart_targets
+            for secret in secrets
+            if secret.kind == "static"
+        },
     )
     created: list[tuple[str, OLVaultK8SSecret | kubernetes.core.v1.Secret]] = [
         *dynamic,

@@ -11,10 +11,7 @@ import pulumi_kubernetes as kubernetes
 from pulumi import ResourceOptions
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
-from ol_infrastructure.applications.ocw_studio.vault_secrets import (
-    APP_SECRET,
-    vault_secrets,
-)
+from ol_infrastructure.applications.ocw_studio.vault_secrets import vault_secrets
 from ol_infrastructure.components.aws.cache import OLAmazonCache
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
@@ -47,8 +44,9 @@ def create_ocw_studio_k8s_secrets(
     :param rds_endpoint: ``host:port`` of the app's database.
     :param redis_password: The Redis auth token.
     :param redis_cache: The app's Redis cache.
-    :param restart_deployment_names: Deployments VSO rolls when the app's own
-        secrets (the secret-ocw-studio mount) change.
+    :param restart_deployment_names: Deployments VSO rolls when a value in any of
+        these secrets changes. They read them through ``envFrom``, so a pod left
+        running keeps the values it started with.
     :returns: The names of the Secrets, in the order pods list them under
         ``envFrom``, and the resources creating them.
     """
@@ -63,10 +61,20 @@ def create_ocw_studio_k8s_secrets(
         "labels": k8s_global_labels,
         "vaultauth": vault_k8s_resources.auth_name,
     }
+    restart_targets = [
+        OLVaultRestartTarget(kind="Deployment", name=name)
+        for name in restart_deployment_names
+    ]
     # Pods list the Redis Secret between the dynamic and static ones. Keeping
     # that order keeps every Deployment's envFrom, and so its pods, unchanged.
     dynamic = vault_k8s_secrets(
-        [secret for secret in secrets if secret.kind == "dynamic"], **vso_args
+        [secret for secret in secrets if secret.kind == "dynamic"],
+        restart_targets={
+            secret.name: restart_targets
+            for secret in secrets
+            if secret.kind == "dynamic"
+        },
+        **vso_args,
     )
 
     redis_creds_secret_name = "redis-creds"  # noqa: S105  # pragma: allowlist secret
@@ -93,10 +101,9 @@ def create_ocw_studio_k8s_secrets(
     static = vault_k8s_secrets(
         [secret for secret in secrets if secret.kind == "static"],
         restart_targets={
-            APP_SECRET: [
-                OLVaultRestartTarget(kind="Deployment", name=name)
-                for name in restart_deployment_names
-            ]
+            secret.name: restart_targets
+            for secret in secrets
+            if secret.kind == "static"
         },
         **vso_args,
     )
