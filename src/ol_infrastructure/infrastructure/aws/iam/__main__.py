@@ -284,11 +284,19 @@ export(
 # The impact report on Renovate security and lock file PRs in the Secure SDLC
 # pilot app repos (https://github.com/mitodl/hq/issues/14917) asks Bedrock for
 # a short summary of what changed. Pull requests from forks get no OIDC token.
-IMPACT_REPORT_REPOS = ("mitxonline", "mit-learn", "learn-frontend", "learn-ai")
+# Repo -> the prefix of its OIDC token's sub claim. Newer repos use GitHub's
+# immutable subject (owner and repo IDs as well as names); check a repo's with
+# `gh api repos/mitodl/<repo>/actions/oidc/customization/sub`.
+IMPACT_REPORT_REPOS = {
+    "mitxonline": "repo:mitodl/mitxonline",
+    "mit-learn": "repo:mitodl/mit-learn",
+    "learn-frontend": "repo:mitodl@7918516/learn-frontend@1502554170",
+    "learn-ai": "repo:mitodl@7918516/learn-ai@1313995660",
+}
 impact_report_token_conditions = {
     f"{GITHUB_ACTIONS_OIDC_ISSUER}:aud": GITHUB_ACTIONS_OIDC_AUDIENCE,
     f"{GITHUB_ACTIONS_OIDC_ISSUER}:sub": [
-        f"repo:mitodl/{repo}:pull_request" for repo in IMPACT_REPORT_REPOS
+        f"{prefix}:pull_request" for prefix in IMPACT_REPORT_REPOS.values()
     ],
 }
 impact_report_tags = AWSBase(
