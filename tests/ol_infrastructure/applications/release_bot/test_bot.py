@@ -1376,13 +1376,20 @@ async def test_ready_to_promote_writes_the_ops_label(repos, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _deployment(deployment_id: int, version: str, environment: str) -> dict[str, Any]:
+def _deployment(
+    deployment_id: int,
+    version: str,
+    environment: str,
+    deployed_at: datetime | None = None,
+) -> dict[str, Any]:
     return {
         "id": deployment_id,
         "version": version,
         "sha": "abc123",
         "environment": environment,
-        "deployed_at": datetime.now(tz=UTC),
+        # Well before any test's poller started, so a first observation seeds
+        # it, unless a test passes a time inside the restart window.
+        "deployed_at": deployed_at or datetime.now(tz=UTC) - timedelta(days=1),
         "url": "",
     }
 
@@ -1435,6 +1442,111 @@ async def test_first_poll_seeds_instead_of_announcing(repos, slack_app, monkeypa
     slack_app.client.chat_postMessage.assert_not_called()
     assert state.last_version[("my-app", "RC")] == "2026.9.2.1"
     assert state.last_version[("my-app", "Production")] == "2026.9.1.1"
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+@pytest.mark.parametrize(
+    "environment", [bot.github.RC_ENVIRONMENT, bot.github.PRODUCTION_ENVIRONMENT]
+)
+async def test_first_poll_announces_a_deploy_that_landed_just_before_the_restart(
+    repos, slack_app, monkeypatch, environment
+):
+    """A deploy between the old process's last poll and this one's first is news.
+
+    Regression: learn-frontend 2026.12.22.1 reached RC at 16:13:39Z and the
+    bot's replacement pod started at 16:14:54Z. The old pod polls every 120s
+    and had not polled since, and the new pod seeded the version on its first
+    poll, so nobody announced the release.
+    """
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                environment: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    environment,
+                    deployed_at=state.started_at - timedelta(seconds=75),
+                )
+            }
+        ),
+    )
+
+    await bot._announce_deployments(slack_app, repos, state)
+
+    slack_app.client.chat_postMessage.assert_called_once()
+    assert "2026.12.22.1" in slack_app.client.chat_postMessage.call_args.kwargs["text"]
+    assert state.last_version[("my-app", environment)] == "2026.12.22.1"
+
+    # Announced once: the next poll sees the same version.
+    await bot._announce_deployments(slack_app, repos, state)
+    slack_app.client.chat_postMessage.assert_called_once()
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+async def test_a_failed_post_on_a_recent_first_observation_is_retried(
+    repos, slack_app, monkeypatch
+):
+    """The retry restores `previous`, which is None on a first observation."""
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                bot.github.RC_ENVIRONMENT: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    "RC",
+                    deployed_at=state.started_at - timedelta(seconds=75),
+                )
+            }
+        ),
+    )
+    slack_app.client.chat_postMessage = AsyncMock(
+        side_effect=[RuntimeError("slack down"), None]
+    )
+
+    assert not await bot._announce_deployments(slack_app, repos, state)
+    assert state.last_version[("my-app", "RC")] is None
+
+    assert await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+    assert state.last_version[("my-app", "RC")] == "2026.12.22.1"
+
+    await bot._announce_deployments(slack_app, repos, state)
+    assert slack_app.client.chat_postMessage.call_count == 2
+
+
+@pytest.mark.usefixtures("_no_release_issue")
+async def test_first_poll_seeds_a_deploy_older_than_the_restart_window(
+    repos, slack_app, monkeypatch
+):
+    """Just outside the window, the previous process had time to announce it."""
+    state = bot.ReleaseProgressState()
+    monkeypatch.setattr(
+        bot.github,
+        "latest_successful_deployment",
+        _deployments_by_environment(
+            {
+                bot.github.RC_ENVIRONMENT: _deployment(
+                    7,
+                    "2026.12.22.1",
+                    "RC",
+                    deployed_at=state.started_at
+                    - bot._RESTART_ANNOUNCE_WINDOW
+                    - timedelta(seconds=1),
+                )
+            }
+        ),
+    )
+
+    await bot._announce_deployments(slack_app, repos, state)
+
+    slack_app.client.chat_postMessage.assert_not_called()
+    assert state.last_version[("my-app", "RC")] == "2026.12.22.1"
 
 
 async def test_new_rc_deployment_announces_version_and_release_issue(

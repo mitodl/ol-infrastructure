@@ -2482,6 +2482,13 @@ async def _poll_ready_to_promote_loop(app, repos) -> None:
 
 
 _RELEASE_PROGRESS_POLL_SECONDS = 120
+# How recently, before this process started, a deployment must have succeeded
+# for the poller's first observation to announce it instead of seeding it. The
+# previous process last polled up to one interval before it stopped, and a
+# rolling update stops it only after this one starts, so a deploy that finished
+# in that gap was seen by neither. Two intervals covers that gap plus the pod's
+# startup; anything older was announced by the previous process.
+_RESTART_ANNOUNCE_WINDOW = timedelta(seconds=2 * _RELEASE_PROGRESS_POLL_SECONDS)
 # Doof nagged when a deploy had not landed within a timeout and then repeated
 # every 24h; that nag was the only thing in Slack that made a stalled release
 # visible. ol-analytics-api's releases/2026.8.3.1 sat cut-but-unfinished from
@@ -2539,10 +2546,19 @@ class ReleaseProgressState:
     `last_version` is seeded on first observation rather than starting
     empty, because the poller announces *transitions*: an empty map would
     replay every app's current RC and Production deployment into Slack on
-    every bot restart. The cost of seeding is at most one missed announcement,
-    when the bot restarts in the window between a deploy landing and the next
-    poll -- much cheaper than a release channel that repeats itself, which is
-    the failure that makes people mute it.
+    every bot restart, and a release channel that repeats itself is the
+    failure that makes people mute it.
+
+    Seeding alone missed a deploy that finished between the previous
+    process's last poll and this one's first (learn-frontend 2026.12.22.1 on
+    RC, 75s before a bot redeploy). So a first observation still announces a
+    deployment that succeeded within `_RESTART_ANNOUNCE_WINDOW` before
+    `started_at`. The cost is a duplicate post (and, on RC, a repeat
+    @-mention of the authors) when the previous process had already polled
+    that deploy: almost always for one in the older half of the window, and
+    for one the old pod polls during the rollout overlap. That needs a bot
+    redeploy within a few minutes of an app deploy, and a repeated message is
+    cheaper than a release nobody was told about.
 
     `nagged_at` only stops repeat posts within one daily reminder window.
     The window itself is what limits a stuck release to one reminder a day
@@ -2566,6 +2582,20 @@ class ReleaseProgressState:
     # per app the same way as refusals.
     stranded_announced: set[tuple[str, int]] = field(default_factory=set)
     stranded_seeded: set[str] = field(default_factory=set)
+    # When this process began watching; see `_RESTART_ANNOUNCE_WINDOW`.
+    started_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
+
+    def is_recent_at_start(self, deployment: dict[str, Any]) -> bool:
+        """Return whether *deployment* succeeded too recently to have been announced.
+
+        True when it reached success within `_RESTART_ANNOUNCE_WINDOW` before
+        this process started (or after), so the previous process may never
+        have polled it.
+        """
+        deployed_at = deployment.get("deployed_at")
+        if deployed_at is None:
+            return False
+        return deployed_at >= self.started_at - _RESTART_ANNOUNCE_WINDOW
 
 
 def _format_age(age: timedelta) -> str:
@@ -2680,12 +2710,16 @@ async def _announce_deployments(app, repos, state: ReleaseProgressState) -> bool
                 continue
             previous = state.last_version.get(key)
             state.last_version[key] = deployment["version"]
-            if first_observation or previous == deployment["version"]:
-                # First observation seeds the watcher; an unchanged version is
-                # the steady state between releases, including every
-                # infra-only QA re-run, which redeploys the same release under
-                # a new Deployment id. A hotfix is announced: it is cut as a
-                # new version.
+            if first_observation and not state.is_recent_at_start(deployment):
+                # First observation seeds the watcher, unless the deployment
+                # landed so close to this process starting that the previous
+                # one may not have seen it.
+                continue
+            if not first_observation and previous == deployment["version"]:
+                # An unchanged version is the steady state between releases,
+                # including every infra-only QA re-run, which redeploys the
+                # same release under a new Deployment id. A hotfix is
+                # announced: it is cut as a new version.
                 continue
             try:
                 await app.client.chat_postMessage(
