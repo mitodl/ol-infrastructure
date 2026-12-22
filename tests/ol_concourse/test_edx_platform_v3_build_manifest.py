@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ol_concourse.lib.models.pipeline import PutStep
 
 from ol_concourse.pipelines.open_edx.edx_platform_v3.build_manifest import (
     LEHRER_BUILD_MANIFEST_PATH,
@@ -34,6 +35,23 @@ def test_topology_is_not_empty() -> None:
 def test_pipeline_builds_from_a_manifest_with_every_cell(tmp_path: Path) -> None:
     pipeline = build_edx_pipeline(RELEASES, write_manifest(tmp_path, TOPOLOGY))
     assert pipeline.jobs
+
+
+def test_every_image_is_pushed_to_ecr_before_docker_hub(tmp_path: Path) -> None:
+    """Deploys follow the Docker Hub resource, so the ECR push must come first."""
+    pipeline = build_edx_pipeline(RELEASES, write_manifest(tmp_path, TOPOLOGY))
+    repositories = {
+        resource.name: resource.source["repository"]
+        for resource in pipeline.resources
+        if resource.type == "registry-image"
+    }
+    builds = [job for job in pipeline.jobs if job.name.endswith("-edxapp-image")]
+    assert len(builds) == len(TOPOLOGY)
+    for job in builds:
+        puts = [step.put for step in job.plan if isinstance(step, PutStep)]
+        hub = job.name.removeprefix("build-").removesuffix("-edxapp-image")
+        assert puts == [f"edxapp-{hub}-image-ecr", f"edxapp-{hub}-image"]
+        assert {repositories[put] for put in puts} == {"mitodl/edxapp"}
 
 
 def test_extra_cells_are_allowed(tmp_path: Path) -> None:
