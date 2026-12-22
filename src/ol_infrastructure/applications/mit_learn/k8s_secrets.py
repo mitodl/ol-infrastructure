@@ -11,6 +11,7 @@ from pulumi_vault import Mount
 
 from bridge.lib.magic_numbers import DEFAULT_REDIS_PORT
 from ol_infrastructure.applications.mit_learn.vault_secrets import (
+    MITOPEN_SECRET,
     OPIK_SECRET,
     vault_secrets,
 )
@@ -23,6 +24,9 @@ from ol_infrastructure.components.services.vault import (
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.secret_env import vault_k8s_secrets
+
+# Created by the mit_learn_nextjs stack, in the same namespace.
+NEXTJS_DEPLOYMENT = "mit-learn-nextjs"
 
 
 def create_mitlearn_k8s_secrets(
@@ -50,7 +54,8 @@ def create_mitlearn_k8s_secrets(
     :param restart_targets: Every Deployment that reads these secrets through
         envFrom, rolled when Vault rotates a lease or a static value changes.
         Without these the new value lands in the Secret while running pods keep
-        the old one.
+        the old one. The Next.js frontend, deployed by the mit_learn_nextjs
+        stack, reads secret-mitlearn/secrets too, so that one also rolls it.
     :param starrocks_vault_mount_path: Vault mount serving dynamic StarRocks
         credentials, or None to skip them. None for any stack that has no
         STARROCKS_HOST configured; see the caller.
@@ -74,7 +79,13 @@ def create_mitlearn_k8s_secrets(
         namespace=mitlearn_namespace,
         labels=k8s_global_labels,
         vaultauth=vault_k8s_resources.auth_name,
-        restart_targets={secret.name: restart_targets for secret in secrets},
+        restart_targets={secret.name: restart_targets for secret in secrets}
+        | {
+            MITOPEN_SECRET: [
+                *restart_targets,
+                OLVaultRestartTarget(kind="Deployment", name=NEXTJS_DEPLOYMENT),
+            ]
+        },
     )
 
     redis_creds_secret_name = "redis-creds"  # noqa: S105  # pragma: allowlist secret
