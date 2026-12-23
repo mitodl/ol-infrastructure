@@ -16,6 +16,7 @@ from pulumi import Config, Output, ResourceOptions, StackReference, export
 from pulumi_aws import iam
 
 from bridge.lib.constants import edxapp_lms_webapp_name
+from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
 from bridge.settings.openedx.types import (
     EnvStage,
     OpenEdxDeploymentName,
@@ -148,6 +149,15 @@ CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
 # limit is 60 minutes; a shorter grace period would SIGKILL a dub mid-TTS on every
 # KEDA scale-down or deploy. 65 minutes lets the in-flight dub finish.
 DUBBING_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 65 * 60
+
+# Lifetimes of the Vault Secrets Operator's login. Vault revokes edxapp's database
+# logins when that token expires, so a short TTL is an outage risk, not a safeguard.
+# The operator renews a little over two thirds of the way through the TTL, which leaves
+# about a week for it to be down. Shortly before the max it logs in again, fetches new
+# database logins and restarts the edxapp deployments. The max matches the default
+# lease of those logins (OLVaultDatabaseConfig.default_ttl).
+EDXAPP_VAULT_TOKEN_TTL_SECONDS = ONE_MONTH_SECONDS
+EDXAPP_VAULT_TOKEN_MAX_TTL_SECONDS = 3 * ONE_MONTH_SECONDS
 
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
 # (LMS, CMS, all celery-family deployments).  These are process-environment
@@ -493,14 +503,16 @@ def create_k8s_resources(  # noqa: C901
         role=edxapp_trust_role.role.name,
     )
 
-    # Create a kubernetes vault auth backend role
+    # Only the Vault Secrets Operator logs in with this role, as this account.
     edxapp_k8s_vault_auth_backend_role = vault.kubernetes.AuthBackendRole(
         f"ol-{stack_info.env_prefix}-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
         role_name=f"{stack_info.env_prefix}-edxapp",
         backend=cluster_stack.require_output("vault_auth_endpoint"),
-        bound_service_account_names=["*"],
+        bound_service_account_names=[edxapp_service_account_name],
         bound_service_account_namespaces=[namespace],
         token_policies=[vault_policy.name],
+        token_ttl=EDXAPP_VAULT_TOKEN_TTL_SECONDS,
+        token_max_ttl=EDXAPP_VAULT_TOKEN_MAX_TTL_SECONDS,
     )
 
     # Setup all the bits and bobs needed to interact with vault from k8s
