@@ -1,9 +1,11 @@
 import json
 
 import pulumi_github as github
-from pulumi import ResourceOptions, export
+from pulumi import InvokeOptions, ResourceOptions, export
 from pulumi_aws import get_caller_identity, iam
 
+from bridge.settings.apps import release_workflow_repos
+from bridge.settings.security_fix_owners import SECURITY_PILOT_REPOS
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.iam_helper import (
     ADMIN_USERNAMES,
@@ -280,3 +282,100 @@ export(
     "ocw_hugo_themes_pr_previews_role_arn",
     ocw_hugo_themes_pr_previews_role.arn,
 )
+
+# The impact report on Renovate security and lock file PRs in the Secure SDLC
+# pilot app repos (https://github.com/mitodl/hq/issues/14917) asks a Claude
+# model on Bedrock for a short summary of what changed. Pull requests from
+# forks get no OIDC token.
+# The pilot repos that have a release issue: the report is read when testing a
+# fix in QA before checking it off there, so libraries don't get one.
+IMPACT_REPORT_REPOS = sorted(set(SECURITY_PILOT_REPOS) & release_workflow_repos())
+# GitHub's numeric ID for the mitodl org, part of the immutable OIDC subject.
+# Re-derive with `gh api /orgs/mitodl --jq .id`.
+MITODL_GITHUB_ORG_ID = 7918516
+
+
+def _pull_request_subjects(repo: str) -> list[str]:
+    """Return both sub claims a pull_request token from *repo* can carry.
+
+    Newer repos use GitHub's immutable subject, which adds the owner and repo
+    IDs to their names; older ones the plain one. Both name only this repo, so
+    trusting both keeps working if a repo switches.
+    """
+    repo_id = github.get_repository(
+        full_name=repo, opts=InvokeOptions(provider=get_github_provider("mitodl"))
+    ).repo_id
+    name = repo.split("/", 1)[1]
+    return [
+        f"repo:{repo}:pull_request",
+        f"repo:mitodl@{MITODL_GITHUB_ORG_ID}/{name}@{repo_id}:pull_request",
+    ]
+
+
+impact_report_token_conditions = {
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:aud": GITHUB_ACTIONS_OIDC_AUDIENCE,
+    f"{GITHUB_ACTIONS_OIDC_ISSUER}:sub": [
+        sub for repo in IMPACT_REPORT_REPOS for sub in _pull_request_subjects(repo)
+    ],
+}
+impact_report_tags = AWSBase(
+    tags={"OU": BusinessUnit.operations, "Environment": Environment.operations}
+).tags
+impact_report_role = iam.Role(
+    "renovate-impact-report-role",
+    name="renovate-impact-report",
+    path="/ol-infrastructure/github-actions/",
+    description="Bedrock access for the impact report on Renovate security PRs.",
+    assume_role_policy=github_actions_oidc_provider.arn.apply(
+        lambda provider_arn: json.dumps(
+            {
+                "Version": IAM_POLICY_VERSION,
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": "sts:AssumeRoleWithWebIdentity",
+                        "Principal": {"Federated": provider_arn},
+                        "Condition": {"StringEquals": impact_report_token_conditions},
+                    }
+                ],
+            }
+        )
+    ),
+    tags=impact_report_tags,
+)
+impact_report_bedrock_policy = {
+    "Version": IAM_POLICY_VERSION,
+    # Every Claude Haiku version, so moving to a newer one is a change to the
+    # workflow's IMPACT_REPORT_MODEL_ID variable rather than to this policy,
+    # while costlier models stay out of reach if the role is misused.
+    "Statement": bedrock_invoke_statements(
+        account_id, model_families=["anthropic.claude-haiku"]
+    ),
+}
+lint_iam_policy(
+    impact_report_bedrock_policy, parliament_config=BEDROCK_PARLIAMENT_CONFIG
+)
+impact_report_bedrock_iam_policy = iam.Policy(
+    "renovate-impact-report-bedrock-policy",
+    name="renovate-impact-report-bedrock",
+    path="/ol-infrastructure/github-actions/",
+    description="Bedrock invoke for the impact report on Renovate security PRs.",
+    policy=json.dumps(impact_report_bedrock_policy),
+    tags=impact_report_tags,
+)
+iam.RolePolicyAttachment(
+    "renovate-impact-report-bedrock-policy-attachment",
+    role=impact_report_role.name,
+    policy_arn=impact_report_bedrock_iam_policy.arn,
+)
+# Each repo's impact report workflow reads the role ARN from this variable.
+for repo in IMPACT_REPORT_REPOS:
+    repo_name = repo.split("/", 1)[1]
+    github.ActionsVariable(
+        f"{repo_name}-actions-variable-impact_report_aws_role_arn",
+        repository=repo_name,
+        variable_name="IMPACT_REPORT_AWS_ROLE_ARN",
+        value=impact_report_role.arn,
+        opts=ResourceOptions(provider=get_github_provider("mitodl")),
+    )
+export("renovate_impact_report_role_arn", impact_report_role.arn)

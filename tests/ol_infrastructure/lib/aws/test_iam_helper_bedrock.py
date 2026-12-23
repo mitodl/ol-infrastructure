@@ -155,3 +155,39 @@ def test_application_profiles_must_be_literal_arns(arn):
         bedrock_invoke_statements(
             ACCOUNT_ID, vendor="cohere", application_inference_profile_arns=[arn]
         )
+
+
+def test_model_families_scope_to_every_version_of_a_family():
+    invoke = bedrock_invoke_statements(
+        ACCOUNT_ID, model_families=["anthropic.claude-haiku"]
+    )[0]
+    assert invoke["Resource"] == [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
+        f"arn:aws:bedrock:*:{ACCOUNT_ID}:inference-profile/*.anthropic.claude-haiku-*",
+    ]
+
+
+def test_model_families_pass_lint_with_documented_config():
+    policy = {
+        "Version": IAM_POLICY_VERSION,
+        "Statement": bedrock_invoke_statements(
+            ACCOUNT_ID, model_families=["anthropic.claude-haiku"]
+        ),
+    }
+    lint_iam_policy(policy, parliament_config=BEDROCK_PARLIAMENT_CONFIG)
+
+
+@pytest.mark.parametrize(
+    "families",
+    [[], ["anthropic.claude-*"], ["claude-haiku"], ["anthropic.claude-haiku-"]],
+)
+def test_model_families_reject_empty_or_wildcard_names(families):
+    with pytest.raises(ValueError, match=r"model_families|vendor\.family"):
+        bedrock_invoke_statements(ACCOUNT_ID, model_families=families)
+
+
+def test_model_families_exclusive_with_other_scopes():
+    with pytest.raises(ValueError, match="not both"):
+        bedrock_invoke_statements(
+            ACCOUNT_ID, vendor="anthropic", model_families=["anthropic.claude-haiku"]
+        )
