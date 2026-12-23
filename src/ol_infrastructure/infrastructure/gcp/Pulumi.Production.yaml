@@ -262,6 +262,13 @@ config:
         api_targets:
         - service: youtube.googleapis.com
       protect: true
+      # Replaces edxapp-youtube-qa. Once the three QA deployments run on this
+      # key, apply protect: false to that entry, then delete it.
+    - key_name: edxapp-youtube-qa-202612
+      display_name: edxapp YouTube QA 2026-12
+      restrictions:
+        api_targets:
+        - service: youtube.googleapis.com
     - key_name: edxapp-youtube-ci
       display_name: edxapp YouTube CI
       restrictions:
