@@ -233,7 +233,7 @@ if cluster_stack.require_output("has_ebs_storage"):
         f"{cluster_name}-vantage-agent-vault-auth-backend-role",
         role_name="vantage-agent",
         backend=cluster_stack.require_output("vault_auth_endpoint"),
-        bound_service_account_names=["*"],
+        bound_service_account_names=["vantage-agent-vault"],
         bound_service_account_namespaces=["operations"],
         token_policies=[vault_vantage_policy_name],
     )

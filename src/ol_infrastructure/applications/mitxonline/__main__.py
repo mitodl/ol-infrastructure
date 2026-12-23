@@ -507,7 +507,7 @@ mitxonline_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"mitxonline-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
     role_name=Services.mitxonline,
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=[f"{Services.mitxonline}-vault"],
     bound_service_account_namespaces=[mitxonline_namespace],
     token_policies=[mitxonline_vault_policy.name],
 )

@@ -405,7 +405,7 @@ micromasters_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"micromasters-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
     role_name="micromasters",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=["micromasters-vault"],
     bound_service_account_namespaces=[micromasters_namespace],
     token_policies=[micromasters_vault_k8s_policy.name],
 )
