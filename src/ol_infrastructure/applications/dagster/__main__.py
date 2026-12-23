@@ -1071,6 +1071,25 @@ dagster_auth_binding = OLEKSAuthBinding(
     )
 )
 
+# The code locations' own Vault role, so that their logins can have a shorter TTL
+# than the Vault Secrets Operator's, which stays on the "dagster" role above:
+# Dagster's Postgres login is revoked when the operator's Vault login ends. A
+# step's database logins end with its Vault login too, so this TTL has to outlast
+# the longest run, which run_monitoring.max_runtime_seconds in
+# dagster_instance.yaml caps at two days. The accounts stay bound to "dagster"
+# until no running pod still asks for it.
+DAGSTER_CODE_VAULT_TOKEN_TTL_SECONDS = 3 * 24 * 60 * 60
+dagster_code_vault_role = vault.kubernetes.AuthBackendRole(
+    f"dagster-code-k8s-vault-auth-backend-role-{stack_info.env_suffix}",
+    role_name="dagster-code",
+    backend=cluster_stack.require_output("vault_auth_endpoint"),
+    bound_service_account_names=USER_CODE_RELEASES,
+    bound_service_account_namespaces=[dagster_namespace],
+    token_policies=[dagster_auth_binding.vault_policy.name],
+    token_ttl=DAGSTER_CODE_VAULT_TOKEN_TTL_SECONDS,
+    token_max_ttl=DAGSTER_CODE_VAULT_TOKEN_TTL_SECONDS,
+)
+
 dagster_ml_iam_policy = iam.Policy(
     f"dagster-ml-policy-{stack_info.env_suffix}",
     name=f"dagster-ml-policy-{stack_info.env_suffix}",
@@ -3269,7 +3288,7 @@ for location in code_locations:
             {"name": "DAGSTER_BUCKET_NAME", "value": dagster_bucket_name},
             {"name": "DAGSTER_ENVIRONMENT", "value": stack_info.env_suffix},
             {"name": "AWS_DEFAULT_REGION", "value": "us-east-1"},
-            {"name": "DAGSTER_VAULT_ROLE", "value": "dagster"},
+            {"name": "DAGSTER_VAULT_ROLE", "value": dagster_code_vault_role.role_name},
             # Ties each Sentry issue to the image it came from. Same git
             # short-ref the Concourse pipeline tagged the image with.
             {"name": "SENTRY_RELEASE", "value": image_tag_or_digest},

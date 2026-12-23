@@ -87,6 +87,7 @@ class OLEKSAuthBinding(ComponentResource):
 
     irsa_role: iam.Role
     iam_policy: iam.Policy | None
+    vault_policy: Policy
     vault_k8s_resources: OLVaultK8SResources
     irsa_service_accounts: list[kubernetes.core.v1.ServiceAccount]
 
@@ -191,7 +192,7 @@ class OLEKSAuthBinding(ComponentResource):
             else config.vault_policy_text
         )
 
-        vault_policy = Policy(
+        self.vault_policy = Policy(
             f"{config.application_name}-server-vault-policy",
             name=f"{config.application_name}-server",
             policy=vault_policy_text,
@@ -211,7 +212,7 @@ class OLEKSAuthBinding(ComponentResource):
             backend=config.vault_auth_endpoint,
             bound_service_account_names=service_account_names,
             bound_service_account_namespaces=[config.namespace],
-            token_policies=[vault_policy.name],
+            token_policies=[self.vault_policy.name],
             opts=ResourceOptions(parent=self),
         )
 
@@ -238,7 +239,7 @@ class OLEKSAuthBinding(ComponentResource):
                 "iam_policy": self.iam_policy,
                 "irsa_role": self.irsa_role,
                 "irsa_service_accounts": self.irsa_service_accounts,
-                "vault_policy": vault_policy,
+                "vault_policy": self.vault_policy,
                 "vault_k8s_auth_role": k8s_auth_backend_role,
                 "vault_k8s_resources": self.vault_k8s_resources,
             }
