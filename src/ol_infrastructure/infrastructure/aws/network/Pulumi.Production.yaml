@@ -56,3 +56,6 @@ config:
   residential_staging_vpc:cidr_block: 10.31.0.0/16
   xpro_vpc:cidr_block: 10.8.0.0/16
   xpro_vpc:name: mitxpro-production
+  edge_blocks:blocked_networks:
+    secure: v1:QbZmCyqQ3vZXHry6:xQsWsl51ozBWnSSb0NQkC+ipLbDKV1TwjRrAOv/P28+pmsEhu5obSAlqHaWp6cIz1cYc8JyFg5ixp7blV32XTe1d0cu4xOKh+/Q6iuZ7jRrRG4EOdLsEOA==
+  edge_blocks:dns_firewall_enabled: "true"

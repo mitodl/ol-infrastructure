@@ -58,3 +58,6 @@ config:
   xpro_vpc:cidr_block: 10.6.0.0/16
   vpc_audit_logs:enabled: "true"
   vpc_audit_logs:retention_days: "90"
+  edge_blocks:blocked_networks:
+    secure: v1:I5aSvXeWGbF52njI:Rll6PjzU7LJLiQXgh7pifKv40rm+7IZ4NV693O4zzPvaptenQbXg1EsY4vs454NegoAgzgPT+Xk3PhJCaPfFNqUCmSofZ9GIfOKy8CeIYjbvf39tWirjXA==
+  edge_blocks:dns_firewall_enabled: "true"

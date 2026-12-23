@@ -13,6 +13,11 @@ were specified then one of the existing networks would not be managed with Pulum
 import json
 from typing import Any
 
+from edge_blocks import (
+    attach_dns_firewall,
+    deny_addresses,
+    dns_firewall_rule_group,
+)
 from pulumi import Config, ResourceOptions, export
 from pulumi_aws import ec2, get_caller_identity, route53, s3
 from security_groups import default_group, public_ssh, public_web
@@ -25,6 +30,10 @@ from ol_infrastructure.components.aws.olvpc import (
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib.aws.ec2_helper import default_egress_args
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION
+from ol_infrastructure.lib.exfiltration_domains import (
+    CAPTURE_AND_TUNNEL_DOMAINS,
+    PASTE_DOMAINS,
+)
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 
 
@@ -626,3 +635,33 @@ if audit_logs_config.get_bool("enabled"):
             "dns_query_logs_bucket_name": dns_query_logs_bucket.bucket_v2.bucket,
         },
     )
+
+# Applications and data are the two VPCs the December 2026 attacker worked from.
+edge_blocks_config = Config("edge_blocks")
+# Networks by ACL rule number, e.g. {"10": "192.0.2.7"}. Encrypted in the stack
+# config because this repository is public.
+blocked_networks: dict[str, str] = (
+    edge_blocks_config.get_object("blocked_networks") or {}
+)
+for exposed_vpc in (applications_vpc, data_vpc):
+    deny_addresses(exposed_vpc, blocked_networks)
+
+if edge_blocks_config.get_bool("dns_firewall_enabled"):
+    dns_firewall_tags = {
+        "OU": "operations",
+        "Environment": f"operations-{stack_info.env_suffix}",
+    }
+    capture_and_tunnel_rule_group = dns_firewall_rule_group(
+        f"capture-and-tunnel-services-{stack_info.env_suffix}",
+        CAPTURE_AND_TUNNEL_DOMAINS,
+        dns_firewall_tags,
+    )
+    paste_rule_group = dns_firewall_rule_group(
+        f"paste-services-{stack_info.env_suffix}", PASTE_DOMAINS, dns_firewall_tags
+    )
+    attach_dns_firewall(
+        data_vpc,
+        {"capture": capture_and_tunnel_rule_group, "paste": paste_rule_group},
+    )
+    # Learner notebooks run here, and learners use paste sites.
+    attach_dns_firewall(applications_vpc, {"capture": capture_and_tunnel_rule_group})
