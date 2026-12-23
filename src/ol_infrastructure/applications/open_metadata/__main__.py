@@ -22,6 +22,7 @@ from bridge.lib.magic_numbers import (
 from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets import sops as _bridge_sops
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.open_metadata.access_allowlist import checked_cidrs
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
 from ol_infrastructure.components.aws.eks import (
     OLEKSGateway,
@@ -33,6 +34,7 @@ from ol_infrastructure.components.aws.eks import (
     cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
+from ol_infrastructure.components.services.traefik import OLTraefikMiddleware
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
     OLVaultK8SDynamicSecretConfig,
@@ -1721,6 +1723,41 @@ omjob_cleanup_cron_job = kubernetes.batch.v1.CronJob(
     opts=ResourceOptions(depends_on=[omjob_cleanup_role_binding]),
 )
 
+
+# While restrict_access is set, only the admin addresses and the Concourse workers
+# that deploy substructure/open_metadata get past the gateway. That stack applies
+# the admin-only policies through this API, so they can't be in place before the
+# server is up. Traefik matches the connection's own address, not X-Forwarded-For.
+gateway_route_filters: list[dict[str, Any]] = []
+if open_metadata_config.get_bool("restrict_access"):
+    # The infra workers are replaced at least daily and get new public addresses,
+    # so deploy this stack right before each deploy of substructure/open_metadata.
+    concourse_worker_cidrs = ec2.get_instances_output(
+        filters=[
+            ec2.GetInstancesFilterArgs(
+                name="tag:Name", values=["concourse-worker-infra-production"]
+            )
+        ],
+        instance_state_names=["running"],
+    ).public_ips.apply(lambda ips: [f"{ip}/32" for ip in sorted(ips)])
+    access_allowlist = OLTraefikMiddleware(
+        f"open-metadata-{stack_info.name}-access-allowlist",
+        middleware_name="open-metadata-access-allowlist",
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+        spec={
+            "ipAllowList": {
+                "sourceRange": Output.all(
+                    # A JSON list. Set it with --secret: these can be people's
+                    # home addresses, and this repository is public.
+                    open_metadata_config.require_secret_object("admin_client_cidrs"),
+                    concourse_worker_cidrs,
+                ).apply(lambda cidrs: [*checked_cidrs(cidrs[0]), *cidrs[1]])
+            }
+        },
+    )
+    gateway_route_filters.append(access_allowlist.gateway_filter)
+
 gateway_config = OLEKSGatewayConfig(
     cert_issuer="letsencrypt-production",
     cert_issuer_class="cluster-issuer",
@@ -1742,6 +1779,7 @@ gateway_config = OLEKSGatewayConfig(
             backend_service_name="openmetadata",  # sourced from the helm chart
             backend_service_namespace=open_metadata_namespace,
             backend_service_port=8585,  # sourced from the helm chart
+            filters=gateway_route_filters,
             hostnames=[open_metadata_config.require("domain")],
             name="open-metadata-https",
             listener_name="https",
