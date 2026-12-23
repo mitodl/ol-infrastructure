@@ -23,7 +23,7 @@ theagentrouter/agent-router tag v1.1.0 (`c217da8`) and main (`97f5609`), ol-infr
 | --- | --- | --- |
 | learn-ai | applications | OpenAI, Gemini, and TogetherAI static keys, held in SOPS under `src/bridge/secrets/learn_ai/` and written to Vault at `learn_ai/__main__.py:443-470`; Bedrock through IRSA (`:234-279`); Azure OpenAI workload identity, enabled in CI only (`:732-745`) |
 | mit-learn | applications | OpenAI static key (`mit_learn/k8s_secrets.py:196`); Azure OpenAI workload identity, CI only (`__main__.py:1639-1652`) |
-| edxapp for mitxonline (translation plugins) | applications | OpenAI, Gemini, Mistral, and DeepL static keys in `TRANSLATIONS_PROVIDERS` (`edxapp/k8s_secrets.py:387-411`); Azure identity wired, enabled in no stack |
+| edxapp for mitxonline (translation plugins) | applications | OpenAI, Gemini, and Mistral static keys in `TRANSLATIONS_PROVIDERS` (`edxapp/k8s_secrets.py:387-411`); Azure identity wired, enabled in no stack |
 | dagster `ml` (ol-data-platform) | data | Bedrock through IRSA shared by all code locations (`dagster/__main__.py:405-448`); Vertex through GCP workload identity federation (`:2462-2548`); no static LLM key in the stack |
 | gwarek | operations | Bedrock through IRSA, Anthropic models only (`gwarek/__main__.py:322-345`) |
 
@@ -91,7 +91,6 @@ What that means:
 
 Where a route is used:
 
-- DeepL is not an LLM API and is out of scope for the gateway.
 - A route is offered per provider, not per kind of caller. Batch pipelines, the evaluation
   judge, and embeddings (`llm-usage-policies-spec.md` §4) use it or not on the same terms as
   any other call to that provider.

@@ -226,7 +226,7 @@ that silently resolves last-one-wins.
 
 `TRANSLATIONS_PROVIDERS:` is emitted by the static `14-translations-providers-secrets.yaml`
 (`src/ol_infrastructure/applications/edxapp/k8s_secrets.py:386-411`). A second file emitting
-that key would wipe out the deepl/openai/gemini/mistral providers with no error anywhere.
+that key would wipe out the openai/gemini/mistral providers with no error anywhere.
 Azure settings therefore ship as distinct flat top-level keys in their own numbered file.
 `17-` is taken by `17-webhook-tokens-secrets.yaml`, so this is
 **`18-azure-openai-config.yaml`** (config, not `-secrets`, because it now holds no secret):
