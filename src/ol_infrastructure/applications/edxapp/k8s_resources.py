@@ -50,6 +50,11 @@ from ol_infrastructure.applications.edxapp.k8s_secrets import create_k8s_secrets
 from ol_infrastructure.applications.edxapp.meilisearch import (
     create_meilisearch_resources,
 )
+from ol_infrastructure.applications.edxapp.registration_gateway import (
+    RegistrationTokenConfig,
+    create_registration_consumer,
+    registration_route_config,
+)
 from ol_infrastructure.applications.edxapp.typesense import create_typesense_resources
 from ol_infrastructure.components.aws.cache import OLAmazonCache
 from ol_infrastructure.components.aws.database import OLAmazonDB
@@ -2849,6 +2854,33 @@ def create_k8s_resources(  # noqa: C901
         ),
     )
 
+    lms_hosts = [
+        edxapp_config.require("backend_lms_domain"),
+        edxapp_config.require_object("domains")["lms"],
+    ]
+    cms_hosts = [
+        edxapp_config.require("backend_studio_domain"),
+        edxapp_config.require_object("domains")["studio"],
+    ]
+    # Unset where browsers register learners directly (residential MITx), and on
+    # mitxonline QA, where the end-to-end suite registers its own learners.
+    registration_token = edxapp_config.get_object("registration_token")
+    registration_consumer = (
+        create_registration_consumer(
+            token_config=RegistrationTokenConfig(**registration_token),
+            namespace=namespace,
+            k8s_global_labels=k8s_global_labels,
+            stack_info=stack_info,
+            vault_k8s_resources=vault_k8s_resources,
+        )
+        if registration_token
+        else None
+    )
+    # A guarded route refuses every registration until its consumer exists.
+    registration_route_opts = pulumi.ResourceOptions(
+        depends_on=[registration_consumer] if registration_consumer else None
+    )
+
     lms_apisixroute = OLApisixRoute(
         name=f"ol-{stack_info.env_prefix}-edxapp-lms-apisix-route-{stack_info.env_suffix}",
         k8s_namespace=namespace,
@@ -2859,10 +2891,7 @@ def create_k8s_resources(  # noqa: C901
                 priority=0,
                 plugins=[],
                 shared_plugin_config_name=edxapp_shared_plugins.resource_name,
-                hosts=[
-                    edxapp_config.require("backend_lms_domain"),
-                    edxapp_config.require_object("domains")["lms"],
-                ],
+                hosts=lms_hosts,
                 paths=["/*"],
                 timeout_connect="600s",
                 timeout_read="600s",
@@ -2894,15 +2923,26 @@ def create_k8s_resources(  # noqa: C901
                     )
                 ],
                 shared_plugin_config_name=edxapp_shared_plugins.resource_name,
-                hosts=[
-                    edxapp_config.require("backend_lms_domain"),
-                    edxapp_config.require_object("domains")["lms"],
-                ],
+                hosts=lms_hosts,
                 paths=["/_o/applications*", "/_o/authorized_tokens*"],
                 backend_service_name=lms_webapp_deployment_name,
                 backend_service_port="http",
             ),
+            *(
+                [
+                    registration_route_config(
+                        route_name="lms-registration-token",
+                        namespace=namespace,
+                        hosts=lms_hosts,
+                        shared_plugin_config_name=edxapp_shared_plugins.resource_name,
+                        backend_service_name=lms_webapp_deployment_name,
+                    )
+                ]
+                if registration_consumer
+                else []
+            ),
         ],
+        opts=registration_route_opts,
     )
 
     # retries=1 caps the extra attempts at one instead of APISIX's default of
@@ -2928,10 +2968,7 @@ def create_k8s_resources(  # noqa: C901
                 priority=0,
                 plugins=[],
                 shared_plugin_config_name=edxapp_shared_plugins.resource_name,
-                hosts=[
-                    edxapp_config.require("backend_studio_domain"),
-                    edxapp_config.require_object("domains")["studio"],
-                ],
+                hosts=cms_hosts,
                 paths=["/*"],
                 backend_service_name=cms_webapp_deployment_name,
                 backend_service_port="http",
@@ -2942,7 +2979,21 @@ def create_k8s_resources(  # noqa: C901
                 # and make per-client hashing impossible.
                 backend_resolve_granularity="endpoint",
             ),
+            *(
+                [
+                    registration_route_config(
+                        route_name="cms-registration-token",
+                        namespace=namespace,
+                        hosts=cms_hosts,
+                        shared_plugin_config_name=edxapp_shared_plugins.resource_name,
+                        backend_service_name=cms_webapp_deployment_name,
+                    )
+                ]
+                if registration_consumer
+                else []
+            ),
         ],
+        opts=registration_route_opts,
     )
 
     # Studio's chunked course-import upload endpoint tracks each chunk's

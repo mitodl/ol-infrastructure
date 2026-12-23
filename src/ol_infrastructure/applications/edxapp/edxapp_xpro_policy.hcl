@@ -37,3 +37,7 @@ path "secret-global/data/learn_ai" {
 path "secret-global/data/grafana" {
   capabilities = ["read"]
 }
+
+path "secret-xpro/openedx" {
+  capabilities = ["read"]
+}
