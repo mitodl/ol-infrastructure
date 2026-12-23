@@ -612,7 +612,7 @@ after this stack is deployed, by people who hold the Google-side roles:
 
 Every OL property that uses reCAPTCHA renders the v2 checkbox through the
 classic `api.js` and verifies the token through classic `siteverify`
-(`https://www.google.com/recaptcha/api/siteverify`): mitxonline, xPro, Open
+(`https://www.google.com/recaptcha/api/siteverify`): xPro, Open
 Discussions, mit-learn's HubSpot forms and the Keycloak olapps registration
 form. The keys they use today are classic keys Google auto-migrated into
 Enterprise, spread over `recaptcha-migrated-075600d5919`, `ol-data-platform`
@@ -672,11 +672,11 @@ Stop if that printed an error rather than writing an empty value. Write
 
 | Legacy key | Replacement | Consumer reads it from |
 |---|---|---|
-| MITx Online RC | `mitxonline-rc` | `src/bridge/secrets/mitxonline/secrets.{qa,ci}.yaml` `recaptcha.site-key`/`secret-key`, via Vault `secret-mitxonline/collected-static-secrets` |
+| MITx Online RC | `mitxonline-rc` | No consumer. [mitodl/mitxonline#4402](https://github.com/mitodl/mitxonline/pull/4402) removed mitxonline's reCAPTCHA form, and the `recaptcha` fields are gone from `src/bridge/secrets/mitxonline/secrets.{qa,ci}.yaml`. The key is still declared; deleting it is a separate change. |
 | MITxPro RC and CI | `xpro-rc` | `src/bridge/secrets/xpro/secrets.{qa,ci}.yaml` `recaptcha.site_key`/`secret_key`, via Vault `secret-xpro/recaptcha` |
 | Learn RC (`mit-open`) | `learn-rc` | `src/bridge/secrets/mitlearn/secrets.qa.yaml` `recaptcha.site_key`/`secret_key`, read by `mit_learn` and, for the site key, `mit_learn_nextjs`. CI's values are empty. |
 | SSO CI and RC (`ol-data-platform`) | `sso-rc` | `substructure/keycloak/Pulumi.{CI,QA}.yaml` `keycloak_realm:captcha_site_key`/`captcha_secret_key` (Pulumi secrets) |
-| MITx Online Production | `mitxonline-production` | `src/bridge/secrets/mitxonline/secrets.production.yaml`, same fields as RC |
+| MITx Online Production | `mitxonline-production` | No consumer, same as RC |
 | MITxPro Production | `xpro-production` | `src/bridge/secrets/xpro/secrets.production.yaml`, same fields as RC |
 | Learn Production (`mit-open`) | `learn-production` | `src/bridge/secrets/mitlearn/secrets.production.yaml`, same fields as RC. Restart both `mit_learn` and `mit_learn_nextjs` pods at cutover: Next.js reads the site key from `mitopen-static-secret` at pod start, so it keeps rendering the old key until it restarts. |
 | SSO Production (`ol-data-platform`) | `sso-production` | `substructure/keycloak/Pulumi.Production.yaml`, same keys as RC |
@@ -711,7 +711,7 @@ every property behind SSO.
    consumer (its Pulumi stack, then confirm every pod restarted: a pod that
    started before the Vault sync keeps the old key in its environment).
 3. Verify. The form page renders the new site key (`recaptchaKey` in the page
-   settings for mitxonline and xPro, `recaptchaSiteKey` in
+   settings for xPro, `recaptchaSiteKey` in
    Keycloak's register page context), and one real submission (account
    creation, or a HubSpot form on mit-learn) goes through.
 4. Set `protect: true` on the new key.

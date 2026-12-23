@@ -279,7 +279,8 @@ config:
       # Keycloak) and verifies through classic siteverify, which needs the
       # key's legacy secret (README.md).
     recaptcha_keys:
-      # mitxonline QA and CI: SOPS mitxonline/secrets.{qa,ci}.yaml.
+      # mitxonline QA and CI: no consumer since mitodl/mitxonline#4402 removed
+      # the form that used it. Still declared; deleting it is a separate change.
     - key_name: mitxonline-rc
       display_name: MITx Online RC and CI
       integration_type: CHECKBOX
@@ -314,6 +315,7 @@ config:
       - sso-ci.ol.mit.edu
       # Production, one per legacy production key. Each consumer reads it from
       # the production counterpart of the RC store above.
+      # mitxonline-production has no consumer, same as mitxonline-rc.
     - key_name: mitxonline-production
       display_name: MITx Online Production
       integration_type: CHECKBOX

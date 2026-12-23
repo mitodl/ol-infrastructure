@@ -216,7 +216,8 @@ pass looked for them.
 | mit-open | 2 (2026-04) | learn.mit.edu, rc.learn.mit.edu |
 
 All are wired into live application config: `RECAPTCHA_SITE_KEY`/`RECAPTCHA_SECRET_KEY` for
-mit_learn, mit_learn_nextjs, mitxonline, xpro and open_discussions, and
+mit_learn, mit_learn_nextjs, xpro and open_discussions (mitxonline's were removed in
+[#7486](https://github.com/mitodl/ol-infrastructure/pull/7486)), and
 `keycloak_realm:recaptcha_site_key`/`recaptcha_secret_key` in
 `substructure/keycloak/Pulumi.{CI,QA,Production}.yaml` (the olapps realm also sets
 `captcha_domain = "www.recaptcha.net"` in its CSP and `x_frame_options`).
