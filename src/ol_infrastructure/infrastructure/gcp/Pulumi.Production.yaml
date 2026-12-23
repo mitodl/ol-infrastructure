@@ -256,14 +256,6 @@ config:
         api_targets:
         - service: youtube.googleapis.com
       protect: true
-      # edxapp-youtube-qa is replaced by edxapp-youtube-qa-202612. Delete the
-      # edxapp-youtube-qa entry once its protect: false has been applied.
-    - key_name: edxapp-youtube-qa
-      display_name: edxapp YouTube QA
-      restrictions:
-        api_targets:
-        - service: youtube.googleapis.com
-      protect: false
     - key_name: edxapp-youtube-qa-202612
       display_name: edxapp YouTube QA 2026-12
       restrictions:
