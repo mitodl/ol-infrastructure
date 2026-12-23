@@ -269,7 +269,6 @@ config:
       restrictions:
         api_targets:
         - service: youtube.googleapis.com
-      protect: true
     - key_name: edxapp-youtube-ci
       display_name: edxapp YouTube CI
       restrictions:
