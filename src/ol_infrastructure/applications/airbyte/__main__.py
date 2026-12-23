@@ -40,6 +40,7 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixRouteConfig,
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
+    gateway_actor_log_plugin,
 )
 from ol_infrastructure.components.services.cert_manager import (
     OLCertManagerCert,
@@ -1437,6 +1438,9 @@ airbyte_apisix_route = OLApisixRoute(
                         unauth_action="auth"
                     )
                 ),
+                # Everyone shares Airbyte's one admin account, so only the
+                # gateway can say who made a change.
+                gateway_actor_log_plugin(),
             ],
         ),
         # API interface. Airbyte checks the caller's Bearer token itself.
