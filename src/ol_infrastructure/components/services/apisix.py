@@ -187,7 +187,8 @@ def gateway_actor_log_plugin() -> OLApisixPluginConfig:
     """Build a plugin that logs the signed-in user of each non-read request.
 
     For a route with openid-connect whose application signs everyone in as one
-    shared account.  It logs usernames, so attach it to staff tools and not to
+    shared account.  It also logs the UUIDs of the objects a JSON body names, and
+    none of the body's other values.  It logs usernames, so attach it to staff tools and not to
     anything learners use.  Needs ``set_userinfo_header``, which is on by default.
 
     :returns: A ``serverless-post-function`` plugin config to attach to routes.
