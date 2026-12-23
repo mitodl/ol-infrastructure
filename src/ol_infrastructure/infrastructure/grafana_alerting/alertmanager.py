@@ -153,6 +153,9 @@ def create(grafana_secrets: dict[str, Any], resource_opts: ResourceOptions) -> N
             "matched_host",
             # log_rules/exfil_dns.py aggregates by the domain looked up.
             "domain",
+            # log_rules/admin_actions.py aggregates by the action taken. Without
+            # it, a second kind of action would join the first one's open alert.
+            "action",
             # Same reasoning for the CronJob staleness rules in
             # metric_rules/eks_general.py, which aggregate `max by (cluster,
             # namespace, cronjob)`. `job_name` above identifies an individual Job

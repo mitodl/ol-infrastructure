@@ -1,21 +1,25 @@
 """Alert on the OpenMetadata, Airbyte and Studio actions the December 2026 attacker used.
 
 Ordinary use rarely or never makes these requests. In the 21 days to 2026-12-19 18:00
-UTC, Production had none of the listed Airbyte requests and one of the listed
-OpenMetadata requests (a bot written by a script). In the two days to 2026-12-21 04:00
-UTC it had 42 and 690. Production Studios started at most 4 imports in an hour in the
-two weeks to 2026-12-23. QA's MITx Online Studio started 133 in an hour on 2026-12-20.
+UTC, Production had none of the listed Airbyte requests and two of the listed
+OpenMetadata requests (a script creating a user and its bot). In the two days to
+2026-12-21 04:00 UTC it had 41 and 674. Production Studios started at most 4 imports
+in an hour in the two weeks to 2026-12-23. QA's MITx Online Studio started 133 in an
+hour on 2026-12-20.
 
-What the logs can't show:
+What the rules can't see:
 
 - Who made the request. OpenMetadata and the gateway log an address, and Studio
-  logs the course.
+  logs the course, so the import limit is per Studio and not per account.
 - Airbyte requests that don't go through APISIX. Airbyte's own server logs no
   requests, so a call from another pod is not seen.
+- A link in a course archive, on a Studio without the patch that refuses every link.
+  Upstream refuses only the ones that point outside the course.
 
-Requests answered 401, and the gateway's redirects to login, are left out: they are
-strangers probing the public hosts. A 403 counts, because it is somebody signed in
-trying an action they aren't allowed.
+Strangers probe the public hosts, so requests that show no sign-in are left out: the
+ones the gateway answers itself (a redirect to login, or a path airbyte/__main__.py
+blocks) and the ones an application answers 401, 404, 405 or 415. A 403 from the
+application counts.
 
 saas/rootly's Grafana Production Catch-All Route matches the OpenMetadata and Airbyte
 Critical names. Without that, its data platform rule would hold them until 09:00.
@@ -31,10 +35,11 @@ STUDIO_IMPORTS_PER_HOUR = 10
 _NON_PROD_CLUSTERS = 'cluster=~".*-(ci|qa)"'
 _PROD_CLUSTERS = 'cluster=~".*-production"'
 
-_OPENMETADATA_ACTIONS = "automations/workflows|bots|users/generateToken"
+_UNAUTHENTICATED_STATUSES = "4(?:01|04|05|15)"
 
+_OPENMETADATA_ACTIONS = "automations/workflows|bots|users/generateToken"
 _AIRBYTE_ACTIONS = (
-    "(?:source|destination)_definitions/create(?:_custom)?"
+    "(?:source|destination)_definitions/create_custom"
     "|connector_builder_projects/(?:create|publish)"
     "|secret_storage/(?:create|delete|migrate|update)"
     "|dataplanes/token"
@@ -46,48 +51,65 @@ _AIRBYTE_API_HOST_ACTIONS = (
 )
 
 
+def _openmetadata_requests(cluster_matchers: str, methods: str, path: str) -> str:
+    request = rf'"method":"(?:{methods})".*"uri":"/api/v1/{path}'
+    return (
+        "sum by (cluster, action) (count_over_time("
+        f'{{namespace="open-metadata", container="openmetadata", {cluster_matchers}}}'
+        f' |~ `{request}` !~ `"status":{_UNAUTHENTICATED_STATUSES}`'
+        f" | regexp `{request}` [10m])) > 0"
+    )
+
+
 def openmetadata_expr(cluster_matchers: str) -> str:
-    """Count automation workflow, bot and bot token writes, from OpenMetadata's log.
+    """Count automation workflow, bot, bot token and user writes.
 
     :param cluster_matchers: LogQL matchers on the ``cluster`` label.
     :returns: A LogQL expression that returns a row per cluster and action.
     :rtype: str
     """
-    request = (
-        r'"method":"(?:PATCH|POST|PUT)".*'
-        rf'"uri":"/api/v1/(?P<action>{_OPENMETADATA_ACTIONS})[/?"]'
+    actions = _openmetadata_requests(
+        cluster_matchers,
+        "PATCH|POST|PUT",
+        rf'(?P<action>{_OPENMETADATA_ACTIONS})[/?"]',
     )
-    return (
-        "sum by (cluster, action) (count_over_time("
-        f'{{namespace="open-metadata", container="openmetadata", {cluster_matchers}}}'
-        f' |~ `{request}` != `"status":401` | regexp `{request}` [10m])) > 0'
+    # Creating a user can create a bot with a token. Paths below /users are ordinary.
+    users = _openmetadata_requests(
+        cluster_matchers, "POST|PUT", r'(?P<action>users)[?"]'
     )
+    return f"({actions}) or ({users})"
 
 
-def _airbyte_requests(cluster_matchers: str, host: str, actions: str) -> str:
+def _airbyte_requests(cluster_matchers: str, host: str, path: str) -> str:
     request = (
-        rf" host={host}\S* .*"
-        rf' request_uri="/(?:api/)?v1/(?P<action>{actions})[/?"]'
+        rf" host={host}\S* .* request_method=(?:DELETE|PATCH|POST|PUT) .*"
+        rf' request_uri="/{path}[/?"]'
     )
     return (
         "sum by (cluster, action) (count_over_time("
         f'{{namespace="operations", container="apisix", {cluster_matchers}}}'
-        f" |~ `{request}` !~ ` status=(?:302|401) ` | regexp `{request}` [10m])) > 0"
+        rf" |~ `{request}` |~ ` upstream_status=\d`"
+        f" !~ ` status={_UNAUTHENTICATED_STATUSES} `"
+        f" | regexp `{request}` [10m])) > 0"
     )
 
 
 def airbyte_expr(cluster_matchers: str) -> str:
-    """Count connector definition, secret store and dataplane writes at the gateway.
+    """Count connector, secret store, dataplane and source writes at the gateway.
 
     :param cluster_matchers: LogQL matchers on the ``cluster`` label.
     :returns: A LogQL expression that returns a row per cluster and action.
     :rtype: str
     """
-    any_host = _airbyte_requests(cluster_matchers, "(?:api-)?airbyte", _AIRBYTE_ACTIONS)
-    api_host = _airbyte_requests(
-        cluster_matchers, "api-airbyte", _AIRBYTE_API_HOST_ACTIONS
+    return " or ".join(
+        f"({_airbyte_requests(cluster_matchers, host, path)})"
+        for host, path in (
+            ("(?:api-)?airbyte", f"(?:api/)?v1/(?P<action>{_AIRBYTE_ACTIONS})"),
+            ("api-airbyte", f"(?:api/)?v1/(?P<action>{_AIRBYTE_API_HOST_ACTIONS})"),
+            # The public API. Dagster only reads these paths.
+            ("(?:api-)?airbyte", "api/public/v1/(?P<action>sources|destinations)"),
+        )
     )
-    return f"({any_host}) or ({api_host})"
 
 
 def rejected_archive_expr(cluster_matchers: str) -> str:
@@ -137,7 +159,7 @@ _RULES: tuple[tuple[str, Callable[[str], str], dict[str, str]], ...] = (
                 " workflow (a connection test) runs a pod that fetches a URL the"
                 " caller chooses, and a bot token signs in as that bot."
                 + _INCIDENT_NOTE
-                + " Pulumi also makes these requests when it creates a bot or its token."
+                + " Pulumi also makes these requests when it creates a user, a bot or its token."
                 ' Find the requests: search Loki for {cluster="{{ $labels.cluster'
                 ' }}", namespace="open-metadata", container="openmetadata"} |='
                 ' "{{ $labels.action }}", then match the time and path in the'
