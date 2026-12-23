@@ -355,6 +355,55 @@ node_role_session_except_cluster_auth = [
     {**node_role_session, "eventName": [{"anything-but": "GetCallerIdentity"}]},
     {**node_role_session, "userAgent": [{"anything-but": "Go-http-client/1.1"}]},
 ]
+# Studio hands staff a presigned S3 URL for a finished course export. The browser
+# sends the request, so CloudTrail logs the edxapp role's session at the
+# browser's address. A thief could presign the same objects unseen, but they hold
+# course content, not learner data. Every other call still alerts: a presigned
+# read of anything else, and a read of an export signed in a header, as SDKs do.
+# The network perimeter in applications/edxapp lets the role read any object in
+# its storage, grades and courses buckets from anywhere. This is narrower on
+# purpose.
+workload_role_session_except_export_download = {
+    **workload_role_session,
+    "$or": [
+        {
+            "userIdentity": {
+                "sessionContext": {
+                    "sessionIssuer": {
+                        "userName": [
+                            {"anything-but": {"wildcard": "*-edxapp-trustrole-*"}}
+                        ]
+                    }
+                }
+            }
+        },
+        {"eventName": [{"anything-but": "GetObject"}]},
+        {
+            "additionalEventData": {
+                "AuthenticationMethod": [
+                    {"exists": False},
+                    {"anything-but": "QueryString"},
+                ]
+            }
+        },
+        {
+            "requestParameters": {
+                "bucketName": [
+                    {"exists": False},
+                    {"anything-but": {"wildcard": "*-edxapp-courses"}},
+                ]
+            }
+        },
+        {
+            "requestParameters": {
+                "key": [
+                    {"exists": False},
+                    {"anything-but": {"prefix": "user_tasks/"}},
+                ]
+            }
+        },
+    ],
+}
 # A call through a VPC endpoint logs the caller's private address, which a VPC
 # in another account can share. The account that owns the endpoint tells ours
 # apart, and the caller can't set it.
@@ -503,7 +552,8 @@ cloudtrail_page_rules = [
             name="workload-credentials-outside-vpc",
             description="Page on EKS workload or node role calls from outside our VPCs",
             event_pattern=outside_vpc_pattern(
-                workload_role_session, *node_role_session_except_cluster_auth
+                workload_role_session_except_export_download,
+                *node_role_session_except_cluster_auth,
             ),
             state="ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
             tags=aws_config.tags,
