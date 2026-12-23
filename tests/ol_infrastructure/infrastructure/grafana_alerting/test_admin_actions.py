@@ -18,11 +18,13 @@ _AIRBYTE_WEB = "airbyte.odl.mit.edu"
 def _action_read(expr: str, line: str) -> str | None:
     """Return the action a LogQL expression reads from ``line``."""
     for count in expr.split(" or "):
-        filters = re.findall(r"(\|~|!~|\| regexp) `([^`]*)`", count)
+        filters = re.findall(r"(\|~|!~|\|=|\| regexp) `([^`]*)`", count)
         *line_filters, (_, label_parser) = filters
         assert all(operator != "| regexp" for operator, _ in line_filters)
         if all(
-            bool(re.search(pattern, line)) == (operator == "|~")
+            pattern in line
+            if operator == "|="
+            else bool(re.search(pattern, line)) == (operator == "|~")
             for operator, pattern in line_filters
         ):
             match = re.search(label_parser, line)
@@ -40,23 +42,29 @@ def _openmetadata_action(method: str, uri: str, status: int = 200) -> str | None
     return _action_read(admin_actions.openmetadata_expr(_CLUSTERS), line)
 
 
-def _airbyte_action(
+def _airbyte_line(
     host: str,
     uri: str,
     status: int = 200,
     *,
     method: str = "POST",
     from_gateway: bool = False,
-) -> str | None:
+) -> str:
     upstream = "-" if from_gateway else status
-    line = (
+    address = "-" if from_gateway else "10.110.142.198:8001"
+    return (
         f"bytes_sent=571 client=192.0.2.1 host={host} remote_addr=192.0.2.1"
         f" request_length=763 request_method={method} request_time=0.093"
-        f' request_uri="{uri}" status={status} upstream_addr=10.110.142.198:8001'
+        f' request_uri="{uri}" status={status} upstream_addr={address}'
         f" upstream_response_time=0.012 upstream_status={upstream}"
         f' http_referer="-" method={method} request="{method} {uri} HTTP/1.1"'
     )
-    return _action_read(admin_actions.airbyte_expr(_CLUSTERS), line)
+
+
+def _airbyte_action(host: str, uri: str, status: int = 200, **line: Any) -> str | None:
+    return _action_read(
+        admin_actions.airbyte_expr(_CLUSTERS), _airbyte_line(host, uri, status, **line)
+    )
 
 
 @pytest.mark.parametrize(
@@ -119,7 +127,7 @@ def test_airbyte_reads_do_not_count() -> None:
     assert _airbyte_action(_AIRBYTE_API, uri, method="PATCH") == "destinations"
 
 
-@pytest.mark.parametrize("status", [401, 404, 405, 415])
+@pytest.mark.parametrize("status", [401, 404, 405, 415, 502, 504])
 def test_requests_without_a_sign_in_do_not_count(status: int) -> None:
     """Applications give these answers to a stranger."""
     workflows = "/api/v1/automations/workflows"
@@ -132,9 +140,36 @@ def test_only_the_applications_own_403_counts() -> None:
     workflows = "/api/v1/automations/workflows"
     assert _openmetadata_action("POST", workflows, 403) == "automations/workflows"
     token = "/api/v1/dataplanes/token"  # noqa: S105
-    assert _airbyte_action(_AIRBYTE_API, token, 403) == "dataplanes/token"
+    assert _airbyte_action(_AIRBYTE_WEB, token, 403) == "dataplanes/token"
     assert _airbyte_action(_AIRBYTE_API, token, 403, from_gateway=True) is None
     assert _airbyte_action(_AIRBYTE_WEB, token, 302, from_gateway=True) is None
+
+
+@pytest.mark.parametrize(
+    ("uri", "action"),
+    [
+        (
+            "/api/v1/source_definitions/create_custom",
+            "source_definitions/create_custom",
+        ),
+        (
+            "/api/v1/connector_builder_projects/create",
+            "connector_builder_projects/create",
+        ),
+        ("/api/v1/dataplanes/token", "dataplanes/token"),
+        ("/api/public/v1/workspaces/0b1c/definitions/sources", "definitions"),
+    ],
+)
+def test_calls_the_gateway_blocks_raise_only_the_warning(uri: str, action: str) -> None:
+    """The blocked rule counts what the paging rule leaves out, and nothing else."""
+
+    blocked = _airbyte_line(_AIRBYTE_API, uri, 403, from_gateway=True)
+    answered = _airbyte_line(_AIRBYTE_API, uri, 403)
+    blocked_rule = admin_actions.airbyte_blocked_expr(_CLUSTERS)
+    paging_rule = admin_actions.airbyte_expr(_CLUSTERS)
+    assert _action_read(blocked_rule, blocked) == action
+    assert _action_read(paging_rule, blocked) is None
+    assert _action_read(blocked_rule, answered) is None
 
 
 @pytest.mark.parametrize(
@@ -175,6 +210,7 @@ def test_each_action_warns_outside_production_and_is_critical_in_it(
 ) -> None:
     """Every rule reads the clusters its severity is for."""
     rules = _rules(monkeypatch)
+    assert rules.pop("AirbyteBlockedActionWarning").labels["severity"] == "warning"
     names = {re.sub("(Warning|Critical)$", "", name) for name in rules}
     assert names == {
         "AirbyteHighRiskAction",

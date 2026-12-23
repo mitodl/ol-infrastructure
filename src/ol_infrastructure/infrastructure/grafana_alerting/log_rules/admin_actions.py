@@ -18,8 +18,10 @@ What the rules can't see:
 
 Strangers probe the public hosts, so requests that show no sign-in are left out: the
 ones the gateway answers itself (a redirect to login, or a path airbyte/__main__.py
-blocks) and the ones an application answers 401, 404, 405 or 415. A 403 from the
-application counts.
+blocks) and the ones answered 401, 404, 405, 415 or 502 to 504. A 403 from the
+application counts. AirbyteBlockedActionWarning covers the paths the gateway blocks,
+which include creating a custom connector. It never pages, because anybody can set it
+off.
 
 saas/rootly's Grafana Production Catch-All Route matches the OpenMetadata and Airbyte
 Critical names. Without that, its data platform rule would hold them until 09:00.
@@ -32,10 +34,11 @@ from pulumiverse_grafana import alerting
 
 STUDIO_IMPORTS_PER_HOUR = 10
 
+_ALL_CLUSTERS = 'cluster=~".*-(ci|qa|production)"'
 _NON_PROD_CLUSTERS = 'cluster=~".*-(ci|qa)"'
 _PROD_CLUSTERS = 'cluster=~".*-production"'
 
-_UNAUTHENTICATED_STATUSES = "4(?:01|04|05|15)"
+_UNAUTHENTICATED_STATUSES = "(?:40[145]|415|50[234])"
 
 _OPENMETADATA_ACTIONS = "automations/workflows|bots|users/generateToken"
 _AIRBYTE_ACTIONS = (
@@ -80,7 +83,15 @@ def openmetadata_expr(cluster_matchers: str) -> str:
     return f"({actions}) or ({users})"
 
 
-def _airbyte_requests(cluster_matchers: str, host: str, path: str) -> str:
+_ANSWERED_BY_AIRBYTE = (
+    rf"|~ ` upstream_status=\d` !~ ` status={_UNAUTHENTICATED_STATUSES} `"
+)
+_BLOCKED_BY_GATEWAY = "|= ` status=403 upstream_addr=- `"
+
+
+def _airbyte_requests(
+    cluster_matchers: str, host: str, path: str, answer: str = _ANSWERED_BY_AIRBYTE
+) -> str:
     request = (
         rf" host={host}\S* .* request_method=(?:DELETE|PATCH|POST|PUT) .*"
         rf' request_uri="/{path}[/?"]'
@@ -88,9 +99,7 @@ def _airbyte_requests(cluster_matchers: str, host: str, path: str) -> str:
     return (
         "sum by (cluster, action) (count_over_time("
         f'{{namespace="operations", container="apisix", {cluster_matchers}}}'
-        rf" |~ `{request}` |~ ` upstream_status=\d`"
-        f" !~ ` status={_UNAUTHENTICATED_STATUSES} `"
-        f" | regexp `{request}` [10m])) > 0"
+        f" |~ `{request}` {answer} | regexp `{request}` [10m])) > 0"
     )
 
 
@@ -108,6 +117,26 @@ def airbyte_expr(cluster_matchers: str) -> str:
             ("api-airbyte", f"(?:api/)?v1/(?P<action>{_AIRBYTE_API_HOST_ACTIONS})"),
             # The public API. Dagster only reads these paths.
             ("(?:api-)?airbyte", "api/public/v1/(?P<action>sources|destinations)"),
+        )
+    )
+
+
+def airbyte_blocked_expr(cluster_matchers: str) -> str:
+    """Count connector definition, builder and token calls the gateway refused.
+
+    :param cluster_matchers: LogQL matchers on the ``cluster`` label.
+    :returns: A LogQL expression that returns a row per cluster and action.
+    :rtype: str
+    """
+    return " or ".join(
+        "("
+        + _airbyte_requests(
+            cluster_matchers, "(?:api-)?airbyte", path, _BLOCKED_BY_GATEWAY
+        )
+        + ")"
+        for path in (
+            f"(?:api/)?v1/(?P<action>{_AIRBYTE_ACTIONS})",
+            "api/public/v1/workspaces/[^/]+/(?P<action>definitions)",
         )
     )
 
@@ -251,6 +280,32 @@ def create(
             for severity, environment, clusters, exec_err_state in (
                 ("warning", "non-production", _NON_PROD_CLUSTERS, "OK"),
                 ("critical", "production", _PROD_CLUSTERS, "KeepLast"),
+            )
+        ]
+        + [
+            alerting.RuleGroupRuleArgs(
+                name="AirbyteBlockedActionWarning",
+                condition="C",
+                for_="0m",
+                no_data_state="OK",
+                exec_err_state="OK",
+                labels={"severity": "warning"},
+                annotations={
+                    "summary": (
+                        "The gateway refused {{ $labels.action }} in Airbyte on"
+                        " {{ $labels.cluster }}"
+                    ),
+                    "description": (
+                        "Somebody called an Airbyte path that the gateway blocks,"
+                        " because the December 2026 attacker used it. The call"
+                        " didn't reach Airbyte. Nothing of ours calls these paths,"
+                        " but a stranger can. Find the caller's address (client=):"
+                        ' search Loki for {cluster="{{ $labels.cluster }}",'
+                        ' namespace="operations", container="apisix"} |='
+                        ' "{{ $labels.action }}" |= "status=403".'
+                    ),
+                },
+                datas=rd(airbyte_blocked_expr(_ALL_CLUSTERS)),
             )
         ],
         opts=resource_opts,
