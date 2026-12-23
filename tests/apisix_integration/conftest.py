@@ -68,6 +68,8 @@ plugins:
   - serverless-pre-function
   - serverless-post-function
   - openid-connect
+  - key-auth
+  - consumer-restriction
   - proxy-rewrite
 """
 

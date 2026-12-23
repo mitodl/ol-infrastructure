@@ -26,8 +26,10 @@ Environment variables
 ---------------------
 OM_SERVER_URL          OM REST API base URL (default: http://openmetadata:8585/api)
 OM_BOT_JWT_TOKEN       Bot JWT for OM authentication (injected by _make_cronjob)
-DAGSTER_INTERNAL_URL   Dagster webserver URL reachable from within the cluster
-                       (default: http://dagster-dagster-webserver.dagster.svc.cluster.local:3000)
+DAGSTER_GRAPHQL_URL    Gateway endpoint that runs the persisted queries this
+                       script names. Their text is in
+                       applications/dagster/openmetadata_gateway.py.
+DAGSTER_GATEWAY_KEY    Key that endpoint accepts
 DAGSTER_EXTERNAL_URL   Externally reachable Dagster UI URL used for sourceUrl
                        values embedded in OM entities
 DAGSTER_SERVICE_NAME   Name of the OM Pipeline service to create or update
@@ -91,10 +93,8 @@ logging.basicConfig(level=logging.INFO, stream=sys.stdout, force=True)
 
 OM_SERVER_URL = os.environ.get("OM_SERVER_URL", "http://openmetadata:8585/api")
 OM_JWT_TOKEN = os.environ["OM_BOT_JWT_TOKEN"]
-DAGSTER_INTERNAL_URL = os.environ.get(
-    "DAGSTER_INTERNAL_URL",
-    "http://dagster-dagster-webserver.dagster.svc.cluster.local:3000",
-)
+DAGSTER_GRAPHQL_URL = os.environ["DAGSTER_GRAPHQL_URL"]
+DAGSTER_GATEWAY_KEY = os.environ["DAGSTER_GATEWAY_KEY"]
 DAGSTER_EXTERNAL_URL = os.environ.get(
     "DAGSTER_EXTERNAL_URL", "https://pipelines.odl.mit.edu"
 )
@@ -110,58 +110,25 @@ _SKIP_GROUPS: frozenset[str] = frozenset(
 _SYNTHETIC_JOB_RE = re.compile(r"^__")
 
 # ---------------------------------------------------------------------------
-# GraphQL queries
-# ---------------------------------------------------------------------------
-
-_REPOS_QUERY = """
-{
-  repositoriesOrError {
-    __typename
-    ... on RepositoryConnection {
-      nodes {
-        id
-        name
-        location { name }
-      }
-    }
-  }
-}
-"""
-
-_ASSETS_QUERY = """
-query AssetsQuery($selector: RepositorySelector!) {
-  repositoryOrError(repositorySelector: $selector) {
-    __typename
-    ... on Repository {
-      assetNodes {
-        id
-        assetKey { path }
-        groupName
-        description
-        computeKind
-        jobs { name }
-        dependencies {
-          asset { assetKey { path } }
-        }
-      }
-    }
-  }
-}
-"""
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _gql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Execute a GraphQL query against the internal Dagster endpoint."""
+def _gql(operation: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run one of the gateway's persisted queries against Dagster."""
     resp = requests.post(
-        f"{DAGSTER_INTERNAL_URL}/graphql",
-        json={"query": query, "variables": variables or {}},
+        DAGSTER_GRAPHQL_URL,
+        json={"operationName": operation, "variables": variables or {}},
+        headers={"X-Dagster-Ingestion-Key": DAGSTER_GATEWAY_KEY},
+        # requests resends custom headers when it follows a redirect.
+        allow_redirects=False,
         timeout=120,
     )
-    resp.raise_for_status()
+    # Without the ingestion's route the gateway answers with a login redirect,
+    # which raise_for_status lets through.
+    if resp.status_code != requests.codes.ok:
+        msg = f"{DAGSTER_GRAPHQL_URL} answered {resp.status_code}: {resp.text[:500]}"
+        raise RuntimeError(msg)
     result = resp.json()
     if errors := result.get("errors"):
         msg = f"GraphQL errors: {errors}"
@@ -271,7 +238,7 @@ def _ingest_repo(  # noqa: C901
 
     try:
         assets_result = _gql(
-            _ASSETS_QUERY,
+            "OpenMetadataAssets",
             {
                 "selector": {
                     "repositoryName": repo_name,
@@ -406,7 +373,7 @@ def main() -> None:
     pipeline_ids: dict[str, str] = {}
     cross_deps: list[tuple[str, str]] = []
 
-    repos_result = _gql(_REPOS_QUERY)
+    repos_result = _gql("OpenMetadataRepositories")
     repos_nodes = repos_result["data"]["repositoriesOrError"]["nodes"]
 
     for repo in repos_nodes:

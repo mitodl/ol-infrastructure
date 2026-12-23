@@ -8,6 +8,7 @@ config:
     secure: v1:XI74KBKUpbjHPTtE:3ZRZk+kvQ9w92TJPRRC4qw6kdK3etaumBDAgnySVagHjzYgRPfr8MhSeag==
   dagster:domain: pipelines-qa.odl.mit.edu
   dagster:network_policies_enabled: true
+  dagster:openmetadata_ingestion_route: true
   dagster:record_run_launchers: true
   dagster:learn_app_base_url: https://rc.learn.mit.edu
   dagster:enable_azure_openai: true

@@ -40,6 +40,11 @@ from bridge.lib.versions import (
     SQL_EXPORTER_VERSION,
 )
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.dagster.openmetadata_gateway import (
+    OPENMETADATA_CONSUMER_NAME,
+    OPENMETADATA_GRAPHQL_PATH,
+    openmetadata_route_plugins,
+)
 from ol_infrastructure.components.applications.eks import (
     OLEKSAuthBinding,
     OLEKSAuthBindingConfig,
@@ -4488,7 +4493,8 @@ if dagster_config.get_bool("network_policies_enabled"):
     # scripts/dagster_metadata.py) is the one in-cluster caller, and it is left
     # out on purpose: OpenMetadata runs test-connection workflows that fetch
     # URLs a user supplies, so admitting its pods admits whoever can drive
-    # OpenMetadata. That ingestion fails until it reads Dagster another way.
+    # OpenMetadata. It goes through the gateway instead; see
+    # openmetadata_gateway.py.
     _network_policy(
         "dagster-webserver-ingress",
         {"component": "dagster-webserver"},
@@ -4629,6 +4635,65 @@ dagster_shared_plugins = OLApisixSharedPlugins(
     ),
 )
 
+# OpenMetadata's Dagster ingestion can't log in through Keycloak, so it gets a key
+# and a path that runs its own two queries only.
+openmetadata_route_configs: list[OLApisixRouteConfig] = []
+openmetadata_route_dependencies: list[Resource] = []
+if dagster_config.get_bool("openmetadata_ingestion_route"):
+    openmetadata_key_secret_name = (
+        "openmetadata-ingestion-key"  # pragma: allowlist secret  # noqa: S105
+    )
+    # The ingress controller takes a key-auth consumer's key from the `key` field.
+    openmetadata_key_secret = kubernetes.core.v1.Secret(
+        f"dagster-openmetadata-ingestion-key-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=openmetadata_key_secret_name,
+            namespace=dagster_namespace,
+            labels=k8s_global_labels.model_dump(),
+        ),
+        string_data={
+            "key": Output.secret(
+                read_yaml_secrets(
+                    Path(f"open_metadata/secrets.{stack_info.env_suffix}.yaml")
+                )["dagster"]["gateway_key"]
+            ),
+        },
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    openmetadata_consumer = kubernetes.apiextensions.CustomResource(
+        f"dagster-openmetadata-apisix-consumer-{stack_info.env_suffix}",
+        api_version="apisix.apache.org/v2",
+        kind="ApisixConsumer",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=OPENMETADATA_CONSUMER_NAME,
+            namespace=dagster_namespace,
+            labels=k8s_global_labels.model_dump(),
+        ),
+        spec={
+            "ingressClassName": "apache-apisix",
+            "authParameter": {
+                "keyAuth": {"secretRef": {"name": openmetadata_key_secret_name}},
+            },
+        },
+        opts=ResourceOptions(depends_on=[openmetadata_key_secret]),
+    )
+    openmetadata_route_dependencies.append(openmetadata_consumer)
+    openmetadata_route_configs.append(
+        OLApisixRouteConfig(
+            route_name="dagster-openmetadata",
+            # Above the OIDC route's /*, which would send the ingestion to log in.
+            priority=20,
+            shared_plugin_config_name=dagster_shared_plugins.resource_name,
+            hosts=[dagster_config.require("domain")],
+            paths=[OPENMETADATA_GRAPHQL_PATH],
+            backend_service_name="dagster-dagster-webserver",
+            backend_service_port=3000,
+            # The ingestion waits 120s for a large code location's assets.
+            timeout_read="150s",
+            plugins=openmetadata_route_plugins(dagster_namespace),
+        )
+    )
+
 dagster_apisix_route = OLApisixRoute(
     f"dagster-apisix-route-{stack_info.env_suffix}",
     route_configs=[
@@ -4648,6 +4713,7 @@ dagster_apisix_route = OLApisixRoute(
                 ),
             ],
         ),
+        *openmetadata_route_configs,
     ],
     k8s_namespace=dagster_namespace,
     k8s_labels=k8s_global_labels.model_dump(),
@@ -4657,6 +4723,7 @@ dagster_apisix_route = OLApisixRoute(
             *dagster_user_code_releases,
             dagster_oidc_resources,
             dagster_shared_plugins,
+            *openmetadata_route_dependencies,
         ]
     ),
 )
