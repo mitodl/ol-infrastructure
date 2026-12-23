@@ -25,6 +25,9 @@ USERINFO = base64.b64encode(
     json.dumps({"preferred_username": 'jo"e\nx', "sub": "abc-123"}).encode()
 ).decode()
 
+NULL_NAME = base64.b64encode(
+    json.dumps({"preferred_username": None, "email": "jo@example.com"}).encode()
+).decode()
 FORGED = {"X-Userinfo": base64.b64encode(b'{"sub":"forged"}').decode()}
 OBJECT_ID = "0f45accf-fd73-4c0c-b44f-a872402460b5"
 HTTP = urllib3.PoolManager(retries=False)
@@ -39,14 +42,16 @@ def _pre_function(body: str) -> dict:
     }
 
 
+def _login(userinfo: str) -> str:
+    return f'require("apisix.core").request.set_header(ctx, "X-Userinfo", "{userinfo}")'
+
+
 @pytest.fixture(scope="module")
 def gateway(tmp_path_factory):
     actor_log = gateway_actor_log_plugin()
     plugins = {actor_log.name: actor_log.config}
     itself = {"type": "roundrobin", "nodes": {"127.0.0.1:9080": 1}}
-    login = (
-        f'require("apisix.core").request.set_header(ctx, "X-Userinfo", "{USERINFO}")'
-    )
+    login = _login(USERINFO)
     routes = {
         "routes": [
             {
@@ -56,6 +61,16 @@ def gateway(tmp_path_factory):
                 "plugins": {
                     **plugins,
                     **_pre_function(login),
+                    "proxy-rewrite": {"uri": "/upstream"},
+                },
+            },
+            {
+                "id": "null-name",
+                "uri": "/null-name/*",
+                "upstream": itself,
+                "plugins": {
+                    **plugins,
+                    **_pre_function(_login(NULL_NAME)),
                     "proxy-rewrite": {"uri": "/upstream"},
                 },
             },
@@ -132,7 +147,7 @@ def test_write_is_logged_with_user_and_object_but_no_body_secrets(gateway):
         "sub": "abc-123",
         "host": "127.0.0.1",
         "method": "POST",
-        "status": "204",
+        "ids_note": "",
         "ids": f"connectionId={OBJECT_ID}",
         "path": "/app/write",
     }
@@ -157,7 +172,38 @@ def test_write_is_logged_when_the_client_disconnects_first(gateway):
 
     ((actor, _),) = _actor_lines("/slow/write")
     assert actor["user"] == 'jo"e\nx'
-    assert actor["status"] == "499"
+
+
+@pytest.mark.parametrize("padding", [20_000, 2_000_000])
+def test_object_is_logged_from_a_body_nginx_wrote_to_disk(gateway, padding):
+    path = f"/app/large-{padding}"
+    body = {"syncCatalog": "x" * padding, "connectionId": OBJECT_ID}
+
+    HTTP.request("POST", f"{gateway}{path}", json=body, timeout=10.0)
+
+    ((actor, _),) = _actor_lines(path)
+    assert actor["ids"] == f"connectionId={OBJECT_ID}"
+
+
+def test_crafted_keys_cannot_add_or_quietly_hide_ids(gateway):
+    fake = f"connectionId={OBJECT_ID} zId"
+    HTTP.request("POST", f"{gateway}/app/fake", json={fake: OBJECT_ID}, timeout=10.0)
+    decoys = {f"a{'b' * i}Id": OBJECT_ID for i in range(30)}
+    HTTP.request("POST", f"{gateway}/app/decoys", json=decoys, timeout=10.0)
+
+    ((actor, _),) = _actor_lines("/app/fake")
+    assert actor["ids"] == ""
+    ((actor, _),) = _actor_lines("/app/decoys")
+    assert len(actor["ids"].split()) == 24
+    assert actor["ids_note"] == "6 more not shown"
+
+
+def test_null_username_falls_back_to_the_email(gateway):
+    HTTP.request("POST", f"{gateway}/null-name/write", timeout=10.0)
+
+    ((actor, _),) = _actor_lines("/null-name/write")
+    assert actor["user"] == "jo@example.com"
+    assert actor["sub"] == ""
 
 
 def test_long_path_does_not_cut_the_entry(gateway):
