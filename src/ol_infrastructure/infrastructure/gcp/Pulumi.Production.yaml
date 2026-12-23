@@ -174,6 +174,15 @@ config:
       iam_members:
       - role: roles/iam.workloadIdentityUser
         member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-data-loading
+      # The identities behind the edxapp-gemini-* API keys below. A key's calls
+      # run as its account, so any project role granted here reaches whoever
+      # holds the key.
+    - account_id: edxapp-gemini-production
+      display_name: edxapp Gemini Production
+    - account_id: edxapp-gemini-qa
+      display_name: edxapp Gemini QA
+    - account_id: edxapp-gemini-ci
+      display_name: edxapp Gemini CI
     project_iam_members:
       # Search Console's bulk export writes as this Google-managed account,
       # with the two roles its setup page names. The GA4 link grants its own
@@ -243,16 +252,19 @@ config:
       restrictions:
         api_targets:
         - service: generativelanguage.googleapis.com
+      service_account: edxapp-gemini-production
     - key_name: edxapp-gemini-qa
       display_name: edxapp Gemini QA
       restrictions:
         api_targets:
         - service: generativelanguage.googleapis.com
+      service_account: edxapp-gemini-qa
     - key_name: edxapp-gemini-ci
       display_name: edxapp Gemini CI
       restrictions:
         api_targets:
         - service: generativelanguage.googleapis.com
+      service_account: edxapp-gemini-ci
         # No identified consumer. Created 2025-12-30, restricted to both AI APIs.
     - key_name: translations-experimentation
       display_name: Translations Experimentation

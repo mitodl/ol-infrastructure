@@ -161,6 +161,9 @@ class OLGCPAPIKeyConfig(BaseModel):
     key_name: str
     display_name: str
     restrictions: dict[str, Any]
+    # account_id of a declared service account. Calls made with the key run as
+    # that account. The Gemini API calls these authorization keys.
+    service_account: str | None = None
     import_id: str | None = None
     # For a key this stack created. Set it once a consumer holds the key
     # string: a replacement mints a new string and breaks that consumer.
@@ -391,6 +394,20 @@ class OLGCPProjectConfig(GCPBase):
                 "--format='value(projectNumber)'`."
             )
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def require_key_accounts_be_declared(self) -> "OLGCPProjectConfig":
+        """Reject an API key bound to a service account this stack doesn't manage."""
+        declared = {account.account_id for account in self.service_accounts}
+        for api_key in self.api_keys:
+            if api_key.service_account and api_key.service_account not in declared:
+                msg = (
+                    f"API key {api_key.key_name} is bound to service account "
+                    f"{api_key.service_account}, which service_accounts does not "
+                    "declare."
+                )
+                raise ValueError(msg)
         return self
 
     @model_validator(mode="after")
@@ -670,6 +687,11 @@ class OLGCPProject(ComponentResource):
                 display_name=api_key.display_name,
                 restrictions=gcp.projects.ApiKeyRestrictionsArgs(
                     **api_key.restrictions
+                ),
+                service_account_email=(
+                    self.service_account_emails[api_key.service_account]
+                    if api_key.service_account
+                    else None
                 ),
                 opts=key_opts,
             )
