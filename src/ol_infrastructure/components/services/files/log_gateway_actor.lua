@@ -4,10 +4,11 @@
 -- the only place that knows the person. openid-connect clears any X-Userinfo the
 -- client sent and then sets its own, so the header can be trusted once it has run.
 --
--- Runs in before_proxy: only requests that openid-connect let through get here, a
+-- Runs in the access phase: openid-connect has let the request through in rewrite, a
 -- client that disconnects early can't prevent the line, and a body that nginx wrote
--- to disk can still be read. There is no status yet; the access log has it under the
--- same request_id.
+-- to disk can still be read. before_proxy won't do, because APISIX runs it again for
+-- an upstream retry, where reading the body raises an error and the user gets a 500.
+-- There is no status yet; the access log has it under the same request_id.
 --
 -- The body names the object, but can also hold credentials, so only top-level
 -- "...Id" fields with a UUID value are logged. nginx cuts an error log line at

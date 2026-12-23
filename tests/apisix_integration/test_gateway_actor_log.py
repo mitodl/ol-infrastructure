@@ -75,6 +75,20 @@ def gateway(tmp_path_factory):
                 },
             },
             {
+                "id": "retried",
+                "uri": "/retried/*",
+                "upstream": {
+                    "type": "roundrobin",
+                    "nodes": {"127.0.0.1:9080": 1, "127.0.0.1:1": 1},
+                    "retries": 1,
+                },
+                "plugins": {
+                    **plugins,
+                    **_pre_function(login),
+                    "proxy-rewrite": {"uri": "/upstream"},
+                },
+            },
+            {
                 "id": "slow",
                 "uri": "/slow/*",
                 "upstream": itself,
@@ -204,6 +218,21 @@ def test_null_username_falls_back_to_the_email(gateway):
     ((actor, _),) = _actor_lines("/null-name/write")
     assert actor["user"] == "jo@example.com"
     assert actor["sub"] == ""
+
+
+def test_retried_request_succeeds_and_is_logged_once(gateway):
+    """APISIX reruns some phases on a retry, where the body can't be read."""
+    paths = [f"/retried/{i}" for i in range(6)]
+
+    for path in paths:
+        response = HTTP.request(
+            "POST", f"{gateway}{path}", json={"connectionId": OBJECT_ID}, timeout=10.0
+        )
+        assert response.status == 204
+
+    for path in paths:
+        ((actor, _),) = _actor_lines(path)
+        assert actor["ids"] == f"connectionId={OBJECT_ID}"
 
 
 def test_long_path_does_not_cut_the_entry(gateway):

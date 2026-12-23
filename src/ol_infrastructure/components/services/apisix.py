@@ -197,7 +197,7 @@ def gateway_actor_log_plugin() -> OLApisixPluginConfig:
     return OLApisixPluginConfig(
         name="serverless-post-function",
         secretRef=None,
-        config={"phase": "before_proxy", "functions": [LOG_GATEWAY_ACTOR_LUA]},
+        config={"phase": "access", "functions": [LOG_GATEWAY_ACTOR_LUA]},
     )
 
 
