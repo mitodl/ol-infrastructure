@@ -156,7 +156,8 @@ class OLGCPProjectIAMMemberConfig(BaseModel):
 class OLGCPAPIKeyConfig(BaseModel):
     """An API key. Restrictions are required, not optional."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    # A misspelled service_account would otherwise create an unbound key.
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     key_name: str
     display_name: str
@@ -614,6 +615,7 @@ class OLGCPProject(ComponentResource):
                     opts=child_opts.merge(ResourceOptions(parent=pool)),
                 )
 
+        account_grants: dict[str, list[gcp.serviceaccount.IAMMember]] = {}
         for account in config.service_accounts:
             account_opts = adoption_opts(child_opts, account.import_id)
             service_account = gcp.serviceaccount.Account(
@@ -639,19 +641,22 @@ class OLGCPProject(ComponentResource):
                         opts=child_opts,
                     )
                 )
+            account_grants[account.account_id] = []
             for index, grant in enumerate(account.iam_members):
                 grant_slug = grant.role.rsplit("/", 1)[-1].replace(".", "-")
-                gcp.serviceaccount.IAMMember(
-                    f"{name}-{account.account_id}-{grant_slug}-{index}",
-                    service_account_id=service_account.name,
-                    role=grant.role,
-                    member=grant.member,
-                    # A principal:// or principalSet:// member naming a pool
-                    # declared here must wait for that pool to exist.
-                    opts=adoption_opts(
-                        child_opts.merge(ResourceOptions(depends_on=pools)),
-                        grant.import_id,
-                    ),
+                account_grants[account.account_id].append(
+                    gcp.serviceaccount.IAMMember(
+                        f"{name}-{account.account_id}-{grant_slug}-{index}",
+                        service_account_id=service_account.name,
+                        role=grant.role,
+                        member=grant.member,
+                        # A principal:// or principalSet:// member naming a pool
+                        # declared here must wait for that pool to exist.
+                        opts=adoption_opts(
+                            child_opts.merge(ResourceOptions(depends_on=pools)),
+                            grant.import_id,
+                        ),
+                    )
                 )
 
         for member_grant in config.project_iam_members:
@@ -678,7 +683,13 @@ class OLGCPProject(ComponentResource):
                 child_opts,
                 import_id=api_key.import_id,
                 protect=api_key.protect,
-                depends_on=target_services,
+                # Binding a key needs roles/iam.serviceAccountUser on its account.
+                # As with the reCAPTCHA role below, a new grant can take minutes
+                # to propagate, so the first apply can fail and pass on a re-run.
+                depends_on=[
+                    *target_services,
+                    *account_grants.get(api_key.service_account or "", []),
+                ],
             )
             self.api_keys[api_key.key_name] = gcp.projects.ApiKey(
                 f"{name}-api-key-{api_key.key_name}",

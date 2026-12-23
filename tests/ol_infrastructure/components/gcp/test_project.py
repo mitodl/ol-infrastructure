@@ -213,7 +213,14 @@ class TestAPIKeyServiceAccount:
             labels=valid_labels(),
             service_accounts=[
                 OLGCPServiceAccountConfig(
-                    account_id="edxapp-gemini-qa", display_name="edxapp Gemini QA"
+                    account_id="edxapp-gemini-qa",
+                    display_name="edxapp Gemini QA",
+                    iam_members=[
+                        OLGCPServiceAccountIAMMemberConfig(
+                            role="roles/iam.serviceAccountUser",
+                            member="serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com",
+                        )
+                    ],
                 )
             ],
             api_keys=[
@@ -228,6 +235,35 @@ class TestAPIKeyServiceAccount:
                     service_account=service_account,
                 )
             ],
+        )
+
+    def test_misspelled_field_rejected(self):
+        with pytest.raises(ValueError, match="service_acount"):
+            OLGCPAPIKeyConfig.model_validate(
+                {
+                    "key_name": "k",
+                    "display_name": "k",
+                    "restrictions": {
+                        "api_targets": [{"service": "youtube.googleapis.com"}]
+                    },
+                    "service_acount": "edxapp-gemini-qa",
+                }
+            )
+
+    def test_key_waits_for_the_grants_on_its_account(self, monkeypatch):
+        captured: dict[str, pulumi.ResourceOptions] = {}
+        original = gcp.projects.ApiKey
+
+        def capture(name, *args, **kwargs):
+            captured[name] = kwargs["opts"]
+            return original(name, *args, **kwargs)
+
+        monkeypatch.setattr(gcp.projects, "ApiKey", capture)
+        OLGCPProject("test-grants", self.build_config("edxapp-gemini-qa"))
+        opts = captured["test-grants-api-key-edxapp-gemini-qa"]
+        assert any(
+            isinstance(dependency, gcp.serviceaccount.IAMMember)
+            for dependency in opts.depends_on
         )
 
     def test_undeclared_account_rejected(self):

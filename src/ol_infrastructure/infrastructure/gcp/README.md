@@ -270,7 +270,8 @@ more prominently. For Google-generated keys the two happen to carry the same
 UUID, so reading the wrong one appears to work right up until it doesn't.
 
 Bind a new Gemini API key to a service account by setting `service_account` to an
-`account_id` declared in `service_accounts`. Google calls this an authorization
+`account_id` declared in `service_accounts`, and grant `pulumi-gcp@mitol01`
+`roles/iam.serviceAccountUser` in that account's `iam_members`. Google calls this an authorization
 key, and [is moving the Gemini API to
 them](https://ai.google.dev/gemini-api/docs/api-key) from standard keys.
 
