@@ -19,12 +19,13 @@ Catch-All Route. Without it, an alert from data-production would wait for
 business hours.
 
 One lookup fires. Learner notebooks run in applications-production, where a
-learner can reach a paste site for ordinary reasons, and a CoreDNS line has only
-the pod's address, so a rule can't leave notebooks out. Paste and file-drop
-lookups there are a Warning, which goes to Slack and pages nobody. The cost is
-that a payload fetched from a paste site by any other pod in that cluster pages
-nobody either. Request-capture, interaction-server and tunnel lookups are
-Critical in every Production cluster.
+learner can reach a paste site for ordinary reasons. Our CoreDNS log lines name
+the pod's address and not its namespace, so these rules can't leave notebooks
+out. Paste and file-drop lookups there are a Warning, which goes to Slack in
+business hours and pages nobody. The cost is that a paste-site lookup by any
+other pod in that cluster pages nobody either.
+Request-capture, interaction-server and tunnel lookups are Critical in every
+Production cluster, from a learner's notebook too.
 """
 
 import re
