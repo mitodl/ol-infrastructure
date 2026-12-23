@@ -15,6 +15,7 @@ import pytest
 from ol_concourse.pipelines.open_edx.edx_platform_v3.e2e import (
     E2E_SUITE_REF,
     E2E_TARGETS,
+    REGISTRATION_TOKEN_PLUGIN,
     stage_deploy_job,
 )
 from ol_concourse.pipelines.open_edx.edx_platform_v3.pipeline import (
@@ -114,6 +115,33 @@ def test_admin_credential_comes_from_vault(pipeline, target, job_name):
     params = _task(pipeline, job_name)["config"]["params"]
     assert params["ADMIN_USERNAME"] == f"(({target.admin_credential}.username))"
     assert params["ADMIN_PASSWORD"] == f"(({target.admin_credential}.password))"
+
+
+@pytest.mark.parametrize(("target", "job_name"), E2E_JOBS)
+def test_learners_register_with_the_gateway_token(pipeline, target, job_name):
+    """Without the token, a gateway that requires it refuses every learner."""
+    if not target.registration_token_credential:
+        pytest.skip("the stage's gateway asks for no registration token")
+    config = _task(pipeline, job_name)["config"]
+    params = config["params"]
+    script = config["run"]["args"][-1]
+    plugin_path = f"plugins/{REGISTRATION_TOKEN_PLUGIN.name}"
+
+    assert params["REGISTRATION_ACCESS_TOKEN"] == (
+        f"(({target.registration_token_credential}.registration_access_token))"
+    )
+    assert params["CUSTOM_ACCOUNT_BACKEND_PLUGINS"] == f"./{plugin_path}"
+    assert f"name: '{params['ACCOUNT_BACKEND']}'" in (
+        REGISTRATION_TOKEN_PLUGIN.read_text()
+    )
+    assert script.index(f"cat > {plugin_path}") < script.index("npx playwright test")
+
+
+@pytest.mark.parametrize("job_name", E2E_JOB_NAMES)
+def test_script_holds_nothing_concourse_reads_as_a_credential(pipeline, job_name):
+    """The embedded plugin must not contain Concourse's ``((var))`` opening."""
+    script = _task(pipeline, job_name)["config"]["run"]["args"][-1]
+    assert "((" not in script
 
 
 @pytest.mark.parametrize("job_name", E2E_JOB_NAMES)
