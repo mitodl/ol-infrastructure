@@ -1,4 +1,4 @@
-"""The auth-config Job must leave each settings row carrying the desired keys.
+"""om-auth-config must leave each settings row carrying the desired keys.
 
 It merges only the keys that are missing or differ, so a row that already
 agrees is not written, and every other key in the row is kept. adminPrincipals
@@ -23,21 +23,25 @@ ENV = {
     "OM_PROVIDER_NAME": "MIT Open Learning",
     "OM_USE_ROLES_FROM_PROVIDER": "true",
     "OM_ADMIN_PRINCIPALS": json.dumps(ADMINS),
+    "OM_MCP_DYNAMIC_CLIENT_REGISTRATION_ENABLED": "false",
 }
 
 
 class FakeCursor:
-    """Serves one stored settings row per configtype and records UPDATEs."""
+    """Serves one stored settings row per configtype and records writes."""
 
     def __init__(self, rows: dict[str, Any]) -> None:
         self.rows = rows
         self.updates: list[tuple[str, dict[str, Any]]] = []
+        self.inserts: list[tuple[str, dict[str, Any]]] = []
         self._fetched: Any = None
 
     def execute(self, sql: str, params: tuple[Any, ...]) -> None:
         if sql.startswith("SELECT"):
             row = self.rows.get(params[0])
             self._fetched = None if row is None else (row,)
+        elif sql.startswith("INSERT"):
+            self.inserts.append((params[1], json.loads(params[0])))
         else:
             self.updates.append((params[1], json.loads(params[0])))
 
@@ -50,7 +54,6 @@ def om_auth_config(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType
     # The script runs in the OpenMetadata ingestion image, which ships
     # psycopg2; this repo's environment does not.
     fake_psycopg2 = types.ModuleType("psycopg2")
-    fake_psycopg2.errors = types.SimpleNamespace(UndefinedTable=Exception)  # ty: ignore[missing-attribute]  # stub module
     monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
@@ -146,4 +149,34 @@ def test_a_missing_row_is_skipped(om_auth_config, capsys):
     )
 
     assert cursor.updates == []
+    assert cursor.inserts == []
     assert "no authorizerConfiguration row yet" in capsys.readouterr().out
+
+
+def test_registration_is_turned_off_in_an_existing_mcp_row(om_auth_config):
+    desired = om_auth_config.DESIRED["mcpConfiguration"]
+    cursor = FakeCursor(
+        {
+            "mcpConfiguration": {
+                "dynamicClientRegistrationEnabled": True,
+                "toolCallsPerMinute": 120,
+            }
+        }
+    )
+
+    om_auth_config._reconcile_row(cursor, "mcpConfiguration", desired)
+
+    assert desired == {"dynamicClientRegistrationEnabled": False}
+    assert cursor.updates == [("mcpConfiguration", desired)]
+    assert cursor.inserts == []
+
+
+def test_a_missing_mcp_row_is_created(om_auth_config):
+    # The server would seed the row itself with registration on.
+    desired = om_auth_config.DESIRED["mcpConfiguration"]
+    cursor = FakeCursor({})
+
+    om_auth_config._reconcile_row(cursor, "mcpConfiguration", desired)
+
+    assert cursor.inserts == [("mcpConfiguration", desired)]
+    assert cursor.updates == []
