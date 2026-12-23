@@ -9,9 +9,6 @@ config:
   starrocks:root_password:
     secure: v1:MXN6eaFDcXOtWfo8:JMrltk28ycvV6h6tG/8eiTOSkIBUBoxlshNtocbb0AJ7GCFgVdjkuf+XWUrKZOe+on8Vmip2e7Q= # set with: pulumi config set --secret starrocks:root_password
   starrocks:oidc_enabled: "true"
-  # Holds the FEs while the CNs upgrade to 4.2.1. Remove it once every CN here runs
-  # 4.2.1.
-  starrocks:fe_version: 4.1.9
   starrocks:fe_config:
     replicas: 3
     # Observed 7-day peak FE CPU is ~150m. An 8000m request reserved ~50x that
