@@ -462,10 +462,6 @@ if open_metadata_connector_secrets:
             "OM_TRINO_PASSWORD": '{{ index .Secrets "trino" "password" }}',
             "OM_TRINO_CATALOG": '{{ index .Secrets "trino" "catalog" }}',
         },
-        "airbyte": {
-            "OM_AIRBYTE_HOST_PORT": '{{ index .Secrets "airbyte" "host_port" }}',
-            "OM_AIRBYTE_PIPELINE_URL": '{{ index .Secrets "airbyte" "pipeline_url" }}',
-        },
     }
     connector_configs = {
         name: templates
@@ -531,33 +527,42 @@ superset_connector_secret = OLVaultK8SSecret(
 )
 connector_secrets.append(superset_connector_secret)
 
-# The key Dagster's gateway route accepts from the dagster CronOMJob. Only that job
-# reads it, so like the Superset secret it stays out of the server's envFrom and has
-# no restart target. The dagster stack gives the same SOPS value to the consumer.
-if "dagster" in open_metadata_connector_secrets:
-    dagster_connector_secret = OLVaultK8SSecret(
-        f"open-metadata-{stack_info.name}-connector-dagster-secret",
-        OLVaultK8SStaticSecretConfig(
-            name="openmetadata-connector-dagster",
-            namespace=open_metadata_namespace,
-            dest_secret_labels=k8s_global_labels,
-            dest_secret_name="om-connector-dagster",  # noqa: S106  # pragma: allowlist secret
-            labels=k8s_global_labels,
-            mount="secret-openmetadata",
-            mount_type="kv-v2",
-            path="connectors",
-            templates={
-                "DAGSTER_GATEWAY_KEY": ('{{ index .Secrets "dagster" "gateway_key" }}'),
-            },
-            vaultauth=vault_k8s_resources.auth_name,
-        ),
-        opts=ResourceOptions(
-            delete_before_replace=True,
-            parent=vault_k8s_resources,
-            depends_on=[open_metadata_connector_vault_secret],
-        ),
+# The keys the Dagster and Airbyte gateway routes accept from the CronOMJob of the
+# same name. Only that job reads each, so like the Superset secret they stay out of the
+# server's envFrom and have no restart target. The dagster and airbyte stacks give the
+# same SOPS values to their consumers.
+for connector_name, key_env_var in {
+    "dagster": "DAGSTER_GATEWAY_KEY",
+    "airbyte": "AIRBYTE_GATEWAY_KEY",
+}.items():
+    if connector_name not in open_metadata_connector_secrets:
+        continue
+    connector_secrets.append(
+        OLVaultK8SSecret(
+            f"open-metadata-{stack_info.name}-connector-{connector_name}-secret",
+            OLVaultK8SStaticSecretConfig(
+                name=f"openmetadata-connector-{connector_name}",
+                namespace=open_metadata_namespace,
+                dest_secret_labels=k8s_global_labels,
+                dest_secret_name=f"om-connector-{connector_name}",
+                labels=k8s_global_labels,
+                mount="secret-openmetadata",
+                mount_type="kv-v2",
+                path="connectors",
+                templates={
+                    key_env_var: (
+                        f'{{{{ index .Secrets "{connector_name}" "gateway_key" }}}}'
+                    ),
+                },
+                vaultauth=vault_k8s_resources.auth_name,
+            ),
+            opts=ResourceOptions(
+                delete_before_replace=True,
+                parent=vault_k8s_resources,
+                depends_on=[open_metadata_connector_vault_secret],
+            ),
+        )
     )
-    connector_secrets.append(dagster_connector_secret)
 
 # Keycloak client and parent group for the team-keycloak-sync CronOMJob, which
 # mirrors OpenMetadata team membership into Keycloak groups. Written to Vault by

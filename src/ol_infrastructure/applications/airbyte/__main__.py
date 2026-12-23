@@ -13,6 +13,7 @@ from pulumi import (
     Alias,
     Config,
     Output,
+    Resource,
     ResourceOptions,
     export,
 )
@@ -24,6 +25,13 @@ from bridge.lib.magic_numbers import (
     DEFAULT_POSTGRES_PORT,
 )
 from bridge.lib.versions import AIRBYTE_CHART_VERSION
+from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.airbyte.openmetadata_gateway import (
+    OPENMETADATA_CONSUMER_NAME,
+    OPENMETADATA_PATH_PREFIX,
+    openmetadata_admin_client_secret_data,
+    openmetadata_route_plugins,
+)
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
@@ -1268,14 +1276,11 @@ airbyte_shared_plugins = OLApisixSharedPlugins(
 # what keep a new image from being added.
 #
 # OpenMetadata's Airbyte ingestion (substructure/open_metadata,
-# scripts/airbyte_metadata.py) calls the server Service directly, and it is left
-# out on purpose, as it is from the Dagster webserver policy: OpenMetadata runs
-# test-connection workflows that fetch URLs a user supplies, under the same
-# service account, so admitting its pods admits whoever can drive OpenMetadata.
-# Nothing repoints it yet: its host_port in the open_metadata secrets is still
-# the cluster-local server URL, so that ingestion fails from the time this
-# policy applies until it reads Airbyte through the gateway with credentials of
-# its own.
+# scripts/airbyte_metadata.py) is left out on purpose, as it is from the Dagster
+# webserver policy: OpenMetadata runs test-connection workflows that fetch URLs a
+# user supplies, under the same service account, so admitting its pods admits
+# whoever can drive OpenMetadata. It goes through the gateway instead; see
+# openmetadata_gateway.py.
 kubernetes.networking.v1.NetworkPolicy(
     f"airbyte-namespace-ingress-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -1362,6 +1367,89 @@ airbyte_api_host_deny_plugin = OLApisixPluginConfig(
         }
     },
 )
+
+# OpenMetadata's Airbyte ingestion gets a key and a path that only reads.
+openmetadata_route_configs: list[OLApisixRouteConfig] = []
+openmetadata_route_dependencies: list[Resource] = []
+if airbyte_config.get_bool("openmetadata_ingestion_route"):
+    openmetadata_key_secret_name = (
+        "openmetadata-ingestion-key"  # pragma: allowlist secret  # noqa: S105
+    )
+    # The ingress controller takes a key-auth consumer's key from the `key` field.
+    openmetadata_key_secret = kubernetes.core.v1.Secret(
+        f"airbyte-openmetadata-ingestion-key-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=openmetadata_key_secret_name,
+            namespace=airbyte_namespace,
+            labels=k8s_global_labels,
+        ),
+        string_data={
+            "key": Output.secret(
+                read_yaml_secrets(
+                    Path(f"open_metadata/secrets.{stack_info.env_suffix}.yaml")
+                )["airbyte"]["gateway_key"]
+            ),
+        },
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    openmetadata_consumer = kubernetes.apiextensions.CustomResource(
+        f"airbyte-openmetadata-apisix-consumer-{stack_info.env_suffix}",
+        api_version="apisix.apache.org/v2",
+        kind="ApisixConsumer",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=OPENMETADATA_CONSUMER_NAME,
+            namespace=airbyte_namespace,
+            labels=k8s_global_labels,
+        ),
+        spec={
+            "ingressClassName": "apache-apisix",
+            "authParameter": {
+                "keyAuth": {"secretRef": {"name": openmetadata_key_secret_name}},
+            },
+        },
+        opts=ResourceOptions(depends_on=[openmetadata_key_secret]),
+    )
+    # Not airbyte-auth-config: the ingress controller copies every key of the
+    # Secret into the gateway's config, and that one also holds the admin password
+    # and the JWT signing key.
+    openmetadata_admin_client_secret_name = (
+        "openmetadata-route-admin-client"  # pragma: allowlist secret  # noqa: S105
+    )
+    openmetadata_admin_client_secret = kubernetes.core.v1.Secret(
+        f"airbyte-openmetadata-route-admin-client-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=openmetadata_admin_client_secret_name,
+            namespace=airbyte_namespace,
+            labels=k8s_global_labels,
+        ),
+        string_data=openmetadata_admin_client_secret_data(
+            airbyte_config.require_secret("instance_admin_client_id"),
+            airbyte_config.require_secret("instance_admin_client_secret"),
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    openmetadata_route_dependencies += [
+        openmetadata_consumer,
+        openmetadata_admin_client_secret,
+    ]
+    openmetadata_route_configs.append(
+        OLApisixRouteConfig(
+            route_name="airbyte-openmetadata",
+            # Above the API route's /*, which has no gateway login.
+            priority=20,
+            shared_plugin_config_name=airbyte_shared_plugins.resource_name,
+            hosts=[airbyte_api_domain],
+            paths=[f"{OPENMETADATA_PATH_PREFIX}/*"],
+            backend_service_name="airbyte-airbyte-server-svc",
+            backend_service_port=AIRBYTE_SERVER_PORT,
+            plugins=openmetadata_route_plugins(
+                airbyte_namespace,
+                f"http://airbyte-airbyte-server-svc.{airbyte_namespace}"
+                f".svc.cluster.local:{AIRBYTE_SERVER_PORT}",
+                openmetadata_admin_client_secret_name,
+            ),
+        )
+    )
 
 # APISix route configuration
 airbyte_apisix_route = OLApisixRoute(
@@ -1453,6 +1541,7 @@ airbyte_apisix_route = OLApisixRoute(
             backend_service_name="airbyte-airbyte-server-svc",
             backend_service_port=AIRBYTE_SERVER_PORT,
         ),
+        *openmetadata_route_configs,
     ],
     k8s_namespace=airbyte_namespace,
     k8s_labels=k8s_global_labels,
@@ -1461,6 +1550,7 @@ airbyte_apisix_route = OLApisixRoute(
             airbyte_helm_release,
             airbyte_oidc_resources,
             airbyte_shared_plugins,
+            *openmetadata_route_dependencies,
         ]
     ),
 )

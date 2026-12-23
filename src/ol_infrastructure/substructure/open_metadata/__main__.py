@@ -34,6 +34,9 @@ from pulumi_aws import get_caller_identity, iam
 
 from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.airbyte.openmetadata_gateway import (
+    OPENMETADATA_PATH_PREFIX,
+)
 from ol_infrastructure.applications.dagster.openmetadata_gateway import (
     OPENMETADATA_GRAPHQL_PATH,
 )
@@ -622,8 +625,16 @@ if om_config.get_bool("enable_airbyte_connector"):
         extra_env=[
             _plain_env("OM_SERVER_URL", OM_SERVER_URL),
             _plain_env("OM_SERVICE_NAME", service_name_airbyte),
-            _secret_env("om-connector-airbyte", "OM_AIRBYTE_HOST_PORT"),
-            _secret_env("om-connector-airbyte", "OM_AIRBYTE_PIPELINE_URL"),
+            _plain_env(
+                "OM_AIRBYTE_HOST_PORT",
+                f"https://{om_config.require('airbyte_api_domain')}"
+                f"{OPENMETADATA_PATH_PREFIX}",
+            ),
+            _plain_env(
+                "OM_AIRBYTE_PIPELINE_URL",
+                f"https://{om_config.require('airbyte_web_domain')}",
+            ),
+            _secret_env("om-connector-airbyte", "AIRBYTE_GATEWAY_KEY"),
         ],
     )
 

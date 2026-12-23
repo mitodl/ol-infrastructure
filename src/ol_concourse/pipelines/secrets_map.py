@@ -69,7 +69,11 @@ DYNAMIC_SECRET_READS: dict[str, dict[str, list[str]]] = {
 # test can tell "audited, reads nothing" apart from "never audited".
 PROJECT_SECRETS: dict[str, list[str]] = {
     # ---- applications/ ----------------------------------------------------
-    "applications/airbyte/": ["airbyte/"],
+    "applications/airbyte/": [
+        "airbyte/",
+        # The key OpenMetadata's Airbyte ingestion sends to the gateway route.
+        "open_metadata/secrets.*.yaml",
+    ],
     "applications/b2b_partners_storage/": [],
     "applications/celery_monitoring/": ["heroku/"],
     "applications/clickhouse/": [],
