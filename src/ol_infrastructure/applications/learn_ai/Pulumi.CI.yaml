@@ -50,7 +50,7 @@ config:
     MITOL_ENVIRONMENT: "ci"
     MITOL_SUPPORT_EMAIL: "mitlearn-support@mit.edu"
     NODE_ENV: "development"
-    PROBLEM_SET_URL: https://api.ci.learn.mit.edu/api/v0/tutor/problems/
+    PROBLEM_SET_URL: https://api.rc.learn.mit.edu/api/v0/tutor/problems/
     SENTRY_LOG_LEVEL: "ERROR"
     SENTRY_PROFILES_SAMPLE_RATE: "0"
     SENTRY_TRACES_SAMPLE_RATE: "0"
