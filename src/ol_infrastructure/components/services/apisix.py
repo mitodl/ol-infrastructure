@@ -45,11 +45,19 @@ CANONICAL_HTTPS_REDIRECT_LUA = (
 LOG_GATEWAY_ACTOR_LUA = (
     Path(__file__).parent.joinpath("files", "log_gateway_actor.lua").read_text()
 )
+ADD_GATEWAY_PROOF_LUA = (
+    Path(__file__).parent.joinpath("files", "add_gateway_proof.lua").read_text()
+)
 STRIP_CLIENT_IDENTITY_HEADERS_LUA = (
     Path(__file__)
     .parent.joinpath("files", "strip_client_identity_headers.lua")
     .read_text()
 )
+
+# The key a Secret named by ``identity_proof_secret_name`` has to carry.  The
+# ingress controller merges a secretRef's keys into the plugin config, which is
+# where add_gateway_proof.lua reads it.
+IDENTITY_PROOF_SECRET_KEY = "identity_proof_secret"  # noqa: S105  # pragma: allowlist secret
 
 # The only statuses ngx.redirect accepts; anything else is a Lua error at
 # request time (ngx_http_lua_control.c:209-219).
@@ -210,6 +218,7 @@ def oidc_gateway_pre_function_plugin(  # noqa: PLR0913
     max_restarts_per_session_state: int = 1,
     canonical_https_redirect: bool = True,
     canonical_redirect_status: Literal[301, 302, 303, 307, 308] = 308,
+    identity_proof_secret_name: str | None = None,
 ) -> OLApisixPluginConfig:
     """Everything that has to happen before openid-connect sees the request.
 
@@ -361,6 +370,18 @@ def oidc_gateway_pre_function_plugin(  # noqa: PLR0913
         301 for GET/HEAD, 308 for everything else (``redirect.lua`` 208-215) --
         so 308 here is a simplification rather than a behavioural fix: both
         preserve a POST.  Restricted to the codes ``ngx.redirect`` accepts.
+    :param identity_proof_secret_name: Secret, in the route's namespace, whose
+        ``IDENTITY_PROOF_SECRET_KEY`` the gateway sends the application in
+        ``X-Gateway-Secret`` (``add_gateway_proof.lua``).  Give each application
+        its own Secret holding only that key, because the controller copies every
+        key into the plugin config.  Attach it to every route that runs
+        openid-connect for the application, and to no route with another
+        upstream, which would receive the secret.  The Secret has to exist first:
+        the controller rejects the whole ApisixRoute while it is missing.  Deploy
+        this, and check that it took effect, before the application requires the
+        header (``MITOL_APIGATEWAY_PROOF_SECRETS`` in mitol-apigateway).  Works
+        on ApisixRoute only: the Gateway API path drops ``secretRef``.  ``None``
+        sends nothing.
 
     :returns: A ``serverless-pre-function`` plugin config to attach to routes.
     :rtype: OLApisixPluginConfig
@@ -395,9 +416,11 @@ def oidc_gateway_pre_function_plugin(  # noqa: PLR0913
     functions = [OIDC_ERROR_RECOVERY_LUA]
     if canonical_https_redirect:
         functions.insert(0, CANONICAL_HTTPS_REDIRECT_LUA)
+    if identity_proof_secret_name:
+        functions.append(ADD_GATEWAY_PROOF_LUA)
     return OLApisixPluginConfig(
         name="serverless-pre-function",
-        secretRef=None,
+        secretRef=identity_proof_secret_name,
         # rewrite rather than the plugin's default access phase: openid-connect
         # also runs in rewrite, and serverless-pre-function's priority (10000)
         # outranks it (2599), so this gets to normalise the origin and inspect
