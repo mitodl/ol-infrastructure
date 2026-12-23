@@ -242,3 +242,4 @@ config:
   dagster:event_log_max_overflow: 100
   dagster:network_policies_enabled: true
   dagster:openmetadata_ingestion_route: true
+  dagster:record_run_launchers: true
