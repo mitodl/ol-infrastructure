@@ -8,6 +8,7 @@ suite change) would hold up the next stage's preview and deploy.
 
 import json
 import re
+import subprocess
 from typing import Any
 
 import pytest
@@ -153,6 +154,50 @@ def test_nothing_is_uploaded(pipeline, job_name):
         for hook in ("ensure", "on_success", "on_failure", "on_error")
         if hook in task
     ]
+
+
+# What Playwright prints when an API call times out, plus a response's headers and
+# an error that quotes them as JSON. Every credential value contains SECRET.
+_LEAKY_LOG = r"""TimeoutError: apiRequestContext.get: Timeout 500ms exceeded.
+  - → GET https://courses.example.com/api/x
+    - user-agent: Playwright/1.65.1
+    - X-CSRFToken: SECRETcsrf
+    - Authorization: JWT eyJhbGci.SECRET.sig
+    - cookie: sessionid=SECRETa; mitxonline-qa-edx-jwt-cookie-header-payload=SECRETb
+    - set-cookie: prod-sessionid=SECRETc; Path=/
+    - location: /complete/ol-oauth2/?state=SECRETh&code=SECRETi
+  - → GET https://courses.example.com/complete/ol-oauth2/?state=SECRETj&code=SECRETk
+  {"Cookie": "csrftoken=SECRETd", "x": 1}
+  at jar studio_session_id=SECRETl; csrfmiddlewaretoken=SECRETm
+  at jar sessionid=SECRETe; csrftoken=SECRETf token eyJhbGci.SECRETg.sig
+  1 failed"""
+
+
+@pytest.mark.parametrize("job_name", E2E_JOB_NAMES)
+@pytest.mark.parametrize("suite_status", [0, 1])
+def test_build_log_masks_credentials_and_keeps_the_exit_status(
+    pipeline, tmp_path, job_name, suite_status
+):
+    """A failed API call prints the session's headers, and the log is kept."""
+    script = _task(pipeline, job_name)["config"]["run"]["args"][-1]
+    # The script's own first line, so losing its pipefail fails this test.
+    shell_options = script.splitlines()[0]
+    run_suite = script[script.index("npx playwright test") :]
+    npx = tmp_path / "npx"
+    npx.write_text(f"#!/bin/sh\ncat <<'EOF'\n{_LEAKY_LOG}\nEOF\nexit {suite_status}\n")
+    npx.chmod(0o755)
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", f"{shell_options}\n{run_suite}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert result.returncode == suite_status, result.stderr
+    assert "SECRET" not in result.stdout
+    for kept in ("Timeout 500ms exceeded", "GET https://", "user-agent: Playwright"):
+        assert kept in result.stdout
+    assert "1 failed" in result.stdout
 
 
 @pytest.mark.parametrize("job_name", E2E_JOB_NAMES)
