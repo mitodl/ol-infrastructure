@@ -476,6 +476,7 @@ def _make_cronjob(  # noqa: PLR0913
     resources: dict[str, object] | None = None,
     *,
     long_running: bool = False,
+    ingestion: bool = True,
 ) -> kubernetes.apiextensions.CustomResource:
     """Create a CronOMJob custom resource.
 
@@ -501,6 +502,9 @@ def _make_cronjob(  # noqa: PLR0913
         from Karpenter disruption. The operator never retries a main pod that
         disappears, so a spot interruption or consolidation ends the run as
         "Main pod not found after timeout". Use for jobs that run for hours.
+    :param ingestion: Whether ``open_metadata:suspend_ingestion`` suspends the job.
+        Pass False for a job that enforces access, so that a suspended ingestion
+        doesn't turn the enforcement off.
     """
     main_pod_placement: dict[str, object] = (
         {
@@ -525,7 +529,8 @@ def _make_cronjob(  # noqa: PLR0913
             "schedule": schedule,
             # The chart hardcodes one operator replica, so scaling the operator
             # to 0 lasts only until the next upgrade of the Helm release.
-            "suspend": om_config.get_bool("suspend_ingestion", default=False),
+            "suspend": ingestion
+            and om_config.get_bool("suspend_ingestion", default=False),
             "startingDeadlineSeconds": _STARTING_DEADLINE_SECONDS,
             "omJobSpec": {
                 "mainPodSpec": {
@@ -1591,6 +1596,7 @@ _make_cronjob(
         "requests": {"cpu": "100m", "memory": "128Mi"},
         "limits": {"cpu": "500m", "memory": "256Mi"},
     },
+    ingestion=False,
 )
 
 export(
