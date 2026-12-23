@@ -28,7 +28,7 @@ ENV = {
 
 
 class FakeCursor:
-    """Serves one stored settings row per configtype and records UPDATEs."""
+    """Serves one stored settings row per configtype and records writes."""
 
     def __init__(self, rows: dict[str, Any]) -> None:
         self.rows = rows
