@@ -137,6 +137,12 @@ def test_registration_needs_the_apps_token(post, path, host):
     assert "x-access-token" not in json.loads(body)
 
 
+def test_the_token_is_refused_in_the_query_string(post):
+    path = f"{DJANGO_REGISTRATION_URLS[0]}?apikey={TOKEN}"
+    assert post(path)[0] == 401
+    assert post(path, token="wrong")[0] == 401
+
+
 @pytest.mark.parametrize(
     "path",
     [

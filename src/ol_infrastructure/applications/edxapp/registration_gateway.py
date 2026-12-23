@@ -53,6 +53,18 @@ def registration_route_plugins(namespace: str) -> list[OLApisixPluginConfig]:
     :rtype: list[OLApisixPluginConfig]
     """
     return [
+        # key-auth also takes the key from ?apikey=, which would put the token in
+        # the access logs, and it has no option to turn that off.
+        OLApisixPluginConfig(
+            name="fault-injection",
+            config={
+                "abort": {
+                    "http_status": 401,
+                    "body": f"{REGISTRATION_TOKEN_HEADER} is required.\n",
+                    "vars": [[["http_x_access_token", "!", "~~", "."]]],
+                }
+            },
+        ),
         OLApisixPluginConfig(
             name="key-auth",
             config={"header": REGISTRATION_TOKEN_HEADER, "hide_credentials": True},
