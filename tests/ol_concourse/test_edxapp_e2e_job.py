@@ -169,6 +169,7 @@ _LEAKY_LOG = r"""TimeoutError: apiRequestContext.get: Timeout 500ms exceeded.
   - → GET https://courses.example.com/complete/ol-oauth2/?state=SECRETj&code=SECRETk
   {"Cookie": "csrftoken=SECRETd", "x": 1}
   at jar studio_session_id=SECRETl; csrfmiddlewaretoken=SECRETm
+  at jar session_mitxonline_rc=SECRETn; csrf_mitxonline=SECRETo
   at jar sessionid=SECRETe; csrftoken=SECRETf token eyJhbGci.SECRETg.sig
   1 failed"""
 

@@ -210,7 +210,7 @@ def stage_deploy_job(job_names: list[str], deployment_name: str, stage: str) -> 
 # name=value and bare JWTs anywhere in a line. `-u` keeps the log live.
 _REDACT_LOG = r"""sed -u -E \
   -e 's/((set-)?cookie|(proxy-)?authorization|x-csrf-?token)(["'"'"']?[[:space:]]*:[[:space:]]*).*/\1\4[redacted]/I' \
-  -e 's/([[:alnum:]_-]*(session_?id|csrf[[:alnum:]_]*token|jwt-cookie[[:alnum:]_-]*))=[^;[:space:]"]+/\1=[redacted]/Ig' \
+  -e 's/([[:alnum:]_-]*(session_?id|csrf[[:alnum:]_]*token|jwt-cookie[[:alnum:]_-]*|(session|csrf)_mitxonline[[:alnum:]_]*))=[^;[:space:]"]+/\1=[redacted]/Ig' \
   -e 's/([?&](code|state|session_state|access_token|id_token)=)[^&#[:space:]"]+/\1[redacted]/Ig' \
   -e 's/eyJ[[:alnum:]_-]+\.[[:alnum:]_-]+(\.[[:alnum:]_-]*)?/[redacted-jwt]/g'"""  # noqa: E501
 
