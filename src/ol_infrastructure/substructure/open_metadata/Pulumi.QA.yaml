@@ -5,7 +5,8 @@ config:
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa
   open_metadata:aws_region: us-east-1
-  # The OpenMetadata server is scaled to 0. Remove this when it comes back.
+  # Remove once scheduled ingestion can resume after the December 2026 compromise.
+  # team-keycloak-sync ignores this, because it enforces roles and admin access.
   open_metadata:suspend_ingestion: "true"
   open_metadata:service_name_trino: Starburst Galaxy
   open_metadata:service_name_airbyte: Airbyte
