@@ -191,9 +191,10 @@ enabled and the fact is recorded. Add to that list whenever a new managed
 resource type brings its own API.
 
 Most of the automation account's own project roles are bootstrap too, granted
-by a project Owner. The stack grants the account two more through
-`project_roles`: `recaptchaenterprise.admin` for `recaptcha_keys` and
-`logging.configWriter` for `audit_logs`. It can do that because it holds
+by a project Owner. The stack grants the account four more through
+`project_roles`: `recaptchaenterprise.admin` for `recaptcha_keys`,
+`logging.configWriter` for `audit_logs`, and `monitoring.alertPolicyEditor` and
+`monitoring.notificationChannelEditor` for `misuse_alerts`. It can do that because it holds
 `resourcemanager.projectIamAdmin`, so the account can widen its own access.
 `pulumi-gcp@mitol01` needs
 `iam.serviceAccountAdmin`, `resourcemanager.projectIamAdmin`,
@@ -295,6 +296,22 @@ in the stack's state. Before adding a service, look for one:
 ```bash
 gcloud projects get-iam-policy mitol01 --format='yaml(auditConfigs)'
 ```
+
+### Misuse alerts
+
+`misuse_alerts` pages on-call through Rootly in two cases:
+
+- One of the project's service accounts gets a token, or makes a logged call,
+  from an address outside the clusters in `trusted_eks_stacks`.
+- One of those accounts tries to change IAM, even if Google refuses, or anyone
+  creates or uploads a service account key.
+
+The webhook password comes from the Rootly stack (`saas/rootly`), so that stack
+has to be applied first. To test the path end to end, create a key on an unused
+service account and delete it.
+
+Vertex AI spend is not covered. A budget alert belongs to the billing account,
+which `pulumi-gcp` can't manage.
 
 ## Credentials
 

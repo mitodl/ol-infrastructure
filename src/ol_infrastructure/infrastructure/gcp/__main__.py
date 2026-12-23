@@ -26,13 +26,15 @@ deal of per-project detail worth keeping under review in YAML.
 needs an identity other than the one the federated credential impersonates.
 """
 
+from functools import cache
 from typing import Any
 
-from pulumi import Config, Output, ResourceOptions, export
+from pulumi import Config, Output, ResourceOptions, StackReference, export
 
 from ol_infrastructure.components.gcp.project import (
     OLGCPAPIKeyConfig,
     OLGCPAuditLogConfig,
+    OLGCPMisuseAlertConfig,
     OLGCPOIDCProviderConfig,
     OLGCPProject,
     OLGCPProjectConfig,
@@ -44,6 +46,13 @@ from ol_infrastructure.components.gcp.project import (
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.gcp.provider import gcp_provider
 from ol_infrastructure.lib.pulumi_helper import make_stack_reference, parse_stack
+
+# Rootly's endpoint for Google Cloud Monitoring, and the user name it expects:
+# https://docs.rootly.com/integrations/google-cloud-monitoring
+ROOTLY_WEBHOOK_URL = (
+    "https://webhooks.rootly.com/webhooks/incoming/google_cloud_webhooks"
+)
+ROOTLY_WEBHOOK_USERNAME = "rootly"
 
 stack_info = parse_stack()
 gcp_config = Config("ol_gcp")
@@ -59,6 +68,12 @@ managed_projects = gcp_config.require_object("projects")
 gcp_projects: dict[str, OLGCPProject] = {}
 
 
+@cache
+def eks_stack_reference(eks_stack: str) -> StackReference:
+    """Return the one reference to an EKS stack; Pulumi rejects a second."""
+    return make_stack_reference(projects.EKS, eks_stack)
+
+
 def eks_oidc_issuer(eks_stack: str) -> Output[str]:
     """Read an EKS cluster's service-account token issuer from its stack.
 
@@ -67,9 +82,35 @@ def eks_oidc_issuer(eks_stack: str) -> Output[str]:
     :returns: The cluster's OIDC issuer URL.
     """
     return (
-        make_stack_reference(projects.EKS, eks_stack)
+        eks_stack_reference(eks_stack)
         .require_output("cluster_identities")
         .apply(lambda identities: identities[0]["oidcs"][0]["issuer"])
+    )
+
+
+def misuse_alert_config(misuse_alerts: dict[str, Any]) -> OLGCPMisuseAlertConfig:
+    """Build the alert config, resolving ``trusted_eks_stacks`` to their addresses.
+
+    Each EKS stack exports the NAT gateway and IPv6 ranges its pods call out from.
+    """
+    source_ranges = Output.all(
+        *(
+            eks_stack_reference(eks_stack).require_output("network_perimeter")
+            for eks_stack in misuse_alerts["trusted_eks_stacks"]
+        )
+    ).apply(
+        lambda perimeters: [
+            cidr for perimeter in perimeters for cidr in perimeter["source_ips"]
+        ]
+    )
+    return OLGCPMisuseAlertConfig(
+        trusted_source_ranges=source_ranges,
+        exempt_service_accounts=misuse_alerts["exempt_service_accounts"],
+        webhook_url=ROOTLY_WEBHOOK_URL,
+        webhook_username=ROOTLY_WEBHOOK_USERNAME,
+        webhook_password=make_stack_reference(
+            projects.ROOTLY, "default"
+        ).require_output("google_cloud_webhook_password"),
     )
 
 
@@ -141,6 +182,11 @@ for project in managed_projects:
         audit_logs=(
             OLGCPAuditLogConfig(**project["audit_logs"])
             if "audit_logs" in project
+            else None
+        ),
+        misuse_alerts=(
+            misuse_alert_config(project["misuse_alerts"])
+            if "misuse_alerts" in project
             else None
         ),
     )

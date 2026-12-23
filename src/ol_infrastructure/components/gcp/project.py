@@ -15,6 +15,8 @@ downloaded keys:
 * **Data Access audit logs and the log bucket that keeps them** --
   ``gcp.projects.IAMAuditConfig``, ``gcp.logging.ProjectBucketConfig`` /
   ``ProjectSink``
+* **alerts on misused service accounts** -- ``gcp.monitoring.AlertPolicy`` /
+  ``NotificationChannel``
 
 It deliberately does *not* create the project itself. ``mitol01``, the
 consolidation target, already exists; whether further ``mitol`` projects can be
@@ -63,6 +65,16 @@ RECAPTCHA_SERVICE = "recaptchaenterprise.googleapis.com"
 RECAPTCHA_ADMIN_ROLE = "roles/recaptchaenterprise.admin"
 LOGGING_SERVICE = "logging.googleapis.com"
 LOGGING_CONFIG_ROLE = "roles/logging.configWriter"
+MONITORING_SERVICE = "monitoring.googleapis.com"
+# Creating a log-based policy also needs logging.notificationRules.create, which
+# LOGGING_CONFIG_ROLE carries.
+MONITORING_ROLES = (
+    "roles/monitoring.alertPolicyEditor",
+    "roles/monitoring.notificationChannelEditor",
+)
+MISUSE_ALERT_REPEAT_INTERVAL = "300s"
+# Longer than a weekend, so an alert cannot close itself before someone looks.
+MISUSE_ALERT_AUTO_CLOSE = "604800s"
 DATA_ACCESS_LOG_TYPES = ("ADMIN_READ", "DATA_READ", "DATA_WRITE")
 # A principal from a pool whose provider maps google.subject to
 # "<provider_id>::" + assertion.sub. Groups: project number, pool, provider, sub.
@@ -319,6 +331,23 @@ class OLGCPAuditLogConfig(BaseModel):
     retention_days: int = Field(gt=30, le=3650)
 
 
+class OLGCPMisuseAlertConfig(BaseModel):
+    """Alerts on service accounts used, or changed, by someone who should not.
+
+    Both read the project's audit logs, so ``audit_logs`` must be on.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    # CIDR ranges our workloads call Google from.
+    trusted_source_ranges: Output[list[str]] | list[str]
+    # Accounts whose job is to manage IAM, called from addresses we can't list.
+    exempt_service_accounts: list[str] = Field(default_factory=list)
+    webhook_url: str
+    webhook_username: str
+    webhook_password: Output[str] | str = Field(repr=False)
+
+
 class OLGCPProjectConfig(GCPBase):
     """Configuration for the resources managed inside one GCP project."""
 
@@ -334,12 +363,21 @@ class OLGCPProjectConfig(GCPBase):
         default_factory=list
     )
     audit_logs: OLGCPAuditLogConfig | None = None
+    misuse_alerts: OLGCPMisuseAlertConfig | None = None
     # Required whenever api_keys are declared. The API Keys API identifies a
     # project by NUMBER, so a key read back from GCP always carries the number
     # in its `project` field. Declaring the id instead produces a permanent
     # diff on a replacement-forcing field -- which for an API key means a new
     # key string and a broken consumer.
     project_number: str | None = None
+
+    @model_validator(mode="after")
+    def require_audit_logs_for_misuse_alerts(self) -> "OLGCPProjectConfig":
+        """Reject alerts that would read logs nothing writes."""
+        if self.misuse_alerts is not None and self.audit_logs is None:
+            msg = "misuse_alerts reads the audit logs, so audit_logs must be set."
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def require_project_number_for_api_keys(self) -> "OLGCPProjectConfig":
@@ -403,6 +441,78 @@ class OLGCPProjectConfig(GCPBase):
                 )
                 raise ValueError(msg)
         return self
+
+
+def workload_account_filter(
+    project_id: str,
+    exempt_accounts: Sequence[str],
+    field: str = "protoPayload.authenticationInfo.principalEmail",
+) -> str:
+    """Match audit log entries where ``field`` is one of the project's accounts.
+
+    The default field is the account that made the call.
+    """
+    domain = f"@{project_id}.iam.gserviceaccount.com"
+    return " AND ".join(
+        [
+            f'{field}=~"{re.escape(domain)}$"',
+            *(f'{field}!="{account}{domain}"' for account in exempt_accounts),
+        ]
+    )
+
+
+def outside_use_filter(
+    project_id: str, exempt_accounts: Sequence[str], trusted_ranges: Sequence[str]
+) -> str:
+    """Match a service account's token being minted or used outside our network.
+
+    A federated workload's mint is logged as made by the account it becomes. A
+    user's, or another account's, is logged as made by them, with the account the
+    token is for only in ``resource.labels.email_id``.
+
+    Google logs its own infrastructure's calls with a word such as ``private`` in
+    place of an address. ``ip_in_net`` is false for those, so only entries with an
+    IPv4 or IPv6 address are considered.
+
+    :raises ValueError: With no trusted ranges, which would match every call.
+    """
+    if not trusted_ranges:
+        msg = "At least one trusted source range is required."
+        raise ValueError(msg)
+    caller = "protoPayload.requestMetadata.callerIp"
+    trusted = " OR ".join(
+        f'ip_in_net({caller}, "{cidr}")' for cidr in sorted(trusted_ranges)
+    )
+    used_by = workload_account_filter(project_id, exempt_accounts)
+    minted_for = workload_account_filter(
+        project_id, exempt_accounts, "resource.labels.email_id"
+    )
+    return (
+        '(log_id("cloudaudit.googleapis.com/data_access")'
+        ' OR log_id("cloudaudit.googleapis.com/activity"))'
+        f" AND (({used_by})"
+        ' OR (protoPayload.serviceName="iamcredentials.googleapis.com"'
+        f" AND {minted_for}))"
+        f' AND ({caller}=~"^[0-9]+\\." OR {caller}:":") AND NOT ({trusted})'
+    )
+
+
+def iam_change_filter(project_id: str, exempt_accounts: Sequence[str]) -> str:
+    """Match an IAM change tried by a workload, or a key created by anyone.
+
+    Refused attempts match too. No workload account holds a role that allows
+    these calls, and nobody should be creating service account keys.
+    """
+    return (
+        'log_id("cloudaudit.googleapis.com/activity") AND ('
+        'protoPayload.methodName:("CreateServiceAccountKey" OR '
+        '"UploadServiceAccountKey") OR ('
+        '(protoPayload.serviceName=("iam.googleapis.com" OR '
+        '"cloudresourcemanager.googleapis.com" OR "apikeys.googleapis.com")'
+        # SetIamPolicy on a dataset, setIamPermissions on a bucket, and so on.
+        ' OR protoPayload.methodName:"setIam")'
+        f" AND {workload_account_filter(project_id, exempt_accounts)}))"
+    )
 
 
 class OLGCPProject(ComponentResource):
@@ -599,6 +709,7 @@ class OLGCPProject(ComponentResource):
             )
 
         self._create_audit_logs(name, config, child_opts)
+        self._create_misuse_alerts(name, config, child_opts)
 
         self.register_outputs(
             {
@@ -607,23 +718,33 @@ class OLGCPProject(ComponentResource):
             }
         )
 
+    def _api_access(self, service: str, roles: Sequence[str]) -> list[Resource]:
+        """Return the grants and the API that this stack's own calls depend on.
+
+        As for reCAPTCHA keys: the stack's own identity needs these roles, and
+        the apply that adds the grant can fail until IAM propagates, then pass
+        on a re-run.
+        """
+        access: list[Resource] = [
+            grant
+            for (_, role), grant in self.project_role_grants.items()
+            if role in roles
+        ]
+        if service in self.services:
+            access.append(self.services[service])
+        return access
+
     def _create_audit_logs(
         self, name: str, config: OLGCPProjectConfig, opts: ResourceOptions
     ) -> None:
         """Enable Data Access logs and copy all audit logs to a retained bucket."""
         if config.audit_logs is None:
             return
-        # As for reCAPTCHA keys: the stack's own identity needs this role, and
-        # the apply that adds the grant can fail here until IAM propagates, then
-        # pass on a re-run.
-        depends_on: list[Resource] = [
-            grant
-            for (_, role), grant in self.project_role_grants.items()
-            if role == LOGGING_CONFIG_ROLE
-        ]
-        if LOGGING_SERVICE in self.services:
-            depends_on.append(self.services[LOGGING_SERVICE])
-        logging_opts = opts.merge(ResourceOptions(depends_on=depends_on))
+        logging_opts = opts.merge(
+            ResourceOptions(
+                depends_on=self._api_access(LOGGING_SERVICE, [LOGGING_CONFIG_ROLE])
+            )
+        )
         bucket = gcp.logging.ProjectBucketConfig(
             f"{name}-audit-log-bucket",
             project=config.project_id,
@@ -656,6 +777,95 @@ class OLGCPProject(ComponentResource):
                 ],
                 # A sink copies only what is logged after it exists.
                 opts=opts.merge(ResourceOptions(depends_on=[sink])),
+            )
+
+    def _create_misuse_alerts(
+        self, name: str, config: OLGCPProjectConfig, opts: ResourceOptions
+    ) -> None:
+        """Page when a service account is used or changed by an outsider."""
+        alerts = config.misuse_alerts
+        if alerts is None:
+            return
+        alert_opts = opts.merge(
+            ResourceOptions(
+                depends_on=[
+                    *self._api_access(MONITORING_SERVICE, MONITORING_ROLES),
+                    *self._api_access(LOGGING_SERVICE, [LOGGING_CONFIG_ROLE]),
+                ]
+            )
+        )
+        channel = gcp.monitoring.NotificationChannel(
+            f"{name}-misuse-alert-channel",
+            project=config.project_id,
+            display_name="Rootly",
+            type="webhook_basicauth",
+            labels={
+                "url": alerts.webhook_url,
+                "username": alerts.webhook_username,
+            },
+            sensitive_labels=gcp.monitoring.NotificationChannelSensitiveLabelsArgs(
+                password=alerts.webhook_password
+            ),
+            opts=alert_opts,
+        )
+        policies: dict[str, tuple[str, str, Output[str] | str]] = {
+            "outside-use": (
+                f"{config.project_id} service account used from outside our network",
+                "A service account token was issued to, or used from, an address "
+                "that is not one of our clusters. The token may be stolen.",
+                Output.from_input(alerts.trusted_source_ranges).apply(
+                    lambda ranges: outside_use_filter(
+                        config.project_id, alerts.exempt_service_accounts, ranges
+                    )
+                ),
+            ),
+            "iam-change": (
+                f"{config.project_id} unexpected IAM change",
+                "A workload's service account tried to change IAM, or someone "
+                "created a service account key.",
+                iam_change_filter(config.project_id, alerts.exempt_service_accounts),
+            ),
+        }
+        for key, (display_name, meaning, log_filter) in policies.items():
+            gcp.monitoring.AlertPolicy(
+                f"{name}-misuse-alert-{key}",
+                project=config.project_id,
+                display_name=display_name,
+                combiner="OR",
+                severity="CRITICAL",
+                conditions=[
+                    gcp.monitoring.AlertPolicyConditionArgs(
+                        display_name=display_name,
+                        condition_matched_log=gcp.monitoring.AlertPolicyConditionConditionMatchedLogArgs(
+                            filter=log_filter,
+                            label_extractors={
+                                label: f"EXTRACT(protoPayload.{field})"
+                                for label, field in {
+                                    "principal": "authenticationInfo.principalEmail",
+                                    "caller_ip": "requestMetadata.callerIp",
+                                    "method": "methodName",
+                                }.items()
+                            },
+                        ),
+                    )
+                ],
+                alert_strategy=gcp.monitoring.AlertPolicyAlertStrategyArgs(
+                    auto_close=MISUSE_ALERT_AUTO_CLOSE,
+                    notification_rate_limit=gcp.monitoring.AlertPolicyAlertStrategyNotificationRateLimitArgs(
+                        period=MISUSE_ALERT_REPEAT_INTERVAL
+                    ),
+                ),
+                documentation=gcp.monitoring.AlertPolicyDocumentationArgs(
+                    content=(
+                        f"{meaning}\n\n"
+                        "Account: ${log.extracted_label.principal}\n"
+                        "Address: ${log.extracted_label.caller_ip}\n"
+                        "Call: ${log.extracted_label.method}"
+                    ),
+                    mime_type="text/markdown",
+                ),
+                notification_channels=[channel.id],
+                opts=alert_opts,
             )
 
 
@@ -701,6 +911,7 @@ __all__ = [
     "APIKeyRestrictionType",
     "OLGCPAPIKeyConfig",
     "OLGCPAuditLogConfig",
+    "OLGCPMisuseAlertConfig",
     "OLGCPOIDCProviderConfig",
     "OLGCPProject",
     "OLGCPProjectConfig",
@@ -712,4 +923,6 @@ __all__ = [
     "RecaptchaIntegrationType",
     "adoption_opts",
     "credential_opts",
+    "iam_change_filter",
+    "outside_use_filter",
 ]
