@@ -124,7 +124,11 @@ def _gql(operation: str, variables: dict[str, Any] | None = None) -> dict[str, A
         allow_redirects=False,
         timeout=120,
     )
-    resp.raise_for_status()
+    # Without the ingestion's route the gateway answers with a login redirect,
+    # which raise_for_status lets through.
+    if resp.status_code != requests.codes.ok:
+        msg = f"{DAGSTER_GRAPHQL_URL} answered {resp.status_code}: {resp.text[:500]}"
+        raise RuntimeError(msg)
     result = resp.json()
     if errors := result.get("errors"):
         msg = f"GraphQL errors: {errors}"

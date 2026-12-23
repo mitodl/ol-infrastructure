@@ -79,6 +79,8 @@ PROJECT_SECRETS: dict[str, list[str]] = {
         "concourse/operations.production.yaml",
         "mitlearn/secrets.*.yaml",
         "ol_data/",
+        # The key OpenMetadata's Dagster ingestion sends to the gateway route.
+        "open_metadata/secrets.*.yaml",
     ],
     "applications/digital_credentials/": ["digital_credentials/"],
     "applications/ecs_test/": [],
