@@ -1,12 +1,12 @@
-"""Egress NetworkPolicy for the CMS celery workers.
+"""Egress NetworkPolicy for the edxapp pods: web, celery and jobs, LMS and CMS.
 
-These workers parse course archives, fetch URLs that course authors supply (the
-course link checker, video thumbnails and transcripts) and push course exports to
-git, so they need the internet. The policy leaves them that on a few ports, plus
-the backing services Studio is configured with. RDS and ElastiCache addresses
-change, so MariaDB and Redis are admitted by port across their VPC, and their
-security groups decide which instances answer. A course link on any other port
-fails the link checker.
+These pods parse course archives, fetch URLs that other people supply (the course
+link checker, video thumbnails and transcripts, LTI tools, SAML metadata) and push
+course exports to git, so they need the internet. The policy leaves them that on a
+few ports, plus the backing services edxapp is configured with. RDS and ElastiCache
+addresses change, so MariaDB and Redis are admitted by port across their VPC, and
+their security groups decide which instances answer. A course link, LTI key set or
+grade callback on any other port fails.
 
 The Kubernetes API's in-cluster address is refused, but its public endpoint is a
 public HTTPS address like any other. The EKS cluster's endpoint settings decide who
@@ -27,8 +27,22 @@ from bridge.lib.magic_numbers import (
 from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
-# The values of the ol.mit.edu/component label on the workers the policy limits.
-CMS_CELERY_COMPONENTS = [
+# The policy limits the pods with this ol.mit.edu/service label and one of these
+# ol.mit.edu/component labels. edx-notes, codejail and xqwatcher share the namespace
+# under other service labels. The Meilisearch key job has no component label, so the
+# policy leaves it out.
+EDXAPP_SERVICE = "openedx"
+EDXAPP_COMPONENTS = [
+    # Set by OLApplicationK8s on the LMS and CMS pods it creates.
+    "webapp",
+    "deploy-job",
+    "scheduled-job",
+    "dev-shell",
+    # Set in k8s_resources.py.
+    "edxapp-lms-celery",
+    "edxapp-lms-high-mem-celery",
+    "edxapp-lms-beat",
+    "edxapp-lms-process-scheduled-emails",
     "edxapp-cms-celery",
     "edxapp-cms-export-celery",
     "edxapp-cms-dubbing-celery",
@@ -55,12 +69,30 @@ def _vpc_service_rule(
     )
 
 
-def cms_celery_egress_rules(
+def edxapp_pod_selector() -> kubernetes.meta.v1.LabelSelectorArgs:
+    """Select the edxapp pods and no other workload in their namespace.
+
+    :returns: The selector.
+    :rtype: kubernetes.meta.v1.LabelSelectorArgs
+    """
+    return kubernetes.meta.v1.LabelSelectorArgs(
+        match_labels={"ol.mit.edu/service": EDXAPP_SERVICE},
+        match_expressions=[
+            kubernetes.meta.v1.LabelSelectorRequirementArgs(
+                key="ol.mit.edu/component",
+                operator="In",
+                values=EDXAPP_COMPONENTS,
+            )
+        ],
+    )
+
+
+def edxapp_egress_rules(
     env_prefix: str,
     database_vpc: pulumi.Output,
     cache_vpc: pulumi.Output,
 ) -> list[kubernetes.networking.v1.NetworkPolicyEgressRuleArgs]:
-    """List what the CMS celery workers may connect to.
+    """List what the edxapp pods may connect to.
 
     :param env_prefix: The deployment, e.g. ``mitxonline``, which names its
         Typesense cluster.
@@ -75,8 +107,8 @@ def cms_celery_egress_rules(
             [
                 DEFAULT_HTTPS_PORT,
                 DEFAULT_HTTP_PORT,  # course links and thumbnails at http:// URLs
-                SSH_PORT,  # course exports to GitHub
-                SMTP_SUBMISSION_PORT,  # xPRO sends mail through Mailgun
+                SSH_PORT,  # course exports to and imports from git
+                SMTP_SUBMISSION_PORT,  # mail through Mailgun
                 DEFAULT_MONGODB_PORT,
             ]
         ),
@@ -96,14 +128,14 @@ def cms_celery_egress_rules(
     ]
 
 
-def create_cms_celery_egress_policy(
+def create_edxapp_egress_policy(
     stack_info: StackInfo,
     namespace: str,
     labels: dict[str, str],
     database_vpc: pulumi.Output,
     cache_vpc: pulumi.Output,
 ) -> kubernetes.networking.v1.NetworkPolicy:
-    """Limit what the CMS celery workers can connect to.
+    """Limit what the edxapp pods can connect to.
 
     :param stack_info: The stack being deployed.
     :param namespace: The deployment's namespace.
@@ -114,12 +146,12 @@ def create_cms_celery_egress_policy(
     :rtype: kubernetes.networking.v1.NetworkPolicy
     """
     return k8s_egress.egress_policy(
-        f"ol-{stack_info.env_prefix}-edxapp-cms-celery-egress-{stack_info.env_suffix}",
+        f"ol-{stack_info.env_prefix}-edxapp-egress-{stack_info.env_suffix}",
         metadata=kubernetes.meta.v1.ObjectMetaArgs(
-            name=f"{stack_info.env_prefix}-{stack_info.env_suffix}-edxapp-cms-celery-egress",
+            name=f"{stack_info.env_prefix}-{stack_info.env_suffix}-edxapp-egress",
             namespace=namespace,
             labels=labels,
         ),
-        pod_selector=k8s_egress.label_in("ol.mit.edu/component", CMS_CELERY_COMPONENTS),
-        rules=cms_celery_egress_rules(stack_info.env_prefix, database_vpc, cache_vpc),
+        pod_selector=edxapp_pod_selector(),
+        rules=edxapp_egress_rules(stack_info.env_prefix, database_vpc, cache_vpc),
     )

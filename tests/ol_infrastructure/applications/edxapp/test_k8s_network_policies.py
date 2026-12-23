@@ -1,13 +1,18 @@
-"""Tests for the CMS celery workers' egress policy."""
+"""Tests for the edxapp pods' egress policy."""
 
 import ipaddress
+import re
+from pathlib import Path
 from typing import Any
 
 import pulumi
 import pulumi_kubernetes as kubernetes
 
+from ol_infrastructure.applications.edxapp import k8s_network_policies
 from ol_infrastructure.applications.edxapp.k8s_network_policies import (
-    cms_celery_egress_rules,
+    EDXAPP_COMPONENTS,
+    edxapp_egress_rules,
+    edxapp_pod_selector,
 )
 
 # Shaped like the network stack's exports: only a VPC that hosts a cluster has
@@ -45,9 +50,9 @@ def _ip_blocks(
 
 
 @pulumi.runtime.test
-def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi.Output:
+def test_pods_reach_backing_services_and_no_other_private_address() -> pulumi.Output:
     """MariaDB, Redis and Atlas answer on their own ports; the rest is refused."""
-    rules = cms_celery_egress_rules(
+    rules = edxapp_egress_rules(
         "mitxonline",
         database_vpc=pulumi.Output.from_input(CLUSTER_VPC),
         cache_vpc=pulumi.Output.from_input(EDXAPP_VPC),
@@ -74,7 +79,7 @@ def test_workers_reach_backing_services_and_no_other_private_address() -> pulumi
 def test_mariadb_and_redis_can_share_the_edxapp_vpc() -> pulumi.Output:
     """Without move_db both live in the edxapp VPC, which has no pod subnets."""
     vpc = pulumi.Output.from_input(EDXAPP_VPC)
-    rules = cms_celery_egress_rules("xpro", database_vpc=vpc, cache_vpc=vpc)
+    rules = edxapp_egress_rules("xpro", database_vpc=vpc, cache_vpc=vpc)
 
     def check(resolved: list[dict[str, Any]]) -> None:
         assert _allowed_ports(resolved, "10.21.2.76") == {3306, 6379}
@@ -83,10 +88,10 @@ def test_mariadb_and_redis_can_share_the_edxapp_vpc() -> pulumi.Output:
     return pulumi.Output.all(*_ip_blocks(rules)).apply(check)
 
 
-def test_workers_reach_the_in_cluster_services_by_pod_label() -> None:
+def test_pods_reach_the_in_cluster_services_by_pod_label() -> None:
     """The labels are the ones each service's pods carry in the cluster."""
     vpc = pulumi.Output.from_input(EDXAPP_VPC)
-    rules = cms_celery_egress_rules("mitxonline", database_vpc=vpc, cache_vpc=vpc)
+    rules = edxapp_egress_rules("mitxonline", database_vpc=vpc, cache_vpc=vpc)
     services = [
         (peer.pod_selector.match_labels, [port.port for port in rule.ports])
         for rule in rules
@@ -101,3 +106,34 @@ def test_workers_reach_the_in_cluster_services_by_pod_label() -> None:
         ({"app.kubernetes.io/name": "alloy-receiver"}, 4318),
     ):
         assert (labels, [port]) in services
+
+
+def test_every_component_edxapp_sets_is_limited() -> None:
+    """A new worker's component label has to be added to the policy's list."""
+    source = Path(k8s_network_policies.__file__).with_name("k8s_resources.py")
+    components = set(
+        re.findall(r'"ol\.mit\.edu/component": "([^"]+)"', source.read_text())
+    )
+
+    assert "edxapp-lms-celery" in components
+    assert components <= set(EDXAPP_COMPONENTS)
+
+
+def test_selector_takes_edxapp_pods_and_leaves_their_neighbours() -> None:
+    """The labels are the ones pods carry in the edxapp namespaces."""
+    selector = edxapp_pod_selector()
+
+    def selected(service: str, component: str | None) -> bool:
+        labels = {"ol.mit.edu/service": service, "ol.mit.edu/component": component}
+        return all(
+            labels[key] == value for key, value in selector.match_labels.items()
+        ) and all(
+            labels[expression.key] in expression.values
+            for expression in selector.match_expressions
+        )
+
+    for component in ("webapp", "deploy-job", "scheduled-job", "edxapp-lms-celery"):
+        assert selected("openedx", component)
+    assert not selected("edx-notes", "webapp")
+    assert not selected("codejail", "api")
+    assert not selected("openedx", None)  # the Meilisearch key job
