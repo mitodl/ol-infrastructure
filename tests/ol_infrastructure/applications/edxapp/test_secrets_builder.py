@@ -364,3 +364,16 @@ class TestGetGeneralSecretsYaml:
         )
 
         assert lms_domain in yaml_output
+
+    def test_fernet_keys_render_as_json(self, mock_stack_info_mitxonline):
+        """More than one key has to reach edxapp as a list, not one string."""
+        yaml_output = get_general_secrets_yaml(
+            stack_info=mock_stack_info_mitxonline,
+            redis_hostname="redis.example.com",
+            lms_domain="mitxonline.example.com",
+        )
+
+        assert (
+            'FERNET_KEYS: {{ get .Secrets "fernet_keys" | toJson }}'
+            in yaml_output.splitlines()
+        )

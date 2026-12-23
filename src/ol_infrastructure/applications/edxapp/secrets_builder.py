@@ -37,7 +37,7 @@ def build_base_general_secrets_dict(
     # Base secrets shared across all deployments
     base_secrets: dict[str, Any] = {
         "CELERY_BROKER_PASSWORD": '{{ get .Secrets "redis_auth_token" }}',
-        "FERNET_KEYS": '{{ get .Secrets "fernet_keys" }}',
+        "FERNET_KEYS": '{{ get .Secrets "fernet_keys" | toJson }}',
         "redis_cache_config": {
             "BACKEND": "django_redis.cache.RedisCache",
             "LOCATION": f"rediss://default@{redis_hostname}:6379/0",
@@ -71,6 +71,9 @@ def build_base_general_secrets_dict(
         },
         "OPENAI_SECRET_KEY": '{{ get .Secrets "openai_api_key" }}',
         "OPENAI_API_KEY": '{{ get .Secrets "openai_api_key" }}',
+        # Without toJson, two salts reach edxapp as one salt holding both.
+        # mitx and mitx-staging have two, so adding it here would change the hashes
+        # edxapp gives retired usernames and emails there.
         "RETIRED_USER_SALTS": '{{ get .Secrets "user_retirement_salts" }}',
         "SENTRY_DSN": '{{ get .Secrets "sentry_dsn" }}',
         # ol_openedx_sentry sets user.id to an HMAC of the user pk under this key,
