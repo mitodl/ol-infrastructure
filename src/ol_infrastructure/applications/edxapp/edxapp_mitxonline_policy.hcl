@@ -45,3 +45,7 @@ path "secret-global/data/learn_ai" {
 path "secret-global/data/grafana" {
   capabilities = ["read"]
 }
+
+path "secret-mitxonline/+/mitxonline-registration-access-token" {
+  capabilities = ["read"]
+}

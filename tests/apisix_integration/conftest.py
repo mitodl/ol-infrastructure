@@ -70,6 +70,7 @@ plugins:
   - openid-connect
   - key-auth
   - consumer-restriction
+  - fault-injection
   - proxy-rewrite
 """
 

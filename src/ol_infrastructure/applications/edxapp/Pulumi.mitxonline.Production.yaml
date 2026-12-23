@@ -106,6 +106,9 @@ config:
   edxapp:worker_instance_type: "r7a.large"
   edxapp:backend_lms_domain: courses-backend.learn.mit.edu
   edxapp:backend_studio_domain: studio-backend.learn.mit.edu
+  edxapp:registration_token:
+    vault_path: mitxonline-production/mitxonline-registration-access-token
+    vault_key: value
   edxapp:backend_preview_domain: preview-backend.learn.mit.edu
   edxapp:enable_auto_language_selection: "true"
   edxapp:enable_azure_openai: "true"
