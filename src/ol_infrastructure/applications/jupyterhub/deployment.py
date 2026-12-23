@@ -38,6 +38,7 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResourcesConfig,
     OLVaultK8SSecret,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.jupyterhub_config import (
@@ -181,6 +182,8 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             f"{DEFAULT_POSTGRES_PORT}/{db_name_normalized}"
         },
         vaultauth=vault_k8s_resources.auth_name,
+        # The hub reads DATABASE_URL from its environment, which is fixed at pod start.
+        restart_targets=[OLVaultRestartTarget(kind="Deployment", name="hub")],
     )
     app_db_creds_dynamic_secret = OLVaultK8SSecret(
         f"{base_name}-app-db-creds-vaultdynamicsecret",

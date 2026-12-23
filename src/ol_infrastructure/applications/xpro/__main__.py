@@ -536,7 +536,7 @@ if k8s_deploy:
         resource_limits={"memory": "384Mi"},
     )
 
-    # Static secrets reach the app through env_from_secret_names, i.e. envFrom,
+    # Vault secrets reach the app through env_from_secret_names, i.e. envFrom,
     # so their values become pod environment variables that are fixed at pod
     # start. Re-rendering the Kubernetes Secret does not touch a running pod --
     # without these restart targets a credential change lands in the Secret and
