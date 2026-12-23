@@ -112,7 +112,7 @@ config:
   keycloak_realm:ol-data-platform-superset-client-secret:
     secure: v1:4qh//fUNc+wlk+ox:N5Nxl/If1twZje1phBkUy7UPIbSDg4H81vIALayT/5eXctMJwwyh212l97BgVYMQaDf6ULOuQx60WYJv6cXCXNwNLckCA8KcA05iJpYc1mOLm6ThfbHYaHAc5w0VKoR9t8xw2ET/
   keycloak_realm:ol-data-platform-openmetadata-client-secret:
-    secure: v1:U19XJ1SgglbFMWWn:HXqzyUdQhqOPDWROVnnB21BkPoNO4ac+xkRhEVpD4zTqb8hzwYckjgH1UbXtAIww
+    secure: v1:DhDR+gsFuUhYZv3Y:9MHqZWFtTEnSAjaRFHRkhkQGSJNnt2fqWXKDpok5YgTl5CIfadqg9BbyMFfMA4RgSjPAUG61w348hbKnDkYx8w==
   keycloak_realm:ol-data-platform-marimo-client-secret:
     secure: v1:nncOWceHsytLBmHj:sydY18byOM5y4iVcbUOH94ksbbrskruammuzG02xcaDZkJu8bFDBar6+E3u6PEP4OR6UYtX6/Tevlx7uqR+H2Q==
   keycloak_realm:ol-data-platform-marimo-app-client-secret:
@@ -200,7 +200,7 @@ config:
     - authentication_type: BEARER
       authentication_token:
         secure: v1:kDZRbqo76iCYpTGk:VVakUHhcGzUjZteFp/P7xAqRGTopj7TySAOCnoHIMJrCqFCFTc9/c6HJttaDlWdB22+UxfyuxCk=
-  keycloak_realm:openmetadata-clients-enabled: false
+  keycloak_realm:openmetadata-clients-enabled: true
   # The team groups the sync job created before Pulumi declared them, adopted
   # on the first apply. Safe to delete once that apply has run.
   keycloak_realm:openmetadata-team-group-ids:
