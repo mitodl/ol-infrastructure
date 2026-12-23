@@ -34,7 +34,10 @@ return function(conf, ctx)
     end
     local core = require("apisix.core")
 
-    local header = core.request.header(ctx, "X-Userinfo")
+    -- 0 lifts the 100-header limit of core.request.header. openid-connect adds its
+    -- header last, so a client could push it past the limit with padding. Not
+    -- $http_x_userinfo either: nginx also fills that from a client's X_Userinfo.
+    local header = text(ngx.req.get_headers(0)["X-Userinfo"])
     local decoded = header and ngx.decode_base64(header)
     local user = decoded and core.json.decode(decoded)
     if type(user) ~= "table" then

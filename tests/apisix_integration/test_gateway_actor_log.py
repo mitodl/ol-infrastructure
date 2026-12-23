@@ -235,6 +235,19 @@ def test_retried_request_succeeds_and_is_logged_once(gateway):
         assert actor["ids"] == f"connectionId={OBJECT_ID}"
 
 
+def test_extra_headers_cannot_hide_or_replace_the_user(gateway):
+    headers = {f"X-Pad-{i}": "1" for i in range(150)}
+    headers["X_Userinfo"] = FORGED["X-Userinfo"]
+
+    response = HTTP.request(
+        "POST", f"{gateway}/app/many-headers", headers=headers, timeout=10.0
+    )
+
+    assert response.status == 204
+    ((actor, _),) = _actor_lines("/app/many-headers")
+    assert (actor["user"], actor["sub"]) == ('jo"e\nx', "abc-123")
+
+
 def test_long_path_does_not_cut_the_entry(gateway):
     path = "/app/long" + "a" * 3000
     HTTP.request("POST", f"{gateway}{path}?x={'b' * 3000}", timeout=10.0)
