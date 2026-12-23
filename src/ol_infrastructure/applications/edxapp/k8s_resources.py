@@ -58,6 +58,7 @@ from ol_infrastructure.components.aws.eks import (
     cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.services.apisix import (
+    OLApisixPluginConfig,
     OLApisixRoute,
     OLApisixRouteConfig,
     OLApisixSharedPlugins,
@@ -2860,6 +2861,34 @@ def create_k8s_resources(  # noqa: C901
                 # retry a connection refused or reset by a pod that just died
                 # (OOMKill, crash, spot interruption) on another pod.
                 backend_resolve_granularity="endpoint",
+            ),
+            # The LMS mounts django-oauth-toolkit's application and token
+            # management pages here. Current edx-platform leaves them out by
+            # default, and the Production gateway logs show no client using
+            # them in the week before 2026-12-23. Applications can be managed
+            # in Django admin instead.
+            OLApisixRouteConfig(
+                route_name="lms-deny-oauth-management",
+                priority=20,
+                plugins=[
+                    OLApisixPluginConfig(
+                        name="fault-injection",
+                        config={
+                            "abort": {
+                                "http_status": 403,
+                                "body": "This page is disabled.\n",
+                            }
+                        },
+                    )
+                ],
+                shared_plugin_config_name=edxapp_shared_plugins.resource_name,
+                hosts=[
+                    edxapp_config.require("backend_lms_domain"),
+                    edxapp_config.require_object("domains")["lms"],
+                ],
+                paths=["/_o/applications*", "/_o/authorized_tokens*"],
+                backend_service_name=lms_webapp_deployment_name,
+                backend_service_port="http",
             ),
         ],
     )
