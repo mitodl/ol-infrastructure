@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import json
-from ipaddress import ip_network
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -23,6 +22,7 @@ from bridge.lib.magic_numbers import (
 from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets import sops as _bridge_sops
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.open_metadata.access_allowlist import checked_cidrs
 from ol_infrastructure.components.aws.database import OLAmazonDB, OLPostgresDBConfig
 from ol_infrastructure.components.aws.eks import (
     OLEKSGateway,
@@ -34,6 +34,7 @@ from ol_infrastructure.components.aws.eks import (
     cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
+from ol_infrastructure.components.services.traefik import OLTraefikMiddleware
 from ol_infrastructure.components.services.vault import (
     OLVaultDatabaseBackend,
     OLVaultK8SDynamicSecretConfig,
@@ -1723,15 +1724,6 @@ omjob_cleanup_cron_job = kubernetes.batch.v1.CronJob(
 )
 
 
-def _checked_cidrs(cidrs: list[str]) -> list[str]:
-    """Return the CIDRs, or fail without putting any of them in the deploy log."""
-    try:
-        return [str(ip_network(cidr)) for cidr in cidrs]
-    except ValueError:
-        msg = "open_metadata:admin_client_cidrs must be a JSON list of CIDRs"
-        raise ValueError(msg) from None
-
-
 # While restrict_access is set, only the admin addresses and the Concourse workers
 # that deploy substructure/open_metadata get past the gateway. That stack applies
 # the admin-only policies through this API, so they can't be in place before the
@@ -1748,15 +1740,11 @@ if open_metadata_config.get_bool("restrict_access"):
         ],
         instance_state_names=["running"],
     ).public_ips.apply(lambda ips: [f"{ip}/32" for ip in sorted(ips)])
-    access_allowlist = kubernetes.apiextensions.CustomResource(
+    access_allowlist = OLTraefikMiddleware(
         f"open-metadata-{stack_info.name}-access-allowlist",
-        api_version="traefik.io/v1alpha1",
-        kind="Middleware",
-        metadata=kubernetes.meta.v1.ObjectMetaArgs(
-            name="open-metadata-access-allowlist",
-            namespace=open_metadata_namespace,
-            labels=k8s_global_labels,
-        ),
+        middleware_name="open-metadata-access-allowlist",
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
         spec={
             "ipAllowList": {
                 "sourceRange": Output.all(
@@ -1764,20 +1752,11 @@ if open_metadata_config.get_bool("restrict_access"):
                     # home addresses, and this repository is public.
                     open_metadata_config.require_secret_object("admin_client_cidrs"),
                     concourse_worker_cidrs,
-                ).apply(lambda cidrs: [*_checked_cidrs(cidrs[0]), *cidrs[1]])
+                ).apply(lambda cidrs: [*checked_cidrs(cidrs[0]), *cidrs[1]])
             }
         },
     )
-    gateway_route_filters.append(
-        {
-            "type": "ExtensionRef",
-            "extensionRef": {
-                "group": "traefik.io",
-                "kind": "Middleware",
-                "name": access_allowlist.metadata["name"],
-            },
-        }
-    )
+    gateway_route_filters.append(access_allowlist.gateway_filter)
 
 gateway_config = OLEKSGatewayConfig(
     cert_issuer="letsencrypt-production",
