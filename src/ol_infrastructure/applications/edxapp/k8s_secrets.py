@@ -369,8 +369,6 @@ def create_k8s_secrets(
                     TRANSLATIONS_GITHUB_TOKEN: {{ get .Secrets "translations_github_token" }}
                     TRANSLATIONS_PROVIDERS:
                       default_provider: mistral
-                      deepl:
-                        api_key: {{ get .Secrets "deepl_api_key" }}
                       openai:
                         api_key: {{ get .Secrets "openai_api_key" }}
                         default_model: gpt-5.2

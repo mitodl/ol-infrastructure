@@ -143,9 +143,8 @@ class TestBuildBaseGeneralSecretsDict:
             lms_domain="mitxonline.example.com",
         )
 
-        # mitxonline should have github, deepl, canvas, and youtube
+        # mitxonline should have github, canvas, and youtube
         assert "GITHUB_ACCESS_TOKEN" in secrets
-        assert "DEEPL_API_KEY" in secrets
         assert "CANVAS_ACCESS_TOKEN" in secrets
         assert "YOUTUBE_API_KEY" in secrets
 
@@ -239,7 +238,6 @@ class TestApplyDeploymentSecretOverrides:
         result = _apply_deployment_secret_overrides("mitxonline", base)
 
         assert "GITHUB_ACCESS_TOKEN" in result
-        assert "DEEPL_API_KEY" in result
 
 
 class TestTemplateGeneration:
