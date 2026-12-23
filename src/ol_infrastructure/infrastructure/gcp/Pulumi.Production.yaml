@@ -236,6 +236,23 @@ config:
         api_targets:
         - service: generativelanguage.googleapis.com
       import_id: projects/32631020496/locations/global/keys/c221d64a-8015-43db-8e54-10c9d87f1dcd
+      # Course and static translation on mitxonline edxapp (gemini_api_key). Set
+      # protect: true once the edxapp SOPS secrets hold these key strings.
+    - key_name: edxapp-gemini-production
+      display_name: edxapp Gemini Production
+      restrictions:
+        api_targets:
+        - service: generativelanguage.googleapis.com
+    - key_name: edxapp-gemini-qa
+      display_name: edxapp Gemini QA
+      restrictions:
+        api_targets:
+        - service: generativelanguage.googleapis.com
+    - key_name: edxapp-gemini-ci
+      display_name: edxapp Gemini CI
+      restrictions:
+        api_targets:
+        - service: generativelanguage.googleapis.com
         # No identified consumer. Created 2025-12-30, restricted to both AI APIs.
     - key_name: translations-experimentation
       display_name: Translations Experimentation
