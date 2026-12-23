@@ -148,7 +148,7 @@ bedrock_monthly_budget = budgets.Budget(
             subscriber_email_addresses=[BUDGET_ALERT_EMAIL],
         ),
     ],
-    tags=aws_config.tags,
+    tags=aws_config.merged_tags({"Name": "Bedrock Monthly Budget"}),
 )
 
 ### GuardDuty findings to the notification topics
