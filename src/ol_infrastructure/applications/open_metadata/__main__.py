@@ -529,6 +529,34 @@ superset_connector_secret = OLVaultK8SSecret(
 )
 connector_secrets.append(superset_connector_secret)
 
+# The key Dagster's gateway route accepts from the dagster CronOMJob. Only that job
+# reads it, so like the Superset secret it stays out of the server's envFrom and has
+# no restart target. The dagster stack gives the same SOPS value to the consumer.
+if "dagster" in open_metadata_connector_secrets:
+    dagster_connector_secret = OLVaultK8SSecret(
+        f"open-metadata-{stack_info.name}-connector-dagster-secret",
+        OLVaultK8SStaticSecretConfig(
+            name="openmetadata-connector-dagster",
+            namespace=open_metadata_namespace,
+            dest_secret_labels=k8s_global_labels,
+            dest_secret_name="om-connector-dagster",  # noqa: S106  # pragma: allowlist secret
+            labels=k8s_global_labels,
+            mount="secret-openmetadata",
+            mount_type="kv-v2",
+            path="connectors",
+            templates={
+                "DAGSTER_GATEWAY_KEY": ('{{ index .Secrets "dagster" "gateway_key" }}'),
+            },
+            vaultauth=vault_k8s_resources.auth_name,
+        ),
+        opts=ResourceOptions(
+            delete_before_replace=True,
+            parent=vault_k8s_resources,
+            depends_on=[open_metadata_connector_vault_secret],
+        ),
+    )
+    connector_secrets.append(dagster_connector_secret)
+
 # Keycloak client and parent group for the team-keycloak-sync CronOMJob, which
 # mirrors OpenMetadata team membership into Keycloak groups. Written to Vault by
 # the keycloak substructure stack. Only that job reads it, so like the Superset

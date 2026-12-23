@@ -34,6 +34,9 @@ from pulumi_aws import get_caller_identity, iam
 
 from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets.sops import read_yaml_secrets
+from ol_infrastructure.applications.dagster.openmetadata_gateway import (
+    OPENMETADATA_GRAPHQL_PATH,
+)
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -992,6 +995,11 @@ _make_cronjob(
         _plain_env("OM_SERVER_URL", OM_SERVER_URL),
         _plain_env("DAGSTER_SERVICE_NAME", service_name_dagster),
         _plain_env("DAGSTER_EXTERNAL_URL", dagster_external_url),
+        _plain_env(
+            "DAGSTER_GRAPHQL_URL",
+            f"{dagster_external_url}{OPENMETADATA_GRAPHQL_PATH}",
+        ),
+        _secret_env("om-connector-dagster", "DAGSTER_GATEWAY_KEY"),
     ],
 )
 
