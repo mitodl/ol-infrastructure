@@ -785,14 +785,18 @@ class TestMisuseAlerts:
 
     def test_outside_use_filter(self):
         principal = "protoPayload.authenticationInfo.principalEmail"
+        target = "resource.labels.email_id"
         caller = "protoPayload.requestMetadata.callerIp"
         assert outside_use_filter(
             "proj", ["automation"], ["2001:db8::/56", "192.0.2.1/32"]
         ) == (
             '(log_id("cloudaudit.googleapis.com/data_access")'
             ' OR log_id("cloudaudit.googleapis.com/activity"))'
-            f' AND {principal}=~"@proj\\.iam\\.gserviceaccount\\.com$"'
-            f' AND {principal}!="automation@proj.iam.gserviceaccount.com"'
+            f' AND (({principal}=~"@proj\\.iam\\.gserviceaccount\\.com$"'
+            f' AND {principal}!="automation@proj.iam.gserviceaccount.com")'
+            ' OR (protoPayload.serviceName="iamcredentials.googleapis.com"'
+            f' AND {target}=~"@proj\\.iam\\.gserviceaccount\\.com$"'
+            f' AND {target}!="automation@proj.iam.gserviceaccount.com"))'
             f' AND ({caller}=~"^[0-9]+\\." OR {caller}:":")'
             f' AND NOT (ip_in_net({caller}, "192.0.2.1/32")'
             f' OR ip_in_net({caller}, "2001:db8::/56"))'

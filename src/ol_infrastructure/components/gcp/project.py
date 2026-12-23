@@ -443,14 +443,20 @@ class OLGCPProjectConfig(GCPBase):
         return self
 
 
-def workload_account_filter(project_id: str, exempt_accounts: Sequence[str]) -> str:
-    """Match audit log entries made as one of the project's service accounts."""
-    principal = "protoPayload.authenticationInfo.principalEmail"
+def workload_account_filter(
+    project_id: str,
+    exempt_accounts: Sequence[str],
+    field: str = "protoPayload.authenticationInfo.principalEmail",
+) -> str:
+    """Match audit log entries where ``field`` is one of the project's accounts.
+
+    The default field is the account that made the call.
+    """
     domain = f"@{project_id}.iam.gserviceaccount.com"
     return " AND ".join(
         [
-            f'{principal}=~"{re.escape(domain)}$"',
-            *(f'{principal}!="{account}{domain}"' for account in exempt_accounts),
+            f'{field}=~"{re.escape(domain)}$"',
+            *(f'{field}!="{account}{domain}"' for account in exempt_accounts),
         ]
     )
 
@@ -459,6 +465,10 @@ def outside_use_filter(
     project_id: str, exempt_accounts: Sequence[str], trusted_ranges: Sequence[str]
 ) -> str:
     """Match a service account's token being minted or used outside our network.
+
+    A federated workload's mint is logged as made by the account it becomes. A
+    user's, or another account's, is logged as made by them, with the account the
+    token is for only in ``resource.labels.email_id``.
 
     Google logs its own infrastructure's calls with a word such as ``private`` in
     place of an address. ``ip_in_net`` is false for those, so only entries with an
@@ -473,10 +483,16 @@ def outside_use_filter(
     trusted = " OR ".join(
         f'ip_in_net({caller}, "{cidr}")' for cidr in sorted(trusted_ranges)
     )
+    used_by = workload_account_filter(project_id, exempt_accounts)
+    minted_for = workload_account_filter(
+        project_id, exempt_accounts, "resource.labels.email_id"
+    )
     return (
         '(log_id("cloudaudit.googleapis.com/data_access")'
         ' OR log_id("cloudaudit.googleapis.com/activity"))'
-        f" AND {workload_account_filter(project_id, exempt_accounts)}"
+        f" AND (({used_by})"
+        ' OR (protoPayload.serviceName="iamcredentials.googleapis.com"'
+        f" AND {minted_for}))"
         f' AND ({caller}=~"^[0-9]+\\." OR {caller}:":") AND NOT ({trusted})'
     )
 
