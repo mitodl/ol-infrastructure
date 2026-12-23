@@ -94,6 +94,23 @@ def test_it_manages_only_the_users_it_creates(mocks):
     assert group.inputs["scopes"] == ["manage-members", "manage-membership"]
 
 
+def test_the_group_keeps_attributes_keycloak_adds(monkeypatch, request):
+    """Production's SCIM extension stamps meta.created, which Pulumi must not remove."""
+    options = {}
+    create_group = keycloak.Group
+
+    def recording_group(resource_name, /, *, opts, **kwargs):
+        options[resource_name] = opts
+        return create_group(resource_name, opts=opts, **kwargs)
+
+    # Mocks don't record ignore_changes, so read it off the constructor call.
+    monkeypatch.setattr(keycloak, "Group", recording_group)
+    request.getfixturevalue("mocks")
+
+    group_options = options["ol-access-forge-onboarded-users-group"]
+    assert group_options.ignore_changes == ["attributes"]
+
+
 def test_invites_are_limited_to_the_given_organizations(mocks):
     """The organization permission names the organizations it covers."""
     permission = _named(mocks, "ol-access-forge-organizations-permission")
