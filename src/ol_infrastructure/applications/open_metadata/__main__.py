@@ -949,6 +949,33 @@ om_auth_config_init_container = {
     },
 }
 
+# The server records who logged in, and who created, changed or deleted an entity, in
+# its database and in logs/audit.log. conf/openmetadata.yaml keeps those lines out of
+# the console, so this sidecar prints the file for Loki. 2.1.2 records nothing for a
+# generated bot token or an automation workflow. For those, the request log shows the
+# call and the address, but not the user.
+_om_logs_volume_name = "openmetadata-logs"
+_om_logs_path = "/opt/openmetadata/logs"
+om_audit_log_sidecar = {
+    "name": "audit-log",
+    "image": f"docker.getcollate.io/openmetadata/server:{OPEN_METADATA_VERSION}",
+    "command": ["tail", "-n", "+1", "-F", f"{_om_logs_path}/audit.log"],
+    "volumeMounts": [
+        {"name": _om_logs_volume_name, "mountPath": _om_logs_path, "readOnly": True}
+    ],
+    "resources": {
+        "requests": {"cpu": "10m", "memory": "16Mi"},
+        "limits": {"memory": "64Mi"},
+    },
+    "securityContext": {
+        # The image's own user, which the server runs as.
+        "runAsUser": 65532,
+        "runAsGroup": 65532,
+        "runAsNonRoot": True,
+        "allowPrivilegeEscalation": False,
+    },
+}
+
 # The RSA key the server signs its own JWTs with: bot tokens, PATs and login
 # sessions. Without keysSecret the chart uses the keypair bundled in the image,
 # which every OpenMetadata install shares, so a token minted by any of them
@@ -1295,6 +1322,11 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # needed, just the region and the IAM-auth flag below.
             # LOG_FORMAT=json enables JSON-structured Dropwizard server logs.
             "extraInitContainers": [om_auth_config_init_container],
+            "extraVolumes": [{"name": _om_logs_volume_name, "emptyDir": {}}],
+            "extraVolumeMounts": [
+                {"name": _om_logs_volume_name, "mountPath": _om_logs_path}
+            ],
+            "sidecars": [om_audit_log_sidecar],
             "extraEnvs": [
                 {
                     "name": "SEMANTIC_SEARCH_ENABLED",
