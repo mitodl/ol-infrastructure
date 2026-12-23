@@ -4,6 +4,7 @@
 as it stood on main at dd285f077, before the variables were described as data.
 It proves the description reproduces that file; a difference here is a change
 to what deployed stacks get, so regenerate the fixture only on purpose.
+Since then RECAPTCHA_* was removed on purpose (mitodl/mitxonline#4402).
 Every secret's ``restart_targets`` were added on purpose afterwards, so a rotated
 value rolls the Deployments that read it.
 """
