@@ -32,12 +32,15 @@ def create_openmetadata_provisioner_resources(
     keycloak_provider: keycloak.Provider,
     keycloak_url: str,
     realm: keycloak.Realm,
+    *,
+    enabled: bool,
 ) -> None:
     """Declare the provisioner client and its Vault secret.
 
     :param keycloak_provider: Provider for the Keycloak instance.
     :param keycloak_url: Base URL of the Keycloak instance.
     :param realm: The ``ol-data-platform`` realm.
+    :param enabled: Whether the client may authenticate.
     """
     resource_options = ResourceOptions(provider=keycloak_provider)
 
@@ -46,7 +49,7 @@ def create_openmetadata_provisioner_resources(
         name="ol-data-platform-openmetadata-provisioner-client",
         realm_id=realm.id,
         client_id=OPENMETADATA_PROVISIONER_CLIENT_ID,
-        enabled=True,
+        enabled=enabled,
         access_type="CONFIDENTIAL",
         service_accounts_enabled=True,
         standard_flow_enabled=False,

@@ -13,7 +13,7 @@ Services account and one user-assigned managed identity:
 | mit-learn | `ol-openai-mitlearn-{env}` | `system:serviceaccount:mitlearn:mitlearn-app` |
 | learn-ai | `ol-openai-learn-ai-{env}` | `system:serviceaccount:learn-ai:learn-ai-admin` |
 | edxapp / mitxonline | `ol-openai-mitxonline-{env}` | `system:serviceaccount:mitxonline-openedx:mitxonline-edxapp-vault` |
-| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-user-code` |
+| Dagster `ml` code location | `ol-openai-dagster-ml-{env}` | `system:serviceaccount:dagster:dagster-ml` |
 
 Each account gets a deployment of `gpt-4o`, `gpt-5-mini`, `gpt-5.2`, `gpt-5.4`,
 `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4-pro`, `gpt-6-luna`, and `gpt-6-sol`. `gpt-5-mini` stands in for
@@ -128,7 +128,8 @@ Capacity (`azure_openai:model_capacity`, in thousands of tokens per minute) defa
 stack raises at preview otherwise, because a default that asks for capacity nobody
 confirmed turns a bootstrap into a partial deploy: the account and identity create, then
 `Deployment` creation fails on quota. Production is set to 1000 (1M TPM per deployment),
-except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000.
+except `gpt-5.4-pro` at 300, because its pool is too small for four deployments of 1000,
+and learn-ai's `gpt-6-sol` at 3000, for the tutor's problem-set prompts.
 
 The `ol-engineering` subscription's `GlobalStandard` limits in capacity units (1 unit =
 1K TPM):
@@ -156,8 +157,11 @@ embedder sends.
 Check current usage against them with `az cognitiveservices usage list -l eastus`.
 
 `Microsoft-Decision-1.1` draws on `AIServices.GlobalStandard.Microsoft-Decision-1.1`,
-limit 10200 (2026-11-25), and Microsoft does not document its capacity unit. Production
-sets it to 5000 through `model_capacities`, for each of learn-ai and mitlearn.
+limit 10200 (2026-11-25). Microsoft does not document its capacity unit, but a
+deployment's `rateLimits` show 1 unit as 1 request and 1K tokens per minute, so the
+default of 5 allows 5 requests a minute. Production sets it to 4500 through
+`model_capacities`, and QA to 400 through `consumer_model_capacities`, for each of learn-ai and mitlearn.
+
 
 Quota is pooled **per model and version, per deployment type** — not one pool shared by
 all models. These are `GlobalStandard` deployments, and [Microsoft's
@@ -195,9 +199,10 @@ To add a model:
    ```
 
 2. Check its quota pool. Each pool is subscription-wide and separate per model, so sum
-   every deployment of the new model: Production's `model_capacity` (or its
-   `model_capacities` override) times four consumers, plus 5 per deployment in CI and QA.
-   That sum has to fit in `limit` minus `current`, since anything else in the
+   every deployment of the new model across CI, QA and Production. Each deployment's
+   capacity is the first one its stack sets: `consumer_model_capacities[consumer][model]`,
+   then `model_capacities[model]`, then `model_capacity` (5 when unset outside
+   Production). That sum has to fit in `limit` minus `current`, since anything else in the
    subscription already deployed on the model draws from the same pool.
 
    ```shell

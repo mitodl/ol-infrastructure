@@ -239,12 +239,15 @@ def create_meilisearch_resources(
     stack_info: StackInfo,
     namespace: str,
     k8s_global_labels: dict[str, str],
+    priority_class: kubernetes.scheduling.v1.PriorityClass,
 ) -> kubernetes.helm.v3.Release | None:
     """Create Meilisearch Helm release if enabled in configuration.
 
     Args:
         stack_info: Stack information with environment details
         namespace: Kubernetes namespace where Meilisearch will be deployed
+        priority_class: The class that lets the pinned Meilisearch pod preempt
+            unpinned pods on the core nodegroup
 
     Returns:
         Meilisearch Helm release resource, or None if not enabled
@@ -318,6 +321,48 @@ def create_meilisearch_resources(
         },
     )
 
+    # The CI clusters run no metrics collector, so there is nothing to scrape it.
+    scrape_metrics = stack_info.env_suffix != "ci"
+    if scrape_metrics:
+        # Alloy resolves the ServiceMonitor's bearer token itself, and its
+        # cluster-wide role has no access to Secrets (substructure/aws/eks/grafana.py).
+        scrape_role = kubernetes.rbac.v1.Role(
+            f"ol-{stack_info.env_prefix}-edxapp-meilisearch-scrape-role-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name="meilisearch-metrics-scrape",
+                namespace=namespace,
+                labels=k8s_global_labels,
+            ),
+            rules=[
+                kubernetes.rbac.v1.PolicyRuleArgs(
+                    api_groups=[""],
+                    resources=["secrets"],
+                    resource_names=[master_key_secret_name],
+                    verbs=["get"],
+                )
+            ],
+        )
+        kubernetes.rbac.v1.RoleBinding(
+            f"ol-{stack_info.env_prefix}-edxapp-meilisearch-scrape-role-binding-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name="meilisearch-metrics-scrape",
+                namespace=namespace,
+                labels=k8s_global_labels,
+            ),
+            role_ref=kubernetes.rbac.v1.RoleRefArgs(
+                api_group="rbac.authorization.k8s.io",
+                kind="Role",
+                name=scrape_role.metadata.name,
+            ),
+            subjects=[
+                kubernetes.rbac.v1.SubjectArgs(
+                    kind="ServiceAccount",
+                    name="grafana-k8s-monitoring-alloy-metrics",
+                    namespace="grafana",
+                )
+            ],
+        )
+
     meilisearch_values: dict[str, Any] = {
         "auth": {
             "existingMasterKeySecret": master_key_secret_name,
@@ -362,10 +407,9 @@ def create_meilisearch_resources(
             ).hexdigest(),
         },
         # Enabling this also sets MEILI_EXPERIMENTAL_ENABLE_METRICS in the chart's
-        # ConfigMap. /metrics needs a key, hence the Secret above. The CI clusters
-        # run no metrics collector, so there is nothing to scrape it there.
+        # ConfigMap. /metrics needs a key, hence the Secret above.
         "serviceMonitor": {
-            "enabled": stack_info.env_suffix != "ci",
+            "enabled": scrape_metrics,
             # Same discovery label as the dagster and clickhouse ServiceMonitors
             "additionalLabels": {"release": "prometheus"},
         },
@@ -386,15 +430,17 @@ def create_meilisearch_resources(
         "nodeSelector": {
             "ol.mit.edu/core_node": "true",
         },
+        "priorityClassName": priority_class.metadata.name,
     }
 
     # Meilisearch sizes its indexing buffer at two thirds of the machine's total
     # memory, measured with the sysinfo crate, which reads the host's
-    # /proc/meminfo and not the cgroup limit. On the m8i-flex.4xlarge core nodes
-    # that means it budgets ~40Gi inside whatever memory_limit we set, so it
-    # never flushes early and leaves the cgroup to reclaim instead. Pin it so
-    # the budget and the limit agree. Only emitted when configured, so the
-    # stacks that have not been sized for it render unchanged.
+    # /proc/meminfo and not the cgroup limit. On a 64Gi core node (m8i-flex.4xlarge)
+    # that means it budgets ~40Gi inside whatever memory_limit we set, ~85Gi on a
+    # 128Gi one (r8i-flex.4xlarge), so it never flushes early and leaves the
+    # cgroup to reclaim instead. Pin it so the budget and the limit agree. Only
+    # emitted when configured, so the stacks that have not been sized for it
+    # render unchanged.
     if max_indexing_memory := meilisearch_config.get("max_indexing_memory"):
         meilisearch_values["environment"]["MEILI_MAX_INDEXING_MEMORY"] = (
             max_indexing_memory

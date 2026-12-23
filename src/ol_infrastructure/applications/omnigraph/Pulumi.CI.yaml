@@ -21,6 +21,7 @@ config:
     # graph nobody queries.
   - https://github.com/mitodl/ol-infrastructure
   - https://github.com/mitodl/mit-learn
+  - https://github.com/mitodl/learn-frontend
   - https://github.com/mitodl/mitxonline
   - https://github.com/mitodl/ol-data-platform
   - https://github.com/mitodl/agent-kit
@@ -47,8 +48,8 @@ config:
     # packages that mit-learn, learn-ai and ocw-hugo-themes already import;
     # ocw-hugo-projects is the repo anchor ocw_studio declares (the deploy
     # edge needs agent-kit #639); micromasters is deployed from
-    # applications/micromasters. The other six add graphs but no bridge edges
-    # yet: ol-keycloak and keycloak-scim are Java, which witan-code does not
+    # applications/micromasters. The other five add graphs but no bridge edges
+    # yet: ol-keycloak is Java, which witan-code does not
     # parse; ol-keycloakify's package is not @mitodl; and
     # open-learning-ai-tutor, mitx-grading-library and django-aqueduct import
     # outside the mitol.* namespace the package extractor reads. edx-platform
@@ -63,7 +64,6 @@ config:
   - https://github.com/mitodl/django-aqueduct
   - https://github.com/mitodl/ol-keycloak
   - https://github.com/mitodl/ol-keycloakify
-  - https://github.com/mitodl/keycloak-scim
   # Setting this is what turns actor-token sync on: the bootstrap Job and the
   # hourly CronJob take ownership of secret-operations/witan/actor-tokens,
   # which Pulumi otherwise writes directly. Safe to set only because the
@@ -102,10 +102,9 @@ config:
   omnigraph:internal_schema_version: 20
   # The nightly cleanup keeps each branch's head commit (`--keep 1`) instead of
   # 2 days of commits, so its plan reads the head instead of every older
-  # commit manifest. CI goes first; QA and Production stay on the age until a
-  # QA cleanup is measured. Removing it refuses cleanup's sweep for about 2
-  # nights, and raising it can refuse indefinitely on a quiet branch. Read
-  # maintenance.py below DEFAULT_CLEANUP_OLDER_THAN before changing it.
+  # commit manifest. QA does the same; Production schedules no cleanup until
+  # QA's is measured. Read maintenance.py below DEFAULT_CLEANUP_OLDER_THAN
+  # before changing it.
   omnigraph:cleanup_keep: 1
 secretsprovider: awskms://alias/infrastructure-secrets-ci
 encryptedkey: AQICAHhMkpkBpCvmFjhyfy75ENALRrbg42uOs9cUsFNLXqPnagHdMkilOMMReBzl5ZFVAxo4AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMp4JVj0Zbv48c45+qAgEQgDt/KPJs42c+WEXeS2IPS6gVYHOCM2L51SVYdqGNpSII1XjPkxQgj6ypYwhz6wdA7GrvJjK9P89/US3Nww==

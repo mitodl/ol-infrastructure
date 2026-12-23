@@ -6,7 +6,7 @@ This module defines functions to create Kubernetes secrets required by the xPro
 application by fetching data from various Vault secret backends (static KV and dynamic).
 """
 
-from typing import Any
+from typing import Any, Literal
 
 import pulumi_kubernetes as kubernetes
 from pulumi import ResourceOptions
@@ -33,7 +33,7 @@ def _create_static_secret(
     path: str,
     templates: dict[str, str],
     vaultauth: str,
-    mount_type: str = "kv-v1",
+    mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     restart_targets: list[OLVaultRestartTarget] | None = None,
     opts: ResourceOptions | None = None,
 ) -> tuple[str, OLVaultK8SSecret]:
@@ -92,6 +92,7 @@ def _create_dynamic_secret(
     templates: dict[str, str],
     vaultauth: str,
     opts: ResourceOptions | None = None,
+    restart_targets: list[OLVaultRestartTarget] | None = None,
 ) -> tuple[str, OLVaultK8SSecret]:
     """
     Create an OLVaultK8SSecret resource for a dynamic Vault secret.
@@ -106,6 +107,8 @@ def _create_dynamic_secret(
         templates: Dictionary defining how Vault data maps to Kubernetes secret keys.
         vaultauth: Name of the Vault Kubernetes auth backend role.
         opts: Optional Pulumi resource options.
+        restart_targets: Deployments to rolling-restart when Vault issues new
+            credentials.
 
     Returns:
         A tuple containing the generated Kubernetes secret name and the resource object.
@@ -125,6 +128,7 @@ def _create_dynamic_secret(
             exclude_raw=True,
             templates=templates,
             vaultauth=vaultauth,
+            restart_targets=restart_targets,
         ),
         opts=opts,
     )
@@ -157,7 +161,7 @@ def create_xpro_k8s_secrets(
         rds_endpoint: The endpoint address of the RDS instance.
         redis_password: The password for the Redis cluster.
         redis_cache: The Redis cache resource for connection details.
-        restart_targets: Deployments to rolling-restart when a static secret's
+        restart_targets: Deployments to rolling-restart when a Vault secret's
             contents change. These secrets are consumed via
             ``env_from_secret_names``, so their values become pod environment
             variables fixed at pod start; without this, a credential change
@@ -186,6 +190,7 @@ def create_xpro_k8s_secrets(
             "AWS_SECRET_ACCESS_KEY": '{{ get .Secrets "secret_key" }}',
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(aws_secret_name)
     secret_resources.append(aws_secret)
@@ -202,6 +207,7 @@ def create_xpro_k8s_secrets(
             "DATABASE_URL": f'postgres://{{{{ get .Secrets "username" }}}}:{{{{ get .Secrets "password" }}}}@{rds_endpoint}/xpro'
         },
         vaultauth=vaultauth,
+        restart_targets=restart_targets,
     )
     secret_names.append(db_secret_name)
     secret_resources.append(db_secret)

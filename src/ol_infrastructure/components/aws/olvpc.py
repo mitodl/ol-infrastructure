@@ -39,7 +39,7 @@ from ol_infrastructure.lib.aws.ec2_helper import (
 )
 from ol_infrastructure.lib.ol_types import AWSBase
 
-MIN_SUBNETS = PositiveInt(3)
+MIN_SUBNETS = 3
 MAX_NET_PREFIX = (
     21  # A CIDR block of prefix length 21 allows for up to 8 /24 subnet blocks
 )

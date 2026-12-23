@@ -49,8 +49,18 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
-from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
+from ol_infrastructure.lib import k8s_egress
+from ol_infrastructure.lib.apisix_gateway import (
+    GATEWAY_NAMESPACE,
+    GATEWAY_POD_LABELS,
+)
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
+from ol_infrastructure.lib.jupyterhub_config import (
+    get_authenticator_config,
+    proxy_ingress_from_gateway,
+)
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 from ol_infrastructure.lib.starrocks import fe_host_alias
 from ol_infrastructure.lib.vault import postgres_role_statements
@@ -97,6 +107,10 @@ NOTEBOOK_PUBLISHER_ACCESS_SCOPE = (
 # APISIX otherwise cuts the request at nginx's 60s proxy_read_timeout and the
 # caller gets a 504 while the publish carries on.
 _HUB_READ_TIMEOUT = "420s"
+STARROCKS_FE_QUERY_PORT = 9030
+# What the gateway Service's port 443 forwards to. A NetworkPolicy matches the
+# pod's port, not the Service's.
+GATEWAY_HTTPS_CONTAINER_PORT = 9443
 # z2jh's Service in front of the hub's proxy.
 _HUB_PROXY_SERVICE = "proxy-public"
 
@@ -294,6 +308,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
     stack_info: StackInfo,
     domain_name: str,
     starrocks_stack: StackReference,
+    open_metadata_stack: StackReference,
     namespace: str,
     vault_config: Config,
     db_config: OLPostgresDBConfig,
@@ -389,8 +404,23 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         # edit_model falls back to chat_model, so one key covers both.
         "ai": {
             "models": {"chat_model": bedrock_model, "custom_models": [bedrock_model]}
-        }
+        },
+        # OpenMetadata's read-only tools in the assistant's chat, as the user.
+        # marimo can only send an HTTP server fixed headers, so the image's
+        # ol-notebook sits in between and reads the user's current token from
+        # the hub on each request. It takes its URL from OPENMETADATA_MCP_URL.
+        "mcp": {
+            "mcpServers": {
+                "openmetadata": {
+                    "command": "ol-notebook",
+                    "args": ["openmetadata-mcp"],
+                }
+            }
+        },
     }
+    openmetadata_mcp_url = open_metadata_stack.require_output("open_metadata").apply(
+        lambda open_metadata: f"{open_metadata['api_url'].removesuffix('/api')}/mcp"
+    )
 
     # Vault Policy
     vault_policy = vault.Policy(
@@ -461,6 +491,11 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
     )
 
+    # The hub reads the three secrets below into env vars at start-up. "hub" is the
+    # name the JupyterHub chart gives its Deployment. User servers keep running
+    # while it restarts.
+    hub_restart_targets = [OLVaultRestartTarget(kind="Deployment", name="hub")]
+
     # VaultStaticSecret: syncs ol-marimo-client OIDC credentials into the namespace
     # so the hub pod can read OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET from env vars.
     oidc_secret_name = "jupyterhub-data-oidc-secret"  # noqa: S105  # pragma: allowlist secret
@@ -478,11 +513,13 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             name=f"{base_name}-oidc-secret",
             namespace=namespace,
             path="sso/marimo",
-            refresh_after="1h",
+            # Logins fail from a client secret rotation until the hub has the new one.
+            refresh_after="1m",
             templates={
                 "OAUTH_CLIENT_ID": '{{ get .Secrets "client_id" }}',
                 "OAUTH_CLIENT_SECRET": '{{ get .Secrets "client_secret" }}',  # pragma: allowlist secret  # noqa: E501
             },
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
@@ -506,6 +543,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             namespace=namespace,
             path="jupyterhub-data/crypt-key",
             refresh_after="24h",
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=[vault_k8s_resources]),
@@ -546,6 +584,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     f"{DEFAULT_POSTGRES_PORT}/{db_config.db_name}"
                 )
             },
+            restart_targets=hub_restart_targets,
             vaultauth=vault_k8s_resources.auth_name,
         ),
         opts=ResourceOptions(depends_on=app_vault_backend),
@@ -684,9 +723,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
             name=service_account_name,
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={
-                "eks.amazonaws.com/role-arn": service_trust_role.role.arn,
-            },
+            annotations=irsa_service_account_annotations(service_trust_role.role.arn),
         ),
         automount_service_account_token=False,
     )
@@ -732,9 +769,10 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                         "type": "ClusterIP",
                     },
                     "chp": {
+                        "networkPolicy": proxy_ingress_from_gateway(),
                         "resources": {
-                            "requests": {"cpu": "100m", "memory": "64Mi"},
-                            "limits": {"memory": "64Mi"},
+                            "requests": {"cpu": "100m", "memory": "100Mi"},
+                            "limits": {"memory": "100Mi"},
                         },
                         "pdb": {"enabled": True},
                     },
@@ -914,7 +952,29 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # who deleted it.
                     "defaultUrl": "/lab/tree/notebooks/getting_started.py",
                     "startTimeout": 300,
-                    "networkPolicy": {"enabled": False},
+                    # The chart lets a server connect to the hub, the proxy and
+                    # DNS. Its nonPrivateIPs rule would add every port on every
+                    # public address, so it is off and HTTPS is admitted here.
+                    # Clone over HTTPS, not SSH. Notebooks also need the two in-cluster
+                    # Services aliased in hostAliases below. The gateway carries
+                    # the hub API and the notebook publisher.
+                    "networkPolicy": {
+                        "enabled": True,
+                        "egressAllowRules": {"nonPrivateIPs": False},
+                        "egress": [
+                            k8s_egress.public_https_rule(),
+                            k8s_egress.pods_rule(
+                                {"app.kubernetes.io/component": "fe"},
+                                [STARROCKS_FE_QUERY_PORT],
+                                namespace="starrocks",
+                            ),
+                            k8s_egress.pods_rule(
+                                GATEWAY_POD_LABELS,
+                                [GATEWAY_HTTPS_CONTAINER_PORT],
+                                namespace=GATEWAY_NAMESPACE,
+                            ),
+                        ],
+                    },
                     # Keep the notebook templates current in the user's home:
                     # getting_started.py (minimal starting point), demo.py (full
                     # tour) and README.md. Copying the whole directory means a
@@ -931,7 +991,8 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                     # `|| true` guards the container: a postStart hook that exits
                     # non-zero kills it.
                     #
-                    # It then fills in the Bedrock assistant defaults for any key
+                    # It then fills in the assistant defaults (the Bedrock model
+                    # and the OpenMetadata MCP server) for any key
                     # the user hasn't set (see marimo_ai_defaults.py), and the
                     # git identity (see _GIT_IDENTITY_SEED_COMMAND).
                     "lifecycleHooks": {
@@ -1014,6 +1075,7 @@ def provision_jupyterhub_data_deployment(  # noqa: PLR0913
                         **trino_env,
                         "STARROCKS_HOST": starrocks_tls_server_name,
                         "STARROCKS_CATALOG": catalog_name(stack_info.env_suffix),
+                        "OPENMETADATA_MCP_URL": openmetadata_mcp_url,
                         "JUPYTERHUB_SINGLEUSER_APP": (
                             "jupyter_server.serverapp.ServerApp"
                         ),

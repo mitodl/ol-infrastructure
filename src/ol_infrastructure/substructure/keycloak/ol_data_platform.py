@@ -6,7 +6,11 @@ from collections.abc import Callable
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
+from pulumi_aws import iam
 
+from ol_infrastructure.substructure.keycloak.access_forge import (
+    create_access_forge_client,
+)
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
     MANAGED_CLIENT_ARGS,
@@ -19,6 +23,11 @@ from ol_infrastructure.substructure.keycloak.org_flows import (
 )
 from ol_infrastructure.substructure.keycloak.passkey_flow import (
     create_passkey_browser_flow,
+)
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
+from ol_infrastructure.substructure.keycloak.ses_smtp import (
+    SES_SMTP_HOST,
+    STAFF_REALM_SENDER,
 )
 
 # StarRocks forwards the user's ID token to the Iceberg REST catalog under
@@ -141,6 +150,62 @@ def _starrocks_role_keys_mapper(
     )
 
 
+def _openmetadata_roles_mapper(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    opts: ResourceOptions,
+    *,
+    add_to_userinfo: bool,
+) -> keycloak.openid.UserClientRoleProtocolMapper:
+    """Add the user's ol-open_metadata-client roles to the client's tokens."""
+    return keycloak.openid.UserClientRoleProtocolMapper(
+        f"{resource_prefix}-openmetadata-roles-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-roles",
+        claim_name="roles",
+        claim_value_type="String",
+        client_id_for_role_mappings="ol-open_metadata-client",
+        multivalued=True,
+        add_to_id_token=True,
+        add_to_access_token=True,
+        add_to_userinfo=add_to_userinfo,
+        opts=opts,
+    )
+
+
+def _openmetadata_api_mappers(
+    resource_prefix: str,
+    realm_id: Output[str],
+    client_id: Output[str],
+    audience: Output[str],
+    opts: ResourceOptions,
+) -> None:
+    """Let the client's ID token be used on OpenMetadata's API as the user.
+
+    OpenMetadata takes a Keycloak token only if its audience names
+    ol-open_metadata-client, and reads the user's roles from its `roles` claim,
+    taking a missing claim as no roles. So no token should have the audience
+    without the claim. Only the ID token gets the audience here, but the claim
+    goes in both: Keycloak's default `roles` scope already puts the audience in
+    the access token of anyone with an ol-open_metadata-client role.
+    """
+    roles_mapper = _openmetadata_roles_mapper(
+        resource_prefix, realm_id, client_id, opts, add_to_userinfo=False
+    )
+    keycloak.openid.AudienceProtocolMapper(
+        f"{resource_prefix}-openmetadata-audience-mapper",
+        realm_id=realm_id,
+        client_id=client_id,
+        name="openmetadata-audience",
+        included_client_audience=audience,
+        add_to_id_token=True,
+        add_to_access_token=False,
+        opts=opts.merge(ResourceOptions(depends_on=[roles_mapper])),
+    )
+
+
 def _gravitino_audience_mapper(
     resource_prefix: str,
     realm_id: Output[str],
@@ -174,12 +239,12 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     keycloak_url: str,
     env_name: str,
     stack_info,
-    mit_email_password: str,
-    mit_email_username: str,
-    mit_email_host: str,
+    ses_smtp_key: iam.AccessKey,
     mit_touchstone_cert: str,
     session_secret_for: Callable[[str], str],
     fetch_realm_public_key_partial,
+    *,
+    openmetadata_clients_enabled: bool,
 ):
     """Create the OL Data Platform realm and all of its resources."""
     resource_options = ResourceOptions(provider=keycloak_provider)
@@ -244,12 +309,12 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ),
         smtp_server=keycloak.RealmSmtpServerArgs(
             auth=keycloak.RealmSmtpServerAuthArgs(
-                password=mit_email_password,
-                username=mit_email_username,
+                password=ses_smtp_key.ses_smtp_password_v4,
+                username=ses_smtp_key.id,
             ),
-            from_="odl-devops@mit.edu",
+            from_=STAFF_REALM_SENDER,
             from_display_name="Identity - OL Data",
-            host=mit_email_host,
+            host=SES_SMTP_HOST,
             port="587",
             reply_to="odl-devops@mit.edu",
             reply_to_display_name="Identity - OL Data",
@@ -258,26 +323,28 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ssl_required="external",
         offline_session_idle_timeout="168h",
         organizations_enabled=True,
+        # Fine-grained admin permissions v2, which openmetadata_team_sync.py
+        # uses to grant its service account membership of named groups only.
+        # Keycloak 26.8.3 still tests realm-management roles before any
+        # permission, with two exceptions: mapping a realm-management role then
+        # needs realm-admin (RolePermissionsV2.canMapRealmAdminRole), and
+        # listing clients no longer filters by view-clients
+        # (ClientsResource.getClientModels).
+        admin_permissions_enabled=True,
         sso_session_idle_timeout="2h",
         sso_session_max_lifespan="24h",
         opts=resource_options,
     )
 
-    create_staff_organizations(
+    staff_organizations = create_staff_organizations(
         "ol-data-platform",
         {"MIT": "mit.edu"},
         resource_options.merge(ResourceOptions(depends_on=[ol_data_platform_realm])),
     )
 
-    keycloak.RealmEvents(
+    create_realm_events(
         "ol-data-platform-realm-events",
         realm_id=ol_data_platform_realm.realm,
-        events_enabled=True,
-        events_expiration=604800,
-        admin_events_enabled=True,
-        admin_events_details_enabled=True,
-        enabled_event_types=[],
-        events_listeners=["jboss-logging"],
     )
 
     # RealmUserProfile replaces the whole profile, so the four attributes
@@ -549,7 +616,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         client_secret=keycloak_realm_config.get(
             "ol-data-platform-openmetadata-client-secret"
         ),
-        enabled=True,
+        enabled=openmetadata_clients_enabled,
         access_type="CONFIDENTIAL",
         standard_flow_enabled=True,
         **MANAGED_CLIENT_ARGS,
@@ -573,22 +640,15 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # the login callback (AuthenticationCodeFlowHandler.syncRolesFromProvider),
     # and from the access token when a provider token is presented directly
     # (JwtFilter). Keycloak omits the claim for a user with none of these
-    # client roles, and OpenMetadata then leaves their roles alone, which is
-    # why every user holds DataConsumer (below). Team membership is not part
-    # of this claim.
-    keycloak.openid.UserClientRoleProtocolMapper(
-        "ol-data-platform-openmetadata-roles-mapper",
-        realm_id=ol_data_platform_realm.id,
-        client_id=ol_data_platform_openmetadata_client.id,
-        name="openmetadata-roles",
-        claim_name="roles",
-        claim_value_type="String",
-        client_id_for_role_mappings="ol-open_metadata-client",
-        multivalued=True,
-        add_to_id_token=True,
-        add_to_access_token=True,
+    # client roles, and OpenMetadata reads that as no roles and removes theirs,
+    # which is why every user holds DataConsumer (below). Team membership is not
+    # part of this claim.
+    _openmetadata_roles_mapper(
+        "ol-data-platform",
+        ol_data_platform_realm.id,
+        ol_data_platform_openmetadata_client.id,
+        resource_options,
         add_to_userinfo=True,
-        opts=resource_options,
     )
     # Every user holds DataConsumer through the realm's default roles, so the
     # claim is never omitted and losing a realm role takes its OpenMetadata
@@ -675,6 +735,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # clients, because composite_roles needs every set of client role ids. A
     # stack with no StarRocks client roles configured (CI) gets no StarRocks
     # composites.
+    realm_roles: dict[str, keycloak.Role] = {}
     for resource_name, realm_role, client_role, description in (
         (
             "ol-platform-admin-role",
@@ -732,7 +793,7 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "lookup table only; held alongside a general role for anything else",
         ),
     ):
-        keycloak.Role(
+        realm_roles[realm_role] = keycloak.Role(
             resource_name,
             realm_id=ol_data_platform_realm.id,
             name=realm_role,
@@ -757,6 +818,14 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ],
             opts=resource_options,
         )
+
+    create_access_forge_client(
+        keycloak_provider,
+        ol_data_platform_realm,
+        realm_management_client_id=realm_mgmt_client.id,
+        realm_roles=realm_roles,
+        organizations=staff_organizations,
+    )
 
     vault.generic.Secret(
         "ol-data-platform-starrocks-client-vault-oidc-credentials",
@@ -1164,11 +1233,22 @@ def create_ol_data_platform_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         resource_options,
     )
 
+    # marimo's AI assistant calls OpenMetadata's MCP endpoint with the hub's ID
+    # token (ol-data-platform packages/ol-notebook openmetadata_mcp.py).
+    _openmetadata_api_mappers(
+        "ol-data-platform-marimo-client",
+        ol_data_platform_realm.id,
+        ol_data_platform_marimo_client.id,
+        ol_data_platform_openmetadata_client.client_id,
+        resource_options,
+    )
+
     # ol-marimo-app-client: the APISIX openid-connect client for the published
     # apps host (applications/marimo_data). APISIX forwards the viewer's access
     # token to the app, which logs in to StarRocks with it as the viewer, and
-    # StarRocks passes it on to Gravitino, so it carries the same claims as
-    # ol-marimo-client.
+    # StarRocks passes it on to Gravitino, so it carries the same StarRocks and
+    # Gravitino claims as ol-marimo-client. It has none for OpenMetadata, which
+    # published apps don't call.
     ol_data_platform_marimo_app_client = keycloak.openid.Client(
         "ol-data-platform-marimo-app-client",
         name="ol-data-platform-marimo-app-client",

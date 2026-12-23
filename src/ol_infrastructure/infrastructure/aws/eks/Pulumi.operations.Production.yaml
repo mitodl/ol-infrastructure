@@ -17,8 +17,10 @@ config:
   eks:backup: true
   eks:apisix_min_replicas: '3'
   eks:apisix_max_replicas: '10'
+  eks:coredns_query_logging: true
   eks:ebs_csi_provisioner: true
   eks:efs_csi_provisioner: true
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - gwarek

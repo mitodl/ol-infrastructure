@@ -29,6 +29,36 @@ def eks_client() -> Any:
 # so each instance selects its own GatewayClass by this label.
 GATEWAY_CLASS_LABEL = "ol.mit.edu/gateway-controller"
 
+# Without the token-expiration annotation the pod identity webhook gives IRSA
+# web identity tokens 86400 seconds, so a token copied out of a pod can be
+# exchanged for role credentials for a day. kubelet rewrites the projected
+# token at 80% of its lifetime, so a client that re-reads the token file when it
+# refreshes credentials (the default web identity provider in the AWS SDKs does)
+# needs nothing from the workload.
+IRSA_TOKEN_EXPIRATION_SECONDS = 3600
+# The webhook also reads this annotation from the pod, where it overrides the
+# service account's. Use it on pods whose service account we don't own, e.g. an
+# EKS add-on's.
+IRSA_TOKEN_EXPIRATION_ANNOTATIONS = {
+    "eks.amazonaws.com/token-expiration": str(IRSA_TOKEN_EXPIRATION_SECONDS),
+}
+
+
+def irsa_service_account_annotations(
+    role_arn: pulumi.Input[str],
+) -> dict[str, pulumi.Input[str]]:
+    """Build the annotations that bind a ServiceAccount to an IAM role via IRSA.
+
+    :param role_arn: ARN of the IAM role the ServiceAccount's pods assume.
+    :returns: The role ARN and token lifetime annotations.
+    :rtype: dict[str, pulumi.Input[str]]
+    """
+    return {
+        "eks.amazonaws.com/role-arn": role_arn,
+        **IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
+    }
+
+
 # The "nginx2root" chain uses a use-after-free in the kernel's SCTP send path to go
 # from code execution in a container to root on the node. Nothing we run speaks
 # SCTP, and its module loads on demand at the first SCTP socket, so never let it
@@ -36,6 +66,43 @@ GATEWAY_CLASS_LABEL = "ol.mit.edu/gateway-controller"
 DISABLE_SCTP_USER_DATA = """#!/bin/bash
 echo "install sctp /bin/false" > /etc/modprobe.d/disable-sctp.conf
 """
+
+# A pod that can get an IMDS token can read the node role's credentials and use
+# them from outside the cluster. The EKS AL2023 AMIs
+# register imds-support v2.0, which launches an instance with a PUT response hop
+# limit of 2 unless the launch template sets one, and 2 lets the token response
+# reach a pod's network namespace. At 1 only host-network pods can get a token;
+# every other pod has to use IRSA. Used by the node group launch templates and
+# the Karpenter EC2NodeClass.
+NODE_METADATA_OPTIONS = {
+    "httpEndpoint": "enabled",
+    "httpTokens": "required",
+    "httpPutResponseHopLimit": 1,
+}
+
+LAUNCH_TEMPLATE_TYPE = "aws:ec2/launchTemplate:LaunchTemplate"
+
+
+def require_node_metadata_options(
+    args: pulumi.ResourceTransformArgs,
+) -> pulumi.ResourceTransformResult | None:
+    """Set NODE_METADATA_OPTIONS on the launch template of a pulumi-eks node group.
+
+    pulumi-eks NodeGroupV2 has no input for metadata options, so this runs as a
+    ``transforms`` resource option on the node group. Packaged-component children
+    reach the transform with engine (camelCase) property names.
+
+    :param args: The resource about to be registered.
+    :returns: The launch template's inputs with metadata options set, or None to
+        leave any other resource unchanged.
+    :rtype: pulumi.ResourceTransformResult | None
+    """
+    if args.type_ != LAUNCH_TEMPLATE_TYPE:
+        return None
+    return pulumi.ResourceTransformResult(
+        props={**args.props, "metadataOptions": NODE_METADATA_OPTIONS},
+        opts=args.opts,
+    )
 
 
 def ecr_dockerhub_registry() -> str:

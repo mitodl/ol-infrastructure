@@ -11,10 +11,9 @@ config:
     AWS_STORAGE_BUCKET_NAME: 'odl-discussions-production'
     CELERY_WORKER_MAX_MEMORY_PER_CHILD: "250000"
     CLOUDFRONT_DIST: "d2mcnjhkvrfuy2"
-    CORS_ALLOWED_ORIGINS: '["https://micromasters.mit.edu", "https://ocwnext.odl.mit.edu",
-      "https://ocw-beta.odl.mit.edu", "https://ocw-preview.odl.mit.edu", "https://ocw-published.odl.mit.edu",
-      "https://draft.ocw.mit.edu", "https://www.ocw.mit.edu", "https://ocw.mit.edu",
-      "https://live.ocw.mit.edu"]'
+    CORS_ALLOWED_ORIGINS: '["https://micromasters.mit.edu", "https://ocw-beta.odl.mit.edu",
+      "https://ocw-preview.odl.mit.edu", "https://ocw-published.odl.mit.edu", "https://draft.ocw.mit.edu",
+      "https://www.ocw.mit.edu", "https://ocw.mit.edu", "https://live.ocw.mit.edu"]'
     DEBUG: "False"
     EDX_LEARNING_COURSE_BUCKET_NAME: "edxorg-production-edxapp-courses"
     ENABLE_INFINITE_CORRIDOR: "False"
@@ -43,10 +42,9 @@ config:
     OPEN_DISCUSSIONS_BASE_URL: "https://open.mit.edu"
     OPEN_DISCUSSIONS_COOKIE_NAME: "discussionsprod"
     OPEN_DISCUSSIONS_COOKIE_DOMAIN: "mit.edu"
-    OPEN_DISCUSSIONS_CORS_ORIGIN_WHITELIST: '["https://micromasters.mit.edu", "https://ocwnext.odl.mit.edu",
-      "https://ocw-beta.odl.mit.edu", "https://ocw-preview.odl.mit.edu", "https://ocw-published.odl.mit.edu",
-      "https://draft.ocw.mit.edu", "https://www.ocw.mit.edu", "https://ocw.mit.edu",
-      "https://live.ocw.mit.edu"]'
+    OPEN_DISCUSSIONS_CORS_ORIGIN_WHITELIST: '["https://micromasters.mit.edu", "https://ocw-beta.odl.mit.edu",
+      "https://ocw-preview.odl.mit.edu", "https://ocw-published.odl.mit.edu", "https://draft.ocw.mit.edu",
+      "https://www.ocw.mit.edu", "https://ocw.mit.edu", "https://live.ocw.mit.edu"]'
     OPEN_DISCUSSIONS_ENVIRONMENT: "production"
     OPEN_DISCUSSIONS_LOG_LEVEL: "INFO"
     OPEN_DISCUSSIONS_SUPPORT_EMAIL: "odl-discussions-support@mit.edu"

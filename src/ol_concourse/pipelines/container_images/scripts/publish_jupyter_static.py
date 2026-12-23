@@ -83,7 +83,11 @@ def installed_packages(image_tar: str) -> set[tuple[str, str]]:
     """
     found = set()
     with tarfile.open(image_tar) as image:
-        manifest = json.load(image.extractfile("manifest.json"))  # type: ignore[arg-type]
+        manifest_file = image.extractfile("manifest.json")
+        if manifest_file is None:
+            msg = f"{image_tar} has no manifest.json file"
+            raise ValueError(msg)
+        manifest = json.load(manifest_file)
         for layer_name in manifest[0]["Layers"]:
             with tarfile.open(
                 fileobj=image.extractfile(layer_name), mode="r:*"

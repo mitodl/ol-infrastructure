@@ -20,10 +20,12 @@ class HashicorpProduct(BaseModel, abc.ABC):
     version: str
     install_directory: Path | None = None
     configuration: dict[Path, SerializeAsAny[HashicorpConfig]]
-    configuration_directory: Path | None = None
+    # Every product sets its own; install_hashicorp_products creates it.
+    configuration_directory: Path
     configuration_file: Path | None = None
 
-    @abc.abstractproperty
+    @property
+    @abc.abstractmethod
     def systemd_template_context(self):
         raise NotImplementedError
 

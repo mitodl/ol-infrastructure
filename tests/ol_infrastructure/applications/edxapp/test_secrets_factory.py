@@ -5,7 +5,7 @@ in secret creation.
 """
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,7 +13,10 @@ from ol_infrastructure.applications.edxapp.secrets_factory import (
     SecretRegistry,
     VaultSecretBuilder,
 )
-from ol_infrastructure.components.services.vault import OLVaultK8SResources
+from ol_infrastructure.components.services.vault import (
+    OLVaultK8SResources,
+    OLVaultRestartTarget,
+)
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
 # Ensure event loop exists for Python 3.14+ compatibility with Pulumi
@@ -89,6 +92,30 @@ class TestVaultSecretBuilder:
 
         assert secret is not None
         # Check that it's an OLVaultK8SSecret (mocked resource)
+
+    def test_static_secrets_carry_the_builders_restart_targets(
+        self, mock_stack_info, mock_vault_resources
+    ):
+        """Pods read secrets once, at start, so a change has to restart them."""
+        targets = [OLVaultRestartTarget(kind="Deployment", name="lms-edxapp-app")]
+        builder = VaultSecretBuilder(
+            stack_info=mock_stack_info,
+            namespace="edxapp",
+            k8s_global_labels={},
+            vault_k8s_resources=mock_vault_resources,
+            restart_targets=targets,
+        )
+        with patch(
+            "ol_infrastructure.applications.edxapp.secrets_factory.OLVaultK8SSecret"
+        ) as secret:
+            builder.create_static(
+                name="test-secret",
+                secret_name="test-secret-yaml",  # pragma: allowlist secret
+                mount="secret-mitx",
+                path="test",
+                templates={"test.yaml": "TEST: value"},
+            )
+        assert secret.call_args.args[1].restart_targets == targets
 
     def test_create_static_with_env_prefix_placeholder(self, vault_builder):
         """Test mount expansion with {env_prefix} placeholder."""

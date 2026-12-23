@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pulumi_rootly as rootly
-from pulumi import Input, Output, ResourceOptions
+from pulumi import Input, Output, ResourceOptions, export
 
 from bridge.secrets.sops import read_yaml_secrets
 
@@ -138,11 +138,6 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
     },
 ]
 
-# Deliberately no CUSTOM deduplication-key or resolution-rule config on the two
-# CloudWatch sources below -- deduplicate_alerts_by_key is switched off so that
-# Rootly's native cloud_watch behaviour handles both, keyed on something better
-# than we can express here.
-#
 # Per https://docs.rootly.com/integrations/aws-cloudwatch -- "Rootly uses the
 # alarm ARN as the external identifier for the alert, ensuring that repeated
 # alarm triggers update the same alert and that alerts are resolved when the
@@ -151,17 +146,22 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
 # alarm and OK states", which is what ok_actions in
 # src/ol_infrastructure/components/aws/cloudwatch.py provides.
 #
-# Setting deduplicate_alerts_by_key here would REPLACE that ARN identifier with
-# a weaker one -- an alarm name is not unique across regions or accounts -- and
-# resolution matches on the ARN, so overriding the key risks recoveries no
-# longer matching the alert they should close. Setting resolution_rule_attributes
-# is simply inert on this source type; the API accepts the write and stores
-# nothing, because native resolution already covers it.
+# That native matching does not reliably merge repeats. The outside-VPC
+# credential pages (infrastructure/monitoring) send one AlarmArn per
+# credential and address; on 2026-12-21 two such messages 250 ms apart opened
+# two alerts, and a third 80 s after an open alert with the same external_id
+# opened another. So the Critical source deduplicates by key on AlarmArn. That
+# is the same value as the native external identifier, so a real alarm's
+# alerts keep their identity. Key on the ARN, never the alarm name: a name is
+# not unique across regions or accounts, which is why
+# https://github.com/mitodl/ol-infrastructure/pull/5259 removed the earlier
+# AlarmName key.
 #
-# deduplicate_alerts_by_key is set to False rather than omitted on purpose:
-# dropping the input leaves the previously-applied `true` in place and Pulumi
-# plans nothing. The stale deduplication_key_path stays behind in Rootly but
-# is unread once deduplication by key is off.
+# The Warning source keeps native handling (deduplicate_alerts_by_key set to
+# False rather than omitted, because dropping the input leaves a previously
+# applied `true` in place and Pulumi plans nothing). Setting
+# resolution_rule_attributes is inert on this source type; the API accepts
+# the write and stores nothing.
 
 # Foundation resources imported from the existing Rootly account.
 role_admin = rootly.Role(
@@ -3331,8 +3331,9 @@ alerts_source_cloudwatch_critical = rootly.AlertsSource(
         *CLOUDWATCH_DAGSTER_DB_URGENCY_RULES,
     ],
     alert_urgency_id="5d357977-9dbe-42ad-b647-5a442cab3d96",
-    deduplicate_alerts_by_key=False,
+    deduplicate_alerts_by_key=True,
     deduplication_key_kind="payload",
+    deduplication_key_path="$.Message.AlarmArn",
     name="Cloudwatch - Critical",
     owner_group_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
     secret=Output.secret(rootly_secrets["alert_source_secrets"]["cloudwatch_critical"]),
@@ -4087,6 +4088,60 @@ alerts_source_platform_engineering_team_email_monitor = rootly.AlertsSource(
     opts=rootly_alert_source_opts,
 )
 
+# Google Cloud Monitoring in mitol01, fed by infrastructure/gcp. `secret` is left
+# out so that Rootly generates it. The GCP stack reads it from the export below
+# as the password of its notification channel.
+alerts_source_google_cloud = rootly.AlertsSource(
+    "google-cloud",
+    alert_source_fields_attributes=[
+        {
+            "alertFieldId": "39b50c54-efa8-47fc-acc6-90f1455a8834",
+            "templateBody": "{{ alert.data.incident.policy_name }}",
+        },
+        {
+            "alertFieldId": "4a3add3c-5611-4dd9-ba65-4fb60b7f4fc6",
+            "templateBody": "{{ alert.data.incident.documentation.content }}",
+        },
+        {"alertFieldId": "45a09cf3-b0f2-43cf-b596-34aaab9279dc"},
+    ],
+    alert_urgency_id="5d357977-9dbe-42ad-b647-5a442cab3d96",
+    # Google repeats the notification while matching log entries keep arriving.
+    deduplicate_alerts_by_key=True,
+    deduplication_key_kind="payload",
+    deduplication_key_path="$.incident.incident_id",
+    name="Google Cloud",
+    owner_group_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
+    source_type="google_cloud",
+    opts=rootly_alert_source_opts,
+)
+export(
+    "google_cloud_webhook_password", Output.secret(alerts_source_google_cloud.secret)
+)
+
+# Every alert this source sends means a possible credential compromise, so it
+# pages at any hour.
+alert_route_google_cloud_catch_all_route = rootly.AlertRoute(
+    "google-cloud-catch-all-route",
+    alerts_source_ids=[alerts_source_google_cloud.id],
+    enabled=True,
+    name="Google Cloud Catch-All Route",
+    owning_team_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
+    rules=[
+        {
+            "destinations": [
+                {
+                    "targetId": "96629210-cc41-4e57-b059-b182a0f01c5b",
+                    "targetType": "EscalationPolicy",
+                }
+            ],
+            "fallbackRule": True,
+            "name": "Fallback Rule for Google Cloud Catch-All Route",
+            "position": 1,
+        },
+    ],
+    opts=rootly_opts,
+)
+
 alert_route_cloudwatch_catch_all_route = rootly.AlertRoute(
     "cloudwatch-catch-all-route",
     alerts_source_ids=[alerts_source_cloudwatch_critical.id],
@@ -4120,11 +4175,39 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
     name="Grafana Production Catch-All Route",
     owning_team_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
     rules=[
+        # A possible compromise pages at any hour, so this comes ahead of the
+        # data platform rule below, whose policy holds alerts until 09:00.
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "is_one_of",
+                            "propertyFieldName": "$.commonLabels.alertname",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValues": [
+                                "PodLookedUpExfiltrationServiceCritical"
+                            ],
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "96629210-cc41-4e57-b059-b182a0f01c5b",
+                    "targetType": "EscalationPolicy",
+                }
+            ],
+            "fallbackRule": False,
+            "name": "Exfiltration lookups to Default Escalation Policy",
+            "position": 1,
+        },
         # `cluster` is a grouping label in grafana_alerting/alertmanager.py, so
         # it reaches commonLabels for any rule that aggregates by it. Every
         # data-production rule does (dagster_*, clickhouse, eks_general).
         *data_platform_route_rules(
-            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 1
+            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 2
         ),
         {
             "destinations": [
@@ -4135,7 +4218,7 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
             ],
             "fallbackRule": True,
             "name": "Fallback Rule for Grafana Production Catch-All Route",
-            "position": len(DATA_PLATFORM_GRAFANA_CLUSTERS) + 1,
+            "position": len(DATA_PLATFORM_GRAFANA_CLUSTERS) + 2,
         },
     ],
     opts=rootly_opts,
@@ -4653,6 +4736,95 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             "name": "mitxonline namespace to MITx Online - Django Webapp",
             "position": 6,
         },
+        # The other Open edX namespaces on EKS. The workload rules
+        # (Deployment*, StatefulSet*, Pod*, WorkloadJobFailed*) and
+        # EdxappTrackingLog* carry `cluster` and `namespace` but not the
+        # `service`/`environment` labels the `openedx service + ... env` rules
+        # below match on, so their alerts reached Rootly with no service: 3
+        # from xpro-openedx, 13 from mitx-openedx and 2 from
+        # mitx-staging-openedx between 2026-10-15 and 2026-12-16, including
+        # pqmXi9. Both target services escalate through the same Default
+        # Escalation Policy as the fallback, so this changes attribution, not
+        # who gets paged.
+        #
+        # No earlier rule's value occurs in these namespace names, so none of
+        # them is claimed first. mitx-staging-openedx is a production
+        # deployment of residential MITx (see grafana_alerting/metric_rules/
+        # vector_edxapp_tracking.py), so it goes to the same service as
+        # mitx-openedx. It needs a rule of its own because
+        # "mitx-staging-openedx" does not contain "mitx-openedx".
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "xpro-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "f42f1288-eca1-4bd4-b474-8a6bb96486fb",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "xpro-openedx namespace to MIT XPro Open edX LMS Webapp",
+            "position": 7,
+        },
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "mitx-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "bdbf5e32-61dd-4184-9af6-f4c163e097d0",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "mitx-openedx namespace to MITx Residential Open edX LMS Webapp",
+            "position": 8,
+        },
+        {
+            "conditionGroups": [
+                {
+                    "conditions": [
+                        {
+                            "propertyFieldConditionType": "contains",
+                            "propertyFieldName": "$.commonLabels.namespace",
+                            "propertyFieldType": "payload",
+                            "propertyFieldValue": "mitx-staging-openedx",
+                        },
+                    ],
+                    "position": 1,
+                },
+            ],
+            "destinations": [
+                {
+                    "targetId": "bdbf5e32-61dd-4184-9af6-f4c163e097d0",
+                    "targetType": "Service",
+                },
+            ],
+            "fallbackRule": False,
+            "name": "mitx-staging-openedx namespace to MITx Residential Open edX LMS Webapp",  # noqa: E501
+            "position": 9,
+        },
         {
             "conditionGroups": [
                 {
@@ -4681,7 +4853,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service + xpro- env to MIT XPro Open edX LMS Webapp",
-            "position": 7,
+            "position": 10,
         },
         {
             "conditionGroups": [
@@ -4711,7 +4883,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service + mitx- env to MITx Residential Open edX LMS Webapp",  # noqa: E501
-            "position": 8,
+            "position": 11,
         },
         {
             "conditionGroups": [
@@ -4735,7 +4907,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "openedx service label to MITx Online Open edX LMS Webapp",
-            "position": 9,
+            "position": 12,
         },
         # Every rule in grafana_alerting/metric_rules/clickhouse.py carries
         # service="clickhouse". No rule above matches that value, so position
@@ -4762,7 +4934,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "clickhouse service label to LLMOps - ClickHouse",
-            "position": 10,
+            "position": 13,
         },
         # Same shape for grafana_alerting/metric_rules/starrocks.py, whose
         # rules all carry service="starrocks".
@@ -4788,7 +4960,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": False,
             "name": "starrocks service label to Data Platform - StarRocks",
-            "position": 11,
+            "position": 14,
         },
         # Everything else on data-production. After the ClickHouse and
         # StarRocks rules so their alerts keep their service attribution (both
@@ -4797,7 +4969,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
         # marimo, ol-analytics, open-metadata, opik, qdrant, starrocks,
         # superset, and cluster system namespaces as of 2026-09-18.
         *data_platform_route_rules(
-            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 12
+            "$.commonLabels.cluster", DATA_PLATFORM_GRAFANA_CLUSTERS, 15
         ),
         {
             "destinations": [
@@ -4808,7 +4980,7 @@ alert_route_grafana_production_service_route = rootly.AlertRoute(
             ],
             "fallbackRule": True,
             "name": "Fallback Rule for Grafana Production Service Route",
-            "position": 12 + len(DATA_PLATFORM_GRAFANA_CLUSTERS),
+            "position": 15 + len(DATA_PLATFORM_GRAFANA_CLUSTERS),
         },
     ],
     opts=rootly_imported_route_opts("e7b002f8-e13f-4b63-b0df-af1c78aee890"),

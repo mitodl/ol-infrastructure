@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pulumi
 
@@ -70,7 +71,7 @@ from ol_infrastructure.components.services.k8s import (  # noqa: E402
 
 def _base_config(**overrides) -> OLApplicationK8sConfig:
     """Return a minimal OLApplicationK8sConfig suitable for testing."""
-    defaults = {
+    defaults: dict[str, Any] = {
         "application_name": "myapp",
         "application_namespace": "myapp-ns",
         "application_image_repository": "registry.example.com/myapp",
@@ -305,6 +306,7 @@ def test_worker_startup_rss_with_memory_limit_is_accepted():
         resource_limits={"memory": "3Gi"},
         granian_config=GranianConfig(worker_startup_rss=600),
     )
+    assert cfg.granian_config is not None
     assert cfg.granian_config.worker_startup_rss == 600
 
 
@@ -1249,7 +1251,7 @@ def test_command_prefix_prepended_for_explicit_command():
 
 
 def _celery_worker_config(**overrides) -> OLApplicationK8sCeleryWorkerConfig:
-    defaults = {
+    defaults: dict[str, Any] = {
         "application_name": "memcapped",
         "worker_name": "default",
     }

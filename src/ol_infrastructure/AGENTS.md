@@ -112,7 +112,7 @@ tags = {"OU": BusinessUnit.operations, "Environment": stack_info.name}
 ```bash
 uv run ruff format src/ol_infrastructure/
 uv run ruff check src/ol_infrastructure/
-uv run mypy src/ol_infrastructure/
+uv run prek run ty --all-files   # type checks the whole repo
 pulumi preview    # from inside the project directory
 uv run pytest tests/ol_infrastructure/
 ```

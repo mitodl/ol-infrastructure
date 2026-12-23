@@ -140,10 +140,23 @@ schedule_storage:
       params:
         connect_timeout: 30
 
+# K8sRunLauncher applies a run's dagster-k8s/config tag to its pod, and the tag
+# accepts any container or pod field, so whoever launches a run could replace its
+# command or image. TagRestrictedK8sRunLauncher (ol-data-platform,
+# packages/ol-orchestrate-lib/src/ol_orchestrate/lib/k8s_run_launcher.py) refuses
+# to launch a run whose tags set anything but resources, an allowed env var or a
+# node selector. Every process that loads this file needs an image with that
+# module, so roll the daemon, webserver and code location images first.
+#
+# Where a stack sets dagster:check_run_service_accounts, it also refuses a run
+# whose code location reports a service account other than its own. __main__.py
+# then replaces the placeholder comment below with the option; read the rollout
+# order there before turning it on.
 run_launcher:
-  module: dagster_k8s
-  class: K8sRunLauncher
+  module: ol_orchestrate.lib.k8s_run_launcher
+  class: TagRestrictedK8sRunLauncher
   config:
+    # CODE_LOCATION_SERVICE_ACCOUNTS
     run_k8s_config:
       container_config:
         # OpenTelemetry on run workers: agent loaded everywhere, exporting only
@@ -309,7 +322,6 @@ run_launcher:
     instance_config_map: "dagster-instance"
     postgres_password_secret: "dagster-postgresql-secret" # pragma: allowlist secret
     env_secrets:
-    - dagster-static-secrets
     - dagster-dbt-secrets
     - dagster-postgresql-secret
       # Ops execute in run worker pods, not in the code location pods, so the
@@ -482,11 +494,22 @@ event_log_storage:
 #     dagster:learn_embeddings_run_limit stack config, because it is sized
 #     against each environment's text-embedding-3-large deployment
 #     (Production 4, every other stack 1).
+#
+# __main__.py fills in the class: QueuedRunCoordinator, or where a stack sets
+# dagster:record_run_launchers, a subclass of it that tags and logs who launched
+# each run. Read the rollout order there before turning that on.
 run_coordinator:
-  module: dagster.core.run_coordinator
-  class: QueuedRunCoordinator
+  module: RUN_COORDINATOR_MODULE
+  class: RUN_COORDINATOR_CLASS
   config:
     max_concurrent_runs: MAX_CONCURRENT_RUNS
+    # With check_run_service_accounts on, the launcher asks a run's code location
+    # for its container context, so a run can't start while its code server is
+    # down. By default the daemon fails such a run at once. This puts it back in
+    # the queue and leaves that location's runs there for
+    # user_code_failure_retry_delay, for up to 15 minutes in all.
+    max_user_code_failure_retries: 15
+    user_code_failure_retry_delay: 60
     tag_concurrency_limits:
     - key: courseware/model_calls
       limit: 3

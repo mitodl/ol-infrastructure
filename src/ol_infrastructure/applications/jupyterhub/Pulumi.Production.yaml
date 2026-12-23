@@ -12,6 +12,7 @@ config:
     origin_domain: origin-nb.learn.mit.edu
     namespace: jupyter
     db_name: jupyterhub
+    olapps_issuer: https://sso.ol.mit.edu/realms/olapps
     apisix_ingress_class: apache-apisix
     admin_users:
     - "admin"
@@ -19,11 +20,12 @@ config:
     disabled_extension_file: disabled_extensions.json
     extra_config_file: dynamicImageConfig.py
     vault_policy_file: jupyterhub_policy.hcl
-    proxy_port: 30000
   - name: jupyterhub-authoring
     domain: authoring.nb.learn.mit.edu
     namespace: jupyter-authoring
     db_name: jupyterhub_authoring
+    # Course authors pick images and GPUs with ?tag= and ?needs_gpu=.
+    allow_image_override: true
     apisix_ingress_class: apache-apisix
     authenticator_class: shared-password
     admin_users:
@@ -32,7 +34,6 @@ config:
     disabled_extension_file: author_disabled_extensions.json
     extra_config_file: dynamicImageConfig.py
     vault_policy_file: jupyterhub_policy.hcl
-    proxy_port: 30001
     user_placeholder_replicas: 1
     notebook_bucket: jupyter-courses-production
     shared_password:

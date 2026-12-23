@@ -18,12 +18,14 @@ try:
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
+from bridge.settings import apps
 from bridge.settings.apps import (
     APPS,
     PRODUCTION_TAG_PREFIX,
     RELEASE_BOT_APP_ID,
     github_repo,
     release_resource_workflow,
+    release_workflow_repos,
 )
 from ol_infrastructure.saas.github.repositories import archetypes, rulesets
 from tests.ol_infrastructure.recording_mocks import RecordingMocks
@@ -57,13 +59,45 @@ def test_every_repo_that_writes_production_tags_protects_them(app):
     assert list(_build({"name": name})) == [f"mitodl-repo-production-tags-{name}"]
 
 
-@pytest.mark.parametrize(
-    "app", [app for app in APPS if not release_resource_workflow(app)]
-)
-def test_a_registered_repo_not_yet_on_the_workflow_is_protected_too(app):
-    """Pre-provisioned, so flipping an app's pipeline needs no ruleset edit."""
-    name = github_repo(app).removeprefix("mitodl/")
-    assert list(_build({"name": name})) == [f"mitodl-repo-production-tags-{name}"]
+def test_the_release_workflow_repos_are_exactly_the_opted_in_apps(monkeypatch):
+    """A registered app that has not opted in is left out of the set.
+
+    Checked against a registry of its own, so moving a real app back to the
+    legacy workflow does not fail this test. What leaving a repo out does to
+    its rulesets is the next tests.
+    """
+    monkeypatch.setattr(
+        apps,
+        "APPS",
+        {
+            "modern": apps.AppRegistration(release_resource_workflow=True),
+            "legacy": apps.AppRegistration(),
+            "elsewhere": apps.AppRegistration(
+                github_repo="mitodl/other", release_resource_workflow=True
+            ),
+        },
+    )
+
+    assert release_workflow_repos() == frozenset({"mitodl/modern", "mitodl/other"})
+
+
+def test_a_repo_on_the_workflow_gets_the_release_bot_bypass(monkeypatch):
+    monkeypatch.setattr(
+        rulesets, "_RELEASE_WORKFLOW_REPOS", frozenset({"mitodl/mitxpro"})
+    )
+
+    assert rulesets._required_checks_bypass("mitxpro") == [
+        *rulesets._BYPASS,
+        rulesets._RELEASE_BOT_BYPASS,
+    ]
+    assert list(_build({"name": "mitxpro"})) == ["mitodl-repo-production-tags-mitxpro"]
+
+
+def test_a_repo_off_the_workflow_gets_no_release_bot_bypass(monkeypatch):
+    monkeypatch.setattr(rulesets, "_RELEASE_WORKFLOW_REPOS", frozenset())
+
+    assert rulesets._required_checks_bypass("mitxpro") == rulesets._BYPASS
+    assert list(_build({"name": "mitxpro"})) == []
 
 
 def test_only_the_release_bot_and_org_owners_may_write_them():

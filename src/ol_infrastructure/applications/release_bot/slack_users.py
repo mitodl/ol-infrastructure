@@ -255,6 +255,35 @@ async def mention(client: Any, author: str) -> str:
     return await _lookup_by_email(client, author)
 
 
+async def display_name(client: Any, user_id: str) -> str:
+    """Return ``U… (`Name`)`` for text read outside Slack, else the bare id.
+
+    GitHub shows ``<@U…>`` as raw text, so a comment there needs the name.
+    The id stays beside it because a Slack name is self-chosen and not unique.
+    """
+    try:
+        response = await client.users_info(user=user_id)
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "Slack users.info for %s failed: %s", user_id, _error_code(exc) or exc
+        )
+        return user_id
+    user = (
+        (response.get("user") or {}) if hasattr(response, "get") else response["user"]
+    )
+    profile = user.get("profile") or {}
+    name = profile.get("real_name") or profile.get("display_name") or user.get("name")
+    # A code span keeps Markdown, links and @mentions in a self-chosen name
+    # inert on GitHub; backticks and control characters could break out of it.
+    name = " ".join(
+        "".join(c if c.isprintable() else " " for c in (name or ""))
+        .replace("`", "")
+        .split()
+    )
+    # The id leads, so an id-shaped name can't pass for the real one at a glance.
+    return f"{user_id} (`{name}`)" if name else user_id
+
+
 async def format_authors(client: Any, authors: Iterable[str]) -> str:
     """Render a set of commit authors as a comma-separated Slack mention list."""
     return ", ".join([await mention(client, author) for author in sorted(authors)])

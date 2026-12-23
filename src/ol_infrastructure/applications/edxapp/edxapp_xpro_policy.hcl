@@ -26,14 +26,6 @@ path "secret-xpro/mongodb-edxapp" {
   capabilities = ["read"]
 }
 
-path "secret-xpro/mongodb-forum" {
-  capabilities = ["read"]
-}
-
-path "secret-operations/global/github-enterprise-ssh" {
-  capabilities = ["read"]
-}
-
 path "secret-xpro/xpro-wildcard-certificate" {
   capabilities = ["read"]
 }

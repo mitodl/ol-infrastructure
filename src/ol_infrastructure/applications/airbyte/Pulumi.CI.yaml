@@ -15,3 +15,11 @@ config:
   consul:address: https://consul-data-ci.odl.mit.edu
   vault:address: https://vault-ci.odl.mit.edu
   vault_server:env_namespace: operations.ci
+  airbyte:instance_admin_client_id:
+    secure: v1:Tot8r6wIGaa+kJ0p:orPQibwQ0K8nHoyg0+Ecy+BzUbqGKhaNmZmwSnsP9z6rE8+Jg9ienEyzXSjJZwwaPpx+BQ==
+  airbyte:instance_admin_client_secret:
+    secure: v1:hKp0YK9sk1LWXhTr:2ipTtspIONPIPzcfkCtl/UxsIOjwmTpwKU7yti+MTCluX+wokAMiakwryjULFyx8uPhic/Qh5c77XAxvIzNlOA==
+  airbyte:instance_admin_password:
+    secure: v1:hWKGgo/Hzvk9ITT7:a0RqHqEzN3M4b/A8h3gPePF6vp7aVRb4aWFFvb04h2iS0GvFfRyxqGP5VG/YrJMs
+  airbyte:jwt_signature_secret:
+    secure: v1:mQOt43GX7PHto684:dKLGKcYHKP8e5cl48tiXupcci4upjtMJfer/atF/jQqYE5PYxWAyLsu7H1MSlq5vx4XchW9BkqTuX6LBPOKbI8Z+wlesKQn27mxYd+QXBiQ=

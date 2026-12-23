@@ -18,8 +18,7 @@ import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 
 from bridge.lib.magic_numbers import DEFAULT_NEXTJS_PORT
-from ol_infrastructure.applications.mit_learn_nextjs import definition
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
     CA_BUNDLE_FILE,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
@@ -31,6 +30,7 @@ from ol_infrastructure.lib.local_dev_program import (
     merged_env,
     warn_leftover_app_env_local,
 )
+from ol_infrastructure.applications.mit_learn_nextjs import definition
 
 # The app's Tilt directory, this program's parent.
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -69,7 +69,7 @@ bindings = definition.MitLearnNextjsBindings(
         "PORT": str(DEFAULT_NEXTJS_PORT),
         "HOSTNAME": "0.0.0.0",  # noqa: S104
         # Node keeps its bundled roots and adds these: public roots plus the
-        # mkcert root, for server-side fetches to the local API hosts.
+        # local-dev root, for server-side fetches to the local API hosts.
         "NODE_EXTRA_CA_CERTS": CA_BUNDLE_FILE,
         # The Contact us launcher, only while learn-ai serves the support
         # endpoint the definition points it at.

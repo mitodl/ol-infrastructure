@@ -38,6 +38,7 @@ from ol_infrastructure.substructure.aws.eks.clickhouse_operator import (
 )
 from ol_infrastructure.substructure.aws.eks.grafana import setup_grafana
 from ol_infrastructure.substructure.aws.eks.karpenter import (
+    KarpenterSettings,
     StarRocksCnNodePoolConfig,
     setup_karpenter,
 )
@@ -180,6 +181,41 @@ cert_manager_clusterissuer_resources = kubernetes.yaml.v2.ConfigGroup(
         provider=k8s_provider,
         delete_before_replace=True,
     ),
+)
+
+# Node launch templates already set the IMDS hop limit to 1, so a pod cannot
+# fetch a token. This keeps pods off IMDS even if a node is launched at hop 2.
+# The Admin tier is evaluated before namespace NetworkPolicies, so no
+# allow-all egress policy can reopen it, and traffic it does not match falls
+# through unchanged. hostNetwork pods are never subject to it.
+kubernetes.apiextensions.CustomResource(
+    f"{cluster_name}-deny-pod-imds-cluster-network-policy",
+    api_version="networking.k8s.aws/v1alpha1",
+    kind="ClusterNetworkPolicy",
+    metadata={"name": "deny-pod-imds", "labels": k8s_global_labels},
+    spec={
+        "tier": "Admin",
+        "priority": 10,
+        "subject": {
+            "namespaces": {
+                "matchExpressions": [
+                    {
+                        "key": "kubernetes.io/metadata.name",
+                        "operator": "NotIn",
+                        "values": ["kube-system"],
+                    }
+                ]
+            }
+        },
+        "egress": [
+            {
+                "name": "deny-imds",
+                "action": "Deny",
+                "to": [{"networks": ["169.254.169.254/32"]}],
+            }
+        ],
+    },
+    opts=ResourceOptions(provider=k8s_provider),
 )
 
 ############################################################
@@ -352,6 +388,7 @@ setup_grafana(
 
 # Setup Karpenter
 _starrocks_cn_nodepool = Config("starrocks").get_object("cn_nodepool")
+karpenter_config = Config("karpenter")
 setup_karpenter(
     cluster_name=cluster_name,
     cluster_stack=cluster_stack,
@@ -365,6 +402,14 @@ setup_karpenter(
         StarRocksCnNodePoolConfig.model_validate(_starrocks_cn_nodepool)
         if _starrocks_cn_nodepool is not None
         else None
+    ),
+    karpenter_settings=KarpenterSettings.model_validate(
+        {
+            "preference_policy": karpenter_config.get("preference_policy"),
+            "default_nodepool_instance_sizes": karpenter_config.get_object(
+                "default_nodepool_instance_sizes"
+            ),
+        }
     ),
 )
 

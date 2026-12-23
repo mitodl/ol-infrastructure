@@ -16,6 +16,7 @@ from pathlib import Path
 import pulumi_keycloak as keycloak
 import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, Output, ResourceOptions
+from pulumi_aws import iam
 
 from ol_infrastructure.substructure.keycloak.client_policies import (
     ADMIN_API_SCOPE_NAME,
@@ -27,6 +28,11 @@ from ol_infrastructure.substructure.keycloak.org_sso_helpers import (
     NameIdFormat,
     SamlIdpConfig,
     onboard_saml_idp,
+)
+from ol_infrastructure.substructure.keycloak.realm_events import create_realm_events
+from ol_infrastructure.substructure.keycloak.ses_smtp import (
+    SES_SMTP_HOST,
+    STAFF_REALM_SENDER,
 )
 
 SAVED_IDP_METADATA_DIR = Path(__file__).parent.joinpath("files/ol_mit")
@@ -50,9 +56,7 @@ def create_ol_mit_realm(  # noqa: PLR0913
     keycloak_url: str,
     env_name: str,
     stack_info,
-    mit_email_password: str,
-    mit_email_username: str,
-    mit_email_host: str,
+    ses_smtp_key: iam.AccessKey,
     mit_ldap_bind_password: str,
     fetch_realm_public_key_partial,
 ):
@@ -130,12 +134,12 @@ def create_ol_mit_realm(  # noqa: PLR0913
         ),
         smtp_server=keycloak.RealmSmtpServerArgs(
             auth=keycloak.RealmSmtpServerAuthArgs(
-                password=mit_email_password,
-                username=mit_email_username,
+                password=ses_smtp_key.ses_smtp_password_v4,
+                username=ses_smtp_key.id,
             ),
-            from_="odl-devops@mit.edu",
+            from_=STAFF_REALM_SENDER,
             from_display_name="Identity - OL MIT",
-            host=mit_email_host,
+            host=SES_SMTP_HOST,
             port="587",
             reply_to="odl-devops@mit.edu",
             reply_to_display_name="Identity - OL MIT",
@@ -148,15 +152,9 @@ def create_ol_mit_realm(  # noqa: PLR0913
         opts=resource_options,
     )
 
-    keycloak.RealmEvents(
+    create_realm_events(
         "ol-mit-realm-events",
         realm_id=ol_mit_realm.realm,
-        events_enabled=True,
-        events_expiration=604800,
-        admin_events_enabled=True,
-        admin_events_details_enabled=True,
-        enabled_event_types=[],
-        events_listeners=["jboss-logging"],
         opts=resource_options,
     )
 

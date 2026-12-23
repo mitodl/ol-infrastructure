@@ -29,6 +29,11 @@ class AppConfig:
     qa_job: str | None = None
     production_job: str | None = None
     abandon_job: str | None = None
+    # The app's registry key in bridge.settings.apps, when the bot knows it by
+    # another name (AppRegistration.release_bot_name). It names what the
+    # pipeline creates: Concourse resources and jobs, and release gate issue
+    # titles. Unset means the same name as the bot's.
+    app: str | None = None
 
 
 _K8S_JOB_NAMES = {
@@ -41,7 +46,26 @@ _K8S_JOB_NAMES = {
 
 def job_name(app_name: str, cfg: AppConfig, role: str) -> str:
     """Return *cfg*'s job for *role* (``release_job`` and so on)."""
-    return getattr(cfg, role) or _K8S_JOB_NAMES[role].format(app=app_name)
+    return getattr(cfg, role) or _K8S_JOB_NAMES[role].format(
+        app=pipeline_app(app_name, cfg)
+    )
+
+
+def pipeline_app(app_name: str, cfg: AppConfig) -> str:
+    """Return the name *cfg*'s pipeline uses for the app the bot calls *app_name*."""
+    return cfg.app or app_name
+
+
+def canonical_app(repos: dict[str, AppConfig], name: str) -> str:
+    """Return the bot's name for *name*, which may be an app's pipeline name.
+
+    Commands and buttons typed or posted before an app got its own bot name
+    still carry the pipeline name, so both resolve to the same app (and the
+    same lock). Anything else comes back unchanged for the caller to refuse.
+    """
+    if name in repos:
+        return name
+    return next((key for key, cfg in repos.items() if cfg.app == name), name)
 
 
 def release_workflow_apps(repos: dict[str, AppConfig]) -> dict[str, AppConfig]:
@@ -99,3 +123,12 @@ def load_slack_user_overrides() -> dict[str, str]:
     ``pulumi up`` in __main__.py.
     """
     return json.loads(os.environ.get("SLACK_USER_OVERRIDES", "").strip() or "{}")
+
+
+def load_security_fixes_repos() -> list[str]:
+    """Load the "owner/repo" slugs the security fix owners job covers.
+
+    From bridge.settings.security_fix_owners.SECURITY_PILOT_REPOS via __main__.py.
+    Optional, like LIBRARIES_CONFIG, so an image newer than its stack boots.
+    """
+    return json.loads(os.environ.get("SECURITY_FIXES_REPOS", "").strip() or "[]")

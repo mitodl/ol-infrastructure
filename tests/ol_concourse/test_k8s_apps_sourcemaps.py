@@ -17,8 +17,8 @@ from bridge.settings.sentry import MIT_LEARN_SENTRY_PROJECT_SLUG, SENTRY_ORG_SLU
 from ol_concourse.pipelines.infrastructure.k8s_apps.meta import meta_pipeline
 from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
     SOURCEMAPS_UPLOAD_TASK_NAME,
+    _build_legacy_app_pipeline,
     _build_release_resource_app_pipeline,
-    build_app_pipeline,
     pipeline_params,
 )
 
@@ -35,7 +35,10 @@ SENTRY_PROGRAM = (
 
 
 def _legacy() -> dict[str, Any]:
-    return json.loads(build_app_pipeline(APP).model_dump_json(exclude_none=True))
+    # Built directly: the app is on the release-resource workflow, so
+    # build_app_pipeline no longer routes it to the legacy shape.
+    pipeline = _build_legacy_app_pipeline(APP, pipeline_params[APP])
+    return json.loads(pipeline.model_dump_json(exclude_none=True))
 
 
 def _release() -> dict[str, Any]:
@@ -129,7 +132,9 @@ def test_build_jobs_carry_no_sentry_token(pipeline, build_job):
     """The Sentry token appears nowhere in the image build job."""
     build = json.dumps(_job(pipeline, build_job))
     assert "SENTRY_AUTH_TOKEN" not in build
-    assert pipeline_params[APP].sentry_sourcemaps.auth_token_vault_key not in build
+    sourcemaps = pipeline_params[APP].sentry_sourcemaps
+    assert sourcemaps is not None
+    assert sourcemaps.auth_token_vault_key not in build
 
 
 def test_editing_the_sentry_slugs_regenerates_the_pipeline():

@@ -14,7 +14,10 @@ import pulumi_kubernetes as kubernetes
 from pulumi import Output, Resource, ResourceOptions
 
 from bridge.lib.versions import LOKI_CHART_VERSION
-from ol_infrastructure.lib.aws.eks_helper import ecr_dockerhub_registry
+from ol_infrastructure.lib.aws.eks_helper import (
+    ecr_dockerhub_registry,
+    irsa_service_account_annotations,
+)
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
     AWSBase,
@@ -204,6 +207,10 @@ def build(  # noqa: PLR0913
                 "per_stream_rate_limit": "8MB",
                 "per_stream_rate_limit_burst": "32MB",
                 "max_global_streams_per_user": sizing.max_global_streams_per_user,
+                # An over-limit line is otherwise discarded and the push gets
+                # a 400, which the OTLP exporter counts as the whole batch
+                # dropped and TelemetryArchiveAlloyDroppingLogs fires on.
+                "max_line_size_truncate": True,
                 "max_query_series": 5000,
                 # Loki's default is 721h; anything longer is a 400 before the
                 # query is split, which would make the retention unreachable.
@@ -230,7 +237,7 @@ def build(  # noqa: PLR0913
         "serviceAccount": {
             "create": True,
             "name": service_account,
-            "annotations": {"eks.amazonaws.com/role-arn": irsa_role_arn},
+            "annotations": irsa_service_account_annotations(irsa_role_arn),
         },
         # Replication factor 1 on one zone (plan D3): the chart's default of
         # three zone-aware ingester StatefulSets would schedule two of them

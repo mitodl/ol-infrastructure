@@ -1,4 +1,21 @@
-# A release that reached Production. ol-analytics-api and mitxonline cut
+from typing import NotRequired, TypedDict
+
+
+class ApiClientPipelineConfig(TypedDict):
+    """Keyword arguments to ``generate_api_client_pipeline`` for one variant."""
+
+    source_repo_name: str
+    source_repo_uri: str
+    source_repo_branch: str
+    source_repo_tag_regex: NotRequired[str]
+    client_repo_name: str
+    client_repo_uri: str
+    client_repo_branch: str
+    client_repo_subpath: str | list[str]
+    prerelease_branch: str | None
+
+
+# A release that reached Production. ol-analytics-api, mit-learn and mitxonline cut
 # releases as bare CalVer tags (2026.9.17.1) through the release-resource
 # workflow and keep no long-lived release branch, and their Production jobs add
 # `production/<version>` (bridge.settings.apps.PRODUCTION_TAG_PREFIX) at the
@@ -14,7 +31,7 @@
 # release resource's abandoned/<version> tombstones.
 PRODUCTION_RELEASE_TAG_REGEX = r"^production/[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]+$"
 
-PIPELINE_CONFIGS = {
+PIPELINE_CONFIGS: dict[str, ApiClientPipelineConfig] = {
     "ol-analytics-api": {
         "source_repo_name": "ol-analytics-api",
         "source_repo_uri": "https://github.com/mitodl/ol-analytics-api",
@@ -36,22 +53,22 @@ PIPELINE_CONFIGS = {
         # or is cut and in RC, is only on `next` until it is promoted.
         "prerelease_branch": "main",
     },
-    # mit-learn is still on the legacy flow and watches its `release` branch,
-    # which Doof merges a release candidate into only when it is promoted.
-    # Move it to PRODUCTION_RELEASE_TAG_REGEX, and so to versions taken from
-    # its releases rather than bumpver, when its app flips to
-    # `release_resource_workflow` in bridge/settings/apps.py.
+    # mit-learn moved to the release-resource workflow, so like mitxonline it
+    # publishes a stable client only when a release reaches Production, versioned
+    # from that release rather than by bumpver. Its last Doof release (0.90.2)
+    # published from the `release` branch, which the flip retires.
     "mit-learn": {
         "source_repo_name": "mit-learn",
         "source_repo_uri": "https://github.com/mitodl/mit-learn",
-        "source_repo_branch": "release",
+        "source_repo_branch": "main",
+        "source_repo_tag_regex": PRODUCTION_RELEASE_TAG_REGEX,
         "client_repo_name": "mit-learn-api-clients",
         "client_repo_uri": "git@github.com:mitodl/mit-learn-api-clients",
         "client_repo_branch": "main",
         "client_repo_subpath": "mit-learn-api-axios",
         # A frontend branch can pin a `next` prerelease for development, review
         # and CI as soon as the backend change it needs merges to main. It
-        # still merges only on a stable client: mit-learn CI refuses `next`.
+        # still merges only on a stable client: learn-frontend's CI refuses `next`.
         "prerelease_branch": "main",
     },
     "mitxonline": {

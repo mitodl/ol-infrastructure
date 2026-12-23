@@ -38,8 +38,13 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SResourcesConfig,
     OLVaultK8SSecret,
     OLVaultPostgresDatabaseConfig,
+    OLVaultRestartTarget,
 )
-from ol_infrastructure.lib.jupyterhub_config import get_authenticator_config
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
+from ol_infrastructure.lib.jupyterhub_config import (
+    get_authenticator_config,
+    proxy_ingress_from_gateway,
+)
 from ol_infrastructure.lib.ol_types import StackInfo
 from ol_infrastructure.lib.stack_defaults import defaults
 from ol_infrastructure.lib.vault import postgres_role_statements
@@ -64,7 +69,13 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
     namespace = jupyterhub_deployment_config["namespace"]
     env_name = f"{stack_info.name}"
     db_name_normalized = base_name.replace("-", "_")
-    proxy_port = jupyterhub_deployment_config["proxy_port"]
+    # The learner hub in Production ignores ?tag= and ?needs_gpu=; course
+    # authors on the authoring hub still use them there.
+    allow_image_override = jupyterhub_deployment_config.get(
+        "allow_image_override", stack_info.env_suffix != "production"
+    )
+    # Set only on the tmp-authenticator hub, which fails to start without it.
+    olapps_issuer = jupyterhub_deployment_config.get("olapps_issuer")
     # The name Fastly reaches APISIX by, once the deployment has a Fastly service.
     origin_domain = (
         jupyterhub_deployment_config["origin_domain"]
@@ -171,6 +182,8 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             f"{DEFAULT_POSTGRES_PORT}/{db_name_normalized}"
         },
         vaultauth=vault_k8s_resources.auth_name,
+        # The hub reads DATABASE_URL from its environment, which is fixed at pod start.
+        restart_targets=[OLVaultRestartTarget(kind="Deployment", name="hub")],
     )
     app_db_creds_dynamic_secret = OLVaultK8SSecret(
         f"{base_name}-app-db-creds-vaultdynamicsecret",
@@ -225,26 +238,30 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
-    # Certificate
-    api_tls_secret_name = f"api-{base_name}-tls-pair"
-    OLCertManagerCert(
-        f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
-        cert_config=OLCertManagerCertConfig(
-            application_name=base_name,
-            k8s_namespace=namespace,
-            k8s_labels=application_labels,
-            create_apisixtls_resource=True,
-            apisixtls_ingress_class=apisix_ingress_class,
-            dest_secret_name=api_tls_secret_name,
-            dns_names=[domain_name],
-        ),
-    )
+    # Once the public name resolves to Fastly, APISIX needs no certificate for
+    # it: Fastly connects with SNI <origin name>.  Nor could one renew, since
+    # Fastly validates its own certificate with a CNAME at
+    # _acme-challenge.<public name>, where cert-manager's DNS-01 needs a TXT
+    # record.  That CNAME belongs to the Fastly TLS subscription, which stays
+    # until fastly_enabled is false, so setting only fastly_cutover to false
+    # sends learners to APISIX with no certificate that can ever issue.  Roll
+    # back with fastly_enabled: false instead, and expect HTTPS errors on the
+    # public name until this certificate issues.
+    if not (origin_domain and jupyterhub_deployment_config.get("fastly_cutover")):
+        OLCertManagerCert(
+            f"ol-{base_name}-cert-manager-certificate-{stack_info.env_suffix}",
+            cert_config=OLCertManagerCertConfig(
+                application_name=base_name,
+                k8s_namespace=namespace,
+                k8s_labels=application_labels,
+                create_apisixtls_resource=True,
+                apisixtls_ingress_class=apisix_ingress_class,
+                dest_secret_name=f"api-{base_name}-tls-pair",
+                dns_names=[domain_name],
+            ),
+        )
     if origin_domain:
-        # A certificate of its own rather than a second name on the one above.
-        # Fastly validates its certificate for the public name with a CNAME at
-        # _acme-challenge.<public name>, where cert-manager needs a TXT record,
-        # so the certificate above cannot be reissued while that CNAME exists.
-        # This one has to keep renewing: it is what Fastly verifies.
+        # What Fastly verifies, so it has to keep renewing.
         OLCertManagerCert(
             f"ol-{base_name}-origin-cert-manager-certificate-{stack_info.env_suffix}",
             cert_config=OLCertManagerCertConfig(
@@ -282,9 +299,10 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             ),
             oidc_session_idling_timeout=0,
             oidc_session_rolling_timeout=0,
-            # The tmp and shared-password authenticators read no gateway
+            # The tmp authenticator reads only the access token (forwarded on
+            # /hub/* below) and the shared-password one reads no gateway
             # headers, so the session keeps only access_token (with its
-            # refresh token) for renewal and enc_id_token, which gateway
+            # refresh token) and enc_id_token, which gateway
             # logout sends as id_token_hint.  Leaving out user and id_token
             # keeps them, and X-Userinfo/X-ID-Token, out of sessions created
             # after this change.  An authenticator that reads X-Userinfo
@@ -300,6 +318,27 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         ),
     )
 
+    route_hosts = [domain_name, *([origin_domain] if origin_domain else [])]
+    hub_routes = []
+    if olapps_issuer:
+        # The tmp authenticator reads the access token to tell olapps accounts
+        # apart. Only /hub/* gets it: the rest goes to learners' notebook pods.
+        hub_oidc_plugin = oidc.get_full_oidc_plugin_config(unauth_action="auth")
+        hub_oidc_plugin["config"]["set_access_token_header"] = True
+        hub_routes.append(
+            OLApisixRouteConfig(
+                route_name=f"{base_name}-hub",
+                priority=1,
+                shared_plugin_config_name=shared_plugins.resource_name,
+                plugins=[hub_oidc_plugin],
+                hosts=route_hosts,
+                paths=["/hub/*"],
+                backend_service_name="proxy-public",
+                backend_service_port="http",
+                websocket=True,
+            )
+        )
+
     # APISIX Route
     OLApisixRoute(
         name=f"ol-{base_name}-k8s-apisix-route-{stack_info.env_suffix}",
@@ -307,6 +346,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         k8s_labels=application_labels,
         ingress_class_name=apisix_ingress_class,
         route_configs=[
+            *hub_routes,
             OLApisixRouteConfig(
                 route_name=base_name,
                 priority=0,
@@ -314,7 +354,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 plugins=[
                     oidc.get_full_oidc_plugin_config(unauth_action="auth"),
                 ],
-                hosts=[domain_name, *([origin_domain] if origin_domain else [])],
+                hosts=route_hosts,
                 paths=["/*"],
                 backend_service_name="proxy-public",
                 backend_service_port="http",
@@ -332,9 +372,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
             name=service_account_name,
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={
-                "eks.amazonaws.com/role-arn": service_trust_role.role.arn,
-            },
+            annotations=irsa_service_account_annotations(service_trust_role.role.arn),
         ),
         automount_service_account_token=False,
     )
@@ -367,22 +405,20 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                 },
                 "proxy": {
                     "labels": workload_labels["proxy"],
-                    "service": {
-                        "type": "NodePort",
-                        "nodePorts": {
-                            "http": proxy_port,
-                            "https": 30443,
-                        },
-                    },
+                    # Not NodePort: through the port on the proxy's own node, a
+                    # caller arrives from that node's address, which the network
+                    # policy always admits.
+                    "service": {"type": "ClusterIP"},
                     "chp": {
+                        "networkPolicy": proxy_ingress_from_gateway(),
                         "resources": {
                             "requests": {
                                 "cpu": "100m",
-                                "memory": "64Mi",
+                                "memory": "100Mi",
                             },
                             "limits": {
                                 "cpu": "100m",
-                                "memory": "64Mi",
+                                "memory": "100Mi",
                             },
                         },
                         "pdb": {"enabled": True},
@@ -432,7 +468,20 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                                     "key": "DATABASE_URL",
                                 }
                             },
-                        }
+                        },
+                        # The tag and needs_gpu query parameters pick any image
+                        # in the registry and a GPU node, for any logged-in user.
+                        {
+                            "name": "ALLOW_IMAGE_OVERRIDE",
+                            "value": str(allow_image_override).lower(),
+                        },
+                        # The tmp authenticator checks the gateway's access token
+                        # against this realm.
+                        *(
+                            [{"name": "OLAPPS_ISSUER", "value": olapps_issuer}]
+                            if olapps_issuer
+                            else []
+                        ),
                     ],
                     "extraFiles": {
                         "mit_learn_svg": {
@@ -517,13 +566,20 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
                             "effect": "NoSchedule",
                         }
                     ],
-                    "allowPrivilegeEscalation": True,
+                    # Notebooks run learner code. The course images build on
+                    # docker-stacks, which installs sudo but grants it to no one,
+                    # and run as uid 1000, so nothing needs setuid.
+                    "allowPrivilegeEscalation": False,
                     "cmd": [
                         "jupyterhub-singleuser",
                     ],
                     "startTimeout": 600,
+                    # The chart's default egress rules allow public internet
+                    # and DNS but block private address ranges and the cloud
+                    # metadata server, so notebook code can't reach in-VPC
+                    # services that rely on network position for trust.
                     "networkPolicy": {
-                        "enabled": False,
+                        "enabled": True,
                     },
                     "memory": {
                         "limit": "4G",

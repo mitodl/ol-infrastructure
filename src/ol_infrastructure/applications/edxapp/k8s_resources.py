@@ -16,20 +16,34 @@ from pulumi import Config, Output, ResourceOptions, StackReference, export
 from pulumi_aws import iam
 
 from bridge.lib.constants import edxapp_lms_webapp_name
-from bridge.settings.openedx.types import EnvStage, OpenEdxSupportedRelease
+from bridge.settings.openedx.types import (
+    EnvStage,
+    OpenEdxDeploymentName,
+    OpenEdxSupportedRelease,
+)
 from bridge.settings.openedx.version_matrix import OpenLearningOpenEdxDeployment
+from ol_infrastructure.applications.edxapp.e2e_course_cleanup import (
+    e2e_course_cleanup_jobs,
+)
 from ol_infrastructure.applications.edxapp.k8s_autoscaling import (
     build_cms_webapp_keda_config,
     build_lms_webapp_keda_config,
     create_celery_autoscaling_resources,
+    create_cms_dubbing_celery_autoscaling,
     create_cms_export_celery_autoscaling,
     create_webapp_trigger_auth,
 )
 from ol_infrastructure.applications.edxapp.k8s_configmaps import (
+    CMS_DUBBING_CELERY_QUEUE,
     CMS_EXPORT_CELERY_QUEUE,
+    LMS_DEFAULT_WORKER_CELERY_QUEUES,
     browser_origins,
     create_k8s_configmaps,
+    uses_cms_dubbing_queue,
     uses_cms_export_queue,
+)
+from ol_infrastructure.applications.edxapp.k8s_network_policies import (
+    create_cms_celery_egress_policy,
 )
 from ol_infrastructure.applications.edxapp.k8s_secrets import create_k8s_secrets
 from ol_infrastructure.applications.edxapp.meilisearch import (
@@ -41,6 +55,7 @@ from ol_infrastructure.components.aws.database import OLAmazonDB
 from ol_infrastructure.components.aws.eks import (
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.services.apisix import (
     OLApisixRoute,
@@ -70,7 +85,9 @@ from ol_infrastructure.lib.aws.eks_helper import (
     cached_image_uri,
     check_cluster_namespace,
     default_psg_egress_args,
+    ecr_image_uri,
     get_default_psg_ingress_args,
+    irsa_service_account_annotations,
 )
 from ol_infrastructure.lib.azure_workload_identity import (
     azure_identity_env,
@@ -110,6 +127,26 @@ HIGH_MEM_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 4 * 60 * 60
 # without leaving a pod stuck Terminating for hours the way the high_mem grace period
 # would if reused here.
 DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 10 * 60
+
+# cms-celery gets longer: its KEDA scale-down (see k8s_autoscaling.py) can remove a
+# busy pod, and over the 7d to 2026-12-16 its longest tasks ran past 10 minutes
+# (sync_canvas_due_dates_for_all_courses ~740s, update_search_index ~660s). A task
+# killed at the grace limit waits out the broker's 4 hour visibility_timeout before
+# it is redelivered. A warm shutdown exits as soon as running tasks finish, so an
+# idle pod still stops at once.
+CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 15 * 60
+
+# Longer than the 30 minute git export limit we will set through
+# GIT_AUTO_EXPORT_TIME_LIMIT once every pod runs ol-openedx-git-auto-export
+# 0.15.1 (the plugin default is 10 minutes). A shorter grace period would kill an
+# export mid-run and leave its lock (the limit plus a minute) behind, which holds
+# up the course's next exports.
+CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 35 * 60
+
+# The CMS dubbing worker runs AI dubbing tasks (hq#14431), whose hard time
+# limit is 60 minutes; a shorter grace period would SIGKILL a dub mid-TTS on every
+# KEDA scale-down or deploy. 65 minutes lets the in-flight dub finish.
+DUBBING_CELERY_TERMINATION_GRACE_PERIOD_SECONDS = 65 * 60
 
 # opentelemetry-instrument SDK configuration shared across every edxapp workload
 # (LMS, CMS, all celery-family deployments).  These are process-environment
@@ -215,7 +252,9 @@ def create_k8s_resources(  # noqa: C901
     stack_info: StackInfo,
     vault_config: Config,
     vault_policy: vault.Policy,
+    edxapp_vault_secret: vault.generic.Secret,
     azure_openai_stack: StackReference | None = None,
+    course_dubbing_mediaconvert: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create all Kubernetes resources for the edxapp LMS and CMS deployments."""
     env_name = f"{stack_info.env_prefix}-{stack_info.env_suffix}"
@@ -229,11 +268,12 @@ def create_k8s_resources(  # noqa: C901
     lms_high_mem_celery_deployment_name = f"{env_name}-edxapp-lms-high-mem-celery"
     cms_celery_deployment_name = f"{env_name}-edxapp-cms-celery"
     cms_export_celery_deployment_name = f"{env_name}-edxapp-cms-export-celery"
+    cms_dubbing_celery_deployment_name = f"{env_name}-edxapp-cms-dubbing-celery"
     lms_beat_deployment_name = f"{env_name}-edxapp-lms-beat"
 
-    # All deployments that consume MariaDB credentials and need to restart on rotation.
+    # All deployments that read the Vault secrets and need to restart when one changes.
     # Includes both OLApplicationK8s-managed webapps and hand-rolled celery/batch deployments.
-    edxapp_db_restart_deployment_names = [
+    edxapp_restart_deployment_names = [
         "lms-edxapp-app",  # LMS webapp (OLApplicationK8s application_name="lms-edxapp")
         "cms-edxapp-app",  # CMS webapp (OLApplicationK8s application_name="cms-edxapp")
         lms_celery_deployment_name,
@@ -243,7 +283,9 @@ def create_k8s_resources(  # noqa: C901
         f"{env_name}-edxapp-lms-process-scheduled-emails",
     ]
     if uses_cms_export_queue(stack_info):
-        edxapp_db_restart_deployment_names.append(cms_export_celery_deployment_name)
+        edxapp_restart_deployment_names.append(cms_export_celery_deployment_name)
+    if uses_cms_dubbing_queue(stack_info):
+        edxapp_restart_deployment_names.append(cms_dubbing_celery_deployment_name)
 
     aws_account = aws.get_caller_identity()
 
@@ -288,14 +330,25 @@ def create_k8s_resources(  # noqa: C901
     # LMS's value and whose low traffic keeps the cap from tripping.
     #
     # See docs/plans/granian-configuration-overhaul.md stage 3.
-    LMS_GRANIAN_HOLDING_PINS = {
+    #
+    # A request thread blocked on a call with no timeout keeps its worker from
+    # stopping. Granian's respawn (_respawn_workers in granian/server/common.py,
+    # v2.8.10), used by the RSS and failed-worker respawns below, starts the
+    # replacement and then joins the old worker with --workers-kill-timeout as
+    # the limit. Unset, that join never returns: the old worker keeps its memory
+    # next to its replacement and the main loop stops handling respawns
+    # (openedx/public-engineering#583). 600s matches the LMS APISIX route's read
+    # timeout: APISIX has already dropped any client whose request runs longer,
+    # so this cuts off nothing a client is still waiting for.
+    GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS = 600
+    LMS_GRANIAN_HOLDING_PINS: dict[str, Any] = {
         "workers": 2,
         "runtime_mode": "mt",
         "runtime_threads": 2,
         "blocking_threads": 32,
         "backpressure": 64,
     }
-    CMS_GRANIAN_HOLDING_PINS = {
+    CMS_GRANIAN_HOLDING_PINS: dict[str, Any] = {
         "workers": 2,
         "runtime_mode": "mt",
         "runtime_threads": 2,
@@ -339,7 +392,9 @@ def create_k8s_resources(  # noqa: C901
     )
 
     # Look up what what release to deploy for this stack
-    release_info = OpenLearningOpenEdxDeployment.get_item(stack_info.env_prefix)
+    release_info = OpenLearningOpenEdxDeployment.get_item(
+        cast("OpenEdxDeploymentName", stack_info.env_prefix)
+    )
     openedx_release = release_info.release_by_env(cast("EnvStage", stack_info.name))
 
     # Celery added --disable-prefetch in 5.6. release/ulmo pins Celery 5.5.3, whose
@@ -401,6 +456,12 @@ def create_k8s_resources(  # noqa: C901
     # for the annotations on the service account created by OLVaultK8SResources.
     edxapp_service_account_name = f"{stack_info.env_prefix}-edxapp-vault"
 
+    # Instructor report downloads, course exports and openedx-learning media are
+    # presigned S3 URLs that browsers use directly, so objects in these buckets
+    # stay readable from outside the cluster's VPC. Nothing else the role can
+    # do, including writes to these buckets, works from outside. Studio's
+    # presigned video uploads would need s3:PutObject on VIDEO_UPLOAD_PIPELINE's
+    # VEM_S3_BUCKET, which is not configured.
     edxapp_trust_role = OLEKSTrustRole(
         f"ol-{stack_info.env_prefix}-edxapp-trustrole-{stack_info.env_suffix}",
         role_config=OLEKSTrustRoleConfig(
@@ -413,6 +474,13 @@ def create_k8s_resources(  # noqa: C901
             role_name=f"edxapp-trustrole-{env_name}",
             service_account_identifier=(
                 f"system:serviceaccount:{namespace}:{edxapp_service_account_name}"
+            ),
+            network_perimeter_policy_document=cluster_network_perimeter_policy_document(
+                cluster_stack,
+                presigned_s3_object_arns=[
+                    f"arn:aws:s3:::{env_name}-edxapp-{bucket}/*"
+                    for bucket in ("storage", "grades", "courses")
+                ],
             ),
             tags=aws_config.tags,
         ),
@@ -440,7 +508,7 @@ def create_k8s_resources(  # noqa: C901
             application_name=f"{stack_info.env_prefix}-edxapp",
             namespace=namespace,
             labels=k8s_global_labels,
-            annotations={"eks.amazonaws.com/role-arn": edxapp_trust_role.role.arn},
+            annotations=irsa_service_account_annotations(edxapp_trust_role.role.arn),
             vault_address=vault_config.require("address"),
             vault_auth_endpoint=cluster_stack.require_output("vault_auth_endpoint"),
             vault_auth_role_name=edxapp_k8s_vault_auth_backend_role.role_name,
@@ -499,7 +567,8 @@ def create_k8s_resources(  # noqa: C901
         namespace=namespace,
         stack_info=stack_info,
         vault_k8s_resources=vault_k8s_resources,
-        restart_deployment_names=edxapp_db_restart_deployment_names,
+        edxapp_vault_secret=edxapp_vault_secret,
+        restart_deployment_names=edxapp_restart_deployment_names,
     )
     configmaps = create_k8s_configmaps(
         stack_info=stack_info,
@@ -510,6 +579,7 @@ def create_k8s_resources(  # noqa: C901
         notes_stack=notes_stack,
         opensearch_hostname=opensearch_hostname,
         azure_openai_stack=azure_openai_stack,
+        course_dubbing_mediaconvert=course_dubbing_mediaconvert,
     )
 
     openedx_data_pvc = kubernetes.core.v1.PersistentVolumeClaim(
@@ -535,9 +605,7 @@ def create_k8s_resources(  # noqa: C901
         raise OSError(msg)
     EDXAPP_DOCKER_IMAGE_DIGEST = os.environ["EDXAPP_DOCKER_IMAGE_DIGEST"]
 
-    OPENEDX_RELEASE: OpenEdxSupportedRelease = os.environ.get(
-        "OPENEDX_RELEASE", "master"
-    )
+    OPENEDX_RELEASE = os.environ.get("OPENEDX_RELEASE", "master")
 
     ############################################
     # Shared container and volume definitions
@@ -822,6 +890,19 @@ def create_k8s_resources(  # noqa: C901
             )
         )
 
+    # Daily deletion of the courses the end-to-end test job creates, on a stage
+    # that sets edxapp:e2e_course_cleanup (mitxonline QA). Same CMS-image pod as
+    # the reindex sweep, and the CMS celery sizing that sweep uses by default
+    # (its courseware_reindex_memory_* overrides don't apply here).
+    e2e_cleanup_jobs = e2e_course_cleanup_jobs(
+        edxapp_config,
+        resource_requests={
+            "cpu": resources_dict["celery"]["cms"]["cpu_request"],
+            "memory": resources_dict["celery"]["cms"]["memory_request"],
+        },
+        resource_limits={"memory": resources_dict["celery"]["cms"]["memory_limit"]},
+    )
+
     ############################################
     # lms deployment resources
     ############################################
@@ -829,7 +910,6 @@ def create_k8s_resources(  # noqa: C901
         secrets.db_creds_secret_name: secrets.db_creds,
         secrets.db_connections_secret_name: secrets.db_connections,
         secrets.mongo_db_creds_secret_name: secrets.mongo_db_creds,
-        secrets.mongo_db_forum_secret_name: secrets.mongo_db_forum,
         secrets.general_secrets_name: secrets.general,
         secrets.forum_secret_name: secrets.forum,
         secrets.learn_ai_canvas_syllabus_token_secret_name: secrets.learn_ai_canvas_syllabus_token,
@@ -856,7 +936,6 @@ def create_k8s_resources(  # noqa: C901
         secrets.db_creds_secret_name,
         secrets.db_connections_secret_name,
         secrets.mongo_db_creds_secret_name,
-        secrets.mongo_db_forum_secret_name,
         secrets.general_secrets_name,
         secrets.forum_secret_name,
         secrets.learn_ai_canvas_syllabus_token_secret_name,
@@ -885,7 +964,7 @@ def create_k8s_resources(  # noqa: C901
         # init container cats into lms.env.yml. This is a Python module, not config.
         configmaps.settings_override_config_name: configmaps.settings_override,
     }
-    if configmaps.azure_openai:
+    if configmaps.azure_openai and configmaps.azure_openai_config_name:
         lms_edxapp_config_maps[configmaps.azure_openai_config_name] = (
             configmaps.azure_openai
         )
@@ -990,7 +1069,7 @@ def create_k8s_resources(  # noqa: C901
             application_namespace=namespace,
             application_image_repository="mitodl/edxapp",
             application_image_digest=EDXAPP_DOCKER_IMAGE_DIGEST,
-            registry="dockerhub",
+            registry="ecr",
             application_config={
                 "SERVICE_VARIANT": "lms",
                 "DJANGO_SETTINGS_MODULE": "lms.envs.mitol.production",
@@ -1028,6 +1107,7 @@ def create_k8s_resources(  # noqa: C901
                 # Concurrency is per-install; see lms_granian_concurrency above.
                 **lms_granian_concurrency,
                 respawn_failed_workers=True,
+                workers_kill_timeout=GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS,
                 backlog=128,
                 static_path_mounts=["/openedx/staticfiles"],
                 log_level=log_level,
@@ -1196,7 +1276,6 @@ def create_k8s_resources(  # noqa: C901
         secrets.db_creds_secret_name: secrets.db_creds,
         secrets.db_connections_secret_name: secrets.db_connections,
         secrets.mongo_db_creds_secret_name: secrets.mongo_db_creds,
-        secrets.mongo_db_forum_secret_name: secrets.mongo_db_forum,
         secrets.general_secrets_name: secrets.general,
         secrets.forum_secret_name: secrets.forum,
         configmaps.general_config_name: configmaps.general,
@@ -1223,7 +1302,6 @@ def create_k8s_resources(  # noqa: C901
         secrets.db_creds_secret_name,
         secrets.db_connections_secret_name,
         secrets.mongo_db_creds_secret_name,
-        secrets.mongo_db_forum_secret_name,
         secrets.general_secrets_name,
         secrets.forum_secret_name,
         secrets.learn_ai_canvas_syllabus_token_secret_name,
@@ -1252,7 +1330,7 @@ def create_k8s_resources(  # noqa: C901
         # Volume only -- see the note on lms_edxapp_config_maps.
         configmaps.settings_override_config_name: configmaps.settings_override,
     }
-    if configmaps.azure_openai:
+    if configmaps.azure_openai and configmaps.azure_openai_config_name:
         cms_edxapp_config_maps[configmaps.azure_openai_config_name] = (
             configmaps.azure_openai
         )
@@ -1353,7 +1431,7 @@ def create_k8s_resources(  # noqa: C901
             application_namespace=namespace,
             application_image_repository="mitodl/edxapp",
             application_image_digest=EDXAPP_DOCKER_IMAGE_DIGEST,
-            registry="dockerhub",
+            registry="ecr",
             application_config={
                 "SERVICE_VARIANT": "cms",
                 "DJANGO_SETTINGS_MODULE": "cms.envs.mitol.production",
@@ -1398,6 +1476,7 @@ def create_k8s_resources(  # noqa: C901
                 # 2026-08-24 with zero restarts and zero RSS respawns.
                 **cms_granian_concurrency,
                 respawn_failed_workers=True,
+                workers_kill_timeout=GRANIAN_WORKERS_KILL_TIMEOUT_SECONDS,
                 backlog=128,
                 static_path_mounts=["/openedx/staticfiles"],
                 log_level=log_level,
@@ -1484,7 +1563,7 @@ def create_k8s_resources(  # noqa: C901
                     ["python", "manage.py", "cms", "migrate", "--noinput"],
                 ),
             ],
-            scheduled_jobs=courseware_reindex_jobs,
+            scheduled_jobs=[*courseware_reindex_jobs, *e2e_cleanup_jobs],
             webapp_keda_config=cms_webapp_keda_config,
             webapp_deployment_aliases=[
                 pulumi.Alias(
@@ -1612,7 +1691,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -1640,7 +1719,7 @@ def create_k8s_resources(  # noqa: C901
                                 # served by the dedicated high-mem deployment below so
                                 # that long instructor-task reports are not killed by
                                 # the scale-down churn this deployment experiences.
-                                "--queues=edx.lms.core.default,edx.lms.core.high",
+                                f"--queues={','.join(LMS_DEFAULT_WORKER_CELERY_QUEUES)}",
                                 "--exclude-queues=edx.cms.core.default",
                                 "--concurrency=2",
                                 "--prefetch-multiplier=1",
@@ -1814,7 +1893,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -1969,7 +2048,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -2095,7 +2174,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="lms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "python"],
@@ -2156,7 +2235,7 @@ def create_k8s_resources(  # noqa: C901
                     annotations=cms_config_hash_annotations,
                 ),
                 spec=kubernetes.core.v1.PodSpecArgs(
-                    termination_grace_period_seconds=DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                    termination_grace_period_seconds=CMS_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
                     affinity=kubernetes.core.v1.AffinityArgs(
                         pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
                             preferred_during_scheduling_ignored_during_execution=[
@@ -2210,7 +2289,7 @@ def create_k8s_resources(  # noqa: C901
                     containers=[
                         kubernetes.core.v1.ContainerArgs(
                             name="cms-edxapp",
-                            image=cached_image_uri(
+                            image=ecr_image_uri(
                                 f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                             ),
                             command=["opentelemetry-instrument", "celery"],
@@ -2229,7 +2308,7 @@ def create_k8s_resources(  # noqa: C901
                                 "--max-tasks-per-child",
                                 "100",
                                 "--queues=edx.cms.core.default",
-                                "--exclude-queues=edx.lms.core.default,edx.lms.core.high,edx.lms.core.high_mem",
+                                f"--exclude-queues={','.join(LMS_DEFAULT_WORKER_CELERY_QUEUES)},edx.lms.core.high_mem",
                                 "--prefetch-multiplier=1",
                                 "--concurrency=2",
                                 *celery_prefetch_args,
@@ -2326,7 +2405,7 @@ def create_k8s_resources(  # noqa: C901
                         annotations=cms_config_hash_annotations,
                     ),
                     spec=kubernetes.core.v1.PodSpecArgs(
-                        termination_grace_period_seconds=DEFAULT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                        termination_grace_period_seconds=CMS_EXPORT_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
                         affinity=kubernetes.core.v1.AffinityArgs(
                             pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
                                 preferred_during_scheduling_ignored_during_execution=[
@@ -2380,7 +2459,7 @@ def create_k8s_resources(  # noqa: C901
                         containers=[
                             kubernetes.core.v1.ContainerArgs(
                                 name="cms-edxapp",
-                                image=cached_image_uri(
+                                image=ecr_image_uri(
                                     f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
                                 ),
                                 command=["opentelemetry-instrument", "celery"],
@@ -2468,6 +2547,200 @@ def create_k8s_resources(  # noqa: C901
             cms_export_celery_deployment=cms_export_celery_deployment,
         )
 
+    if uses_cms_dubbing_queue(stack_info):
+        ############################################
+        # Dedicated CMS dubbing celery deployment
+        #
+        # Serves only CMS_DUBBING_CELERY_QUEUE, apart from the export worker so a
+        # bulk dub never takes export slots, export memory sizing stays as is, and
+        # dubbing's /tmp usage cannot get an export pod evicted. No VPA, for the
+        # same reason as the export worker: it idles between bursts.
+        ############################################
+        # Fall back to the CMS celery sizing when a stack has not been given explicit
+        # cms_dubbing values.
+        cms_dubbing_resources = resources_dict["celery"].get(
+            "cms_dubbing", resources_dict["celery"]["cms"]
+        )
+        # TTS clips and WAV tracks go to /tmp, the container's writable layer, so
+        # declare ephemeral-storage where set to avoid disk-pressure eviction.
+        cms_dubbing_ephemeral = {
+            "requests": {
+                "ephemeral-storage": cms_dubbing_resources["ephemeral_storage_request"]
+            }
+            if "ephemeral_storage_request" in cms_dubbing_resources
+            else {},
+            "limits": {
+                "ephemeral-storage": cms_dubbing_resources["ephemeral_storage_limit"]
+            }
+            if "ephemeral_storage_limit" in cms_dubbing_resources
+            else {},
+        }
+        # Four dubs hitting ffmpeg at once use ~4 cores; a CPU limit keeps them
+        # from starving web pods on the same node (a 60-minute dub still needs
+        # only ~7 minutes of ffmpeg time at 1 core).
+        cms_dubbing_cpu_limit = (
+            {"cpu": cms_dubbing_resources["cpu_limit"]}
+            if "cpu_limit" in cms_dubbing_resources
+            else {}
+        )
+        cms_dubbing_celery_selector_labels = k8s_global_labels | {
+            "ol.mit.edu/component": "edxapp-cms-dubbing-celery",
+            "ol.mit.edu/pod-security-group": edxapp_k8s_app_security_group.id,
+        }
+        cms_dubbing_celery_labels = cms_dubbing_celery_selector_labels | {
+            "ol.mit.edu/edxapp-celery-sg": "true",
+        }
+        cms_dubbing_celery_deployment = kubernetes.apps.v1.Deployment(
+            f"ol-{stack_info.env_prefix}-edxapp-cms-dubbing-celery-deployment-{stack_info.env_suffix}",
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                name=cms_dubbing_celery_deployment_name,
+                namespace=namespace,
+                labels=cms_dubbing_celery_labels | celery_alert_tier_label,
+            ),
+            spec=kubernetes.apps.v1.DeploymentSpecArgs(
+                selector=kubernetes.meta.v1.LabelSelectorArgs(
+                    match_labels=cms_dubbing_celery_selector_labels
+                ),
+                # Surge rather than drain-first, as for the export worker: it idles
+                # at one replica.
+                strategy=kubernetes.apps.v1.DeploymentStrategyArgs(
+                    type="RollingUpdate",
+                    rolling_update=kubernetes.apps.v1.RollingUpdateDeploymentArgs(
+                        max_surge=1,
+                        max_unavailable=0,
+                    ),
+                ),
+                template=kubernetes.core.v1.PodTemplateSpecArgs(
+                    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                        labels=cms_dubbing_celery_labels | celery_alert_tier_label,
+                        # A dub can run for an hour; keep node consolidation from
+                        # evicting it, as for the high_mem worker.
+                        annotations=cms_config_hash_annotations
+                        | {"karpenter.sh/do-not-disrupt": "true"},
+                    ),
+                    spec=kubernetes.core.v1.PodSpecArgs(
+                        termination_grace_period_seconds=DUBBING_CELERY_TERMINATION_GRACE_PERIOD_SECONDS,
+                        affinity=kubernetes.core.v1.AffinityArgs(
+                            pod_anti_affinity=kubernetes.core.v1.PodAntiAffinityArgs(
+                                preferred_during_scheduling_ignored_during_execution=[
+                                    kubernetes.core.v1.WeightedPodAffinityTermArgs(
+                                        weight=100,
+                                        pod_affinity_term=kubernetes.core.v1.PodAffinityTermArgs(
+                                            label_selector=kubernetes.meta.v1.LabelSelectorArgs(
+                                                match_labels=cms_dubbing_celery_selector_labels,
+                                            ),
+                                            topology_key="kubernetes.io/hostname",
+                                        ),
+                                    ),
+                                ]
+                            )
+                        ),
+                        service_account_name=vault_k8s_resources.service_account_name,
+                        security_context=pod_security_context,
+                        volumes=cms_edxapp_volumes,
+                        init_containers=[
+                            kubernetes.core.v1.ContainerArgs(
+                                name="config-aggregator",
+                                image=cached_image_uri("busybox:1.35"),
+                                command=["/bin/sh", "-c"],
+                                args=[
+                                    "cat /openedx/config-sources/*/*.yaml > /openedx/config/cms.env.yml"
+                                ],
+                                volume_mounts=[
+                                    *cms_edxapp_init_volume_mounts,
+                                    kubernetes.core.v1.VolumeMountArgs(
+                                        name="edxapp-config",
+                                        mount_path="/openedx/config",
+                                    ),
+                                ],
+                            ),
+                        ],
+                        containers=[
+                            kubernetes.core.v1.ContainerArgs(
+                                name="cms-edxapp",
+                                image=ecr_image_uri(
+                                    f"mitodl/edxapp@{EDXAPP_DOCKER_IMAGE_DIGEST}"
+                                ),
+                                command=["opentelemetry-instrument", "celery"],
+                                args=[
+                                    "--app=cms.celery",
+                                    "worker",
+                                    "-E",
+                                    "--without-gossip",
+                                    "--loglevel=info",
+                                    f"--hostname={CMS_DUBBING_CELERY_QUEUE}.%h",
+                                    "--max-tasks-per-child",
+                                    "100",
+                                    f"--queues={CMS_DUBBING_CELERY_QUEUE}",
+                                    "--prefetch-multiplier=1",
+                                    # Dubbing tasks mostly wait on TTS, so
+                                    # they get more slots than exports.
+                                    "--concurrency=4",
+                                    *celery_prefetch_args,
+                                ],
+                                env=[
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="SERVICE_VARIANT", value="cms"
+                                    ),
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="DJANGO_SETTINGS_MODULE",
+                                        value="cms.envs.mitol.production",
+                                    ),
+                                    kubernetes.core.v1.EnvVarArgs(
+                                        name="OTEL_SERVICE_NAME",
+                                        value=cms_dubbing_celery_deployment_name,
+                                    ),
+                                    *[
+                                        kubernetes.core.v1.EnvVarArgs(name=k, value=v)
+                                        for k, v in _OTEL_SDK_ENV.items()
+                                    ],
+                                    *azure_identity_env_vars,
+                                ],
+                                resources=kubernetes.core.v1.ResourceRequirementsArgs(
+                                    requests={
+                                        "cpu": cms_dubbing_resources["cpu_request"],
+                                        "memory": cms_dubbing_resources[
+                                            "memory_request"
+                                        ],
+                                        **cms_dubbing_ephemeral["requests"],
+                                    },
+                                    limits={
+                                        "memory": cms_dubbing_resources["memory_limit"],
+                                        **cms_dubbing_cpu_limit,
+                                        **cms_dubbing_ephemeral["limits"],
+                                    },
+                                ),
+                                volume_mounts=celery_volume_mounts,
+                            )
+                        ],
+                    ),
+                ),
+            ),
+            opts=pulumi.ResourceOptions(
+                depends_on=[
+                    v for v in cms_edxapp_config_sources.values() if v is not None
+                ]
+            ),
+        )
+        create_cms_dubbing_celery_autoscaling(
+            edxapp_cache=edxapp_cache,
+            replicas_dict=replicas_dict,
+            namespace=namespace,
+            cms_dubbing_celery_labels=cms_dubbing_celery_labels,
+            cms_dubbing_celery_deployment_name=cms_dubbing_celery_deployment_name,
+            stack_info=stack_info,
+            cms_dubbing_celery_deployment=cms_dubbing_celery_deployment,
+        )
+
+    create_cms_celery_egress_policy(
+        stack_info=stack_info,
+        namespace=namespace,
+        labels=k8s_global_labels,
+        # __main__.py picks the MariaDB subnet group by the same setting.
+        database_vpc=cluster_vpc if edxapp_config.get_bool("move_db") else edxapp_vpc,
+        cache_vpc=edxapp_vpc,
+    )
+
     # Create celery autoscaling resources (ScaledObjects for Redis-based scaling).
     # Webapp ScaledObjects are managed by the OLApplicationK8s component instances above.
     _autoscaling_resources = create_celery_autoscaling_resources(
@@ -2487,11 +2760,36 @@ def create_k8s_resources(  # noqa: C901
         cms_celery_deployment=cms_celery_deployment,
     )
 
+    # Meilisearch and Typesense are pinned to the core nodegroup, and their PVCs
+    # are zone-locked, so each pod can only run on a core node in its PVC's zone.
+    # Those nodes also run well over a hundred unpinned pods that could run
+    # anywhere. When a core node is replaced, the evicted pinned pod competes
+    # with them for the space left on the other core node in its zone, and at
+    # equal priority it can lose and sit Pending until the replacement joins.
+    # Ranking it above the default 0 lets it preempt an unpinned pod, which
+    # Karpenter then reschedules. One class per stack, because several edxapp
+    # stacks share a cluster.
+    core_pinned_priority_class = kubernetes.scheduling.v1.PriorityClass(
+        f"ol-{stack_info.env_prefix}-edxapp-core-pinned-priority-class-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"{stack_info.env_prefix}-{stack_info.env_suffix}-edxapp-core-pinned",
+            labels=k8s_global_labels,
+        ),
+        value=1000,
+        preemption_policy="PreemptLowerPriority",
+        global_default=False,
+        description=(
+            "edxapp pods pinned to the core nodegroup by a zone-locked PVC "
+            "(Meilisearch, Typesense): may preempt unpinned pods there."
+        ),
+    )
+
     # Meilisearch
     _meilisearch_helm_release = create_meilisearch_resources(
         stack_info=stack_info,
         namespace=namespace,
         k8s_global_labels=k8s_global_labels,
+        priority_class=core_pinned_priority_class,
     )
 
     # Typesense
@@ -2499,6 +2797,7 @@ def create_k8s_resources(  # noqa: C901
         stack_info=stack_info,
         namespace=namespace,
         k8s_global_labels=k8s_global_labels,
+        priority_class=core_pinned_priority_class,
     )
 
     # APISIX ingress configuration and setup

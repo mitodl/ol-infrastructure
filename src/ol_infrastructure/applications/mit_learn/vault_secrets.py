@@ -13,6 +13,7 @@ from ol_infrastructure.lib.opik import (
 )
 from ol_infrastructure.lib.secret_env import Template, VaultSecret, env_names
 
+MITOPEN_SECRET = "mitopen"  # noqa: S105  # pragma: allowlist secret
 OPIK_SECRET = "secret-opik-sdk-client"  # noqa: S105  # pragma: allowlist secret
 STARROCKS_SECRET = "starrocks-secrets"  # noqa: S105  # pragma: allowlist secret
 
@@ -52,7 +53,7 @@ def vault_secrets(
     )
     return [
         VaultSecret(
-            name="mitopen",
+            name=MITOPEN_SECRET,
             kind="static",
             mount=mitlearn_mount,
             mount_type="kv-v2",
@@ -73,7 +74,6 @@ def vault_secrets(
                 "QDRANT_API_KEY": ("qdrant", "api_key_v2"),
                 "QDRANT_API_KEY_V2": ("qdrant", "api_key_v2"),
                 "POSTHOG_PROJECT_API_KEY": ("posthog", "project_api_key"),
-                "POSTHOG_PERSONAL_API_KEY": ("posthog", "personal_api_key"),
                 # The project secret key (phs_) the Next.js server evaluates
                 # flags with. CI's sops file has none; empty reads as unset
                 # there instead of rendering "<no value>".
@@ -90,6 +90,13 @@ def vault_secrets(
                 "SENTRY_DSN": ("sentry_dsn",),
                 "STATUS_TOKEN": ("django_status_token",),
                 "UNSUBSCRIBE_SECRET_KEY": ("unsubscribe_secret_key",),
+                # Earlier keys that still verify the unsubscribe links in emails
+                # already sent; those tokens never expire. mit-learn parses this
+                # with literal_eval, so it has to be a list, empty when unset.
+                "UNSUBSCRIBE_SECRET_KEY_FALLBACKS": Template(
+                    '{{ get .Secrets "unsubscribe_secret_key_fallbacks"'
+                    " | default list | toJson }}"
+                ),
                 "YOUTUBE_DEVELOPER_KEY": ("youtube_developer_key",),
             },
         ),
@@ -100,18 +107,6 @@ def vault_secrets(
             mount_type="kv-v1",
             path="global/embedly",
             env={"EMBEDLY_KEY": ("key",)},
-        ),
-        VaultSecret(
-            name="secret-ops-mit-smtp",
-            kind="static",
-            mount="secret-operations",
-            mount_type="kv-v1",
-            path="global/mit-smtp",
-            env={
-                "MITOL_EMAIL_HOST": ("relay_host",),
-                "MITOL_EMAIL_PASSWORD": ("relay_password",),
-                "MITOL_EMAIL_USER": ("relay_username",),
-            },
         ),
         VaultSecret(
             name="secret-ops-update-search-webhook",

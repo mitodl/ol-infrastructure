@@ -1,4 +1,5 @@
 import sys
+from typing import TypedDict
 
 from ol_concourse.lib.containers import container_build_task
 from ol_concourse.lib.models.fragment import PipelineFragment
@@ -30,11 +31,18 @@ from ol_concourse.pipelines.secrets_map import project_secrets_paths
 from ol_concourse.pipelines.versions_map import project_version_paths
 
 
+class CodeLocation(TypedDict):
+    """A Dagster code location image built from ol-data-platform."""
+
+    name: str
+    module: str | None
+
+
 def build_dagster_docker_pipeline() -> Pipeline:
     data_platform_branch = "main"
 
     # Define all code location images based on docker-compose.yaml
-    code_locations = [
+    code_locations: list[CodeLocation] = [
         {"name": "data_loading", "module": "data_loading.definitions"},
         {"name": "edxorg", "module": "edxorg.definitions"},
         {"name": "lakehouse", "module": "lakehouse.definitions"},
@@ -72,7 +80,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create git resources for each code location with specific path filters
     code_location_repos = {}
     for location in code_locations:
-        name: str = location["name"]  # type: ignore[index]
+        name = location["name"]
         # dagster-k8s is the base image, not a code location
         if name == "k8s":
             paths = [
@@ -96,7 +104,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create registry image resources for each code location
     code_location_images = {}
     for location in code_locations:
-        location_name: str = location["name"]  # type: ignore[index]
+        location_name = location["name"]
         code_location_images[location_name] = registry_image(
             name=Identifier(f"dagster-{location_name}-image"),
             image_repository=f"mitodl/dagster-{location_name}",
@@ -124,12 +132,14 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Create build jobs for each code location
     docker_build_jobs = []
     for location in code_locations:
-        build_name: str = location["name"]  # type: ignore[index]
+        build_name = location["name"]
         repo = code_location_repos[build_name]
         image = code_location_images[build_name]
 
         # Determine if this location needs DBT secrets (lakehouse requires it)
         needs_dbt_secrets = build_name == "lakehouse"
+        # ml installs the private mitodl/ads-optimizer repo over SSH in its build
+        needs_github_ssh_key = build_name == "ml"
 
         # dagster-k8s uses a different Dockerfile path
         if build_name == "k8s":
@@ -150,6 +160,47 @@ def build_dagster_docker_pipeline() -> Pipeline:
                 }
             )
 
+        build_inputs = [Input(name=repo.name)]
+        key_steps = []
+        if needs_github_ssh_key:
+            # oci-build-task's BUILDKIT_SSH takes a key file, not the key text, so a
+            # task writes it to an output the build reads. The Dockerfile's
+            # --mount=type=ssh uses the default id.
+            build_inputs.append(Input(name="github-ssh-key"))
+            build_params["BUILDKIT_SSH"] = "default=github-ssh-key/id"
+            key_steps.append(
+                TaskStep(
+                    task=Identifier("write-github-ssh-key"),
+                    config=TaskConfig(
+                        platform=Platform.linux,
+                        outputs=[Output(name="github-ssh-key")],
+                        image_resource=AnonymousResource(
+                            type="registry-image",
+                            source={
+                                "repository": dockerhub_ecr_image_uri(
+                                    "mitodl/ol-infrastructure"
+                                ),
+                                "tag": "latest",
+                                "aws_region": ECR_REGION,
+                            },
+                        ),
+                        params={
+                            "GITHUB_SSH_KEY": (
+                                "((open_api_clients.odlbot_private_ssh_key))"
+                            )
+                        },
+                        run=Command(
+                            path="sh",
+                            args=[
+                                "-ec",
+                                'printf "%s\\n" "$GITHUB_SSH_KEY" > github-ssh-key/id'
+                                " && chmod 600 github-ssh-key/id",
+                            ],
+                        ),
+                    ),
+                )
+            )
+
         docker_build_job = Job(
             name=f"build-dagster-{build_name}-image",
             plan=[
@@ -157,8 +208,9 @@ def build_dagster_docker_pipeline() -> Pipeline:
                     get=repo.name,
                     trigger=True,
                 ),
+                *key_steps,
                 container_build_task(
-                    inputs=[Input(name=repo.name)],
+                    inputs=build_inputs,
                     build_parameters=build_params,
                     build_args=[],
                 ),
@@ -217,7 +269,8 @@ def build_dagster_docker_pipeline() -> Pipeline:
                 ),
                 PutStep(
                     put=image.name,
-                    inputs="all",
+                    # Only what the push reads, so the ml job's key file stays out of it
+                    inputs=["image", "tags"],
                     params={
                         "image": "image/image.tar",
                         "additional_tags": "tags/collected_tags",
@@ -230,7 +283,7 @@ def build_dagster_docker_pipeline() -> Pipeline:
     # Collect env vars from all code location images for Pulumi
     pulumi_env_vars = {}
     for location in code_locations:
-        img_name: str = location["name"]  # type: ignore[index]
+        img_name = location["name"]
         image = code_location_images[img_name]
         env_var_name = f"DAGSTER_{img_name.upper()}_IMAGE_TAG"
         pulumi_env_vars[env_var_name] = f"{image.name}/tag"

@@ -318,7 +318,7 @@ Confidential clients behind a consumer that does not send PKCE yet:
 |---|---|---|
 | APISIX `openid-connect` | `ol-mitlearn-client`, `ol-analytics-api-client`, `ol-airbyte-client`, `ol-dagster-client`, `ol-leek-client`, `ol-gwarek-client`, `ol-opik-client`, `ol-marimo-client` | `use_pkce: True` in the shared helper's `base_oidc_config`. It reaches every route at once, so roll it through CI and QA as one gateway change, then set the attribute on each client after every stack using that client has redeployed. `ol-mitlearn-client` is used by five stacks. |
 | Superset | `ol-superset-client` | `code_challenge_method` in `client_kwargs`. The authlib version in the image is unpinned and was not read. |
-| OpenMetadata | `ol-open_metadata-client` | `disablePkce: false`, written to the database row by the existing `om_auth_config.py` Job, not only to the Helm values. |
+| OpenMetadata | `ol-open_metadata-client` | `disablePkce: false`, written to the database row by the existing `om_auth_config.py` init container, not only to the Helm values. |
 | ocw-studio, OVS | `ocw-studio-app`, `odl-video-app` | App code change (M13). OVS at social-core 4.8.6 would also need `SOCIAL_AUTH_KEYCLOAK_PKCE_CODE_CHALLENGE_METHOD` set to `S256`, since that version defaults to lowercase. |
 | open-discussions | `ol-open-discussions-client` | social-core 4.8.7 or later, then `SOCIAL_AUTH_OL_OIDC_USE_PKCE=True`. |
 | Grafana Cloud | `ol-grafana-client` | Attribute already set. Confirm in the Grafana Cloud SSO settings that `use_pkce` is on. |

@@ -103,9 +103,12 @@ ok "TLS certificates found."
 # ---------------------------------------------------------------------------
 # Is this the cluster the Pulumi state was written against?
 # ---------------------------------------------------------------------------
-# State lives in this checkout and outlives the cluster. The stacks recover on
-# their own (every stack refreshes before applying), but the databases in a
-# replaced cluster are empty, and unannounced that reads as data disappearing.
+# State lives in this checkout and outlives the cluster. The stacks mostly
+# recover on their own (every stack refreshes before applying), but the
+# databases in a replaced cluster are empty, and unannounced that reads as data
+# disappearing. The exception is apps-infra's dynamic resources, which refresh
+# with the old cluster's Keycloak credentials; see
+# pulumi-drop-dynamic-resources.py.
 # kube-system's UID is assigned at bootstrap, so it changes with the cluster.
 # The marker sits under .pulumi so wiping the state wipes the claim too.
 CLUSTER_ID_FILE="${REPO_ROOT}/local-dev/infra/.pulumi/cluster-id"
@@ -147,7 +150,15 @@ elif [[ "$(cat "${CLUSTER_ID_FILE}")" != "${live_cluster_id}" ]]; then
 		warn "  No dump to restore from — worth running ./local-dev/scripts/pg-backup.sh"
 		warn "  once there is data worth keeping."
 	fi
-	echo "${live_cluster_id}" >"${CLUSTER_ID_FILE}"
+	# The marker moves only once the stale resources are gone, so a failed
+	# reset is retried on the next start instead of being forgotten.
+	if python3 "${REPO_ROOT}/local-dev/scripts/pulumi-drop-dynamic-resources.py" \
+		"${REPO_ROOT}/local-dev/infra/apps_infra" local-dev.apps-infra.Dev; then
+		echo "${live_cluster_id}" >"${CLUSTER_ID_FILE}"
+	else
+		warn "  apps-infra will fail its refresh with 401 until its SCIM resources"
+		warn "  are dropped from state. start.sh retries on the next run."
+	fi
 else
 	ok "Pulumi state matches this cluster."
 fi

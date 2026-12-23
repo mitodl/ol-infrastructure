@@ -11,6 +11,9 @@ JWTs are injected the same way, from the Vault secrets this stack writes.
 CronOMJob pods authenticate to the OpenMetadata server API using the bot JWT
 token from the ``om-ingestion-bot`` K8s secret, and to data sources via
 connector-specific K8s secrets (``om-connector-{name}``).
+
+The om-server-config Job takes the same token from a Secret this stack writes
+(``om-server-config-token``).
 """
 
 import hashlib
@@ -33,7 +36,10 @@ from bridge.lib.versions import OPEN_METADATA_VERSION
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
 from ol_infrastructure.lib import pulumi_projects as projects
-from ol_infrastructure.lib.aws.eks_helper import setup_k8s_provider
+from ol_infrastructure.lib.aws.eks_helper import (
+    irsa_service_account_annotations,
+    setup_k8s_provider,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     IAM_POLICY_VERSION,
     cross_environment_glue_denial,
@@ -209,9 +215,10 @@ iam.RolePolicyAttachment(
 # full set of resources here, giving the ingestion SA its own IRSA role-arn and
 # keeping clear lines of ownership between the two stacks.
 #
-# This mirrors the five resources from the chart's k8s-pipeline-rbac.yaml: the
+# These are the five resources from the chart's k8s-pipeline-rbac.yaml: the
 # ingestion ServiceAccount + Role + RoleBinding, plus the server pipeline-manager
 # Role + RoleBinding that lets the OpenMetadata server SA launch ingestion jobs.
+# The ingestion Role is narrower than the chart's; see ingestion_role below.
 server_sa_name = "openmetadata"
 
 ingestion_service_account = kubernetes.core.v1.ServiceAccount(
@@ -220,16 +227,13 @@ ingestion_service_account = kubernetes.core.v1.ServiceAccount(
         name=ingestion_sa_name,
         namespace=open_metadata_namespace,
         labels={"app.kubernetes.io/component": "ingestion"},
-        annotations={
-            "eks.amazonaws.com/role-arn": ingestion_irsa_role.role.arn,
-        },
+        annotations=irsa_service_account_annotations(ingestion_irsa_role.role.arn),
     ),
     opts=ResourceOptions(depends_on=[ingestion_irsa_role]),
 )
 
-# Core pipeline-job permissions shared by the ingestion SA and the server SA.
-# The server additionally needs the OMJob/CronOMJob rules appended below. Keeping
-# one source of truth avoids the two Roles drifting apart on a chart version bump.
+# The server's pipeline-job permissions, mirroring the chart. The server creates
+# each pipeline's ConfigMap and Secret and the OMJob that runs it.
 pipeline_job_rules = [
     kubernetes.rbac.v1.PolicyRuleArgs(
         api_groups=[""],
@@ -263,7 +267,13 @@ pipeline_job_rules = [
     ),
 ]
 
-# Permissions the ingestion SA needs to run pipeline jobs in its own namespace.
+# Ingestion pods run connector code against attacker-reachable endpoints
+# (test-connection runs URLs a user typed), so the SA gets only the reads the
+# server's exit_handler.py makes for failure diagnostics: list the main pod, read
+# its log and list its events. The chart's Role gives this SA the server's write
+# rules too, including every Secret in the namespace, which ingestion never uses:
+# the secrets manager provider is db, so the ingestion framework makes no API calls,
+# and the kubelet resolves the pipeline Secret and ConfigMap references.
 ingestion_role = kubernetes.rbac.v1.Role(
     f"om-ingestion-role-{stack_info.env_suffix}",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
@@ -271,7 +281,18 @@ ingestion_role = kubernetes.rbac.v1.Role(
         namespace=open_metadata_namespace,
         labels={"app.kubernetes.io/component": "ingestion"},
     ),
-    rules=pipeline_job_rules,
+    rules=[
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            api_groups=[""],
+            resources=["pods", "events"],
+            verbs=["get", "list"],
+        ),
+        kubernetes.rbac.v1.PolicyRuleArgs(
+            api_groups=[""],
+            resources=["pods/log"],
+            verbs=["get"],
+        ),
+    ],
 )
 
 kubernetes.rbac.v1.RoleBinding(
@@ -365,6 +386,10 @@ _POD_RESOURCES = {
     "requests": {"cpu": "500m", "memory": "1Gi"},
     "limits": {"cpu": "2", "memory": "4Gi"},
 }
+_PROFILER_POD_RESOURCES: dict[str, object] = {
+    "requests": {"cpu": "500m", "memory": "2Gi"},
+    "limits": {"cpu": "2", "memory": "8Gi"},
+}
 _POD_SECURITY_CONTEXT = {
     "runAsUser": 1000,
     "runAsGroup": 1000,
@@ -392,6 +417,10 @@ _EXIT_HANDLER_SPEC = {
 # Enable JSON-structured logs from the Python ingestion-base container.
 # Supported by the ingestion-base image; passed through as LOG_FORMAT env var.
 _LOG_FORMAT_ENV = {"name": "LOG_FORMAT", "value": "json"}
+
+# Without a deadline, the operator launches each job's last missed run as soon as
+# it resumes, so ending a long suspension would start every job at once.
+_STARTING_DEADLINE_SECONDS = 600
 
 
 def _bot_jwt_env(bot_secret_name: str) -> dict[str, object]:
@@ -488,6 +517,10 @@ def _make_cronjob(  # noqa: PLR0913
         ),
         spec={
             "schedule": schedule,
+            # The chart hardcodes one operator replica, so scaling the operator
+            # to 0 lasts only until the next upgrade of the Helm release.
+            "suspend": om_config.get_bool("suspend_ingestion", default=False),
+            "startingDeadlineSeconds": _STARTING_DEADLINE_SECONDS,
             "omJobSpec": {
                 "mainPodSpec": {
                     "image": INGESTION_IMAGE,
@@ -1006,14 +1039,38 @@ _make_cronjob(
     bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
     # Production profiles every warehouse schema with a 10% sample; increase memory
     # above default 4Gi to avoid OOM kills observed in recent runs (exit 137).
-    resources={
-        "requests": {"cpu": "500m", "memory": "2Gi"},
-        "limits": {"cpu": "2", "memory": "8Gi"},
-    },
+    resources=_PROFILER_POD_RESOURCES,
     # A full pass takes about 28h. The scheduled runs on 2026-09-27, 10-04 and
     # 10-11 were all lost to spot interruptions.
     long_running=True,
 )
+
+# StarRocks data profiler: the same statistics for the lake tables, read through
+# StarRocks and written to the Data Lake service. It replaces the Trino profiler at
+# the Galaxy cutover. A stack gets it by setting starrocks_profiler_schema_pattern;
+# Production doesn't yet, because the load of a full pass on its cluster is unmeasured.
+# Runs weekly (Sunday 12:00 UTC).
+starrocks_profiler_schema_pattern = om_config.get("starrocks_profiler_schema_pattern")
+if starrocks_host_port and starrocks_profiler_schema_pattern:
+    _make_cronjob(
+        name="starrocks-profiler",
+        schedule="0 12 * * 0",
+        python_script=(
+            Path(__file__).parent / "scripts" / "starrocks_profiler.py"
+        ).read_text(),
+        extra_env=[
+            _plain_env("OM_SERVER_URL", OM_SERVER_URL),
+            _plain_env("OM_SERVICE_NAME", service_name_lake),
+            _plain_env("OM_LAKE_CATALOG", lake_database_name),
+            _plain_env("OM_PROFILER_SCHEMA_PATTERN", starrocks_profiler_schema_pattern),
+            _plain_env("OM_STARROCKS_HOST_PORT", starrocks_host_port),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_USERNAME"),
+            _secret_env("om-connector-starrocks", "OM_STARROCKS_PASSWORD"),
+        ],
+        bot_secret_name="om-profiler-bot",  # noqa: S106  # pragma: allowlist secret
+        resources=_PROFILER_POD_RESOURCES,
+        long_running=True,
+    )
 
 # There is no PII auto-classifier. ol-data-platform's `ol-dbt pii sync` declares
 # PII on the lake tables, and the classifier's suggestions were mostly false
@@ -1097,81 +1154,6 @@ om_teams = [
     )
     for spec in TEAMS
 ]
-
-
-# ---------------------------------------------------------------------------
-# Server-side configuration bootstrap
-# ---------------------------------------------------------------------------
-# Applies OM server settings that cannot be expressed in connector workflow
-# configs (e.g. autoClassificationEnabled on PII / PersonalData tags).
-#
-# Uses a regular Kubernetes Job (not a CronOMJob) because this is a
-# one-time-per-change operation, not a recurring ingestion workflow.  The
-# Kubernetes Job name embeds a content hash of the script so Pulumi
-# recreates it — and re-runs it — automatically whenever om_server_config.py
-# changes.  ResourceOptions(delete_before_replace=True) ensures the old Job
-# is deleted before the new one is created (K8s Jobs are immutable once
-# running).
-_server_config_script = (
-    Path(__file__).parent / "scripts" / "om_server_config.py"
-).read_text()
-_server_config_hash = hashlib.sha256(_server_config_script.encode()).hexdigest()[:8]
-
-server_config_job = kubernetes.batch.v1.Job(
-    f"om-server-config-{stack_info.env_suffix}",
-    metadata=kubernetes.meta.v1.ObjectMetaArgs(
-        name=f"om-server-config-{_server_config_hash}",
-        namespace=open_metadata_namespace,
-    ),
-    spec=kubernetes.batch.v1.JobSpecArgs(
-        template=kubernetes.core.v1.PodTemplateSpecArgs(
-            metadata=kubernetes.meta.v1.ObjectMetaArgs(
-                labels={"app": "om-server-config"},
-            ),
-            spec=kubernetes.core.v1.PodSpecArgs(
-                restart_policy="OnFailure",
-                service_account_name=ingestion_sa_name,
-                security_context=kubernetes.core.v1.PodSecurityContextArgs(
-                    run_as_user=1000,
-                    run_as_group=1000,
-                    run_as_non_root=True,
-                ),
-                containers=[
-                    kubernetes.core.v1.ContainerArgs(
-                        name="om-server-config",
-                        image=INGESTION_IMAGE,
-                        command=["python", "-c", _server_config_script],
-                        env=[
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_BOT_JWT_TOKEN",
-                                value_from=kubernetes.core.v1.EnvVarSourceArgs(
-                                    secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
-                                        name="om-ingestion-bot",
-                                        key="OM_BOT_JWT_TOKEN",
-                                    )
-                                ),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_SERVER_URL",
-                                value=OM_SERVER_URL,
-                            ),
-                        ],
-                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
-                            requests={"cpu": "100m", "memory": "128Mi"},
-                            limits={"cpu": "500m", "memory": "256Mi"},
-                        ),
-                    )
-                ],
-            ),
-        ),
-        backoff_limit=3,
-        ttl_seconds_after_finished=86400,  # auto-clean after 24 h
-    ),
-    opts=ResourceOptions(
-        depends_on=[ingestion_irsa_role],
-        delete_before_replace=True,
-    ),
-)
 
 
 # ---------------------------------------------------------------------------
@@ -1372,6 +1354,104 @@ if stack_info.env_suffix == "production":
             {"token": om_system_bots["ingestion-bot"].token, "server_url": om_api_url}
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Server-side configuration bootstrap
+# ---------------------------------------------------------------------------
+# Applies OM server settings that cannot be expressed in connector workflow
+# configs (e.g. autoClassificationEnabled on PII / PersonalData tags).
+#
+# Uses a regular Kubernetes Job (not a CronOMJob) because this is a
+# one-time-per-change operation, not a recurring ingestion workflow.  The
+# Kubernetes Job name embeds a content hash of the script and the token so
+# Pulumi recreates it — and re-runs it — automatically whenever
+# om_server_config.py or the token changes.
+# ResourceOptions(delete_before_replace=True) ensures the old Job is deleted
+# before the new one is created (K8s Jobs are immutable once running).
+#
+# The token comes from a Secret of this stack's own, not the om-ingestion-bot
+# Secret the CronOMJobs read.  VSO syncs that one from Vault hourly, so in the
+# update that writes a new token to Vault the Job would still get the old one,
+# and every call would fail with a 401.
+_server_config_script = (
+    Path(__file__).parent / "scripts" / "om_server_config.py"
+).read_text()
+_server_config_hash = hashlib.sha256(_server_config_script.encode()).hexdigest()[:8]
+
+_server_config_token = om_system_bots["ingestion-bot"].token
+_server_config_token_hash = Output.unsecret(
+    _server_config_token.apply(
+        lambda token: hashlib.sha256(token.encode()).hexdigest()[:8]
+    )
+)
+server_config_token_secret = kubernetes.core.v1.Secret(
+    f"om-server-config-token-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="om-server-config-token",
+        namespace=open_metadata_namespace,
+    ),
+    type="Opaque",
+    string_data={"OM_BOT_JWT_TOKEN": _server_config_token},
+)
+
+server_config_job = kubernetes.batch.v1.Job(
+    f"om-server-config-{stack_info.env_suffix}",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=Output.concat(
+            f"om-server-config-{_server_config_hash}-", _server_config_token_hash
+        ),
+        namespace=open_metadata_namespace,
+    ),
+    spec=kubernetes.batch.v1.JobSpecArgs(
+        template=kubernetes.core.v1.PodTemplateSpecArgs(
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                labels={"app": "om-server-config"},
+            ),
+            spec=kubernetes.core.v1.PodSpecArgs(
+                restart_policy="OnFailure",
+                service_account_name=ingestion_sa_name,
+                security_context=kubernetes.core.v1.PodSecurityContextArgs(
+                    run_as_user=1000,
+                    run_as_group=1000,
+                    run_as_non_root=True,
+                ),
+                containers=[
+                    kubernetes.core.v1.ContainerArgs(
+                        name="om-server-config",
+                        image=INGESTION_IMAGE,
+                        command=["python", "-c", _server_config_script],
+                        env=[
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_BOT_JWT_TOKEN",
+                                value_from=kubernetes.core.v1.EnvVarSourceArgs(
+                                    secret_key_ref=kubernetes.core.v1.SecretKeySelectorArgs(
+                                        name=server_config_token_secret.metadata.name,
+                                        key="OM_BOT_JWT_TOKEN",
+                                    )
+                                ),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_SERVER_URL",
+                                value=OM_SERVER_URL,
+                            ),
+                        ],
+                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
+                            requests={"cpu": "100m", "memory": "128Mi"},
+                            limits={"cpu": "500m", "memory": "256Mi"},
+                        ),
+                    )
+                ],
+            ),
+        ),
+        backoff_limit=3,
+        ttl_seconds_after_finished=86400,  # auto-clean after 24 h
+    ),
+    opts=ResourceOptions(
+        depends_on=[ingestion_irsa_role],
+        delete_before_replace=True,
+    ),
+)
 
 
 # ---------------------------------------------------------------------------

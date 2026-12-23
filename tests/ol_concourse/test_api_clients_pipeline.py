@@ -32,6 +32,7 @@ from ol_concourse.pipelines.libraries.api_clients_pipeline import (
 from ol_concourse.pipelines.libraries.configuration import (
     PIPELINE_CONFIGS,
     PRODUCTION_RELEASE_TAG_REGEX,
+    ApiClientPipelineConfig,
 )
 from ol_concourse.pipelines.libraries.scripts import api_clients_version_from_tag
 from ol_concourse.pipelines.libraries.scripts.api_clients_version_from_tag import (
@@ -152,7 +153,10 @@ def test_every_variant_publishes_prereleases_off_main():
 
 @pytest.mark.parametrize("variant", PIPELINE_CONFIGS)
 def test_no_prerelease_jobs_without_a_prerelease_branch(variant):
-    config = {**PIPELINE_CONFIGS[variant], "prerelease_branch": None}
+    config: ApiClientPipelineConfig = {
+        **PIPELINE_CONFIGS[variant],
+        "prerelease_branch": None,
+    }
     pipeline = json.loads(
         generate_api_client_pipeline(**config).model_dump_json(exclude_none=True)
     )
@@ -224,8 +228,8 @@ def test_a_prerelease_commits_nothing_and_publishes_under_next(variant):
 
 
 def test_the_tag_variants_are_the_release_resource_apps():
-    assert TAG_VARIANTS == ["ol-analytics-api", "mitxonline"]
-    assert BRANCH_VARIANTS == ["mit-learn"]
+    assert TAG_VARIANTS == ["ol-analytics-api", "mit-learn", "mitxonline"]
+    assert BRANCH_VARIANTS == []
 
 
 def test_the_production_tag_regex_matches_only_promoted_releases():

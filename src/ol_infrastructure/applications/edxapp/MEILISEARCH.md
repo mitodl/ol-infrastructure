@@ -131,7 +131,9 @@ meilisearch_master_key: <a random string of at least 16 bytes>
 ```
 
 The master key is the only Meilisearch secret stored in SOPS. Generate it with
-something like `pwgen -s -B -1 64 1`.
+something like `pwgen -s -B -1 64 1`. It goes only to the
+`meilisearch-master-key` Kubernetes Secret, which the server and the key
+workloads below read. edxapp gets neither a setting nor a Vault field for it.
 
 edxapp's API key is derived rather than stored. Meilisearch computes every API
 key as HMAC-SHA256(master key, uid), so `meilisearch.py` creates a key with the
@@ -219,7 +221,6 @@ Shell into a CMS pod and confirm the environment points at Meilisearch:
 ```bash
 kubectl exec -it -n mitxonline-openedx <cms-pod-name> -- bash
 grep -iR MEILISEARCH ../config/
-../config/cms.env.yml:MEILISEARCH_MASTER_KEY: <The master key you generated earlier>
 ../config/cms.env.yml:MEILISEARCH_API_KEY: <HMAC-SHA256 of the edxapp key uid under the master key>
 ../config/cms.env.yml:MEILISEARCH_ENABLED: true
 ../config/cms.env.yml:MEILISEARCH_URL: http://meilisearch:7700

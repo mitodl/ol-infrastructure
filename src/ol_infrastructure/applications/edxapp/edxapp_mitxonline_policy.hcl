@@ -30,15 +30,7 @@ path "secret-mitxonline/mongodb-edxapp" {
   capabilities = ["read"]
 }
 
-path "secret-mitxonline/mongodb-forum" {
-  capabilities = ["read"]
-}
-
 path "secret-mitxonline/edx-xqueue" {
-  capabilities = ["read"]
-}
-
-path "secret-operations/global/github-enterprise-ssh" {
   capabilities = ["read"]
 }
 

@@ -61,8 +61,10 @@ config:
   eks:developer_role_kubernetes_groups:
   - admin
   eks:developer_role_scope: cluster
+  eks:coredns_query_logging: true
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - digital-credentials
@@ -82,17 +84,27 @@ config:
   - xpro
   - xpro-openedx
   eks:nodegroups:
+    # Memory-optimized because the core group ran out of memory before cpu: on
+    # 2026-12-16 the four m8i-flex.4xlarge nodes were 96% memory-requested at
+    # 84% cpu, leaving the core-pinned StatefulSets (meilisearch, typesense)
+    # no room to grow. The cluster's request floor is ~4.8 GiB per vCPU. Keep
+    # one node per AZ: every AZ has an EBS volume for a core-pinned pod.
     worker-xlarge:
       disk_size_gb: 1000
-      instance_type: m8i-flex.4xlarge
+      instance_type: r8i-flex.4xlarge
       labels:
-        node_size: m8i-flex.4xlarge
+        node_size: r8i-flex.4xlarge
         ondemand: true
         ol.mit.edu/core_node: true
         ol.mit.edu/gpu_node: false
       node_group_options: {}
       scaling:
-        desired: 4
+        # Temporary: 8 (two per AZ) while the instance refresh to r8i-flex runs,
+        # so each core-pinned pod with a zone-locked EBS volume (meilisearch,
+        # typesense) has a second core node in its AZ to move to. The refresh
+        # terminates each old node before launching its replacement. Back to 4
+        # once the refresh completes.
+        desired: 8
         max: 8
         min: 3
       tags:

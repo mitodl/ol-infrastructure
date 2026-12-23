@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,7 +14,10 @@ from zoneinfo import ZoneInfo
 import bot_config as config
 import concourse_client as concourse
 import github_client as github
+import renovate_health
+import security_fix_owners
 import slack_channels
+import slack_text
 import slack_users
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
@@ -136,11 +139,6 @@ def _describe_in_flight(in_flight: dict[str, Any]) -> str:
     return f"<{in_flight['url']}|{in_flight['version']}>{when}"
 
 
-def _slack_escape(text: str) -> str:
-    """Escape the three characters Slack mrkdwn treats as control syntax."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
     """Render one unreleased commit as a Slack bullet.
 
@@ -156,7 +154,7 @@ def _commit_line(repo_slug: str, commit: dict[str, Any]) -> str:
         ref = f"<{commit['url']}|{commit['sha'][:8]}>"
     else:
         ref = f"`{commit['sha'][:8]}`"
-    return f"• {ref} {_slack_escape(title)} — {_slack_escape(commit['author'])}"
+    return f"• {ref} {slack_text.escape(title)} — {slack_text.escape(commit['author'])}"
 
 
 def _omitted_note(omitted: int | None) -> str | None:
@@ -229,7 +227,7 @@ def _resolve_app(repos, app_name, subcommand=None):
     """
     if app_name not in repos:
         if app_name or subcommand is None:
-            problem = f"Unknown app `{_slack_escape(app_name)}`."
+            problem = f"Unknown app `{slack_text.escape(app_name)}`."
         else:
             problem = f"`/doof {subcommand}` needs an app."
         hint = f"\n{_usage_hint(repos, subcommand)}" if subcommand else ""
@@ -265,7 +263,7 @@ async def _cmd_release(repos, ack, respond, command, context):
         if len(options) != 2 or options[0].lower() != _SUPERSEDE:  # noqa: PLR2004
             await _refuse(
                 respond,
-                f"Unrecognised option `{_slack_escape(' '.join(options))}`. "
+                f"Unrecognised option `{slack_text.escape(' '.join(options))}`. "
                 f"{_usage_hint(repos, 'release')}\n"
                 f"To replace a release that is already in flight, add "
                 f"`{_SUPERSEDE} <version>` naming it.",
@@ -302,7 +300,7 @@ async def _guard_release_start(
     if in_flight and supersede != in_flight["version"]:
         version = in_flight["version"]
         changed = (
-            f"You confirmed `{_slack_escape(supersede)}`, but that is not what is "
+            f"You confirmed `{slack_text.escape(supersede)}`, but that is not what is "
             "in flight now. "
             if supersede is not None
             else ""
@@ -388,7 +386,9 @@ async def _release(respond, app_name, cfg, context, *, supersede: str | None = N
         # Triggering the build job without this makes the job bind whatever
         # version Concourse last recorded -- the *previous* release -- so the
         # new release reuses its version number and its commit list.
-        await concourse.check_resource(cfg.pipeline, f"{app_name}-release")
+        await concourse.check_resource(
+            cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release"
+        )
     except Exception:
         log.exception("Failed to force release resource check for %s", app_name)
         await respond(
@@ -532,7 +532,7 @@ async def _release_status_line(name, cfg, issues: list[dict[str, Any]]) -> str:
     if issue is None:
         status = "✅ no open release"
     else:
-        issue_text = f"<{issue['url']}|{_slack_escape(issue['title'])}>"
+        issue_text = f"<{issue['url']}|{slack_text.escape(issue['title'])}>"
         checked, total = github.checklist_status(issue["body"])
         # A gate with no checklist items (an infrastructure-only gate whose
         # changes list no pull requests) would read "0/0 checked": noise.
@@ -726,7 +726,7 @@ async def _promote(  # noqa: PLR0913
         text = (
             f"⚠️ <@{user}> promoted `{app_name}` {issue['title']} with "
             f"{len(unchecked)} unchecked box(es), skipping the checklist: "
-            f"{_slack_escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
+            f"{slack_text.escape(reason)}. <{issue['url']}|Release issue>. {deploy}"
         )
         await respond(text)
         await _post_to_app_channel(cfg, text, skip=command.get("channel_id"))
@@ -758,16 +758,16 @@ async def _close_for_promote(
         return None
     issue = issues[0]
     unchecked = github.unchecked_items(issue["body"])
+    client = _slack_app.client if _slack_app else None
     if unchecked and not override:
-        client = _slack_app.client if _slack_app else None
         await _refuse(
             respond, await _unchecked_refusal(client, app_name, issue, unchecked)
         )
         return None
-    user = context["user_id"]
-    comment = f"Promoted to Production by <@{user}> via `/doof promote`."
+    name = await slack_users.display_name(client, context["user_id"])
+    comment = f"Promoted to Production by {name} via `/doof promote`."
     if override:
-        comment = _override_comment(user, reason, unchecked)
+        comment = _override_comment(name, reason, unchecked)
     try:
         if override:
             await github.override_and_close(cfg.repo, issue["number"], comment)
@@ -792,14 +792,14 @@ async def _unchecked_refusal(client, app_name: str, issue, unchecked: list[str])
     )
 
 
-def _override_comment(user: str, reason: str, unchecked: list[str]) -> str:
+def _override_comment(name: str, reason: str, unchecked: list[str]) -> str:
     """Record on the issue who skipped its checklist, why, and what was skipped."""
     # An indented code block: an @mention typed in Slack must not notify
     # anyone on GitHub, and no line of it can end the block early.
     quoted = "\n".join(f"    {line}" for line in reason.splitlines())
     skipped = "\n".join(unchecked) or "(none)"
     return (
-        f"Promoted to Production by <@{user}> via `/doof promote ... override`, "
+        f"Promoted to Production by {name} via `/doof promote ... override`, "
         f"skipping the checklist (`{github.CHECKLIST_OVERRIDE_LABEL}`).\n\n"
         f"Reason:\n\n{quoted}\n\nUnchecked when promoted:\n{skipped}"
     )
@@ -852,7 +852,9 @@ async def _nudge_release_gate(app_name: str, cfg) -> str:
     url = _production_job_url(app_name, cfg)
     try:
         await asyncio.wait_for(
-            concourse.check_resource(cfg.pipeline, f"{app_name}-release-gate"),
+            concourse.check_resource(
+                cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release-gate"
+            ),
             _GATE_NUDGE_TIMEOUT_SECONDS,
         )
     except Exception:
@@ -1238,8 +1240,10 @@ async def _update_promote_message(client, body, status: str) -> None:
 async def _handle_promote_button(repos, ack, body, say, client):
     await ack()
     # The button's value is "{app}:{version}", so it doubles as the claim key.
-    value = body["actions"][0]["value"]
-    app_name, version = value.split(":", 1)
+    app_name, version = body["actions"][0]["value"].split(":", 1)
+    # A button posted before the app got its bot name carries its pipeline name.
+    app_name = config.canonical_app(repos, app_name)
+    value = f"{app_name}:{version}"
     if value in _promoting:
         await say(f"⏳ `{app_name}` `{version}` is already being promoted.")
         return
@@ -1259,6 +1263,7 @@ async def _promote_from_button(repos, body, say, client):
     instead.
     """
     app_name, version = body["actions"][0]["value"].split(":", 1)
+    app_name = config.canonical_app(repos, app_name)
     cfg, error = _resolve_app(repos, app_name)
     if cfg is None:
         await say(f"⚠️ {error}")
@@ -1331,7 +1336,10 @@ async def _close_from_button(  # noqa: PLR0913
         await github.close_release_issue(
             cfg.repo,
             matching[0]["number"],
-            comment=f"Promoted to Production by <@{user_id}> via Slack button.",
+            comment=(
+                "Promoted to Production by "
+                f"{await slack_users.display_name(client, user_id)} via Slack button."
+            ),
         )
     except Exception:
         log.exception("Failed to close issue for %s %s", app_name, version)
@@ -1681,7 +1689,7 @@ async def _cmd_hotfix(repos, ack, respond, command, context):
         if not refs:
             problem = "`/doof hotfix` needs the commit to hotfix."
         else:
-            names = ", ".join(f"`{_slack_escape(ref)}`" for ref in bad)
+            names = ", ".join(f"`{slack_text.escape(ref)}`" for ref in bad)
             verb = "is not a commit SHA" if len(bad) == 1 else "are not commit SHAs"
             problem = f"{names} {verb}."
         await _refuse(respond, f"{problem}\n{_usage_hint(repos, 'hotfix')}")
@@ -1712,7 +1720,9 @@ async def _hotfix(respond, app_name, cfg, refs, context):
     try:
         # Same reason as /doof release: without a check, the job binds the
         # version Concourse last recorded, which knows nothing of the request.
-        await concourse.check_resource(cfg.pipeline, f"{app_name}-release")
+        await concourse.check_resource(
+            cfg.pipeline, f"{config.pipeline_app(app_name, cfg)}-release"
+        )
         build_url = await concourse.trigger_job(
             cfg.pipeline, config.job_name(app_name, cfg, "release_job")
         )
@@ -2248,7 +2258,7 @@ def _attribution(command: dict[str, Any], context: dict[str, Any] | None) -> str
     # Escape after cutting, or the cut lands mid-entity. The echo is whatever
     # someone typed and it goes inside a code span, so a backtick in it would
     # close the span and let the rest render as mrkdwn.
-    invocation = _slack_escape(invocation).replace("`", "'")
+    invocation = slack_text.escape(invocation).replace("`", "'")
     return f"<@{user}> requested `{invocation}`"
 
 
@@ -2286,7 +2296,12 @@ async def _cmd_doof(repos, ack, respond, command, context):
         await _cmd_help(repos, ack, respond, command, context)
         return
     subcommand, *rest = parts
-    sub_command = dict(command, text=rest[0] if rest else "")
+    args = rest[0].split(None, 1) if rest else []
+    if args:
+        # An app may be named by its pipeline name, e.g. `mit-learn-nextjs`
+        # for `learn-frontend`; every handler then sees the bot's name.
+        args[0] = config.canonical_app(repos, args[0])
+    sub_command = dict(command, text=" ".join(args))
     # Release state is for the whole channel; asking how to use the bot, or
     # whether it is alive, is not.
     if subcommand not in _PRIVATE_SUBCOMMANDS:
@@ -2400,7 +2415,7 @@ async def _notify_ready_to_promote(app, repos) -> bool:
             # pull requests. It names no version for the promote button, and
             # it is promoted by closing it.
             if not github.is_fully_checked(issue["body"]) or _is_infrastructure_gate(
-                app_name, issue["title"]
+                config.pipeline_app(app_name, cfg), issue["title"]
             ):
                 continue
             version = github.extract_version(issue["body"])
@@ -2481,6 +2496,13 @@ async def _poll_ready_to_promote_loop(app, repos) -> None:
 
 
 _RELEASE_PROGRESS_POLL_SECONDS = 120
+# How recently, before this process started, a deployment must have succeeded
+# for the poller's first observation to announce it instead of seeding it. The
+# previous process last polled up to one interval before it stopped, and a
+# rolling update stops it only after this one starts, so a deploy that finished
+# in that gap was seen by neither. Two intervals covers that gap plus the pod's
+# startup; anything older was announced by the previous process.
+_RESTART_ANNOUNCE_WINDOW = timedelta(seconds=2 * _RELEASE_PROGRESS_POLL_SECONDS)
 # Doof nagged when a deploy had not landed within a timeout and then repeated
 # every 24h; that nag was the only thing in Slack that made a stalled release
 # visible. ol-analytics-api's releases/2026.8.3.1 sat cut-but-unfinished from
@@ -2538,10 +2560,19 @@ class ReleaseProgressState:
     `last_version` is seeded on first observation rather than starting
     empty, because the poller announces *transitions*: an empty map would
     replay every app's current RC and Production deployment into Slack on
-    every bot restart. The cost of seeding is at most one missed announcement,
-    when the bot restarts in the window between a deploy landing and the next
-    poll -- much cheaper than a release channel that repeats itself, which is
-    the failure that makes people mute it.
+    every bot restart, and a release channel that repeats itself is the
+    failure that makes people mute it.
+
+    Seeding alone missed a deploy that finished between the previous
+    process's last poll and this one's first (learn-frontend 2026.12.22.1 on
+    RC, 75s before a bot redeploy). So a first observation still announces a
+    deployment that succeeded within `_RESTART_ANNOUNCE_WINDOW` before
+    `started_at`. The cost is a duplicate post (and, on RC, a repeat
+    @-mention of the authors) when the previous process had already polled
+    that deploy: almost always for one in the older half of the window, and
+    for one the old pod polls during the rollout overlap. That needs a bot
+    redeploy within a few minutes of an app deploy, and a repeated message is
+    cheaper than a release nobody was told about.
 
     `nagged_at` only stops repeat posts within one daily reminder window.
     The window itself is what limits a stuck release to one reminder a day
@@ -2565,6 +2596,20 @@ class ReleaseProgressState:
     # per app the same way as refusals.
     stranded_announced: set[tuple[str, int]] = field(default_factory=set)
     stranded_seeded: set[str] = field(default_factory=set)
+    # When this process began watching; see `_RESTART_ANNOUNCE_WINDOW`.
+    started_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
+
+    def is_recent_at_start(self, deployment: dict[str, Any]) -> bool:
+        """Return whether *deployment* succeeded too recently to have been announced.
+
+        True when it reached success within `_RESTART_ANNOUNCE_WINDOW` before
+        this process started (or after), so the previous process may never
+        have polled it.
+        """
+        deployed_at = deployment.get("deployed_at")
+        if deployed_at is None:
+            return False
+        return deployed_at >= self.started_at - _RESTART_ANNOUNCE_WINDOW
 
 
 def _format_age(age: timedelta) -> str:
@@ -2679,12 +2724,16 @@ async def _announce_deployments(app, repos, state: ReleaseProgressState) -> bool
                 continue
             previous = state.last_version.get(key)
             state.last_version[key] = deployment["version"]
-            if first_observation or previous == deployment["version"]:
-                # First observation seeds the watcher; an unchanged version is
-                # the steady state between releases, including every
-                # infra-only QA re-run, which redeploys the same release under
-                # a new Deployment id. A hotfix is announced: it is cut as a
-                # new version.
+            if first_observation and not state.is_recent_at_start(deployment):
+                # First observation seeds the watcher, unless the deployment
+                # landed so close to this process starting that the previous
+                # one may not have seen it.
+                continue
+            if not first_observation and previous == deployment["version"]:
+                # An unchanged version is the steady state between releases,
+                # including every infra-only QA re-run, which redeploys the
+                # same release under a new Deployment id. A hotfix is
+                # announced: it is cut as a new version.
                 continue
             try:
                 await app.client.chat_postMessage(
@@ -2836,7 +2885,8 @@ def _is_infrastructure_gate(app_name: str, title: str) -> bool:
 def _is_gate_title(app_name: str, title: str) -> bool:
     """Return whether *title* is one of *app_name*'s release gate titles.
 
-    mit-learn and mit-learn-nextjs share a repository, so a refused issue is
+    Two apps can share a repository (mit-learn and mit-learn-nextjs did until
+    the frontend moved to mitodl/learn-frontend), so a refused issue is
     attributed to an app by its whole title, as the pipeline's
     supersede_gate_issues.py does.
     """
@@ -2877,7 +2927,7 @@ async def _announce_refusals(app, repos, state: ReleaseProgressState) -> bool:
             continue
         seeding = app_name not in state.refusals_seeded
         for issue in refused:
-            if not _is_gate_title(app_name, issue["title"]):
+            if not _is_gate_title(config.pipeline_app(app_name, cfg), issue["title"]):
                 continue
             key = (app_name, issue["number"])
             if key in state.refusals_announced:
@@ -3020,7 +3070,7 @@ async def _announce_stranded_approvals(app, repos, state: ReleaseProgressState) 
         for issue in closed:
             key = (app_name, issue["number"])
             if key in state.stranded_announced or not _overdue_approval(
-                app_name, issue, now
+                config.pipeline_app(app_name, cfg), issue, now
             ):
                 continue
             closed_at = issue["closed_at"]
@@ -3086,6 +3136,117 @@ _POLLERS = {
     _RELEASE_PROGRESS_POLLER: _RELEASE_PROGRESS_POLL_SECONDS,
 }
 
+# Security fix owners (security_fix_owners.py, hq#14414). Added to _POLLERS
+# only when its own GitHub App is configured, so `/doof uptime` doesn't report
+# a job that was never started as overdue. The poll only checks whether the
+# day's pass is due; the pass itself runs once a weekday.
+_SECURITY_FIX_OWNERS_POLLER = "security-fix-owners"
+_SECURITY_FIX_OWNERS_POLL_SECONDS = 300
+
+
+async def _run_security_fix_owners(repos: list[str], settings) -> bool:
+    """Make sure every pilot repo's open fixes have owners; log what happened."""
+    results = await asyncio.to_thread(security_fix_owners.run_sync, repos, settings)
+    for line in security_fix_owners.summarize(results, assign=settings.assign):
+        log.info("Security fix owners: %s", line)
+    posted = await _post_security_follow_ups(results, settings)
+    healthy = await _run_renovate_health(repos, settings)
+    return (
+        posted
+        and healthy
+        and not any(
+            result.error
+            or result.assign_failures
+            or result.comment_failures
+            or result.follow_up_error
+            for result in results
+        )
+    )
+
+
+async def _run_renovate_health(repos: list[str], settings) -> bool:
+    """On the health weekday, check Renovate in every repo and post any problems.
+
+    Returns False when a repo couldn't be checked or the post failed.
+    """
+    if _now().astimezone(settings.timezone).weekday() != settings.health_weekday:
+        return True
+    results = await asyncio.to_thread(
+        renovate_health.run_sync, repos, settings.stale_days
+    )
+    text = renovate_health.health_text(results)
+    if text is None:
+        log.info("Renovate health: every repo looks healthy")
+    elif not settings.health_post or _slack_app is None:
+        for line in text.splitlines():
+            log.info("Renovate health (not posted): %s", line)
+    else:
+        try:
+            channel = await slack_channels.resolve(
+                _slack_app.client, settings.health_channel
+            )
+            await _slack_app.client.chat_postMessage(channel=channel, text=text)
+        except Exception:
+            log.exception(
+                "Failed to post Renovate health to %s", settings.health_channel
+            )
+            return False
+    return not any(result.error for result in results)
+
+
+async def _post_security_follow_ups(results, settings) -> bool:
+    """Comment this pass's assigned and past-due fixes on today's standup post.
+
+    One comment per pass, and none when there is nothing to report. A dry run
+    logs the comment instead. Returns False when posting failed.
+    """
+    now = _now()
+    # With assign off, the picks were never made, so the comment says so.
+    text = security_fix_owners.discussion_text(
+        results, now, assigned_for_real=settings.assign, settings=settings
+    )
+    if text is None:
+        return True
+    if not settings.post:
+        for line in text.splitlines():
+            log.info("Security fix standup comment (not posted): %s", line)
+        return True
+    day = now.astimezone(settings.timezone).date()
+    try:
+        url = await asyncio.to_thread(
+            security_fix_owners.post_discussion_comment, text, day, settings
+        )
+    except Exception:
+        log.exception(
+            "Failed to comment security fixes on the %s standup discussion",
+            settings.discussion_repo,
+        )
+        return False
+    log.info("Security fix standup comment posted: %s", url)
+    return True
+
+
+async def _poll_security_fix_owners_loop(repos: list[str], settings) -> None:
+    last_run: date | None = None
+    # The heartbeat reports the last real pass, not the idle polls around it,
+    # so a failed morning pass stays visible in `/doof uptime` all day.
+    last_ok = True
+    while True:
+        now = _now()
+        if security_fix_owners.is_due(now, last_run, settings):
+            # One attempt a day: a failed repo or PR is logged, and the next
+            # weekday's pass picks it up again.
+            last_run = now.astimezone(settings.timezone).date()
+            # Beat before the pass too, so a long pass doesn't read as overdue.
+            _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (_now(), last_ok)
+            try:
+                last_ok = await _run_security_fix_owners(repos, settings)
+            except Exception:
+                log.exception("Security fix owners pass failed")
+                last_ok = False
+        _poll_heartbeats[_SECURITY_FIX_OWNERS_POLLER] = (datetime.now(tz=UTC), last_ok)
+        await asyncio.sleep(_SECURITY_FIX_OWNERS_POLL_SECONDS)
+
 
 async def _report_unreachable_channels(app, repos) -> None:
     """Log configured channels the bot cannot post to, at boot.
@@ -3141,6 +3302,33 @@ async def _report_unusable_user_overrides(app) -> None:
         )
 
 
+def _start_security_fix_owners() -> None:
+    """Start the security fix owners poller if its own GitHub App is configured."""
+    if not security_fix_owners.is_configured():
+        log.info(
+            "Security fix owners job is off: SECURITY_FIXES_GITHUB_APP_* is not set"
+        )
+        return
+    repos = config.load_security_fixes_repos()
+    settings = security_fix_owners.load_settings()
+    log.info(
+        "Security fix owners job on for %s repo(s), weekdays at %s %s, "
+        "committers from the last %s days (%s); standup comments in %s (%s); "
+        "Renovate health in #%s (%s)",
+        len(repos),
+        settings.run_at.strftime("%H:%M"),
+        settings.timezone.key,
+        settings.committer_days,
+        "assigning" if settings.assign else "dry run",
+        settings.discussion_repo,
+        "posting" if settings.post else "logged only",
+        settings.health_channel,
+        "posting" if settings.health_post else "logged only",
+    )
+    _POLLERS[_SECURITY_FIX_OWNERS_POLLER] = _SECURITY_FIX_OWNERS_POLL_SECONDS
+    asyncio.create_task(_poll_security_fix_owners_loop(repos, settings))  # noqa: RUF006
+
+
 async def main():
     app, repos = create_app()
     # Channel reachability is checked across every registered app, including
@@ -3157,6 +3345,7 @@ async def main():
     )
     asyncio.create_task(_poll_ready_to_promote_loop(app, watched))  # noqa: RUF006
     asyncio.create_task(_poll_release_progress_loop(app, watched))  # noqa: RUF006
+    _start_security_fix_owners()
     handler = AsyncSocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     await handler.start_async()
 

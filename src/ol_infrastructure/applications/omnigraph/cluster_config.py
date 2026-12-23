@@ -10,6 +10,8 @@ it is default-deny, and it fails every write with an error pointing at policy
 rather than at the missing wiring. ``storage.py`` exists for the same reason.
 """
 
+from typing import TypedDict
+
 from witan_core.graph_ids import BRIDGE_GRAPH_ID, code_graph_id
 
 # ── Cluster graph ids ────────────────────────────────────────────────────────
@@ -177,9 +179,16 @@ def require_withheld_graphs_removable(
         raise ValueError(msg)
 
 
+class PolicyBundle(TypedDict):
+    """One entry of the ``policies:`` block: a Cedar bundle and its graphs."""
+
+    file: str
+    applies_to: list[str]
+
+
 def build_cluster_policies(
     cluster_graphs: dict[str, dict[str, str]],
-) -> dict[str, dict[str, object]]:
+) -> dict[str, PolicyBundle]:
     """Build the ``policies:`` block of cluster.yaml for ``cluster_graphs``.
 
     Wires the four Cedar bundles baked into the image onto the graphs they
@@ -214,7 +223,7 @@ def build_cluster_policies(
     # an `applies_to` naming an undeclared graph (`dangling_graph_reference`,
     # v0.13.0 omnigraph-cluster config.rs), so keeping it would fail the plan
     # of the deploy that removes the graph.
-    policies: dict[str, dict[str, object]] = {}
+    policies: dict[str, PolicyBundle] = {}
     if COUNCIL_GRAPH_ID in cluster_graphs:
         policies["memory_rules"] = {
             "file": f"./{MEMORY_POLICY_FILE}",

@@ -47,7 +47,7 @@ sub test_dictionary_course_to_learn {
   set req.http.host = "live-qa.ocw.mit.edu";
   set req.url = "/6-006S20";
   testing.call_subroutine("vcl_recv");
-  assert.error(307, "https://rc.learn.mit.edu/courses/o/6-006-introduction-to-algorithms-spring-2020/");
+  assert.error(301, "https://rc.learn.mit.edu/courses/o/6-006-introduction-to-algorithms-spring-2020/");
 }
 
 // @scope: recv

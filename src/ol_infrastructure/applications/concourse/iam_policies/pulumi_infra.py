@@ -1,3 +1,7 @@
+from ol_infrastructure.infrastructure.monitoring.s3_data_events import (
+    ARCHIVE_BUCKET_NAME,
+    TRAIL_NAME,
+)
 from ol_infrastructure.lib.aws.iam_helper import (
     EKS_DEVELOPER_USERNAMES,
     IAM_POLICY_VERSION,
@@ -88,6 +92,14 @@ policy_definition = {
                 "cloudfront:GetResponseHeadersPolicy",
                 "cloudfront:ListTagsForResource",
                 "cloudfront:UpdateDistribution",
+                # Reads for the S3 data-events trail; its writes are scoped to
+                # that trail below.
+                "cloudtrail:DescribeTrails",
+                "cloudtrail:GetEventSelectors",
+                "cloudtrail:GetInsightSelectors",
+                "cloudtrail:GetTrail",
+                "cloudtrail:GetTrailStatus",
+                "cloudtrail:ListTags",
                 "cloudwatch:DeleteAlarms",
                 "cloudwatch:DescribeAlarms",
                 "cloudwatch:ListTagsForResource",
@@ -101,6 +113,9 @@ policy_definition = {
                 "ec2:AuthorizeSecurityGroupIngress",
                 "ec2:CopyImage",
                 "ec2:CreateImage",
+                # infrastructure/aws/network writes VPC flow logs to S3; the
+                # flow-log calls also need logs:CreateLogDelivery below.
+                "ec2:CreateFlowLogs",
                 "ec2:CreateKeyPair",
                 "ec2:CreateLaunchTemplateVersion",
                 "ec2:CreateSnapshot",
@@ -113,6 +128,7 @@ policy_definition = {
                 "ec2:CreateVpcEndpoint",
                 "ec2:CreateVolume",
                 "ec2:CreateVpcPeeringConnection",
+                "ec2:DeleteFlowLogs",
                 "ec2:DeleteInternetGateway",
                 "ec2:DeleteKeyPair",
                 "ec2:DeleteLaunchTemplate",
@@ -122,6 +138,8 @@ policy_definition = {
                 "ec2:DeleteSecurityGroup",
                 "ec2:DeleteSnapshot",
                 "ec2:DeleteSubnet",
+                # Removing a tag from an aws:ec2/flowLog calls DeleteTags.
+                "ec2:DeleteTags",
                 "ec2:DeleteVolume",
                 "ec2:DeleteVpc",
                 "ec2:DeleteVpcEndpoints",
@@ -132,6 +150,7 @@ policy_definition = {
                 "ec2:DescribeAddressesAttribute",
                 "ec2:DescribeAvailabilityZones",
                 "ec2:DescribeEgressOnlyInternetGateways",
+                "ec2:DescribeFlowLogs",
                 "ec2:DescribeImages",
                 "ec2:DescribeInstanceStatus",
                 "ec2:DescribeInstanceCreditSpecifications",
@@ -277,6 +296,10 @@ policy_definition = {
                 "events:PutRule",
                 "events:PutTargets",
                 "events:RemoveTargets",
+                # PutRule with tags also authorizes TagResource on the new
+                # rule, so creating any tagged rule fails without it.
+                "events:TagResource",
+                "events:UntagResource",
                 "glue:CreateDatabase",
                 "glue:DeleteDatabase",
                 "glue:GetDatabase",
@@ -326,12 +349,18 @@ policy_definition = {
                 # aws:cloudwatch/logGroup lifecycle -- the EKS project owns the
                 # control-plane log group so its retention actually applies.
                 "logs:CreateLogGroup",
+                # Flow logs and Resolver query logs delivered to S3 are vended
+                # log deliveries, which the caller creates and deletes.
+                "logs:CreateLogDelivery",
                 "logs:CreateScheduledQuery",
+                "logs:DeleteLogDelivery",
                 "logs:DeleteLogGroup",
                 "logs:DeleteRetentionPolicy",
                 "logs:DeleteScheduledQuery",
                 "logs:DescribeLogGroups",
+                "logs:GetLogDelivery",
                 "logs:GetScheduledQuery",
+                "logs:ListLogDeliveries",
                 "logs:ListTagsForResource",
                 "logs:PutRetentionPolicy",
                 "logs:TagResource",
@@ -341,6 +370,9 @@ policy_definition = {
                 "mediaconvert:DescribeEndpoints",
                 "mediaconvert:GetQueue",
                 "mediaconvert:ListTagsForResource",
+                # CreateQueue with tags needs TagResource (edxapp dubbing queue).
+                "mediaconvert:TagResource",
+                "mediaconvert:UntagResource",
                 "mediaconvert:UpdateQueue",
                 "rds:AddTagsToResource",
                 "rds:CreateBlueGreenDeployment",
@@ -395,6 +427,17 @@ policy_definition = {
                 "route53:ListHostedZonesByName",
                 "route53:ListResourceRecordSets",
                 "route53:ListTagsForResource",
+                # Resolver query logging for the VPCs in infrastructure/aws/network.
+                "route53resolver:AssociateResolverQueryLogConfig",
+                "route53resolver:CreateResolverQueryLogConfig",
+                "route53resolver:DeleteResolverQueryLogConfig",
+                "route53resolver:DisassociateResolverQueryLogConfig",
+                "route53resolver:GetResolverQueryLogConfig",
+                "route53resolver:GetResolverQueryLogConfigAssociation",
+                "route53resolver:ListResolverQueryLogConfigs",
+                "route53resolver:ListTagsForResource",
+                "route53resolver:TagResource",
+                "route53resolver:UntagResource",
                 "s3:CreateBucket",
                 "s3:DeleteBucket",
                 "s3:DeleteBucketPolicy",
@@ -445,6 +488,9 @@ policy_definition = {
                 "secretsmanager:PutSecretValue",
                 "secretsmanager:RotateSecret",
                 "secretsmanager:TagResource",
+                # Deleting a replaced aws:secretsmanager:SecretVersion first
+                # removes its staging label (e.g. AWSPREVIOUS) with this call.
+                "secretsmanager:UpdateSecretVersionStage",
                 "ses:CreateConfigurationSet",
                 "ses:CreateConfigurationSetEventDestination",
                 "ses:DeleteConfigurationSetEventDestination",
@@ -484,6 +530,29 @@ policy_definition = {
                 "transfer:UpdateUser",
             ],
             "Resource": "*",
+        },
+        {
+            # The S3 data-events trail in infrastructure/monitoring, and only
+            # that trail, so no other stack can change what the account's other
+            # trails record. No StopLogging or DeleteTrail: a stack that could
+            # stop the trail could also hide what it did.
+            "Effect": "Allow",
+            "Action": [
+                "cloudtrail:AddTags",
+                "cloudtrail:CreateTrail",
+                "cloudtrail:PutEventSelectors",
+                "cloudtrail:RemoveTags",
+                "cloudtrail:StartLogging",
+                "cloudtrail:UpdateTrail",
+            ],
+            "Resource": f"arn:aws:cloudtrail:*:*:trail/{TRAIL_NAME}",
+        },
+        {
+            # Object Lock can't be turned off once on, so only the trail's
+            # archive bucket gets it.
+            "Effect": "Allow",
+            "Action": "s3:PutBucketObjectLockConfiguration",
+            "Resource": f"arn:aws:s3:::{ARCHIVE_BUCKET_NAME}",
         },
         {
             "Effect": "Allow",
@@ -638,6 +707,31 @@ policy_definition = {
                 "arn:aws:iam::*:role/ol-operations/*",
             ],
             "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}},
+        },
+        {
+            # infrastructure/monitoring forwards events from every other
+            # region to us-east-1 with EventTargets that carry a role, and
+            # PutTargets with a RoleArn needs PassRole on it. Scoped to that
+            # stack's role path so it can't hand any other role to EventBridge.
+            "Effect": "Allow",
+            "Action": ["iam:PassRole"],
+            "Resource": "arn:aws:iam::*:role/ol-infrastructure/monitoring/*",
+            "Condition": {
+                "StringEquals": {"iam:PassedToService": "events.amazonaws.com"}
+            },
+        },
+        {
+            # Resolver delivers query logs through its service-linked role,
+            # which AssociateResolverQueryLogConfig creates on first use. The
+            # account had none on 2026-12-21. Scoped to that one service.
+            "Effect": "Allow",
+            "Action": ["iam:CreateServiceLinkedRole"],
+            "Resource": (
+                "arn:aws:iam::*:role/aws-service-role/route53resolver.amazonaws.com/*"
+            ),
+            "Condition": {
+                "StringEquals": {"iam:AWSServiceName": "route53resolver.amazonaws.com"}
+            },
         },
         {
             # infrastructure/aws/iam/__main__.py manages the account's GitHub

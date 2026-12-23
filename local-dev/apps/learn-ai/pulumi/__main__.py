@@ -14,6 +14,7 @@ this through local-dev/scripts/pulumi-app-apply.sh.
 """
 
 import hashlib
+import json
 import os
 import sys
 from collections.abc import Mapping
@@ -26,22 +27,15 @@ import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 from pulumi_kubernetes.meta.v1 import ObjectMetaArgs
 
-from ol_infrastructure.applications.learn_ai import definition
-from ol_infrastructure.applications.learn_ai.vault_secrets import secret_env_names
-from ol_infrastructure.components.services.apisix import (
-    OLApisixOIDCResources,
-    OLApisixRoute,
-    OLApisixSharedPlugins,
-    OLApisixSharedPluginsConfig,
-)
-from ol_infrastructure.components.services.k8s import OLApplicationK8s
-from ol_infrastructure.lib.local_dev_program import (
+from local_dev.program import (
+    LOCAL_CA_ISSUER,
     MANAGED_BY_LABEL,
     ROOT_DOMAIN_DEFAULT,
     await_policy,
     ca_bundle_env,
     ca_bundle_mount,
     ca_bundle_volume,
+    frontend_slot_origins,
     image_reference,
     k3d_provider,
     manifest,
@@ -50,6 +44,19 @@ from ol_infrastructure.lib.local_dev_program import (
     start_after_live_update,
     warn_leftover_app_env_local,
 )
+from ol_infrastructure.applications.learn_ai import definition
+from ol_infrastructure.applications.learn_ai.vault_secrets import secret_env_names
+from ol_infrastructure.components.services.apisix import (
+    OLApisixOIDCResources,
+    OLApisixRoute,
+    OLApisixSharedPlugins,
+    OLApisixSharedPluginsConfig,
+)
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
+)
+from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.ol_types import BusinessUnit, K8sGlobalLabels, Services
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 from ol_infrastructure.lib.secret_env import local_secret_data
@@ -139,11 +146,16 @@ backend, backend_env = model_backend(developer_env)
 LOCAL_ENV_DEFAULTS = {
     "DJANGO_SETTINGS_MODULE": "main.settings",
     "MITOL_APP_BASE_URL": f"https://ai.learn.{root_domain}",
+    # learn-ai's system checks refuse to run, migrate included, without the
+    # keyring anonymous users' trace ids hash under. A local-only placeholder.
+    "OL_LLM_ANONYMOUS_ID_KEYRING": json.dumps(
+        {"current": "1", "keys": {"1": "local-dev-anonymous-id-key"}}
+    ),  # pragma: allowlist secret
     "MITOL_DB_DISABLE_SSL": "True",
     "MITOL_USE_S3": "False",
     "USE_X_FORWARDED_HOST": "True",
     "USE_X_FORWARDED_PORT": "True",
-    # The ca_bundle_mount() below: public roots plus the mkcert root, so
+    # The ca_bundle_mount() below: public roots plus the local-dev root, so
     # inter-pod HTTPS to the local TLS endpoints verifies.
     **ca_bundle_env(),
     # Keycloak/OIDC
@@ -181,16 +193,30 @@ LOCAL_ENV_DEFAULTS = {
     "SESSION_COOKIE_NAME": "session_learn_ai",
     "CSRF_COOKIE_NAME": "learn_ai_csrftoken",
     "CSRF_COOKIE_DOMAIN": f".learn.{root_domain}",
-    "CSRF_TRUSTED_ORIGINS": (
-        f'["https://ai.learn.{root_domain}","https://learn.{root_domain}",'
-        f'"https://api.learn.{root_domain}","https://ai-sandbox.learn.{root_domain}"]'
+    "CSRF_TRUSTED_ORIGINS": json.dumps(
+        [
+            f"https://ai.learn.{root_domain}",
+            f"https://learn.{root_domain}",
+            f"https://api.learn.{root_domain}",
+            f"https://ai-sandbox.learn.{root_domain}",
+            *frontend_slot_origins(root_domain),
+        ]
     ),
     # Hosts /http/login/?next= may return to; the setting's default is the
     # production hosts. The local counterparts of QA's list (sandbox, Learn, Open
-    # edX, MITx Online), plus ai.learn itself.
-    "LOGIN_REDIRECT_ALLOWED_HOSTS": (
-        f'["ai.learn.{root_domain}","ai-sandbox.learn.{root_domain}",'
-        f'"learn.{root_domain}","lms.{root_domain}","mitxonline.{root_domain}"]'
+    # edX, MITx Online), plus ai.learn itself and Learn's worktree slots.
+    "LOGIN_REDIRECT_ALLOWED_HOSTS": json.dumps(
+        [
+            f"ai.learn.{root_domain}",
+            f"ai-sandbox.learn.{root_domain}",
+            f"learn.{root_domain}",
+            f"lms.{root_domain}",
+            f"mitxonline.{root_domain}",
+            *(
+                origin.removeprefix("https://")
+                for origin in frontend_slot_origins(root_domain)
+            ),
+        ]
     ),
     **backend_env,
 }
@@ -350,6 +376,7 @@ bindings = definition.LearnAiBindings(
     cors_frontend_origins=[
         f"https://learn.{root_domain}",
         f"https://lms.{root_domain}",
+        *frontend_slot_origins(root_domain),
     ],
     k8s_labels=LABELS,
     secret_names=[SECRET_NAME],
@@ -358,7 +385,10 @@ bindings = definition.LearnAiBindings(
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
-        registry="direct", autoscalers=False, pod_monitors=False
+        registry="direct",
+        autoscalers=False,
+        pod_monitors=False,
+        webapp_ingress=None,
     ),
     image_repository=repository,
     min_replicas=1,
@@ -422,6 +452,25 @@ direct_oidc = OLApisixOIDCResources(
 prefixed_oidc = OLApisixOIDCResources(
     f"learn-ai-mit-learn-{ENV_SUFFIX}-oidc-resources",
     oidc_config=definition.prefixed_oidc_config(bindings),
+    opts=opts,
+)
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt. api.learn, which also serves learn-ai's /ai/* routes, gets its
+# ApisixTls from mit-learn's apisix-routes.yaml, and the sandbox host from
+# sandbox.yaml.
+OLCertManagerCert(
+    f"learn-ai-{ENV_SUFFIX}-https-cert",
+    cert_config=OLCertManagerCertConfig(
+        application_name="learn-ai",
+        k8s_namespace=definition.NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        apisixtls_ingress_class="apache-apisix",
+        dest_secret_name="learn-ai-https-cert",  # noqa: S106  # pragma: allowlist secret
+        dns_names=[bindings.hostnames.api],
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
     opts=opts,
 )
 shared_plugins = OLApisixSharedPlugins(

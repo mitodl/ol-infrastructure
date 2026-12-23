@@ -37,7 +37,7 @@ import pulumi_vault as vault
 from pulumi import Config, InvokeOptions, ResourceOptions, export
 from pulumi_vault.generic.get_secret import get_secret_output as vault_get_secret_output
 
-from bridge.lib.magic_numbers import ONE_MONTH_SECONDS
+from bridge.lib.magic_numbers import ONE_MONTH_SECONDS, SECONDS_IN_ONE_DAY
 from bridge.lib.versions import VAULT_PLUGIN_STARROCKS_SHA256
 from ol_infrastructure.lib import pulumi_projects
 from ol_infrastructure.lib import starrocks_audit_loader as audit_loader
@@ -103,6 +103,15 @@ setup_k8s_provider(_kube_config)
 STARROCKS_MYSQL_PORT = 9030
 MAX_TTL = ONE_MONTH_SECONDS * 6
 DEFAULT_TTL = ONE_MONTH_SECONDS * 3
+# Each admin user holds GRANT admin. Dagster asks for one per connection (and one
+# per dbt invocation) and revokes them when the step ends; ol-dbt and
+# bin/starrocks-auth ask for one per command. None of them renew. A step pod that
+# is killed never revokes, so its admin users lived until the lease or the Vault
+# token that created it expired: 3,686 live admin leases in production on
+# 2026-12-10, the oldest a month old. A dbt invocation that runs past this TTL
+# loses its login partway through. The longest production lakehouse run in the 30
+# days to 2026-12-10 was 17.6 h (on Trino, so no admin login).
+ADMIN_TTL = SECONDS_IN_ONE_DAY
 
 # Read the FE MySQL NLB hostname and admin password from the applications stack so
 # both values stay in sync with the deployed cluster without duplication.
@@ -144,9 +153,10 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     does not exist, StarRocks turns remote spill off and
 #     disable_spill_to_local_disk with it, so spill goes local again.
 SPILL_STORAGE_VOLUME = "spill_volume"
+PLANNER_OPTIMIZE_TIMEOUT_MS = 30_000
 BATCH_SESSION_PROPERTIES = {
     "session.enable_spill": "true",
-    "session.new_planner_optimize_timeout": "30000",
+    "session.new_planner_optimize_timeout": str(PLANNER_OPTIMIZE_TIMEOUT_MS),
     "session.enable_spill_to_remote_storage": "true",
     "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
     "session.disable_spill_to_local_disk": "true",
@@ -332,8 +342,8 @@ for role_name, role_defs in starrocks_role_statements.items():
         revocation_statements=role_defs["revoke"],
         renew_statements=role_defs["renew"],
         rollback_statements=role_defs["rollback"],
-        max_ttl=MAX_TTL,
-        default_ttl=DEFAULT_TTL,
+        max_ttl=ADMIN_TTL if role_name == "admin" else MAX_TTL,
+        default_ttl=ADMIN_TTL if role_name == "admin" else DEFAULT_TTL,
         opts=ResourceOptions(
             parent=starrocks_db_connection,
             delete_before_replace=True,
@@ -497,6 +507,60 @@ spill_remote_globals_cmd = command.local.Command(
     opts=ResourceOptions(
         delete_before_replace=True,
         depends_on=[spill_volume_setup],
+    ),
+)
+
+# Automatic materialized view rewrite, off for every session. Every MV here is
+# read by name and created with enable_query_rewrite = false (ol-data-platform
+# dbt_project.yml), but on 4.1.8 and 4.1.9 the planner still collects every MV
+# related to a query's tables and filters them one by one (MVPreprocess /
+# MVChooseCandidates), reading enable_query_rewrite inside that filter. On
+# production on 2026-12-14 that took 392 ms of a 633 ms plan for count(*) on
+# dim_course_run; with this off the whole optimizer took 1 ms. Under the
+# 2026-12-11 dev build's load it took 3.3 s of 3.6 s and failed a unique test on
+# tfact_grade at the 3 s new_planner_optimize_timeout. SET GLOBAL reaches only
+# new connections, so pooled ones keep rewrite on until they reconnect.
+mv_rewrite_globals_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-mv-rewrite-globals",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": "SET GLOBAL enable_materialized_view_rewrite = false;",
+        # SessionVariable.java default on branch-4.1.
+        "STARROCKS_DELETE_SQL": "SET GLOBAL enable_materialized_view_rewrite = true;",
+    },
+    # No triggers, for the reason on query_queue_cmd.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
+    ),
+)
+
+# The batch users' planner limit, for every other session too (Superset,
+# ol-analytics-api, OIDC logins). It is a session variable, so fe.conf can't set it.
+# With MV rewrite off, what still hits the 3 s default on production is a lookup in
+# information_schema.tables (mostly Superset's), which lists the Glue schema while
+# planning: 31 of those failed from 2026-12-14 to 2026-12-17, and nothing else did.
+# A connection opened before this runs keeps 3 s until it reconnects.
+planner_timeout_global_cmd = command.local.Command(
+    f"starrocks-{stack_info.env_suffix}-planner-timeout-global",
+    create=_exec_sql,
+    update=_exec_sql,
+    delete=_exec_delete_sql,
+    environment={
+        **_mysql_env,
+        "STARROCKS_SQL": (
+            f"SET GLOBAL new_planner_optimize_timeout = {PLANNER_OPTIMIZE_TIMEOUT_MS};"
+        ),
+        # SessionVariable.java default on branch-4.1.
+        "STARROCKS_DELETE_SQL": "SET GLOBAL new_planner_optimize_timeout = 3000;",
+    },
+    # No triggers, for the reason on query_queue_cmd.
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        depends_on=[starrocks_db_connection],
     ),
 )
 
@@ -1388,9 +1452,10 @@ if oidc_enabled:
     # Gravitino catalog (gravitino_catalog.py) is the one it serves.
     #
     # Two caveats that shape that catalog:
-    #   - security = JWT supplies no credential of its own, which breaks two
-    #     different things. Both are cured by pairing it with
-    #     iceberg.catalog.oauth2.credential as a bootstrap:
+    #   - security = JWT supplies no credential of its own, which broke two
+    #     different things before 4.1.9 and still breaks the first. Both are
+    #     cured by pairing it with iceberg.catalog.oauth2.credential as a
+    #     bootstrap:
     #       * Catalog INITIALIZATION. RESTSessionCatalog.initialize() runs with
     #         no user session, so GET /v1/config goes out unauthenticated. A
     #         catalog that requires auth there 401s and CREATE EXTERNAL CATALOG
@@ -1403,8 +1468,10 @@ if oidc_enabled:
     #         RESTSessionCatalog is initialized without an OAuth2 auth manager
     #         and the per-session token buildContext() produces is dropped.
     #         Requests then fail at namespace resolution with "missing bearer
-    #         token". This is StarRocks#75792; the fix is #75811, still open
-    #         and unmerged on 2026-11-09, so 4.1.7 does not have it.
+    #         token". This is StarRocks#75792. The fix (#75811, in 4.1.9 as
+    #         #83306) keeps the OAuth2 auth manager for security = JWT with no
+    #         credential, which cures this half only. Initialization still
+    #         needs the bootstrap credential.
     #   - The FE metadata cache bypasses the catalog, so catalog-side authz is
     #     not consulted on cached reads. StarRocks GRANTs stay the query-time
     #     filter.

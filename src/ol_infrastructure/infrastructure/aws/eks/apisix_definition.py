@@ -508,6 +508,13 @@ def _high_availability_values(ha: ApisixHighAvailability) -> dict[str, Any]:
             "minReplicas": ha.min_replicas,
             "maxReplicas": ha.max_replicas,
             "targetCPUUtilizationPercentage": ha.target_cpu_utilization_percentage,
+            # The chart adds an 80% memory target unless this is falsy. The
+            # VPA holds the memory request near observed usage, so that ratio
+            # sits at the target by construction, and per-pod memory is a
+            # baseline set by worker count (workerProcesses: auto, one per
+            # node vCPU), which more replicas cannot lower: the HPA pins at
+            # maxReplicas. Memory belongs to the VPA; the HPA scales on CPU.
+            "targetMemoryUtilizationPercentage": 0,
         },
         **placement,
         # --- Rolling Update Strategy and Pod Lifecycle ---

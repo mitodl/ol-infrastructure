@@ -34,6 +34,7 @@ from ol_infrastructure.components.services.cert_manager import (
 from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -215,6 +216,9 @@ signing_service_vault_secret = OLVaultK8SSecret(
         },
         refresh_after="1h",
         vaultauth=vault_k8s_resources.auth_name,
+        restart_targets=[
+            OLVaultRestartTarget(kind="Deployment", name="signing-service")
+        ],
     ),
     opts=ResourceOptions(delete_before_replace=True, depends_on=vault_k8s_resources),
 )
@@ -327,6 +331,9 @@ issuer_coordinator_vault_secret = OLVaultK8SSecret(
         },
         refresh_after="1h",
         vaultauth=vault_k8s_resources.auth_name,
+        restart_targets=[
+            OLVaultRestartTarget(kind="Deployment", name="issuer-coordinator")
+        ],
     ),
     opts=ResourceOptions(delete_before_replace=True, depends_on=vault_k8s_resources),
 )

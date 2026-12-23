@@ -296,6 +296,7 @@ def application_config(bindings: OlAnalyticsApiBindings) -> OLApplicationK8sConf
         manage_celery_autoscalers=cluster.autoscalers,
         manage_webapp_memory_vpa=cluster.autoscalers,
         manage_pod_monitor=cluster.pod_monitors,
+        webapp_ingress_config=cluster.webapp_ingress,
     )
 
 
@@ -367,7 +368,7 @@ def canonical_oidc_config(bindings: OlAnalyticsApiBindings) -> OLApisixOIDCConfi
         # tenant reads its issuer and audience from.
         credentials=OLApisixOIDCVaultCredentials(
             mount=canonical_client.mount,
-            mount_type=canonical_client.mount_type,
+            mount_type=canonical_client.static_mount_type,
             path=canonical_client.path,
             vaultauth=vault_auth_name,
         ),

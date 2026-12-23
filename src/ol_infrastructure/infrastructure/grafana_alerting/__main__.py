@@ -54,7 +54,7 @@ dashboards.create(resource_opts)
 if is_production:
     pingdom_checks.create(
         api_token=Output.secret(grafana_secrets["pingdom_api_token"]),
-        integration_ids=grafana_secrets.get("pingdom_integration_ids", []),
+        integration_ids=grafana_secrets["pingdom_integration_ids"],
     )
     setup_vault_provider(stack_info)
     release_markers.create(grafana_secrets["grafana_url"], resource_opts)

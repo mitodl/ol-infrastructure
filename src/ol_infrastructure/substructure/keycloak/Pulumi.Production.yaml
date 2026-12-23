@@ -2,6 +2,7 @@
 secretsprovider: awskms://alias/infrastructure-secrets-production
 encryptedkey: AQICAHiiGjYUolrtj8PCnScLM7oLAdMl8nJrLjQjnqyl1LykYgF6LD3AC9aDhHZ8J3SdTKTrAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM7UqV4xkz6mym2LbAAgEQgDt2BFqcsnYAUr+fyvsAmQKTBuYpEHcraW8xU6+UrD/++MwqrkxANEP5lwmE4EnM+xuIb7KntcacHB9tgw==
 config:
+  aws:region: us-east-1
   keycloak:client_id: pulumi
   keycloak:client_secret:
     secure: v1:mbdWdrtlOrf/yMPw:4cu91sZzAKkYUkyxQBEtClJ49/uRp/f9nuW4uDakdRV7RW57Yf1EIqd71ovo0+TZ
@@ -11,7 +12,7 @@ config:
     secure: v1:+2lwPPgixsEOH7Jm:YdY9hefdk89jlxKxSZ0zRDLR9KBur8s1b/RRtWLomgvlGuBQoE4KpVh/s+fl5lshzM+EN+VceaM=
   keycloak_realm:captcha_site_key:
     secure: v1:qDXb5a4r5u14p5+0:tQYSp96mFiMQU4+20B7g2w9mBlq21WaIPI1A9XSIHSM7cNCoGmyujm9OFnu+CWoOcSiGI8LCVr4=
-  keycloak_realm:enforce_secure_redirect_uris: "false"
+  keycloak_realm:enforce_secure_redirect_uris: "true"
   keycloak_realm:clients:
     dagster: https://pipelines.odl.mit.edu
   keycloak_realm:mailgun_email_host:
@@ -22,12 +23,9 @@ config:
     secure: v1:5w5wCAajSx21ApSQ:agy6ciGHka3Lrwhgz2z33+hT1nnYdkw9Txz9/uQVFmTBgKaqyB1yA+KJoo5jKL5PiRBi
   keycloak_realm:mailgun_reply_to_address:
     secure: v1:vUKJHL4PM4I0XV+2:bvEaAvXcTji7V7KSg5Wv7hZYR806koU//70NsXvPvUoBI+KwDtd32+ykdS6DwlmyS2yv
-  keycloak_realm:mit_email_host:
-    secure: v1:1gyJ6yq3akZxkYYu:EEHQNf1bF5ScW9XFFDcW932EQZOK2wWm48OBftAr1SE=
-  keycloak_realm:mit_email_password:
-    secure: v1:iwlNVKpViup/xmjh:1nzhVf0/XBinQsI78YdpTcBZQiHgr9heAg+qv9T0rw==
-  keycloak_realm:mit_email_username:
-    secure: v1:ixrI5oZwMK2WCpQr:NaqM67NVCRDfOCsTlyrnN4tNmrPXcSOs
+  keycloak_realm:olapps-jupyterhub-hosts:
+  - "nb.learn.mit.edu"
+  - "authoring.nb.learn.mit.edu"
   keycloak_realm:olapps-learn-ai-redirect-uris:
   - "https://learn-ai.ol.mit.edu/*"
   - "https://api-learn-ai.ol.mit.edu/*"
@@ -39,8 +37,6 @@ config:
   - "https://learn.mit.edu/*"
   - "https://api-learn-ai.ol.mit.edu/*"
   - "https://learn-ai.ol.mit.edu/*"
-  - "https://api-pay.ol.mit.edu/*"
-  - "https://pay.ol.mit.edu/*"
   - "https://mitxonline.mit.edu/*"
   - "https://api.mitxonline.mit.edu/*"
   - "https://nb.learn.mit.edu/*"
@@ -50,7 +46,6 @@ config:
   keycloak_realm:olapps-mitlearn-client-roles:
   - "https://learn.mit.edu/*"
   - "https://learn-ai.ol.mit.edu/*"
-  - "https://pay.ol.mit.edu/*"
   - "https://mitxonline.mit.edu/*"
   - "https://nb.learn.mit.edu/*"
   - "https://authoring.nb.learn.mit.edu/*"
@@ -101,13 +96,13 @@ config:
   keycloak_realm:olapps-learn-ai-client-secret:
     secure: v1:MvvmStk26rnq2N4+:+Y2bvHkdIfHaWwJ/X7qQuPgffR6MzJOUv6fqoxTszk135voTcnJb6Dhz8dWT6Yhs
   keycloak_realm:olapps-mitlearn-client-secret:
-    secure: v1:0cKjKoixxCfy3QT0:SBVxJ4ol/twsQGjPmxrYnNkDy9aIUGEngln7RX7pFuL93O4bNgKg93BBCgp4wkAN
+    secure: v1:g0Idc3gManOgK09N:dvKRrx7IJp0NCwX9IdG1rdvcIN8/svr0s4qOCwpQMGxaf7EmK+Ie+7xie6CcfNBnn5iU3GzgGy4tF5ojL308vQ==
   keycloak_realm:olapps-open-discussions-client-secret:
     secure: v1:WZ6HmifHYsBzNV8i:8gOdt2Jc8kXSRF0qg5G+00wpqlTOi5RNsvazNOqVadx9YlVCU87JRikLue+GCWBm
   keycloak_realm:ol-platform-engineering-airbyte-client-secret:
-    secure: v1:42oJ4V/C57IFfqlA:WxNL/KSF8dVjoSx+B755qRwquzsawxMYXfpbAI0gHf7k6GEHD701RocWeX6zdt+U
+    secure: v1:Urb6Mi1ABoa2602U:34c8j1sTVYYKgQCjvgz66/P9e+3iD/BZPdVcPf954cVOhqMvfdwTiok8jL1jz/ZCVw8x201tIu7aUAqzOqcEeg==
   keycloak_realm:ol-platform-engineering-dagster-client-secret:
-    secure: v1:r4drRDC08ppZP7oF:LIYIGuIWCRKyCAG0mcaVU4Te1LpN/MtylDiO2FYfYR1Iq8OcahRcoT2hU5CzvO8Y
+    secure: v1:PLL1Trwr4EO/CmZJ:Q0NVaMHzuVGAFh7pc00wwIa7P3tjZ4jITIo9WIvVRrMQS83FnanjM4prXa/87WU6CPjxYDVboyg0YNshQT3iNg==
   keycloak_realm:ol-platform-engineering-leek-client-secret:
     secure: v1:q+CCXORqwpNWS3PZ:7JaJVv9GrEnLVR+dnRg1Y7RGJtVTKz1Q5zWNAZ5x44012mdmZm0C4Lr+P2a4mcxT
   keycloak_realm:ol-platform-engineering-grafana-client-secret:
@@ -115,11 +110,15 @@ config:
   keycloak_realm:ol-platform-engineering-grafana-redirect-uris: ["https://mitolproduction.grafana.net/login/generic_oauth"]
   keycloak_realm:ol-platform-engineering-grafana-web-origins: ["https://mitolproduction.grafana.net"]
   keycloak_realm:ol-data-platform-superset-client-secret:
-    secure: v1:LTpB1a4pNAAm04uf:1IqPnuHcO78FzzwhML/wLgP2IzoW2GEvmjipQtm5fXGW2qV9Snw9CUYP9qFGfdMZ
+    secure: v1:4qh//fUNc+wlk+ox:N5Nxl/If1twZje1phBkUy7UPIbSDg4H81vIALayT/5eXctMJwwyh212l97BgVYMQaDf6ULOuQx60WYJv6cXCXNwNLckCA8KcA05iJpYc1mOLm6ThfbHYaHAc5w0VKoR9t8xw2ET/
   keycloak_realm:ol-data-platform-openmetadata-client-secret:
     secure: v1:U19XJ1SgglbFMWWn:HXqzyUdQhqOPDWROVnnB21BkPoNO4ac+xkRhEVpD4zTqb8hzwYckjgH1UbXtAIww
+  keycloak_realm:ol-data-platform-marimo-client-secret:
+    secure: v1:nncOWceHsytLBmHj:sydY18byOM5y4iVcbUOH94ksbbrskruammuzG02xcaDZkJu8bFDBar6+E3u6PEP4OR6UYtX6/Tevlx7uqR+H2Q==
+  keycloak_realm:ol-data-platform-marimo-app-client-secret:
+    secure: v1:OpTZpuxwUJtRXwR2:qQwhJYbwxvgvB+8z77xd49w9iTExsqn92rOlLz6gWDyY3Tobf7fjT3qRPkVAD7VtPY46/0acSiW5fyvl/Q6LDA==
   keycloak_realm:session_secret:
-    secure: v1:Gyf5suvwVVo+pswE:etOS7fapkIGXB3hQ5U+Pl/forRuxpKz2Po19AGfuoQo2yNUtIzlJwSawn8S3CB2R0sNtLJPPexsb3LN1J02sQSPhj6zMqrRSeSs8wpQHspg=
+    secure: v1:Foxqq9dQNmYvzXHD:fsDMBJX9+7xPhPGwPd3C25Xbq+YzhUMHHyjzSDGg21YJ9S9GZJ/7OQvLwex2RbfAiJbQiSS0Giv7vgwteZmib1tYDorttMxg53nxtgeUim4=
   keycloak_realm:dynideas_client_secret:
     secure: v1:MiHrklsdHBBmM+x/:AKedvrwKVQYvoPpZat06SQ12Bzem8a7EGwPh0411HuW2PCMaU+yfDWebdmQ4msGLJPua
   keycloak_realm:ubsu-client-secret:
@@ -141,7 +140,7 @@ config:
   keycloak_realm:ol-mit-ldap-bind-password:
     secure: v1:xuY2YgyBZnGNLTMy:ZnmyEmcaAOFd8EsiQX+7uG4rBcyP5QmVbI2HI39kkDllxf2TFRovQA==
   keycloak_realm:olapps-ol-analytics-api-client-secret:
-    secure: v1:iFYB4lyZL2yEzN9/:zVNvb12vZLSLJBS6rNfuCS0yUnhsexlw4SXM9D1v59Ox2MBtks4WYu/9IdHi7xDuLMcWcTGS7Ds=
+    secure: v1:GH231dyYq4FImdgH:6tZxJwSJNlTp3bP8r1fgCCzkIqpnxXyW/nnCfq0YmDJ3PJrVpQSm5i1zm4RW7oB2mgtZgWFG5I/EpyHLC52Iiw==
   keycloak_realm:ol-platform-engineering-gwarek-client-secret:
     secure: v1:YUJQNsDmwoj6hz94:KKCnkZ2K3w4BN6qZTRkOFuu2K1l/NpXDgKL2iMslRJpFnIBj4fdXBO0BDVy+E5Za1sZN
   keycloak_scim:remote_providers:
@@ -171,7 +170,7 @@ config:
     authentication_list:
     - authentication_type: BEARER
       authentication_token:
-        secure: v1:GFTtU+8s043CbTYY:AoVrwqMDcCSUZkg89QS2OppmQmKyYfWHlJ0oAtGRcLinbt+HB1n0yVWLoEJc8xN2
+        secure: v1:ro/1asBXOM+4ssuY:BI7vfBCJOuJQw4dtXQQuVtsXIH3/O3VRL/Ct3+8Ai8ucMWaR+JuaESc91vG9q1/juJRrqb8Lo6I=
   - realm: olapps
     name: ol-mitxonline-scim
     base_url: https://api.mitxonline.mit.edu/scim/v2
@@ -201,3 +200,10 @@ config:
     - authentication_type: BEARER
       authentication_token:
         secure: v1:kDZRbqo76iCYpTGk:VVakUHhcGzUjZteFp/P7xAqRGTopj7TySAOCnoHIMJrCqFCFTc9/c6HJttaDlWdB22+UxfyuxCk=
+  keycloak_realm:openmetadata-clients-enabled: false
+  # The team groups the sync job created before Pulumi declared them, adopted
+  # on the first apply. Safe to delete once that apply has run.
+  keycloak_realm:openmetadata-team-group-ids:
+    analytics: 6ee2f4ea-b43d-4be0-aec3-a7be9b78b981
+    b2b: e75c0bd5-b662-4fac-86ca-4cc8c2d74087
+    data-platform: dd686bea-f5e6-4337-938d-1d58feac05ae

@@ -21,8 +21,10 @@ config:
   eks:developer_role_kubernetes_groups:
   - admin
   eks:developer_role_scope: cluster
+  eks:coredns_query_logging: true
   eks:ebs_csi_provisioner: 'true'
   eks:efs_csi_provisioner: 'true'
+  eks:enable_network_policy: true
   eks:gateway_release_channel: experimental
   eks:namespaces:
   - kubewatch

@@ -41,7 +41,6 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards import (
 )
 from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources import (
     LOKI_DATASOURCE_REF,
-    with_source_selector,
 )
 
 _HUB_LOG = portfolio.HUB_LOG
@@ -368,6 +367,6 @@ def create(
     create_dashboard(
         "course-notebooks-performance-dashboard",
         folder_uid,
-        with_source_selector(_dashboard_json(timeseries_panel, stat_panel, row_panel)),
+        _dashboard_json(timeseries_panel, stat_panel, row_panel),
         resource_opts,
     )

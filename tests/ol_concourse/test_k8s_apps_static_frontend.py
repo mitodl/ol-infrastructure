@@ -21,7 +21,9 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
 
 APP = "learn-ai"
 BRANCH_NAMES = ("release", "release-candidate")
-FRONTEND_PATH = pipeline_params[APP].static_frontend.path
+STATIC_FRONTEND = pipeline_params[APP].static_frontend
+assert STATIC_FRONTEND is not None
+FRONTEND_PATH = STATIC_FRONTEND.path
 
 
 def _pipeline(app_name: str = APP) -> dict[str, Any]:
@@ -137,18 +139,18 @@ def test_apps_without_a_frontend_are_unchanged():
         assert not [n for n in names if "-frontend-" in n]
 
 
-def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch):
+def test_a_legacy_app_cannot_carry_a_frontend(monkeypatch, legacy_app):
     """The legacy shape has no Deployments, so it would silently drop the jobs."""
     monkeypatch.setitem(
         pipeline_params,
-        "mit-learn",
+        legacy_app,
         AppPipelineParams(
-            app_name="mit-learn",
+            app_name=legacy_app,
             static_frontend=pipeline_params[APP].static_frontend,
         ),
     )
     with pytest.raises(ValueError, match="static_frontend requires"):
-        build_app_pipeline("mit-learn")
+        build_app_pipeline(legacy_app)
 
 
 @pytest.mark.parametrize("stage", ["ci", "qa", "production"])

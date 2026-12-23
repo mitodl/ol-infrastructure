@@ -436,8 +436,8 @@ COUNCIL_PROBE_SCHEDULE = omnigraph_config.get("council_probe_schedule") or (
 CLEANUP_OLDER_THAN = (
     omnigraph_config.get("cleanup_older_than") or DEFAULT_CLEANUP_OLDER_THAN
 )
-# `cleanup --keep` in place of `--older-than`. Moving off it has a cost; see
-# maintenance.py below DEFAULT_CLEANUP_OLDER_THAN before setting or removing it.
+# `cleanup --keep` in place of `--older-than`. See maintenance.py below
+# DEFAULT_CLEANUP_OLDER_THAN before setting it: released commits don't come back.
 # The upper bound is the CLI's: it parses the count as a u32.
 CLEANUP_KEEP: int | None = omnigraph_config.get_int("cleanup_keep")
 MAX_CLEANUP_KEEP = 2**32 - 1
@@ -1139,14 +1139,14 @@ actor_tokens_secret = OLVaultK8SSecret(
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
-        # Whichever of the two writers this environment uses has to have
-        # written the Vault path before the VSO is asked to render it —
-        # otherwise the Secret comes up empty and the Deployment that mounts it
-        # sits in ContainerCreating. Exactly one of these is ever non-None.
+        # The token-sync bootstrap Job has to have written the Vault path before
+        # the VSO is asked to render it — otherwise the Secret comes up empty
+        # and the Deployment that mounts it sits in ContainerCreating. The SOPS
+        # writer above never runs: an unset omnigraph:keycloak_url raises
+        # before it.
         depends_on=[
             omnigraph_auth_binding.vault_k8s_resources,
-            *([actor_tokens_vault_secret] if actor_tokens_vault_secret else []),
-            *([token_sync.bootstrap_job] if token_sync else []),
+            token_sync.bootstrap_job,
         ],
     ),
 )
@@ -1261,9 +1261,9 @@ if MIGRATE_FROM_IMAGE:
 #   Per-graph version census                  #
 ##############################################
 # Hourly per-graph counts of the `_versions/` objects cleanup has to plan,
-# read by log_rules/omnigraph_versions.py in the grafana_alerting stack. QA and
-# Production schedule no cleanup (omnigraph:cleanup_iso_weekdays: []), so
-# nothing else reports how far behind they are. See version_census.py.
+# read by log_rules/omnigraph_versions.py in the grafana_alerting stack.
+# Production schedules no cleanup (omnigraph:cleanup_iso_weekdays: []), so
+# nothing else reports how far behind it is. See version_census.py.
 create_version_census(
     stack_info=stack_info,
     namespace=NAMESPACE,

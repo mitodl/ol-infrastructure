@@ -3,10 +3,12 @@ import os
 import sys
 from pathlib import Path
 
+from ol_concourse.lib.containers import ensure_ecr_task
 from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import (
     AnonymousResource,
     Command,
+    Duration,
     GetStep,
     GroupConfig,
     Identifier,
@@ -21,7 +23,12 @@ from ol_concourse.lib.models.pipeline import (
     TaskConfig,
     TaskStep,
 )
-from ol_concourse.lib.resources import git_repo, github_release, registry_image
+from ol_concourse.lib.resources import (
+    git_repo,
+    github_release,
+    registry_image,
+    ssh_git_repo,
+)
 
 from bridge.settings.openedx.accessors import (
     fetch_application_version,
@@ -32,6 +39,7 @@ from bridge.settings.openedx.types import (
     OpenEdxSupportedRelease,
 )
 from ol_concourse.pipelines.constants import (
+    ECR_REGION,
     OPENEDX_GH_ISSUES_REPOSITORY,
     PULUMI_CODE_PATH,
     PULUMI_WATCHED_PATHS,
@@ -49,6 +57,12 @@ from ol_concourse.pipelines.open_edx.edx_platform_v3.e2e import (
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 from ol_concourse.pipelines.secrets_map import project_secrets_paths
 from ol_concourse.pipelines.versions_map import project_version_paths
+
+# No lifecycle policy: every release and deployment shares this repository, and a
+# count or age limit could expire an image that a stack still runs.
+EDXAPP_ECR_REPOSITORY = "mitodl/edxapp"
+
+SYSADMIN_PLUGIN_PATH = "src/edx_sysadmin"
 
 
 def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeline:
@@ -77,6 +91,15 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
         branch="main",
         check_every="10m",
     )
+    # edx-sysadmin is built from this checkout in place of the release lehrer
+    # pins. Every other plugin still comes from its pin.
+    sysadmin_git_resource = ssh_git_repo(
+        name=Identifier("open-edx-plugins"),
+        uri="git@github.com:mitodl/open-edx-plugins-private",
+        branch="main",
+        paths=[SYSADMIN_PLUGIN_PATH],
+        private_key="((edx_private_source.open_edx_plugins_deploy_key))",
+    ).model_copy(update={"check_every": Duration("10m")})
 
     container_fragments = []
     pulumi_fragments = []
@@ -84,6 +107,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
     group_configs = []
 
     for release_name in release_names:
+        openedx_release = OpenEdxSupportedRelease[release_name]
         job_names = []
         for deployment in filter_deployments_by_release(release_name):
             deployment_name = deployment.deployment_name
@@ -92,8 +116,11 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
             theme_git_resources = []
             theme_get_steps = []
             theme = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.theme
+                openedx_release, deployment_name, OpenEdxApplication.theme
             )
+            if theme is None:
+                msg = f"No theme version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
             theme_git_resource = git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-theme"),
                 uri=theme.git_origin,
@@ -107,14 +134,17 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
             edx_platform_git_resources = []
             edx_platform_get_steps = []
             edx_platform = fetch_application_version(
-                release_name, deployment_name, OpenEdxApplication.edxapp
+                openedx_release, deployment_name, OpenEdxApplication.edxapp
             )
-            edx_platform_git_resource = git_repo(
+            if edx_platform is None:
+                msg = f"No edx-platform version for {deployment_name} on {release_name}"
+                raise ValueError(msg)
+            edx_platform_git_resource = ssh_git_repo(
                 name=Identifier(f"{release_name}-{deployment_name}-edx-platform"),
                 uri=edx_platform.git_origin,
                 branch=edx_platform.release_branch,
-                check_every="24h",
-            )
+                private_key="((edx_private_source.edx_platform_deploy_key))",
+            ).model_copy(update={"check_every": Duration("10m")})
             edx_platform_git_resources.append(edx_platform_git_resource)
             edx_platform_get_steps.append(
                 GetStep(
@@ -153,11 +183,19 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
 
             # Docker image related resource setup
             edx_registry_image_resource = registry_image(
-                name=Identifier(f"edxapp-{release_name}-{deployment_name}-image"),
-                image_repository="mitodl/edxapp",
+                name=Identifier(f"edxapp-{release_name}-{deployment_name}-image-ecr"),
+                image_repository=EDXAPP_ECR_REPOSITORY,
                 image_tag=f"{release_name}-{deployment_name}",
-                username="((dockerhub.username))",
-                password="((dockerhub.password))",  # noqa: S106
+                ecr_region=ECR_REGION,
+            )
+
+            # Proctortrack v2 compiles its public key into the proctoring worker
+            # JS at build time. Only MITx Online uses Proctortrack.
+            js_env_args = (
+                " --js-env-extra-config"
+                """ '{"PROCTORTRACK_PUBLIC_KEY":"((proctortrack.public_key))"}'"""
+                if deployment_name == "mitxonline"
+                else ""
             )
 
             # Each build requires several inputs, build that list pre-emptively
@@ -172,6 +210,11 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                         + [
                             GetStep(
                                 get=lehrer_git_resource.name,
+                                trigger=True,
+                                params={"depth": 1},
+                            ),
+                            GetStep(
+                                get=sysadmin_git_resource.name,
                                 trigger=True,
                                 params={"depth": 1},
                             ),
@@ -202,6 +245,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                 Input(name=lehrer_git_resource.name),
                                 Input(name=edx_platform_git_resource.name),
                                 Input(name=theme_git_resource.name),
+                                Input(name=sysadmin_git_resource.name),
                             ],
                             outputs=[Output(name=Identifier("artifacts"))],
                             run=Command(
@@ -211,6 +255,8 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                     f"""source /docker-lib.sh;
                                     start_docker;
                                     echo "{release_name}-{deployment_name}-$(cat {edx_platform_git_resource.name}/.git/short_ref)" > artifacts/tag.txt;
+                                    mkdir -p plugin-source/src;
+                                    cp -r {sysadmin_git_resource.name}/{SYSADMIN_PLUGIN_PATH} plugin-source/src/;
                                     cd {lehrer_git_resource.name};
                                     RELEASE_NAME={release_name};
                                     DEPLOYMENT_NAME={deployment_name};
@@ -218,11 +264,12 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                                     THEME_DIR="../{theme_git_resource.name}"
                                     PYTHON_VERSION="{edx_platform.runtime_version}"
                                     NODE_VERSION="((.:node_version))"
-                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --node-version $NODE_VERSION --python-version $PYTHON_VERSION export --path ../artifacts/image.tar;""",
+                                    DAGGER_LOG_LEVEL=debug dagger call platform build-platform --progress plain --deployment-name $DEPLOYMENT_NAME --release-name $RELEASE_NAME --build-manifest ./{LEHRER_BUILD_MANIFEST_PATH} --custom-settings ./deployments/mit-ol/settings --source $EDX_PLATFORM_DIR --theme-source $THEME_DIR --plugin-source ../plugin-source --node-version $NODE_VERSION --python-version $PYTHON_VERSION{js_env_args} export --path ../artifacts/image.tar;""",
                                 ],
                             ),
                         ),
                     ),
+                    ensure_ecr_task(EDXAPP_ECR_REPOSITORY),
                     PutStep(
                         put=edx_registry_image_resource.name,
                         inputs=[Identifier("artifacts")],
@@ -230,6 +277,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                             "image": "artifacts/image.tar",
                             "additional_tags": "artifacts/tag.txt",
                         },
+                        no_get=True,
                     ),
                 ],
             )
@@ -240,6 +288,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                 PipelineFragment(
                     resources=[
                         lehrer_git_resource,
+                        sysadmin_git_resource,
                         edx_registry_image_resource,
                         edx_pulumi_code,
                         nodejs_github_release,
@@ -273,7 +322,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
                     ],
                     stack_names=[
                         f"{deployment.deployment_name}.{stage}"
-                        for stage in deployment.envs_by_release(release_name)
+                        for stage in deployment.envs_by_release(openedx_release)
                     ],
                     project_name=f"ol-infrastructure-edxapp-application.{deployment.deployment_name}",
                     project_source_path=PULUMI_CODE_PATH.joinpath(
@@ -302,7 +351,7 @@ def build_edx_pipeline(release_names: list[str], build_manifest: Path) -> Pipeli
 
             # Non-blocking end-to-end tests after a stage's deploy (see e2e.py).
             # Nothing takes `passed` from them, so the chain above is unchanged.
-            for stage in deployment.envs_by_release(release_name):
+            for stage in deployment.envs_by_release(openedx_release):
                 target = e2e_target(deployment_name, stage)
                 if target is None:
                     continue

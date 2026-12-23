@@ -1,9 +1,17 @@
-path "database-starrocks/creds/*" {
-  capabilities = ["read", "list"]
+# The lakehouse StarRocksResource's only role (vault_role defaults to admin).
+path "database-starrocks/creds/admin" {
+  capabilities = ["read"]
 }
 
-path "secret-global/*" {
-  capabilities = ["read", "list"]
+# Only the two secret-global entries a code location reads: the MIT Learn
+# webhook HMAC (delivery and openedx LearnApiClientFactory) and the Mailgun key
+# (ol_dlt mailgun source). Both are kv-v2 reads. The rest of secret-global holds
+# other applications' credentials.
+path "secret-global/data/shared_hmac" {
+  capabilities = ["read"]
+}
+path "secret-global/data/mailgun" {
+  capabilities = ["read"]
 }
 path "secret-operations/sso/dagster" {
   capabilities = ["read"]
@@ -18,12 +26,6 @@ path "mariadb-xpro/creds/readonly/*" {
 }
 path "mariadb-xpro/creds/readonly" {
   capabilities = ["read"]
-}
-path "mariadb-xpro/*" {
-  capabilities = ["read", "list"]
-}
-path "mariadb-xpro/" {
-  capabilities = ["read", "list"]
 }
 path "mariadb-mitx/creds/readonly/*" {
   capabilities = ["read"]
@@ -54,10 +56,14 @@ path "postgres-dagster/creds/readonly" {
 # VSO's revoke_on_delete for dagster_db_secret calls sys/leases/revoke, which
 # requires an explicit grant beyond the default policy's sys/leases/renew.
 # Ref: https://github.com/hashicorp/vault-secrets-operator/blob/main/CHANGELOG.md
+# The lakehouse StarRocksResource revokes each database-starrocks admin login
+# when the step that took it ends. Those leases run 3 months, so without this
+# every connect left a StarRocks user behind until then. Vault doesn't check
+# who owns a lease on revoke, so this names only the role the resource uses.
 path "sys/leases/revoke" {
   capabilities = ["update"]
   allowed_parameters = {
-    "lease_id" = ["postgres-dagster/creds/app/*"]
+    "lease_id" = ["postgres-dagster/creds/app/*", "database-starrocks/creds/admin/*"]
   }
 }
 path "postgres-dagster-data-production/creds/app/*" {
@@ -163,35 +169,21 @@ path "secret-data/pipelines" {
 path "secret-data/superset_service_account" {
   capabilities = ["read"]
 }
-path "secret-data/dagster-http-auth-password" {
+# The Airbyte instance admin client credential, which the lakehouse code
+# location exchanges for an Airbyte API token. The airbyte stack writes it.
+path "secret-airbyte/data/dagster-api-client" {
   capabilities = ["read"]
 }
 path "secret-data/dagster-dbt-creds" {
   capabilities = ["read"]
 }
-path "secret-mitx/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-mitx/mongodb-forum" {
-  capabilities = ["read"]
-}
-path "secret-mitxonline/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-mitxonline/mongodb-forum" {
-  capabilities = ["read"]
-}
-path "secret-xpro/mongodb-forum/*" {
-  capabilities = ["read"]
-}
-path "secret-xpro/mongodb-forum" {
-  capabilities = ["read"]
-}
 # X-Access-Token for the Tika service, needed by the openedx code location's
-# course_document_text asset. This flat path is the canonical one: the tika
-# stack writes it from the same `x_access_token` SOPS value it inlines as
-# `expected` in the APISIX serverless-pre-function guarding
-# tika-production.ol.mit.edu, so a token read here always matches the gateway.
+# course_document_text asset and the OCW and Canvas dlt sources. This flat path
+# is the canonical one: the tika stack writes it from the same `x_access_token`
+# SOPS value it inlines as `expected` in the APISIX serverless-pre-function
+# guarding both tika-<env>.ol.mit.edu (MIT Learn's) and
+# tika-platform-<env>.ol.mit.edu (the platform's, which Dagster calls), so a
+# token read here always matches the gateway.
 # Do not point a consumer at secret-operations/{production,rc}-apps/tika/
 # access-token -- tika_server_policy.hcl still grants those legacy env-scoped
 # paths, but applications/tika/__main__.py stopped writing them, so a reader
@@ -201,10 +193,4 @@ path "secret-operations/tika/access-token" {
 }
 path "sys/leases/renew" {
   capabilities = ["update"]
-}
-path "secret-mitlearn/*" {
-  capabilities = ["read"]
-}
-path "secret-mitlearn/data/*" {
-  capabilities = ["read"]
 }

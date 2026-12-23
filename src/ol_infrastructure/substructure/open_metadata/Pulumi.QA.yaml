@@ -5,6 +5,8 @@ config:
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa
   open_metadata:aws_region: us-east-1
+  # The OpenMetadata server is scaled to 0. Remove this when it comes back.
+  open_metadata:suspend_ingestion: "true"
   open_metadata:service_name_trino: Starburst Galaxy
   open_metadata:service_name_airbyte: Airbyte
   open_metadata:service_name_superset: Superset
@@ -14,6 +16,8 @@ config:
   # QA StarRocks runs the AuditLoader plugin (installed by hand while it is
   # evaluated). Usage of lake tables goes to the Data Lake service, which holds QA's.
   open_metadata:enable_starrocks_usage: "true"
+  # The modelled layers. Raw alone has about 2,600 tables.
+  open_metadata:starrocks_profiler_schema_pattern: '^ol_warehouse_qa_(dimensional|integrations|intermediate|mart|reporting)$'
   open_metadata:enable_domain_assignment: "false"
   open_metadata:enable_trino_lineage: "false"
   open_metadata:trino_profiler_schema_pattern: '^ol_warehouse_production_mart$'

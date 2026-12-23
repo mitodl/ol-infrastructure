@@ -276,7 +276,7 @@ pipeline_params = {
         app_name="mit-learn",
         build_target="production",
         refresh_stack=False,
-        description="Builds the MIT Learn Django/API backend image and deploys it to Kubernetes via Pulumi, following the legacy release-candidate/release-branch workflow.",
+        description="Builds the MIT Learn Django/API backend image and deploys it to Kubernetes via Pulumi, following the modernized GitHub Release/Deployment workflow.",
     ),
     "ocw-studio": AppPipelineParams(
         app_name="ocw-studio",
@@ -1056,7 +1056,7 @@ ABANDONED_LABELS = [ABANDONED_LABEL, "abandoned"]
 # old input versions, which may no longer exist). The release bot reports an
 # approved issue that Production has not taken.
 RELEASE_RESOURCE_TYPE_TAGS = {
-    "release": "37aaf9b68740762962f504e4e71b1624ee3c1ad4",  # pragma: allowlist secret
+    "release": "7d78e2d8675f9f9e351deb4ab884bed0a61e7f21",  # pragma: allowlist secret
     "github-issues": "9ab0f9739aa61b39071be0022dcaec1bc8f0688c",  # pragma: allowlist secret
     "github-deployments": "efb28bc297f104f4bc8d63e33d07b114f710e2b3",  # pragma: allowlist secret
 }

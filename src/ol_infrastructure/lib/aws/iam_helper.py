@@ -64,7 +64,7 @@ def _is_parliament_finding_filtered(
             ]
             action_matches.append(any(matches))
     else:  # noqa: PLW0120
-        action_matches.append("all")  # type: ignore[arg-type]
+        action_matches.append("all")
     return any(action_matches)
 
 
@@ -308,6 +308,103 @@ def oidc_trust_policy_template(
         "Version": IAM_POLICY_VERSION,
         "Statement": statements,
     }
+
+
+# Downloads only. Leaving presigned uploads open from outside the VPC would let
+# a stolen credential overwrite the objects too.
+EKS_PRESIGNED_S3_ACTIONS = (
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+)
+# Parliament's community auditors crash expanding Action "*" (they meet an AWS
+# Config resource type missing from their service data) and report the crash as
+# EXCEPTION. Its condition-key data lacks the global aws:ViaAWSService key, so
+# it reports UNKNOWN_CONDITION_FOR_ACTION on every action the key applies to.
+# Malformed statements are still reported.
+EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG: dict[str, Any] = {
+    "EXCEPTION": {"ignore_locations": []},
+    "UNKNOWN_CONDITION_FOR_ACTION": {"ignore_locations": []},
+}
+
+
+def eks_network_perimeter_policy_name(cluster_name: str) -> str:
+    return f"{cluster_name}-network-perimeter"
+
+
+def eks_network_perimeter_policy_arn(account_id: str, cluster_name: str) -> str:
+    """ARN of the perimeter policy that the cluster's EKS stack creates.
+
+    :param account_id: The numerical account identifier.
+    :param cluster_name: The EKS cluster name, e.g. ``data-production``.
+    :returns: The policy ARN.
+    :rtype: str
+    """
+    return (
+        f"arn:aws:iam::{account_id}:policy/ol-infrastructure/eks/{cluster_name}/"
+        f"{eks_network_perimeter_policy_name(cluster_name)}"
+    )
+
+
+def eks_network_perimeter_policy_document(
+    source_ips: Sequence[str],
+    vpc_id: str,
+    presigned_s3_object_arns: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Deny every call that does not come from the cluster's VPC.
+
+    A call passes if it leaves through one of the VPC's NAT gateways, arrives
+    through a VPC endpoint in the cluster's own VPC, or is made by an AWS
+    service on the role's behalf. Matching ``aws:SourceVpc`` against the
+    cluster's VPC, rather than only requiring that it is set, keeps a stolen
+    credential from passing through a VPC endpoint in someone else's VPC.
+
+    A presigned S3 URL is signed with the issuing role's credentials but sent by
+    the browser that receives it, so S3 sees the browser's address. For a role
+    that hands out presigned download URLs, ``presigned_s3_object_arns`` leaves
+    object reads on those objects usable from anywhere.
+
+    :param source_ips: The VPC's NAT gateway addresses and IPv6 range.
+    :param vpc_id: The cluster's VPC.
+    :param presigned_s3_object_arns: Objects the role presigns URLs for, e.g.
+        ``arn:aws:s3:::bucket/*``.
+    :returns: The policy document.
+    :rtype: dict[str, Any]
+    """
+    condition = {
+        "NotIpAddressIfExists": {"aws:SourceIp": list(source_ips)},
+        "StringNotEqualsIfExists": {"aws:SourceVpc": vpc_id},
+        "BoolIfExists": {"aws:ViaAWSService": "false"},
+    }
+    if not presigned_s3_object_arns:
+        statements: list[dict[str, Any]] = [
+            {
+                "Sid": "DenyOutsideClusterVpc",
+                "Effect": "Deny",
+                "Action": "*",
+                "Resource": "*",
+                "Condition": condition,
+            }
+        ]
+    else:
+        statements = [
+            {
+                "Sid": "DenyOutsideClusterVpc",
+                "Effect": "Deny",
+                "NotAction": list(EKS_PRESIGNED_S3_ACTIONS),
+                "Resource": "*",
+                "Condition": condition,
+            },
+            {
+                "Sid": "DenyUnpresignedObjectsOutsideClusterVpc",
+                "Effect": "Deny",
+                "Action": list(EKS_PRESIGNED_S3_ACTIONS),
+                "NotResource": list(presigned_s3_object_arns),
+                "Condition": condition,
+            },
+        ]
+    document = {"Version": IAM_POLICY_VERSION, "Statement": statements}
+    lint_iam_policy(document, parliament_config=EKS_NETWORK_PERIMETER_PARLIAMENT_CONFIG)
+    return document
 
 
 # Glue database naming conventions for the OL data lake, per environment.
@@ -556,6 +653,9 @@ BEDROCK_PARLIAMENT_CONFIG: dict[str, Any] = {"RESOURCE_MISMATCH": {}}
 # us-gov, global, ...; AWS adds more) and then the model ID, <vendor>.<model>. No
 # * or ?, since IAM would read either as a wildcard in the resource ARN.
 _INFERENCE_PROFILE_ID = re.compile(r"[a-z-]+\.[a-z0-9-]+\.[A-Za-z0-9.:_-]+")
+# A model family: vendor and model name without a version, e.g.
+# anthropic.claude-haiku. No wildcards; the helper adds them.
+_MODEL_FAMILY = re.compile(r"[a-z0-9]+\.[a-z0-9]+(?:-[a-z0-9]+)*")
 # An application inference profile ARN. AWS assigns the trailing ID, so it is
 # only known once the profile exists.
 _APPLICATION_INFERENCE_PROFILE_ARN = re.compile(
@@ -568,6 +668,7 @@ def bedrock_invoke_statements(
     vendor: str | None = None,
     inference_profiles: Sequence[str] | None = None,
     application_inference_profile_arns: Sequence[str] = (),
+    model_families: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Statements that let a principal invoke Bedrock models on demand.
 
@@ -608,25 +709,46 @@ def bedrock_invoke_statements(
         matches.
     :type inference_profiles: Sequence[str] | None
 
+    :param model_families: Restrict to every version of these model families
+        (e.g. ``anthropic.claude-haiku``), and their cross-Region profiles, so a
+        workload can move to a newer version without a policy change while
+        costlier families stay out of reach.
+    :type model_families: Sequence[str] | None
+
     :param application_inference_profile_arns: Application inference profiles
         (tagged copies of a model or system-defined profile, for cost
         attribution) to allow as well. Invoking one also needs the model it
         copies, so ``vendor`` or ``inference_profiles`` must still cover that.
     :type application_inference_profile_arns: Sequence[str]
 
-    :raises ValueError: If both ``vendor`` and ``inference_profiles`` are given,
-        or ``inference_profiles`` is empty or names something other than a
-        system-defined profile ID, or an application inference profile is not
-        named by its full ARN.
+    :raises ValueError: If more than one of ``vendor``, ``inference_profiles``
+        and ``model_families`` is given, or ``model_families`` is empty or
+        names something other than ``vendor.family``, or ``inference_profiles``
+        is empty or names something other than a system-defined profile ID, or
+        an application inference profile is not named by its full ARN.
 
     :returns: The invoke statement.
 
     :rtype: list[dict[str, Any]]
     """
-    if vendor is not None and inference_profiles is not None:
-        msg = "Pass vendor or inference_profiles, not both"
+    scopes = (vendor, inference_profiles, model_families)
+    if sum(scope is not None for scope in scopes) > 1:
+        msg = "Pass one of vendor, inference_profiles or model_families, not both"
         raise ValueError(msg)
-    if inference_profiles is not None:
+    if model_families is not None:
+        if not model_families:
+            # Falling through to the unscoped globs would allow every model.
+            msg = "model_families is empty; name at least one family"
+            raise ValueError(msg)
+        invalid = [f for f in model_families if not _MODEL_FAMILY.fullmatch(f)]
+        if invalid:
+            msg = f"Not vendor.family names: {invalid}"
+            raise ValueError(msg)
+        # "-*" so anthropic.claude-haiku doesn't also match a longer family name
+        # that merely starts with it.
+        model_globs = [f"{family}-*" for family in model_families]
+        profile_globs = [f"*.{family}-*" for family in model_families]
+    elif inference_profiles is not None:
         if not inference_profiles:
             # Falling through to the unscoped globs would allow every model.
             msg = "inference_profiles is empty; name at least one profile"

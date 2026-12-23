@@ -9,8 +9,9 @@
 # allowedDevOrigins from NEXT_PUBLIC_ORIGIN, so the dev server accepts HMR
 # requests proxied through learn.<root-domain>.
 #
-# The build context is the mit-learn repo root (needed for yarn workspaces).
-# When the sibling mit-learn repo is not checked out, Tilt uses the prebuilt
+# The build context is the learn-frontend repo root (needed for yarn
+# workspaces); the frontend moved there from mit-learn with the same layout.
+# When the sibling learn-frontend repo is not checked out, Tilt uses the prebuilt
 # DockerHub image (mitodl/mit-learn-nextjs-app, latest or the prebuilt_tags
 # pin) without a local build; that image is the production `runner` stage (no
 # hot reload).
@@ -18,7 +19,7 @@
 load("../../tiltlib.star", "k8s_yaml_local", "current_root_domain", "prebuilt_image_tags_env")
 
 workspace_root = os.environ.get("MITOL_WORKSPACE_ROOT", config.main_dir + "/..")
-APP_DIR = os.path.join(workspace_root, "mit-learn")
+APP_DIR = os.path.join(workspace_root, "learn-frontend")
 IMAGE = 'mitodl/mit-learn-nextjs-app'
 DEPLOY_NAME = 'mitlearn-nextjs'
 PROGRAM_DIR = os.path.join(config.main_dir, 'local-dev/apps/mit-learn-nextjs/pulumi')
@@ -35,7 +36,10 @@ if HAS_CHECKOUT:
             'frontends/',
             'package.json',
             '.yarnrc.yml',
-            '.yarn/',
+            # The image copies only .yarn/releases. The rest of .yarn/ is the
+            # host's install cache: listed here, each `yarn install` on the
+            # host would rebuild the image.
+            '.yarn/releases/',
             'yarn.lock',
         ],
         # node_modules: host installs are OS/arch-specific and must not reach
@@ -106,6 +110,7 @@ k8s_custom_deploy(
         os.path.join(config.main_dir, 'local-dev/scripts/pulumi-plugins.py'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/applications/mit_learn_nextjs'),
         os.path.join(config.main_dir, 'src/ol_infrastructure/lib'),
+        os.path.join(config.main_dir, 'local-dev/lib'),
         os.path.join(config.main_dir, 'src/bridge/lib'),
     ],
     # Without a checkout nothing registers the image, and naming it here would

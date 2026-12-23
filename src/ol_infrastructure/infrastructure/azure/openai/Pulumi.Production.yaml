@@ -2,6 +2,12 @@
 secretsprovider: awskms://alias/infrastructure-secrets-production
 config:
   azure_openai:location: eastus
+  # dagster-ml's federated credential was deleted by hand 2026-12-21 during the
+  # December 2026 data platform compromise, after dagster-user-code tokens were
+  # replayed from outside AWS. Restoring it is part of restoring Dagster, a human
+  # decision.
+  azure_openai:suspended_federations:
+  - dagster-ml
   # dagster-ml embeds Learn's content with the model Learn's vectors come from. Setting
   # this key replaces the code default, so mitlearn's list is repeated.
   azure_openai:consumer_extra_models:
@@ -10,7 +16,8 @@ config:
     - text-embedding-3-small
     dagster-ml:
     - text-embedding-3-large
-  # 1M TPM per deployment. Four consumers x 1000 is 4000 units of each model's
+  # 1M TPM per deployment by default (learn-ai's gpt-6-sol is overridden below). Four
+  # consumers x 1000 is 4000 units of each model's
   # subscription-wide pool; the tightest at that size are gpt-5-mini, gpt-5.4,
   # gpt-5.4-mini, gpt-6-luna and gpt-6-sol at 10000 (measured 2026-09-29, 2026-11-16 and
   # 2026-12-02).
@@ -19,11 +26,18 @@ config:
   # 8 x 5 in CI and QA is 1240.
   azure_openai:model_capacities:
     gpt-5.4-pro: 300
-    # learn-ai's and mitlearn's deployments. Its pool (AIServices.GlobalStandard) is
-    # 10200 units, 5010 used by learn-ai's three (2026-12-08); 2 x 5000 here plus 5
-    # each for both consumers in CI and QA is 10020. Microsoft does not document the
-    # unit for this model.
-    Microsoft-Decision-1.1: 5000
+    # learn-ai's and mitlearn's deployments. Each unit is 1 request and 1K tokens per
+    # minute (the deployment's rateLimits in CI, 2026-12-21). Its pool
+    # (AIServices.GlobalStandard) is 10200 units. Lowered from 5000 to make room for
+    # QA's 400 per consumer: 2 x 4500 here, 2 x 400 in QA and 2 x 5 in CI is 9810.
+    Microsoft-Decision-1.1: 4500
+  # 3M TPM. gpt-6-sol is the tutor's model once Production switches to it. Each tutor
+  # turn sends the problem set twice, about 250K tokens for the largest Canvas set, so
+  # 10 learners sending at once need about 2.5M. With the other three consumers at 1000
+  # and QA's learn-ai at 1000, gpt-6-sol's 10000-unit pool has about 7000 in use.
+  azure_openai:consumer_model_capacities:
+    learn-ai:
+      gpt-6-sol: 3000
   # The versions CI and QA have been serving (auto-upgraded there, so they canary new
   # defaults). Pinning makes these NoAutoUpgrade in Production only.
   azure_openai:model_versions:

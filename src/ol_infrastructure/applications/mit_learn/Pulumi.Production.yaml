@@ -4,11 +4,17 @@ encryptedkey: AQICAHiiGjYUolrtj8PCnScLM7oLAdMl8nJrLjQjnqyl1LykYgGq710cJf4taf7FUf
 config:
 
   mitlearn:api_domain: "api.learn.mit.edu"
+  # Qdrant key rotation, first apply: generation 2 goes live, generation 1 stays
+  # valid until Learn (and Dagster, where it runs) has rolled onto it. Remove the
+  # retiring line afterwards.
+  mitlearn:qdrant_key_generation: "2"
+  mitlearn:qdrant_retiring_key_generation: "1"
   mitlearn:db_instance_size: db.m7g.2xlarge
   mitlearn:db_allocated_storage: 400
   mitlearn:db_password:
     secure: v1:siGmu4+ZCOqekx7l:4Pdgv4fKZIjWJPAcZDBdpvZ0mUW10SUcX/9ZatsnZbR/euYoklo8dTTFu4i/5kTnJHHYot1QK3xS+gk++lHZfneBoC9qBR+l2qzlvvNBoN8=
   mitlearn:db_use_blue_green: true
+  mitlearn:enable_azure_decision: true
   mitlearn:enable_azure_openai: true
   mitlearn:fastly_domain: "d.sni.global.fastly.net"
   mitlearn:frontend_domain: "learn.mit.edu"

@@ -16,14 +16,24 @@ config:
   azure_openai:consumer_model_capacities:
     dagster-ml:
       text-embedding-3-large: 300
-    # 100K TPM. These are every learn-ai QA bot's default model (#7280), which until then
-    # called openai.com with no per-deployment cap. Headroom, not a measured need: size it
-    # from learn-ai's QA token counts once they exist.
     learn-ai:
+      # 100K TPM. The default model of every learn-ai QA bot but the tutor (#7280),
+      # which until then called openai.com with no per-deployment cap. Headroom, not a
+      # measured need: size it from learn-ai's QA token counts once they exist.
       gpt-6-luna: 100
-      gpt-6-sol: 100
+      # 1M TPM. The tutor's model. Each tutor turn sends the problem set twice, about
+      # 250K tokens for the largest set on RC, which 100K could not fit. Production's
+      # 6000 units plus this stay under the model's 10000-unit pool.
+      gpt-6-sol: 1000
+      # 400 requests and 400K tokens a minute. At the default of 5, about 20 calls in
+      # a row got 429s (mitodl/hq#14983). Decision calls are small and cheap, so this
+      # is 4x the chat models' 100. Production's 2 x 4500 plus 2 x 400 here and 2 x 5
+      # in CI is 9810 of the model's 10200-unit pool.
+      Microsoft-Decision-1.1: 400
     mitlearn:
       gpt-6-luna: 100
+      # As learn-ai's above.
+      Microsoft-Decision-1.1: 400
   # Decision models are always pinned (see consumer_decision_models in __main__.py).
   # "1" is the only version Azure offers for it in eastus (2026-11-25).
   azure_openai:model_versions:

@@ -28,13 +28,18 @@ from bridge.lib.magic_numbers import (
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.learn_ai import definition
 from ol_infrastructure.applications.learn_ai.vault_secrets import (
+    anonymous_id_secret,
     memory_exchange_secret,
     undescribed_static_keys,
     vault_secrets,
 )
 from ol_infrastructure.applications.learn_ai.vcl import learn_ai_snippets
 from ol_infrastructure.components.aws.cache import OLAmazonCache, OLAmazonRedisConfig
-from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.components.aws.eks import (
+    OLEKSTrustRole,
+    OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_arn,
+)
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services import appdb
 from ol_infrastructure.components.services.apisix import (
@@ -66,6 +71,7 @@ from ol_infrastructure.lib.aws.eks_helper import (
     check_cluster_namespace,
     default_psg_egress_args,
     get_default_psg_ingress_args,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import lint_iam_policy
@@ -325,6 +331,7 @@ learn_ai_trust_role_config = OLEKSTrustRoleConfig(
     policy_operator="StringEquals",
     role_name="learn_ai",
     service_account_identifier=f"system:serviceaccount:{learn_ai_namespace}:{learn_ai_service_account_name}",
+    network_perimeter_policy_arn=cluster_network_perimeter_policy_arn(cluster_stack),
     tags=aws_config.tags,
 )
 
@@ -344,9 +351,7 @@ learn_ai_service_account = kubernetes.core.v1.ServiceAccount(
         name=learn_ai_service_account_name,
         namespace=learn_ai_namespace,
         labels=k8s_global_labels,
-        annotations={
-            "eks.amazonaws.com/role-arn": learn_ai_trust_role.role.arn,
-        },
+        annotations=irsa_service_account_annotations(learn_ai_trust_role.role.arn),
     ),
     automount_service_account_token=False,
 )
@@ -498,7 +503,6 @@ if stack_info.env_suffix != "ci":
     learn_ai_vault_secrets.update(
         {
             "POSTHOG_PROJECT_API_KEY": mitlearn_posthog_secrets["project_api_key"],
-            "POSTHOG_PERSONAL_API_KEY": mitlearn_posthog_secrets["personal_api_key"],
         }
     )
 learn_ai_vault_mount = vault.Mount(
@@ -815,6 +819,31 @@ opik_keycloak_secret = OLVaultK8SSecret(
     ),
 )
 
+# The platform-wide keyring for anonymous users' LLM trace ids (ol-llm's
+# anonymous_user_id), from secret-global, which the vault secrets substructure
+# fills from its sops file.
+anonymous_id = anonymous_id_secret()
+anonymous_id_k8s_secret = OLVaultK8SSecret(
+    name=f"learn-ai-{stack_info.env_suffix}-llm-anonymous-id-secret",
+    resource_config=OLVaultK8SStaticSecretConfig(
+        name=anonymous_id.name,
+        namespace=learn_ai_namespace,
+        labels=k8s_global_labels,
+        dest_secret_name=anonymous_id.name,
+        dest_secret_labels=k8s_global_labels,
+        mount=anonymous_id.mount,
+        mount_type=anonymous_id.static_mount_type,
+        path=anonymous_id.path,
+        restart_targets=env_secret_restart_targets,
+        templates=anonymous_id.templates,
+        vaultauth=vault_k8s_resources.auth_name,
+    ),
+    opts=ResourceOptions(
+        delete_before_replace=True,
+        parent=vault_k8s_resources,
+    ),
+)
+
 env_vars = dict(learn_ai_config.require_object("env_vars") or {})
 
 # Learner memory through ol-llm's memory interface (ol_llm.memory.MemoryConfig).
@@ -851,7 +880,7 @@ if memory_enabled:
                 dest_secret_name=memory_secret.name,
                 dest_secret_labels=k8s_global_labels,
                 mount=memory_secret.mount,
-                mount_type=memory_secret.mount_type,
+                mount_type=memory_secret.static_mount_type,
                 path=memory_secret.path,
                 restart_targets=env_secret_restart_targets,
                 templates=memory_secret.templates,
@@ -954,8 +983,9 @@ bindings = definition.LearnAiBindings(
         static_secrets_name,
         *memory_secret_names,
     ],
-    # Optional so pods start before the Production keycloak stack writes it.
-    optional_secret_names=[opik_keycloak_secret_name],
+    # Optional so pods start before the Production keycloak stack writes the Opik
+    # one, and before the vault secrets substructure writes the anonymous id keyring.
+    optional_secret_names=[opik_keycloak_secret_name, anonymous_id.name],
     **docker_image_config_kwargs("LEARN_AI"),
     cluster=definition.ClusterCapabilities(
         security_group_id=learn_ai_application_security_group.id,
@@ -987,6 +1017,7 @@ learn_ai_app_k8s = OLApplicationK8s(
             redis_creds,
             static_secrets,
             opik_keycloak_secret,
+            anonymous_id_k8s_secret,
             *memory_secret_resources,
             vault_k8s_resources,
             learn_ai_application_security_group,

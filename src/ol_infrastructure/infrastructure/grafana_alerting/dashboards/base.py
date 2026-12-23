@@ -71,6 +71,7 @@ from ol_infrastructure.infrastructure.grafana_alerting.dashboards.datasources im
     LOKI_DATASOURCE_REF,
     MIMIR_DATASOURCE_REF,
     TEMPO_DATASOURCE_REF,
+    with_source_selector,
 )
 
 
@@ -560,7 +561,7 @@ def _create_dashboard(
 ) -> None:
     Dashboard(
         resource_name,
-        config_json=json.dumps(dashboard_json),
+        config_json=json.dumps(with_source_selector(dashboard_json)),
         folder=folder_uid,
         overwrite=True,
         opts=resource_opts,

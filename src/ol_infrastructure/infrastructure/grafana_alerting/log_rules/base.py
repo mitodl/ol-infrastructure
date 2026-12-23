@@ -60,6 +60,10 @@ Sub-modules
                  client-side half of a failure that metric_rules/
                  dagster_pgbouncer.py structurally cannot see.
   edxapp       — Source: grafana-alerts/loki-rules/edxapp-logs.yaml
+  exfil_dns    — Pods looking up request-capture, paste and tunnel services, from
+                 CoreDNS's query log. Not a migration; written 2026-12-22 after
+                 the December 2026 compromise. Sees only clusters with
+                 eks:coredns_query_logging on.
   heroku       — Source: grafana-alerts/loki-rules/heroku-logs.yaml
   mit_learn    — Source: grafana-alerts/loki-rules/mit-learn.yaml
   omnigraph_versions — Per-graph omnigraph cleanup backlog: projected plan
@@ -97,6 +101,7 @@ from ol_infrastructure.infrastructure.grafana_alerting.log_rules import (
     cert_manager,
     dagster_database,
     edxapp,
+    exfil_dns,
     heroku,
     mit_learn,
     omnigraph_versions,
@@ -207,6 +212,7 @@ def create(resource_opts: ResourceOptions) -> None:
     cert_manager.create(log_alerts_folder.uid, rd, resource_opts)
     dagster_database.create(log_alerts_folder.uid, rd, resource_opts)
     edxapp.create(log_alerts_folder.uid, rd, resource_opts)
+    exfil_dns.create(log_alerts_folder.uid, rd, resource_opts)
     heroku.create(log_alerts_folder.uid, rd, resource_opts)
     mit_learn.create(log_alerts_folder.uid, rd, resource_opts)
     omnigraph_versions.create(log_alerts_folder.uid, rd, resource_opts)

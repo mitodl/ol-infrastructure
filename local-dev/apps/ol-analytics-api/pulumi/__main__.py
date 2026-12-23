@@ -22,6 +22,22 @@ import pulumi
 import pulumi_kubernetes as k8s
 from pulumi import ResourceOptions
 
+from local_dev.program import (
+    LOCAL_CA_ISSUER,
+    MANAGED_BY_LABEL,
+    ROOT_DOMAIN_DEFAULT,
+    await_policy,
+    ca_bundle_env,
+    ca_bundle_mount,
+    ca_bundle_volume,
+    frontend_slot_origins,
+    image_reference,
+    k3d_provider,
+    manifest,
+    merged_env,
+    secrets_hash,
+    warn_leftover_app_env_local,
+)
 from ol_infrastructure.applications.ol_analytics_api import definition
 from ol_infrastructure.applications.ol_analytics_api.vault_secrets import (
     MITXONLINE_CLIENT_ID,
@@ -34,21 +50,11 @@ from ol_infrastructure.components.services.apisix import (
     OLApisixSharedPlugins,
     OLApisixSharedPluginsConfig,
 )
-from ol_infrastructure.components.services.k8s import OLApplicationK8s
-from ol_infrastructure.lib.local_dev_program import (
-    MANAGED_BY_LABEL,
-    ROOT_DOMAIN_DEFAULT,
-    await_policy,
-    ca_bundle_env,
-    ca_bundle_mount,
-    ca_bundle_volume,
-    image_reference,
-    k3d_provider,
-    manifest,
-    merged_env,
-    secrets_hash,
-    warn_leftover_app_env_local,
+from ol_infrastructure.components.services.cert_manager import (
+    OLCertManagerCert,
+    OLCertManagerCertConfig,
 )
+from ol_infrastructure.components.services.k8s import OLApplicationK8s
 from ol_infrastructure.lib.ol_types import BusinessUnit, K8sGlobalLabels, Services
 from ol_infrastructure.lib.pulumi_helper import parse_stack
 from ol_infrastructure.lib.secret_env import local_secret_data
@@ -109,8 +115,8 @@ LOCAL_ENV_DEFAULTS = {
     "OL_ANALYTICS_API_B2B_DASHBOARD_MITXONLINE_API_BASE_URL": (
         f"https://api.mitxonline.{root_domain}"
     ),
-    # The ca_bundle_mount() below: public roots plus the mkcert root, which httpx
-    # needs for the MITx Online and Keycloak calls.
+    # The ca_bundle_mount() below: public roots plus the local-dev root, which
+    # httpx needs for the MITx Online and Keycloak calls.
     **ca_bundle_env(),
     "LOG_LEVEL": "INFO",
 }
@@ -173,8 +179,11 @@ bindings = definition.OlAnalyticsApiBindings(
     ),
     environment_variables=env_vars,
     # The MIT Learn frontend, as cors_frontend_origins names it in the deployed
-    # stacks.
-    cors_frontend_origins=[f"https://learn.{root_domain}"],
+    # stacks, and its worktree slots.
+    cors_frontend_origins=[
+        f"https://learn.{root_domain}",
+        *frontend_slot_origins(root_domain),
+    ],
     k8s_labels=LABELS,
     secret_names=[SECRET_NAME],
     # The shared mit-learn client, as deployed (sso/mitlearn); apps-infra writes
@@ -182,7 +191,10 @@ bindings = definition.OlAnalyticsApiBindings(
     oidc_secret_name="ol-mitlearn-oidc",  # noqa: S106  # pragma: allowlist secret
     application_docker_tag=tag,
     cluster=definition.ClusterCapabilities(
-        registry="direct", autoscalers=False, pod_monitors=False
+        registry="direct",
+        autoscalers=False,
+        pod_monitors=False,
+        webapp_ingress=None,
     ),
     image_repository=repository,
     min_replicas=1,
@@ -217,6 +229,22 @@ OLApplicationK8s(
 learn_oidc = OLApisixOIDCResources(
     f"ol-analytics-api-{ENV_SUFFIX}-learn-oidc-resources",
     oidc_config=definition.learn_oidc_config(bindings),
+    opts=opts,
+)
+# The deployed program's certificate, from local-dev's CA instead of Let's
+# Encrypt.
+OLCertManagerCert(
+    f"ol-analytics-api-{ENV_SUFFIX}-cert",
+    cert_config=OLCertManagerCertConfig(
+        application_name=definition.APPLICATION_NAME,
+        k8s_namespace=NAMESPACE,
+        k8s_labels=LABELS,
+        create_apisixtls_resource=True,
+        dest_secret_name="ol-analytics-api-tls",  # noqa: S106  # pragma: allowlist secret
+        dns_names=definition.hosts(bindings),
+        issuer_name=LOCAL_CA_ISSUER,
+        issuer_kind="ClusterIssuer",
+    ),
     opts=opts,
 )
 shared_plugins = OLApisixSharedPlugins(

@@ -202,8 +202,9 @@ _RELEASE_BOT_BYPASS = github.RepositoryRulesetBypassActorArgs(
     bypass_mode="always",
 )
 
-#: "owner/repo" slugs from `bridge.settings.apps.APPS`, the registry the Concourse
-#: pipeline generator and the release bot already share. Read once at import.
+#: "owner/repo" slugs of the apps in `bridge.settings.apps.APPS` on the release
+#: workflow, the registry the Concourse pipeline generator and the release bot
+#: already share. Read once at import.
 _RELEASE_WORKFLOW_REPOS = release_workflow_repos()
 
 
@@ -212,23 +213,17 @@ def _required_checks_bypass(
 ) -> list[github.RepositoryRulesetBypassActorArgs]:
     """Bypass actors for one repo's required-status-checks ruleset.
 
-    The App is added ONLY to repos registered in `bridge.settings.apps.APPS`.
+    The App is added ONLY to repos of apps in `bridge.settings.apps.APPS` that set
+    `release_resource_workflow`, the ones whose releases it finishes.
     `ol-infrastructure` also requires `ci-gate` and correctly gets no entry: it is
     released by hand, so a bypass there would be privilege granted to an actor that
     never pushes to it.
 
-    THAT SET IS WIDER THAN THE REPOS ACTUALLY ON THE NEW WORKFLOW, deliberately.
-    `AppRegistration.release_resource_workflow` is the real opt-in and only the
-    apps already migrated set it, so legacy apps such as `mit-learn` get a bypass
-    here before the App releases them.
-    `release_workflow_repos()` carries the reasoning and the conditions for narrowing
-    it later; the short version is that pre-granting keeps a pipeline flip from
-    needing a privileged GitHub edit alongside it, which is the step that stranded a
-    shipped release once already.
-
-    Membership is derived rather than listed so the two cannot drift -- registering an
-    app in `APPS` is what grants it the bypass, and a repo that declares no
-    `required_status_checks` builds no ruleset here and needs nothing either way.
+    Membership is derived rather than listed so the two cannot drift -- flipping an
+    app's `release_resource_workflow` is what grants it the bypass, and a repo that
+    declares no `required_status_checks` builds no ruleset here and needs nothing
+    either way. `release_workflow_repos()` says why this used to cover every
+    registered app, and what a flip now has to wait for.
     """
     if f"mitodl/{name}" not in _RELEASE_WORKFLOW_REPOS:
         return _BYPASS
@@ -393,6 +388,143 @@ def build_copilot_review(repo: dict[str, Any], repository: github.Repository) ->
     )
 
 
+#: The name GitHub shows for the pre-cutover freeze ruleset this module creates.
+#: Shared with `bin/github-org-inventory`, which reads it back into the data.
+PRE_CUTOVER_FREEZE_RULESET_NAME = "pre-cutover-freeze"
+
+#: Only org owners get through the freeze. NOT `_BYPASS`: the two `pull_request`
+#: teams in it are exactly who the freeze exists to stop, because their bypass on the
+#: org rulesets and on `required-status-checks` lets them merge a PR with no review
+#: and no CI while the repo's Actions are off.
+_FREEZE_BYPASS = [
+    github.RepositoryRulesetBypassActorArgs(
+        actor_type="Team",
+        actor_id=archetypes.TEAM_IDS["odl-engineering-owners"],
+        bypass_mode="always",
+    ),
+]
+
+
+def build_pre_cutover_freeze(
+    repo: dict[str, Any], repository: github.Repository
+) -> None:
+    """Block every update to the default branch except by odl-engineering-owners.
+
+    For a repo stood up ahead of a cutover as a mirror of another one (first use:
+    `learn-frontend`, mirrored from `mit-learn`). Until cutover its `main` must change
+    only through an owner's mirror push. The org rulesets do not hold that on their
+    own: `odl-engineering` and `arbisoft-contractors` bypass them at `pull_request`,
+    so either team can merge a PR into `main` with no review, and with Actions off no
+    check ever reports to stop it.
+
+    The `update` rule covers PR merges as well as pushes, since a merge is an update
+    to the branch. Opt-in with `pre_cutover_freeze: true`; the cutover PR deletes the
+    key, and Pulumi deletes the ruleset with it, so it is not `protect`ed.
+    """
+    if not repo.get(archetypes.PRE_CUTOVER_FREEZE_KEY):
+        return
+
+    name = repo["name"]
+    github.RepositoryRuleset(
+        f"mitodl-repo-pre-cutover-freeze-{name}",
+        name=PRE_CUTOVER_FREEZE_RULESET_NAME,
+        repository=name,
+        target="branch",
+        enforcement="active",
+        bypass_actors=_FREEZE_BYPASS,
+        conditions=_DEFAULT_BRANCH_ONLY,
+        rules=github.RepositoryRulesetRulesArgs(update=True),
+        opts=ResourceOptions(depends_on=[repository]),
+    )
+
+
+#: The name GitHub shows for the per-path required-reviewers ruleset this module
+#: creates. Shared with `bin/github-org-inventory` for the same reason as
+#: `REQUIRED_CHECKS_RULESET_NAME`.
+PATH_REVIEWERS_RULESET_NAME = "path-reviewers"
+
+#: Only org owners may merge past a path-reviewers rule (decision: cpatti,
+#: 2026-12-14). NOT `_BYPASS`: that lets every odl-engineering member bypass at
+#: `pull_request`, and the team being asked for two approvals is odl-engineering,
+#: so any member could merge on one review and the rule would only be advisory.
+_PATH_REVIEWERS_BYPASS = [
+    github.RepositoryRulesetBypassActorArgs(
+        actor_type="Team",
+        actor_id=archetypes.TEAM_IDS["odl-engineering-owners"],
+        bypass_mode="always",
+    ),
+]
+
+
+def build_path_reviewers(repo: dict[str, Any], repository: github.Repository) -> None:
+    """Require approvals from named teams on PRs that change named paths.
+
+    Opt-in per repo, by declaring `path_reviewers` in its YAML: a list of
+    `{team, minimum_approvals, file_patterns}`. ol-infrastructure is the first, and
+    requires two odl-engineering approvals on anything under the Keycloak
+    application and substructure projects, where one review was judged too thin for
+    changes to the identity provider the apps log in through.
+
+    THE PATTERN SYNTAX IS DOCUMENTED TWO WAYS. GitHub's ruleset docs say `.gitignore`
+    format, where `src/foo/**` matches everything under `src/foo/`; the provider's
+    schema says fnmatch, where with `FNM_PATHNAME` a trailing `**` may stop at the
+    first `/`. So each directory is declared as both `<dir>/**` and `<dir>/**/*`,
+    which between them match every nested file under either reading. A pattern that
+    matches nothing fails silently: GitHub never asks for the team.
+
+    The team needs write access or higher to the repo for its approvals to count;
+    `load_fleet()` checks that against the repo's team grants.
+
+    `required_approving_review_count` IS 0 ON PURPOSE. The org's
+    `baseline-default-branch` ruleset already requires one approval on every PR;
+    this ruleset only adds the per-team count for the matching paths, and GitHub
+    enforces every matching ruleset together. The author cannot approve their own
+    PR, so two approvals means two people other than the author.
+
+    Every entry is required: GitHub wants approvals from EACH listed team, not from
+    any one of them. Adding a second team makes the rule stricter, so to let more
+    people count toward the same approvals, add them to the existing team.
+
+    Like the other rulesets here, a ruleset is only built when the key is present,
+    so the fleet stays untouched until a repo opts in.
+    """
+    entries = repo.get(archetypes.PATH_REVIEWERS_KEY)
+    if not entries:
+        return
+
+    name = repo["name"]
+    github.RepositoryRuleset(
+        f"mitodl-repo-path-reviewers-{name}",
+        name=PATH_REVIEWERS_RULESET_NAME,
+        repository=name,
+        target="branch",
+        enforcement="active",
+        bypass_actors=_PATH_REVIEWERS_BYPASS,
+        conditions=_DEFAULT_BRANCH_ONLY,
+        rules=github.RepositoryRulesetRulesArgs(
+            pull_request=github.RepositoryRulesetRulesPullRequestArgs(
+                required_approving_review_count=0,
+                dismiss_stale_reviews_on_push=False,
+                require_code_owner_review=False,
+                require_last_push_approval=False,
+                required_review_thread_resolution=False,
+                required_reviewers=[
+                    github.RepositoryRulesetRulesPullRequestRequiredReviewerArgs(
+                        file_patterns=list(entry["file_patterns"]),
+                        minimum_approvals=entry["minimum_approvals"],
+                        reviewer=github.RepositoryRulesetRulesPullRequestRequiredReviewerReviewerArgs(
+                            id=archetypes.TEAM_IDS[entry["team"]],
+                            type="Team",
+                        ),
+                    )
+                    for entry in entries
+                ],
+            ),
+        ),
+        opts=ResourceOptions(protect=True, depends_on=[repository]),
+    )
+
+
 #: The name GitHub shows for the Production-tag ruleset this module creates.
 PRODUCTION_TAGS_RULESET_NAME = "production-tags"
 
@@ -423,11 +555,10 @@ def build_production_tags(repo: dict[str, Any], repository: github.Repository) -
     published under that version, and promote_tag.py would treat every real
     release after it as older than the newest Production tag.
 
-    Built for every repo in `bridge.settings.apps.APPS`, not only those already
-    on the release-resource workflow, for the reason `_required_checks_bypass()`
-    gives: a pipeline flip then needs no ruleset edit alongside it. On a repo with
-    no Production tags yet, the ruleset blocks nothing anyone does. Not on an
-    archived repo, where GitHub refuses ruleset writes.
+    Built for every repo on the release-resource workflow
+    (`release_workflow_repos()`), the repos whose releases write Production tags.
+    On a repo with no Production tags yet, the ruleset blocks nothing anyone does.
+    Not on an archived repo, where GitHub refuses ruleset writes.
     """
     name = repo["name"]
     if f"mitodl/{name}" not in _RELEASE_WORKFLOW_REPOS or repo.get("archived"):

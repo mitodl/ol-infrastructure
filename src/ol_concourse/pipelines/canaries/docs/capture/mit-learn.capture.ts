@@ -7,6 +7,7 @@ import {
   CHANNEL_TITLE,
   SEARCH_QUERY,
 } from "../../specs/mit-learn/helpers/fixtures"
+import { expectSharedLearnSession } from "../../specs/mit-learn/helpers/learn-session"
 import { signIn } from "../../specs/mit-learn/helpers/sign-in"
 
 // Walks each mit-learn journey step for step and saves a screenshot at every
@@ -68,16 +69,14 @@ test("resource drawer", async ({ page }) => {
     await cardLink.click()
     await expect(page).toHaveURL(/[?&]resource=\d+/, { timeout: 5_000 })
   }).toPass({ timeout: 30_000 })
-  const drawer = page.getByRole("dialog")
+  const drawer = page.getByRole("dialog", { name: literal(resourceName) })
   await expect(drawer).toBeVisible()
   await expect(drawer.getByRole("heading", { level: 2, name: literal(resourceName) })).toBeVisible()
   await shot(page, "channel-and-drawer/03-drawer-client-side")
 
   await page.goto(page.url())
   await expect(page).toHaveTitle(literal(resourceName))
-  await expect(
-    page.getByRole("dialog").getByRole("heading", { level: 2, name: literal(resourceName) }),
-  ).toBeVisible()
+  await expect(drawer.getByRole("heading", { level: 2, name: literal(resourceName) })).toBeVisible()
   await shot(page, "channel-and-drawer/04-drawer-cold-load")
 })
 
@@ -117,6 +116,10 @@ test("signed in: login, dashboard, header search", async ({ page }) => {
   await expect(page.getByRole("button", { name: "User Menu" })).toBeVisible()
   await expect(page.getByRole("link", { name: "Log In" })).toHaveCount(0)
   await shot(page, "login-and-search/04-dashboard")
+
+  // The shared-session journey, mirrored for its assertion only: what it checks
+  // is cookies and API responses, which have nothing on screen.
+  await expectSharedLearnSession(page.context())
 
   await page.goto("/")
   const searchBox = page.getByRole("textbox", { name: "Search for" })

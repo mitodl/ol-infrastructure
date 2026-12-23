@@ -13,7 +13,6 @@ from ol_infrastructure.applications.edxapp.secrets_builder import (
     get_database_credentials_template,
     get_general_secrets_yaml,
     get_mongodb_credentials_template,
-    get_mongodb_forum_template,
     secrets_dict_to_yaml_template,
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
@@ -130,10 +129,10 @@ class TestBuildBaseGeneralSecretsDict:
             lms_domain="mitx.example.com",
         )
 
-        # mitx should have canvas token, email, and SAML
+        # mitx should have canvas token and SAML, and no SMTP login
         assert "CANVAS_ACCESS_TOKEN" in secrets
-        assert "EMAIL_HOST_USER" in secrets
-        assert "EMAIL_HOST_PASSWORD" in secrets
+        assert "EMAIL_HOST_USER" not in secrets
+        assert "EMAIL_HOST_PASSWORD" not in secrets
         assert "SOCIAL_AUTH_SAML_SP_PRIVATE_KEY" in secrets
 
     def test_mitxonline_specific_secrets(self, mock_stack_info_mitxonline):
@@ -224,7 +223,7 @@ class TestApplyDeploymentSecretOverrides:
         result = _apply_deployment_secret_overrides("mitx", base)
 
         assert "CANVAS_ACCESS_TOKEN" in result
-        assert "EMAIL_HOST_USER" in result
+        assert "EMAIL_HOST_USER" not in result
 
     def test_xpro_overrides(self):
         """Test xpro-specific overrides."""
@@ -279,16 +278,6 @@ class TestTemplateGeneration:
         assert "rs0" in template
         assert "mongodb1.example.com:27017" in template
         assert "mongodb_settings" in template
-
-    def test_mongodb_forum_template(self):
-        """Test MongoDB forum template generation."""
-        template, name = get_mongodb_forum_template(
-            replica_set="rs0", host_string="mongodb1.example.com:27017"
-        )
-
-        assert name == "03-mongo-db-forum-credentials.yaml"
-        assert "FORUM_MONGODB_CLIENT_PARAMETERS:" in template
-        assert "rs0" in template
 
 
 class TestSecretsDictToYamlTemplate:

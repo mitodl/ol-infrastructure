@@ -7,3 +7,7 @@ config:
     secure: v1:hYrJuAlzzYKyDuvh:eNeYMnof9N1QUlzJ7YA8nCAniYPV2hIUIPA+mA==
   data-lake-query-engine:aws-external-id:
     secure: v1:qd4CS8KFVCXQTnST:kMUHoDLT0J6e5lFGh4RzFcM7XNNfJc7voz0TYkvTzQWaBs8rbJTHog+O/R7ybgRI
+  # Evidence hold for the December 2026 data platform incident. Back to the
+  # 90-day default once the hold is released.
+  data_warehouse:noncurrent_version_expiration_days:
+    raw: 365

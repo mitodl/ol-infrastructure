@@ -10,7 +10,7 @@ import json
 import mimetypes
 import textwrap
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pulumi_fastly as fastly
 import pulumi_vault as vault
@@ -31,6 +31,7 @@ from bridge.lib.magic_numbers import (
 )
 from bridge.secrets.sops import read_yaml_secrets
 from ol_infrastructure.applications.mitxonline import definition
+from ol_infrastructure.applications.mitxonline.bucket_policy import build_bucket_policy
 from ol_infrastructure.applications.mitxonline.k8s_secrets import (
     create_mitxonline_k8s_secrets,
 )
@@ -164,19 +165,36 @@ cluster_stack.require_output("namespaces").apply(
 # Bucket used to store files from MITx Online app.
 mitxonline_bucket_name = f"ol-mitxonline-app-{stack_info.env_suffix}"
 
-# Piloting SigV4-signed Fastly->S3 requests, so the bucket can be fully private
-# instead of public-read (hq#13287 item 1; mit-learn and learn-ai run the same
-# pattern). The app only links to media through Fastly's /media/ path.
-_mitxonline_bucket_is_sigv4_piloted = stack_info.env_suffix in {"ci", "qa"}
+# SigV4-signed Fastly->S3 requests, so the bucket can be private instead of
+# public-read (hq#13287 item 1; mit-learn and learn-ai run the same pattern).
+# They are staged on Production so that signing is live before the bucket is
+# restricted, which avoids a window where cache misses fail:
+#   1. signing, the /media/ custom domain and blocked public ACLs (done, #7515);
+#   2. the bucket policy is restricted to the signer, keeping `original_images/*`
+#      and `documents/*` public for the issued verifiable credentials, which embed
+#      unsigned S3 URLs (this stage).
+_mitxonline_fastly_signs_s3_requests = stack_info.env_suffix in {
+    "ci",
+    "qa",
+    "production",
+}
+# Fully private: no public policy statement at all, so every public-access flag is on.
+_mitxonline_bucket_is_private = stack_info.env_suffix in {"ci", "qa"}
+# Reads go through the signer. Production still has a public statement for the
+# credential prefixes, so it cannot set block_public_policy / restrict_public_buckets.
+_mitxonline_bucket_restricts_reads = _mitxonline_fastly_signs_s3_requests
+# Production's bucket ACL grants AllUsers READ, which lets anyone list its keys.
+# Blocking public ACLs closes that without touching the policy Fastly reads through.
+_mitxonline_bucket_blocks_public_acls = _mitxonline_fastly_signs_s3_requests
 
 mitxonline_bucket_config = S3BucketConfig(
     bucket_name=mitxonline_bucket_name,
     versioning_enabled=True,
     ownership_controls="BucketOwnerPreferred",
-    block_public_acls=_mitxonline_bucket_is_sigv4_piloted,
-    block_public_policy=_mitxonline_bucket_is_sigv4_piloted,
-    ignore_public_acls=_mitxonline_bucket_is_sigv4_piloted,
-    restrict_public_buckets=_mitxonline_bucket_is_sigv4_piloted,
+    block_public_acls=_mitxonline_bucket_blocks_public_acls,
+    block_public_policy=_mitxonline_bucket_is_private,
+    ignore_public_acls=_mitxonline_bucket_blocks_public_acls,
+    restrict_public_buckets=_mitxonline_bucket_is_private,
     intelligent_tiering_archive_access_days=None,  # Fastly backend
     intelligent_tiering_deep_archive_access_days=None,
     tags=aws_config.tags,
@@ -209,7 +227,7 @@ mitxonline_bucket = OLBucket(
 
 mitxonline_fastly_s3_signer_access_key = None
 mitxonline_bucket_policy_document: Output[str] | str
-if _mitxonline_bucket_is_sigv4_piloted:
+if _mitxonline_fastly_signs_s3_requests:
     # Dedicated identity for Fastly to authenticate to S3 with (SigV4), scoped to
     # GetObject on just this bucket. It must live under /ol-applications/ and carry
     # no tags: Concourse's deploy role only manages IAM users under that path, via
@@ -250,23 +268,15 @@ if _mitxonline_bucket_is_sigv4_piloted:
     )
     # The durable Vault copy of this key is created further down -- search for
     # "fastly-s3-signer-vault-secret".
+if _mitxonline_bucket_restricts_reads and mitxonline_fastly_s3_signer_access_key:
     mitxonline_bucket_policy_document = Output.all(
         arn=mitxonline_bucket.bucket_v2.arn,
         signer_arn=mitxonline_fastly_s3_signer_user.arn,
     ).apply(
-        lambda args: json.dumps(
-            {
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "FastlySigV4Read",
-                        "Effect": "Allow",
-                        "Principal": {"AWS": args["signer_arn"]},
-                        "Action": "s3:GetObject",
-                        "Resource": f"{args['arn']}/*",
-                    }
-                ],
-            }
+        lambda args: build_bucket_policy(
+            args["arn"],
+            args["signer_arn"],
+            public_credential_assets=not _mitxonline_bucket_is_private,
         )
     )
 else:
@@ -399,7 +409,7 @@ mitxonline_db_security_group = ec2.SecurityGroup(
     vpc_id=apps_vpc["id"],
 )
 
-db_defaults = {**defaults(stack_info)["rds"]}
+db_defaults: dict[str, Any] = {**defaults(stack_info)["rds"]}
 if stack_info.name == "Production":
     db_defaults["instance_size"] = DBInstanceTypes.general_purpose_xlarge
 
@@ -470,7 +480,7 @@ mitxonline_operations_sentry_dsn = vault.generic.Secret(
         lambda dsn: json.dumps({"value": dsn})
     ),
 )
-if _mitxonline_bucket_is_sigv4_piloted and mitxonline_fastly_s3_signer_access_key:
+if _mitxonline_fastly_signs_s3_requests and mitxonline_fastly_s3_signer_access_key:
     # Durable copy in Vault for visibility/rotation tooling outside of Pulumi state.
     # Pulumi (via the iam.AccessKey resource) is still the source of truth --
     # rotating means replacing that resource, which updates this secret in the
@@ -642,7 +652,7 @@ secret_names, optional_secret_names, secret_resources = create_mitxonline_k8s_se
     redis_password=redis_config.require("password"),
     redis_cache=redis_cache,
     starrocks_mount=starrocks_vault_mount,
-    starrocks_restart_targets=[
+    restart_targets=[
         OLVaultRestartTarget(kind="Deployment", name=name)
         for name in definition.deployment_names(
             mitxonline_sizing,
@@ -720,10 +730,11 @@ bindings = definition.MitxonlineBindings(
         # link is a login through Learn's gateway client and /login route.
         "B2B_IDP_LOGIN_CLIENT_ID": LearnSession.client_id,
         "B2B_IDP_LOGIN_REDIRECT_URI": f"https://{learn_backend_domain}/login",
-        # The bucket is private here, so media URLs must go through Fastly's /media/ route.
+        # Media URLs go through Fastly's /media/ route, which signs its S3 requests,
+        # so they keep working once the bucket is private.
         **(
             {"AWS_S3_CUSTOM_DOMAIN": f"{frontend_domain}/media"}
-            if _mitxonline_bucket_is_sigv4_piloted
+            if _mitxonline_fastly_signs_s3_requests
             else {}
         ),
     },
@@ -897,7 +908,7 @@ for k, v in mimetypes.types_map.items():
         gzip_settings["content_types"].add(v)
 bucket_backend_name = f"MITx Online {stack_info.name} S3 bucket"
 mitxonline_s3_backend_auth_vcl: Output[str] | str
-if _mitxonline_bucket_is_sigv4_piloted and mitxonline_fastly_s3_signer_access_key:
+if _mitxonline_fastly_signs_s3_requests and mitxonline_fastly_s3_signer_access_key:
     mitxonline_s3_backend_auth_vcl = Output.all(
         access_key_id=mitxonline_fastly_s3_signer_access_key.id,
         secret_access_key=mitxonline_fastly_s3_signer_access_key.secret,

@@ -100,10 +100,14 @@ from ol_infrastructure.components.services.cert_manager import (
     OLCertManagerCert,
     OLCertManagerCertConfig,
 )
-from ol_infrastructure.components.services.k8s import OLApplicationK8s
+from ol_infrastructure.components.services.k8s import (
+    OLApplicationK8s,
+    application_deployment_names,
+)
 from ol_infrastructure.components.services.vault import (
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
@@ -298,6 +302,12 @@ ol_analytics_api_static_vault_secrets = vault.generic.Secret(
     opts=ResourceOptions(delete_before_replace=True),
 )
 
+# Pods read these secrets through envFrom, which is fixed at pod start.
+secret_restart_targets = [
+    OLVaultRestartTarget(kind="Deployment", name=name)
+    for name in application_deployment_names(application_name=APPLICATION_NAME)
+]
+
 static_secrets_name = "ol-analytics-api-static-secrets"  # pragma: allowlist secret
 static_secrets = OLVaultK8SSecret(
     name=f"ol-analytics-api-{stack_info.env_suffix}-static-secrets",
@@ -308,13 +318,14 @@ static_secrets = OLVaultK8SSecret(
         dest_secret_name=static_secrets_name,
         dest_secret_labels=k8s_global_labels,
         mount=_static_vault_secret.mount,
-        mount_type=_static_vault_secret.mount_type,
+        mount_type=_static_vault_secret.static_mount_type,
         path=_static_vault_secret.path,
         includes=["*"],
         excludes=[],
         exclude_raw=True,
         refresh_after="1m",
         vaultauth=ol_analytics_api_auth_binding.vault_k8s_resources.auth_name,
+        restart_targets=secret_restart_targets,
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
@@ -373,7 +384,7 @@ mitxonline_oauth_secrets = OLVaultK8SSecret(
         dest_secret_name=mitxonline_oauth_secret_name,
         dest_secret_labels=k8s_global_labels,
         mount=_mitxonline_oauth_vault_secret.mount,
-        mount_type=_mitxonline_oauth_vault_secret.mount_type,
+        mount_type=_mitxonline_oauth_vault_secret.static_mount_type,
         path=_mitxonline_oauth_vault_secret.path,
         includes=vault_keys(_mitxonline_oauth_vault_secret),
         excludes=[".*"],
@@ -381,6 +392,7 @@ mitxonline_oauth_secrets = OLVaultK8SSecret(
         refresh_after="1h",
         templates=_mitxonline_oauth_vault_secret.templates,
         vaultauth=ol_analytics_api_auth_binding.vault_k8s_resources.auth_name,
+        restart_targets=secret_restart_targets,
     ),
     opts=ResourceOptions(
         delete_before_replace=True,
@@ -393,9 +405,8 @@ mitxonline_oauth_secrets = OLVaultK8SSecret(
 # audience it requires in them. That tenant verifies the bearer JWT itself
 # rather than trusting the X-Userinfo APISIX forwards, because the pod is
 # reachable without going through APISIX: the pod security group admits the
-# whole pod subnet, and aws-eks-nodeagent runs with
-# --enable-network-policy=false on both data clusters, so the NetworkPolicies
-# that exist are no-ops.  See the app repo's
+# whole pod subnet, and no NetworkPolicy selects the ol-analytics-api pods, so
+# the VPC CNI's standard mode admits all traffic to them.  See the app repo's
 # docs/b2b-learner-records-provider-authorization.md.
 #
 # Both values come from the same Vault entry the route's openid-connect plugin
@@ -417,7 +428,7 @@ learner_records_oidc_secrets = OLVaultK8SSecret(
         dest_secret_name=learner_records_oidc_secret_name,
         dest_secret_labels=k8s_global_labels,
         mount=_learner_records_vault_secret.mount,
-        mount_type=_learner_records_vault_secret.mount_type,
+        mount_type=_learner_records_vault_secret.static_mount_type,
         path=_learner_records_vault_secret.path,
         includes=vault_keys(_learner_records_vault_secret),
         excludes=[".*"],
@@ -425,6 +436,7 @@ learner_records_oidc_secrets = OLVaultK8SSecret(
         refresh_after="1h",
         templates=_learner_records_vault_secret.templates,
         vaultauth=ol_analytics_api_auth_binding.vault_k8s_resources.auth_name,
+        restart_targets=secret_restart_targets,
     ),
     opts=ResourceOptions(
         delete_before_replace=True,

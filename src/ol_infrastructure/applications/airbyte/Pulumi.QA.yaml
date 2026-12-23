@@ -19,3 +19,11 @@ config:
   consul:address: https://consul-data-qa.odl.mit.edu
   vault:address: https://vault-qa.odl.mit.edu
   vault_server:env_namespace: operations.qa
+  airbyte:instance_admin_client_id:
+    secure: v1:Av/R99cXjRc+rJa7:LnfXAfUnd9u90VZLGizne6qtvC6YMc9qF3CGQ7v9vRW5Q3d59vULBMOe0sYp/uSwE2O/iw==
+  airbyte:instance_admin_client_secret:
+    secure: v1:FQepEar84XV7EaUi:G0L+vEuTe+t2nX+miKqEES6gysjFrwDsxl9Kfkt+NJnjssGhoxwzMGL5nBSgdD1bg5kqIE44waU9PWDtdfQ3Vw==
+  airbyte:instance_admin_password:
+    secure: v1:/gEBGLSJAUbr50xV:ZDLasWmzYiXfqz09HL7StmE7UeXamvpsqH1TA9EdEc/Y2m9CiOv3133yw7bHy602
+  airbyte:jwt_signature_secret:
+    secure: v1:yzF1H70wXv8zjAsD:pG4ybUtXWVAtSq8l8NxjN1tUTF4lAVidVPxuPBOWJTM1nFLH9YkM0KiQ1ibdcE8Gt9NmLpqbwF7gbsEMVQ88ixfEpJVtsezHHnO5yqk5w2c=

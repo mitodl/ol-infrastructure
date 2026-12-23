@@ -82,6 +82,7 @@ from ol_infrastructure.components.services.k8s import (
     OLApplicationK8sCeleryRedisConfig,
     OLApplicationK8sCeleryWorkerConfig,
     OLApplicationK8sConfig,
+    OLApplicationK8sWebappIngressConfig,
     application_deployment_names,
 )
 from ol_infrastructure.components.services.vault import (
@@ -164,39 +165,115 @@ qdrant_provider = qdrant_cloud.Provider(
     account_id=qdrant_secrets["account_id"],
 )
 qdrant_cluster_id = qdrant_cloud_stack.require_output("cluster_id")
-qdrant_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-    f"mitlearn-qdrant-api-key-{stack_info.env_suffix}",
-    cluster_id=qdrant_cluster_id,
-    name=f"mitlearn-{stack_info.env_suffix}",
-    global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
-        access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_MANAGE",
-    ),
-    opts=ResourceOptions(
-        provider=qdrant_provider,
-        additional_secret_outputs=["key"],
-    ),
+# Prefix of Learn's collections ({base}.content_files, ...): mitlearn-qa in QA,
+# not the -rc suffix Learn's bucket names use.
+qdrant_collection_base = f"mitlearn-{stack_info.env_suffix}"
+DAGSTER_QDRANT_ENVS = ("qa", "production")
+
+
+def qdrant_api_keys(
+    generation: int,
+) -> dict[str, qdrant_cloud.AccountsDatabaseApiKeyV2]:
+    """Declare one generation of the Qdrant database API keys this stack manages.
+
+    The generation is part of each key's Pulumi resource name and Qdrant name, so a
+    new generation is a new set of keys. Generation 1 is the keys made before
+    rotation was possible, whose names carry no generation tag.
+
+    :param generation: The key generation to declare.
+    :returns: The keys by role: ``manage`` for Learn, plus ``dagster_read_only``
+        and ``dagster_platform`` in the environments where Dagster runs.
+    """
+    tag = "" if generation == 1 else f"-g{generation}"
+    env = stack_info.env_suffix
+    opts = ResourceOptions(provider=qdrant_provider, additional_secret_outputs=["key"])
+    keys = {
+        "manage": qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"mitlearn-{env}{tag}",
+            global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
+                access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_MANAGE",
+            ),
+            opts=opts,
+        )
+    }
+    # Read-only key for ol-data-platform's ml code location, whose Learn embeddings
+    # smokecheck reads these collections. Created here rather than in the dagster
+    # stack because this stack already holds the Qdrant Cloud provider and Learn's
+    # cluster, and the key belongs to that cluster. Dagster runs Azure embeddings,
+    # and so the smokecheck, in qa and production only.
+    if env in DAGSTER_QDRANT_ENVS:
+        keys["dagster_read_only"] = qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-dagster-read-only-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"dagster-read-only-{env}{tag}",
+            global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
+                access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_READ_ONLY",
+            ),
+            opts=opts,
+        )
+        # Write key for the ml code location's projection of the platform's Learn
+        # embeddings. It can write the platform's own collections and nothing else,
+        # so the projection cannot touch the collections Learn serves from. The
+        # collections are created once by an admin with ol-data-platform's
+        # bin/qdrant-platform-collections.py
+        # (https://github.com/mitodl/ol-data-platform/pull/3715), since a
+        # collection-scoped key cannot create one. Same base as dagster's
+        # LEARN_QDRANT_COLLECTION_BASE.
+        keys["dagster_platform"] = qdrant_cloud.AccountsDatabaseApiKeyV2(
+            f"mitlearn-qdrant-dagster-platform-api-key-{env}{tag}",
+            cluster_id=qdrant_cluster_id,
+            name=f"dagster-platform-collections-{env}{tag}",
+            collection_access_rules=[
+                qdrant_cloud.AccountsDatabaseApiKeyV2CollectionAccessRuleArgs(
+                    access_type="COLLECTION_ACCESS_RULE_ACCESS_TYPE_READ_WRITE",
+                    collection_name=f"{qdrant_collection_base}.{collection}",
+                )
+                for collection in ("platform_content_files", "platform_topics")
+            ],
+            opts=opts,
+        )
+    return keys
+
+
+# Rotating the keys takes two applies, because Learn reads its key from env and the
+# mitopen Secret syncs from Vault on an interval. First raise
+# mitlearn:qdrant_key_generation and set mitlearn:qdrant_retiring_key_generation to
+# the old generation: the apply creates the new keys and points Vault at them, while
+# the old keys stay valid. Once the Learn Deployments have rolled onto the new key, and
+# Dagster (in qa and production) has re-read secret-data/pipelines/qdrant*, remove
+# qdrant_retiring_key_generation; the next apply deletes the old keys. Raising the
+# generation without setting the retiring one deletes the old keys in the same apply.
+_configured_qdrant_key_generation = mitlearn_config.get_int("qdrant_key_generation")
+qdrant_key_generation = (
+    1
+    if _configured_qdrant_key_generation is None
+    else _configured_qdrant_key_generation
 )
-# Read-only key for ol-data-platform's ml code location, whose Learn embeddings
-# smokecheck reads these collections. Created here rather than in the dagster stack
-# because this stack already holds the Qdrant Cloud provider and Learn's cluster, and
-# the key belongs to that cluster. Dagster's policy can read secret-mitlearn, but that
-# holds the manage key above, so this goes to secret-data/pipelines/*, the kv-v1 path
-# its pipeline resources read: QdrantResource takes the cluster URL as `host`.
-# Dagster runs Azure embeddings, and so the smokecheck, in qa and production only,
-# as with its YouTube key in secret-data/pipelines.
-if stack_info.env_suffix in ("qa", "production"):
-    qdrant_dagster_read_only_api_key = qdrant_cloud.AccountsDatabaseApiKeyV2(
-        f"mitlearn-qdrant-dagster-read-only-api-key-{stack_info.env_suffix}",
-        cluster_id=qdrant_cluster_id,
-        name=f"dagster-read-only-{stack_info.env_suffix}",
-        global_access_rule=qdrant_cloud.AccountsDatabaseApiKeyV2GlobalAccessRuleArgs(
-            access_type="GLOBAL_ACCESS_RULE_ACCESS_TYPE_READ_ONLY",
-        ),
-        opts=ResourceOptions(
-            provider=qdrant_provider,
-            additional_secret_outputs=["key"],
-        ),
+qdrant_retiring_key_generation = mitlearn_config.get_int(
+    "qdrant_retiring_key_generation"
+)
+if qdrant_key_generation < 1 or (
+    qdrant_retiring_key_generation is not None and qdrant_retiring_key_generation < 1
+):
+    msg = "mitlearn Qdrant key generations start at 1"
+    raise ValueError(msg)
+if qdrant_retiring_key_generation == qdrant_key_generation:
+    msg = (
+        "mitlearn:qdrant_retiring_key_generation must differ from qdrant_key_generation"
     )
+    raise ValueError(msg)
+qdrant_keys = qdrant_api_keys(qdrant_key_generation)
+if qdrant_retiring_key_generation is not None:
+    qdrant_api_keys(qdrant_retiring_key_generation)
+qdrant_api_key = qdrant_keys["manage"]
+# Dagster's policy has no access to secret-mitlearn, which holds the manage key, so
+# its keys go to secret-data/pipelines/*, the kv-v1 path its pipeline resources read:
+# QdrantResource takes the cluster URL as `host`.
+if stack_info.env_suffix in DAGSTER_QDRANT_ENVS:
+    qdrant_dagster_read_only_api_key = qdrant_keys["dagster_read_only"]
+    qdrant_dagster_platform_api_key = qdrant_keys["dagster_platform"]
     vault.generic.Secret(
         f"mitlearn-qdrant-dagster-read-only-vault-secret-{stack_info.env_suffix}",
         path="secret-data/pipelines/qdrant",
@@ -204,6 +281,17 @@ if stack_info.env_suffix in ("qa", "production"):
             {
                 "host": qdrant_cloud_stack.require_output("cluster_url"),
                 "api_key": qdrant_dagster_read_only_api_key.key,
+            }
+        ),
+        opts=ResourceOptions(delete_before_replace=True),
+    )
+    vault.generic.Secret(
+        f"mitlearn-qdrant-dagster-platform-vault-secret-{stack_info.env_suffix}",
+        path="secret-data/pipelines/qdrant_platform",
+        data_json=Output.json_dumps(
+            {
+                "host": qdrant_cloud_stack.require_output("cluster_url"),
+                "api_key": qdrant_dagster_platform_api_key.key,
             }
         ),
         opts=ResourceOptions(delete_before_replace=True),
@@ -1290,7 +1378,6 @@ env_vars = {
     "CANVAS_PDF_TRANSCRIPTION_MODEL": "gpt-4o",
     "CONTENT_FILE_EMBEDDING_CHUNK_OVERLAP": 51,
     "CONTENT_FILE_EMBEDDING_CHUNK_SIZE": 512,
-    "CORS_ALLOWED_ORIGIN_REGEXES": "['^.+ocw-next.netlify.app$']",
     "CSAIL_BASE_URL": "https://cap.csail.mit.edu/",
     "CSRF_COOKIE_DOMAIN": f".{mitlearn_config.get('frontend_domain')}",
     "EMBEDDINGS_EXTERNAL_FETCH_USE_WEBDRIVER": True,
@@ -1303,8 +1390,6 @@ env_vars = {
     "MITOL_DB_CONN_MAX_AGE": 0,
     "MITOL_DB_DISABLE_SSL": "True",
     "MITOL_DEFAULT_SITE_KEY": "micromasters",
-    "MITOL_EMAIL_PORT": 587,
-    "MITOL_EMAIL_TLS": "True",
     "MITOL_ENVIRONMENT": env_name,
     "MITOL_FROM_EMAIL": "MIT Learn <mitopen-support@mit.edu>",
     "MITOL_FRONTPAGE_DIGEST_MAX_POSTS": 10,
@@ -1331,7 +1416,7 @@ env_vars = {
     "POSTHOG_TIMEOUT_MS": 1000,
     "POSTHOG_UI_HOST": "https://us.posthog.com",
     "PROLEARN_CATALOG_API_URL": "https://prolearn.mit.edu/graphql",
-    "QDRANT_COLLECTION_NAME": f"mitlearn-{stack_info.env_suffix}",
+    "QDRANT_COLLECTION_NAME": qdrant_collection_base,
     "QDRANT_DENSE_MODEL": "text-embedding-3-large",
     "QDRANT_ENABLE_INDEXING_PLUGIN_HOOKS": True,
     "QDRANT_ENCODER": "vector_search.encoders.litellm.LiteLLMEncoder",
@@ -1437,10 +1522,6 @@ secret_operations_global_odlbot_github_access_token = vault.generic.get_secret_o
 )
 secret_global_mailgun_api_key = vault.generic.get_secret_output(
     path="secret-global/mailgun",
-    opts=InvokeOptions(parent=mitlearn_vault_iam_role),
-)
-secret_operations_global_mit_smtp = vault.generic.get_secret_output(
-    path="secret-operations/global/mit-smtp",
     opts=InvokeOptions(parent=mitlearn_vault_iam_role),
 )
 secret_operations_global_update_search_data_webhook_key = (
@@ -1777,14 +1858,14 @@ starrocks_vault_mount_path = (
     "database-starrocks" if env_vars.get("STARROCKS_HOST") else None
 )
 
-# The StarRocks and Opik credentials reach the app through env_from_secret_names,
-# i.e. envFrom, so their values become pod environment variables fixed at pod
-# start. Re-rendering the Kubernetes Secret does not touch a running pod. Vault
-# rotates the StarRocks lease on its own (the StarRocks role's max TTL is six
-# months), so without these restart targets the rotation lands in the Secret,
-# Vault revokes the old StarRocks user with DROP USER, and beat keeps
-# authenticating as a user that no longer exists -- the sync stops until
-# something unrelated rolls the pods, and nothing reports it.
+# Every Vault secret reaches the app through env_from_secret_names, i.e. envFrom,
+# so its values become pod environment variables fixed at pod start. Re-rendering
+# the Kubernetes Secret does not touch a running pod. Vault rotates the StarRocks
+# lease on its own (the StarRocks role's max TTL is six months), so without these
+# restart targets the rotation lands in the Secret, Vault revokes the old
+# StarRocks user with DROP USER, and beat keeps authenticating as a user that no
+# longer exists -- the sync stops until something unrelated rolls the pods, and
+# nothing reports it.
 env_secret_restart_targets = [
     OLVaultRestartTarget(kind="Deployment", name=deployment_name)
     for deployment_name in application_deployment_names(
@@ -1832,6 +1913,7 @@ mitlearn_k8s_app = OLApplicationK8s(
         **docker_image_config_kwargs("MIT_LEARN"),
         application_cmd_array=["uwsgi"],
         application_arg_array=["/tmp/uwsgi.ini"],  # noqa: S108
+        webapp_ingress_config=OLApplicationK8sWebappIngressConfig(),
         granian_config=GranianConfig(
             workers=2,
             # Sized against the lowest limit a production pod can run under: the VPA
@@ -2219,7 +2301,8 @@ for _celery_name in mitlearn_k8s_app.celery_deployment_names:
         target_name=_celery_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-worker",
-        **_vpa_bounds,
+        min_allowed=_vpa_bounds["min_allowed"],
+        max_allowed=_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 if mitlearn_k8s_app.beat_deployment_name:
@@ -2230,7 +2313,8 @@ if mitlearn_k8s_app.beat_deployment_name:
         target_name=mitlearn_k8s_app.beat_deployment_name,
         controlled_resources=["cpu", "memory"],
         container_name="celery-beat",
-        **_worker_vpa_bounds,
+        min_allowed=_worker_vpa_bounds["min_allowed"],
+        max_allowed=_worker_vpa_bounds["max_allowed"],
         opts=ResourceOptions(depends_on=[mitlearn_k8s_app]),
     )
 

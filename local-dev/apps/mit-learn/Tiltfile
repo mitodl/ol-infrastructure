@@ -26,14 +26,13 @@ if HAS_CHECKOUT:
         # local-dev target: the dev deps and a mitodl-owned /src, so
         # live-update syncs can write into the container.
         target="local-dev",
-        # This is the granian/Django backend; it never reads the frontend
-        # workspace (no STATICFILES_DIRS/webpack refs) — that ships as the
-        # separate mit-learn-nextjs image. Keep frontends/ (incl. its .next
-        # build output), the yarn cache, and all node_modules out of the build
-        # context: ~1GB of dead weight off the image, and frontend edits stop
-        # triggering backend syncs/rebuilds. Scoped here (not in the shared
-        # repo-root .dockerignore) because the nextjs build uses the same
-        # context and needs frontends/ + .yarn/ via its own only=[...].
+        # This is the granian/Django backend; it never reads a frontend
+        # workspace (no STATICFILES_DIRS/webpack refs). The frontend is the
+        # separate mit-learn-nextjs image, built from the learn-frontend
+        # checkout. A mit-learn checkout can still hold frontends/ (incl. its
+        # .next build output), a yarn cache and node_modules; keep them out of
+        # the build context: ~1GB of dead weight off the image, and edits to
+        # them stop triggering backend syncs/rebuilds.
         ignore=[
             "frontends/",
             ".yarn/",
@@ -88,6 +87,7 @@ k8s_yaml_local([
 # so they have no business in mit-learn's config fingerprint.
 k8s_yaml_local([
     os.path.join(config.main_dir, "local-dev/apps/mit-learn/ocw-hugo-dev.yaml"),
+    os.path.join(config.main_dir, "local-dev/apps/mit-learn/frontend-slots.yaml"),
 ])
 
 # ─────────────────────────────────────────────────────────────
@@ -133,6 +133,21 @@ k8s_resource(
     labels=["mit-learn"],
     links=[
         link("https://ocw-dev.learn." + _rd, "OCW theme dev server (bare metal)"),
+    ],
+)
+
+k8s_resource(
+    new_name="mitlearn-frontend-slots",
+    objects=["mitlearn-frontend-slots-tls:apisixtls"]
+    + [
+        "mitlearn-frontend-wt%d%s" % (n, suffix)
+        for n in range(1, 5)
+        for suffix in (":service", "-route:apisixroute")
+    ],
+    labels=["mit-learn"],
+    links=[
+        link("https://wt%d.learn.%s" % (n, _rd), "Worktree frontend slot %d" % n)
+        for n in range(1, 5)
     ],
 )
 

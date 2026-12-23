@@ -112,6 +112,29 @@ class SamlIdpConfig(BaseModel):
         return self
 
 
+# MITx Online's staff dashboard edits an olapps organization's name and
+# description in Keycloak. The provider replaces an organization whose name
+# changes, and a replace deletes it with all of its members, so the next `up`
+# after a rename recreated the org under an ID MITx Online doesn't know
+# (https://github.com/mitodl/hq/issues/14912). Pulumi sets both on create and
+# leaves them to the dashboard after that.
+DASHBOARD_OWNED_ORG_FIELDS = ["name", "description"]
+
+
+def dashboard_owned_org_options(
+    opts: pulumi.ResourceOptions,
+) -> pulumi.ResourceOptions:
+    """Return opts for an olapps organization whose name the dashboard owns.
+
+    :param opts: The resource options the organization would otherwise use.
+    :returns: Those options, ignoring changes to the dashboard-owned fields.
+    :rtype: pulumi.ResourceOptions
+    """
+    return pulumi.ResourceOptions.merge(
+        opts, pulumi.ResourceOptions(ignore_changes=DASHBOARD_OWNED_ORG_FIELDS)
+    )
+
+
 def create_org_for_learn(org_config: OrgConfig) -> keycloak.Organization:
     return keycloak.Organization(
         f"ol-apps-{org_config.org_alias}-organization",
@@ -126,7 +149,7 @@ def create_org_for_learn(org_config: OrgConfig) -> keycloak.Organization:
         redirect_url=f"https://{org_config.learn_domain}/dashboard/organization/{org_config.org_alias.lower()}",
         realm=org_config.realm_id,
         attributes={"slug": org_config.org_alias},
-        opts=org_config.resource_options,
+        opts=dashboard_owned_org_options(org_config.resource_options),
     )
 
 

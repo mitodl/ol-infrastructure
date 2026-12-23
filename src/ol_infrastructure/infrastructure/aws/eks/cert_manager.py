@@ -2,10 +2,11 @@
 import pulumi_aws as aws
 import pulumi_eks as eks
 import pulumi_kubernetes as kubernetes
-from pulumi import ResourceOptions, export
+from pulumi import Output, ResourceOptions, export
 from pulumi_eks import Cluster
 
 from ol_infrastructure.components.aws.eks import OLEKSTrustRole, OLEKSTrustRoleConfig
+from ol_infrastructure.lib.aws.eks_helper import irsa_service_account_annotations
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.ol_types import (
     AlertTier,
@@ -30,6 +31,7 @@ def setup_cert_manager(
     operations_tolerations: list[dict[str, str]],
     versions: dict[str, str],
     stack_info: StackInfo,
+    network_perimeter_policy_arn: Output[str],
 ):
     """
     Configure and install cert-manager.
@@ -46,6 +48,7 @@ def setup_cert_manager(
     :param operations_tolerations: A list of tolerations for scheduling on operations nodes.
     :param versions: A dictionary of component versions.
     :param stack_info: Information about the current Pulumi stack.
+    :param network_perimeter_policy_arn: The cluster's network perimeter policy.
     """
     # The chart puts global.commonLabels on both the workload and the pod
     # template of all three deployments, and on neither selector.
@@ -75,6 +78,7 @@ def setup_cert_manager(
         policy_operator="StringEquals",
         role_name="cert-manager",
         service_account_identifier="system:serviceaccount:operations:cert-manager",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     cert_manager_role = OLEKSTrustRole(
@@ -189,12 +193,10 @@ def setup_cert_manager(
                 "serviceAccount": {
                     "create": True,
                     "name": "cert-manager",
-                    "annotations": {
-                        # Allows cert-manager to make aws API calls to route53
-                        "eks.amazonaws.com/role-arn": cert_manager_role.role.arn.apply(
-                            lambda arn: f"{arn}"
-                        ),
-                    },
+                    # Allows cert-manager to make aws API calls to route53
+                    "annotations": irsa_service_account_annotations(
+                        cert_manager_role.role.arn
+                    ),
                 },
             },
         ),

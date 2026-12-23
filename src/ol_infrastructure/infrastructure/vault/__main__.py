@@ -15,7 +15,7 @@
 import base64
 import json
 import textwrap
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,7 @@ from pulumi_aws import (
 )
 
 from bridge.lib.magic_numbers import (
+    DEFAULT_HTTPS_PORT,
     DEFAULT_RSA_KEY_SIZE,
     FIVE_MINUTES,
     IAM_ROLE_NAME_PREFIX_MAX_LENGTH,
@@ -58,7 +59,11 @@ from ol_infrastructure.components.aws.auto_scale_group import (
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib import telemetry_archive
-from ol_infrastructure.lib.aws.ec2_helper import DiskTypes, InstanceTypes
+from ol_infrastructure.lib.aws.ec2_helper import (
+    DiskTypes,
+    InstanceTypes,
+    default_egress_args,
+)
 from ol_infrastructure.lib.aws.iam_helper import IAM_POLICY_VERSION, lint_iam_policy
 from ol_infrastructure.lib.ol_types import AWSBase
 from ol_infrastructure.lib.pulumi_helper import (
@@ -317,7 +322,28 @@ backup_bucket = OLBucket(
     ),
 )
 
-# Security Group
+# Security Groups
+# The load balancer is the only public entrypoint. The nodes have public IPs, so
+# anything the node group admits from the internet bypasses the ALB and with it the
+# caller address Traefik records from X-Forwarded-For.
+vault_lb_security_group = ec2.SecurityGroup(
+    "vault-server-lb-security-group",
+    name_prefix=f"vault-server-lb-{env_name}-",
+    description="HTTPS access from the public internet to the Vault load balancer",
+    ingress=[
+        ec2.SecurityGroupIngressArgs(
+            protocol="tcp",
+            from_port=DEFAULT_HTTPS_PORT,
+            to_port=DEFAULT_HTTPS_PORT,
+            cidr_blocks=["0.0.0.0/0"],
+            ipv6_cidr_blocks=["::/0"],
+            description="HTTPS access from the public internet",
+        ),
+    ],
+    egress=default_egress_args,
+    tags=aws_config.merged_tags({"Name": f"vault-server-lb-{env_name}"}),
+    vpc_id=target_vpc["id"],
+)
 vault_security_group = ec2.SecurityGroup(
     "vault-server-security-group",
     name_prefix=f"vault-server-{env_name}-",
@@ -334,11 +360,18 @@ vault_security_group = ec2.SecurityGroup(
             protocol="tcp",
             from_port=VAULT_HTTP_PORT,
             to_port=VAULT_HTTP_PORT,
-            cidr_blocks=["0.0.0.0/0"],
-            ipv6_cidr_blocks=["::/0"],
-            description="Allow traffic to Vault server API endpoints",
+            cidr_blocks=[target_vpc["cidr"]],
+            description="Allow direct Vault API calls from inside the VPC",
+        ),
+        ec2.SecurityGroupIngressArgs(
+            protocol="tcp",
+            from_port=DEFAULT_HTTPS_PORT,
+            to_port=DEFAULT_HTTPS_PORT,
+            security_groups=[vault_lb_security_group.id],
+            description="Allow the Vault load balancer to reach Traefik",
         ),
     ],
+    egress=default_egress_args,
     tags=aws_config.merged_tags({"Name": f"vault-server-{env_name}"}),
     vpc_id=target_vpc["id"],
 )
@@ -369,7 +402,7 @@ vault_listener_csr = tls.CertRequest(
     ),
 )
 vault_listener_cert = acmpca.Certificate(
-    f"vault-server-listener-tls-certificate-{datetime.utcnow().year}",  # noqa: DTZ003
+    f"vault-server-listener-tls-certificate-{datetime.now(tz=UTC).year}",
     certificate_authority_arn=root_ca["arn"],
     certificate_signing_request=vault_listener_csr.cert_request_pem,
     signing_algorithm="SHA512WITHRSA",
@@ -384,7 +417,7 @@ ol_vault_lb_config = OLLoadBalancerConfig(
     listener_use_acm=True,
     listener_cert_domain="*.odl.mit.edu",
     subnets=target_vpc["subnet_ids"],
-    security_groups=[target_vpc["security_groups"]["web"]],
+    security_groups=[vault_lb_security_group.id],
     tags=aws_config.merged_tags({"Name": f"vault-server-{env_name}"}),
 )
 
@@ -545,7 +578,6 @@ ol_vault_lt_config = OLLaunchTemplateConfig(
     instance_profile_arn=vault_instance_profile.arn,
     security_groups=[
         vault_security_group.id,
-        target_vpc["security_groups"]["web"],
         consul_stack.require_output("security_groups")["consul_agent"],
     ],
     tags=aws_config.tags,

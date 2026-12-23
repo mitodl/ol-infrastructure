@@ -19,7 +19,6 @@ from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import (
 )
 
 RELEASE_APPS = [app for app in APPS if release_resource_workflow(app)]
-LEGACY_APPS = [app for app in APPS if not release_resource_workflow(app)]
 
 _REPOSITORIES = {
     "release": "mitodl/concourse-release-resource",
@@ -49,9 +48,8 @@ def test_release_workflow_resource_types_are_pinned(app):
         assert source["tag"] == RELEASE_RESOURCE_TYPE_TAGS[name], (app, name)
 
 
-@pytest.mark.parametrize("app", LEGACY_APPS)
-def test_legacy_pipelines_are_not_changed(app):
+def test_legacy_pipelines_are_not_changed(legacy_app):
     """Pinning a legacy pipeline's github-issues type would reset its gate too."""
-    github_issues = _resource_types(app).get("github-issues")
+    github_issues = _resource_types(legacy_app).get("github-issues")
     if github_issues is not None:
         assert github_issues["source"].get("tag", "latest") == "latest"

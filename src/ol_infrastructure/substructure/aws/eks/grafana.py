@@ -1,5 +1,6 @@
 # ruff: noqa: E501
 from pathlib import Path
+from typing import Any
 
 import pulumi_kubernetes as kubernetes
 from pulumi import Output, ResourceOptions
@@ -27,6 +28,142 @@ _OL_ROUTING_LABEL_KEYS = ",".join(
     f"ol.mit.edu/{field}"
     for field in ("service", "component", "alert_tier", "environment")
 )
+
+_READ_VERBS = ["get", "list", "watch"]
+# The Alloy chart's default ClusterRole rules minus "configmaps" and "secrets",
+# which it grants in every namespace. alloy-logs is a DaemonSet, so with them
+# any node holds a token that reads every Secret in the cluster. Re-check these
+# against rbac.rules and rbac.clusterRules in the chart's
+# collectors/upstream/alloy-values.yaml when bumping it.
+_ALLOY_CLUSTER_RULES: list[dict[str, Any]] = [
+    {"apiGroups": api_groups, "resources": resources, "verbs": _READ_VERBS}
+    for api_groups, resources in (
+        (
+            ["", "discovery.k8s.io", "networking.k8s.io"],
+            ["endpoints", "endpointslices", "ingresses", "pods", "services"],
+        ),
+        ([""], ["pods", "pods/log", "namespaces"]),
+        (["monitoring.grafana.com"], ["podlogs"]),
+        (["monitoring.coreos.com"], ["prometheusrules"]),
+        (["monitoring.coreos.com"], ["alertmanagerconfigs"]),
+        (
+            ["monitoring.coreos.com"],
+            ["podmonitors", "servicemonitors", "probes", "scrapeconfigs"],
+        ),
+        ([""], ["events"]),
+        (["apps", "extensions"], ["replicasets"]),
+        ([""], ["nodes", "nodes/pods", "nodes/metrics"]),
+    )
+] + [{"nonResourceURLs": ["/metrics"], "verbs": ["get"]}]
+_GRAFANA_NAMESPACE = "grafana"
+_RELEASE_NAME = "grafana-k8s-monitoring"
+# Every Alloy instance the chart creates. The last one is the tail-sampling
+# collector, which the chart names after its destination.
+_ALLOY_SERVICE_ACCOUNTS = [
+    f"{_RELEASE_NAME}-{collector}"
+    for collector in (
+        "alloy-logs",
+        "alloy-metrics",
+        "alloy-receiver",
+        "alloy-singleton",
+        "gc-otlp-endpoint-sampler",
+    )
+]
+
+
+def _alloy_subjects() -> list[dict[str, str]]:
+    """List every Alloy instance's service account as a binding subject.
+
+    :returns: RBAC subjects, one per Alloy instance.
+    :rtype: list[dict[str, str]]
+    """
+    return [
+        {
+            "kind": "ServiceAccount",
+            "name": service_account,
+            "namespace": _GRAFANA_NAMESPACE,
+        }
+        for service_account in _ALLOY_SERVICE_ACCOUNTS
+    ]
+
+
+def _collector_cluster_access() -> list[dict[str, Any]]:
+    """Grant the Alloy instances the cluster-wide reads that discovery needs.
+
+    The operator would create a ClusterRole per instance itself, but for that it
+    needs ``bind`` and ``escalate`` on ClusterRoles, which makes its token
+    equivalent to cluster-admin.
+
+    :returns: a ClusterRole and its ClusterRoleBinding, for the chart's
+        ``extraObjects``.
+    :rtype: list[dict[str, Any]]
+    """
+    name = f"{_RELEASE_NAME}-alloy-collectors"
+    return [
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": name},
+            "rules": _ALLOY_CLUSTER_RULES,
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": name},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": name,
+            },
+            "subjects": _alloy_subjects(),
+        },
+    ]
+
+
+def _destination_secret_access(destinations: list[str]) -> list[dict[str, Any]]:
+    """Let the Alloy instances read the chart's destination Secrets by name.
+
+    Alloy's ``remote.kubernetes.secret`` only issues a GET for one named Secret,
+    so the grant needs neither ``list`` nor ``watch``. A Secret that a
+    ServiceMonitor names for scrape auth is granted next to that ServiceMonitor
+    (see ``applications/edxapp/meilisearch.py``).
+
+    :param destinations: the chart destination names whose Secrets to grant.
+    :returns: a Role and its RoleBinding, for the chart's ``extraObjects``.
+    :rtype: list[dict[str, Any]]
+    """
+    name = f"{_RELEASE_NAME}-alloy-destination-secrets"
+    metadata = {"name": name, "namespace": _GRAFANA_NAMESPACE}
+    return [
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": metadata,
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["secrets"],
+                    "resourceNames": [
+                        f"{destination}-{_RELEASE_NAME}"
+                        for destination in sorted(set(destinations))
+                    ],
+                    "verbs": ["get"],
+                }
+            ],
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": metadata,
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": name,
+            },
+            "subjects": _alloy_subjects(),
+        },
+    ]
+
 
 # Processors every OTLP destination runs, so the Cloud and archive copies of a
 # metric are the same series.
@@ -338,6 +475,34 @@ stage.match {
 """
 
 
+def _stdio_mcp_jsonrpc_drop_alloy_config() -> str:
+    """
+    Alloy River stage that drops the JSON-RPC traffic of ToolHive's stdio MCP
+    servers (sentry, aws, context7 in toolhive-swe).
+
+    A stdio server's stdout is the protocol channel, so the kubelet logs every
+    message it sends, every tools/call result included. Calls stay visible
+    as the ToolHive proxy's audit_event lines. On 2026-12-09 sentry alone
+    wrote ~9 MB/h, mostly a ~289 KB tools/list reply every ~30s, over the
+    archive Loki's 256 KB line limit.
+
+    Only stdout lines carrying "jsonrpc":"2.0" match. On 2026-12-09 that was
+    every stdout line of the stdio servers and none of the streamable-http
+    servers (fetch, grafana) in the same namespace.
+
+    "mcp" is the name ToolHive gives every backend container, which
+    _backend_resources in applications/toolhive_swe/mcp_servers.py also has
+    to match. If that name changes, this drop silently stops matching.
+    """
+    return r"""
+stage.match {
+  selector = "{namespace=\"toolhive-swe\", container=\"mcp\", stream=\"stdout\"} |= \"\\\"jsonrpc\\\":\\\"2.0\\\"\""
+  action = "drop"
+  drop_counter_reason = "stdio_mcp_jsonrpc"
+}
+"""
+
+
 def setup_grafana(
     cluster_name: str,
     stack_info: StackInfo,
@@ -362,7 +527,7 @@ def setup_grafana(
         return
 
     grafana_vault_secrets = read_yaml_secrets(
-        Path(f"alloy/grafana.{stack_info.env_suffix}.yaml")
+        Path(f"vector/grafana.{stack_info.env_suffix}.yaml")
     )
     # Wrapped so the Release's values hold ciphertext in state, not the key.
     grafana_cloud_api_key = Output.secret(
@@ -406,12 +571,16 @@ def setup_grafana(
     kubernetes.helm.v3.Release(
         f"{cluster_name}-grafana-k8s-monitoring-helm-release",
         kubernetes.helm.v3.ReleaseArgs(
-            name="grafana-k8s-monitoring",
+            name=_RELEASE_NAME,
             chart="k8s-monitoring",
             version=grafana_k8s_monitoring_version,
-            namespace="grafana",
+            namespace=_GRAFANA_NAMESPACE,
             create_namespace=True,
-            cleanup_on_fail=True,
+            # Cleaning up after a failed upgrade deletes what that upgrade added.
+            # That can include the Role in extraObjects after the operator has
+            # already narrowed the Alloy ClusterRoles, leaving restarted
+            # collectors unable to read their credentials.
+            cleanup_on_fail=False,
             max_history=10,
             repository_opts=kubernetes.helm.v3.RepositoryOptsArgs(
                 repo="https://grafana.github.io/helm-charts",
@@ -828,7 +997,8 @@ def setup_grafana(
                     + _keycloak_olapps_idp_login_redact_alloy_config()
                     + _apisix_low_value_log_drop_alloy_config()
                     + _log_proxy_access_log_drop_alloy_config()
-                    + _edxapp_waffle_no_request_drop_alloy_config(),
+                    + _edxapp_waffle_no_request_drop_alloy_config()
+                    + _stdio_mcp_jsonrpc_drop_alloy_config(),
                 },
                 "applicationObservability": {
                     "enabled": True,
@@ -1058,7 +1228,13 @@ def setup_grafana(
                 },
                 # The operator's chart has no value that labels its Deployment
                 # object, only the pod.
-                "alloy-operator": {"podLabels": alloy_operator_labels},
+                "alloy-operator": {
+                    "podLabels": alloy_operator_labels,
+                    # Roles in this namespace instead of ClusterRoles. The
+                    # collectors' own ClusterRole is in extraObjects.
+                    "ownNamespaceOnly": True,
+                    "rbac": {"createClusterRoles": False},
+                },
                 # v4: kepler and kube-state-metrics moved to telemetryServices;
                 #     opencost moved here from clusterMetrics
                 "telemetryServices": {
@@ -1068,6 +1244,9 @@ def setup_grafana(
                         # Deployment, its pod template, the Service and the
                         # RBAC objects) and in no selector.
                         "customLabels": kube_state_metrics_labels,
+                        # Listing Secrets returns their contents, and nothing
+                        # reads the kube_secret_* metrics this gives up.
+                        "collectorsExclude": ["secrets"],
                         # kube-state-metrics only emits kube_<resource>_labels for
                         # resources named here, so without this every kube_job_*
                         # series is anonymous -- on data-production that is ~2000
@@ -1172,8 +1351,17 @@ def setup_grafana(
                             "extraLabels": collector_labels,
                             "podLabels": collector_labels,
                         },
+                        "rbac": {"create": False},
                     },
                 },
+                # In the release, not separate Pulumi resources, so that Helm
+                # creates the grants before the operator drops its own.
+                "extraObjects": [
+                    *_collector_cluster_access(),
+                    *_destination_secret_access(
+                        metrics_destinations + logs_destinations + otlp_destinations
+                    ),
+                ],
                 "collectors": {
                     "alloy-metrics": {
                         "presets": ["clustered", "statefulset"],

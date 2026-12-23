@@ -240,7 +240,9 @@ if cross_environment_glue_denial(stack_info.env_suffix):
 # listing (spec P6). AssumeRoleWithWebIdentity authenticates with the pod's
 # projected token rather than chaining from the pod role, so it trusts the same
 # ServiceAccount. Its default 3600s max session must stay >= the catalog's
-# s3-token-expire-in-secs.
+# s3-token-expire-in-secs. OLEKSTrustRole gives it the cluster's network
+# perimeter, so vended credentials work only for clients in the data cluster's
+# VPC (StarRocks, marimo, JupyterHub data today).
 gravitino_vending_role = OLEKSTrustRole(
     f"gravitino-vending-irsa-trust-role-{stack_info.env_suffix}",
     role_config=OLEKSTrustRoleConfig(

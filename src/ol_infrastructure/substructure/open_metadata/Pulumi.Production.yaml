@@ -5,6 +5,8 @@ config:
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   open_metadata:aws_region: us-east-1
+  # The OpenMetadata server is scaled to 0. Remove this when it comes back.
+  open_metadata:suspend_ingestion: "true"
   open_metadata:service_name_trino: Starburst Galaxy
   open_metadata:service_name_airbyte: Airbyte
   open_metadata:service_name_superset: Superset

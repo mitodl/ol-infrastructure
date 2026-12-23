@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -5,6 +6,7 @@ from string import Template
 from typing import Any
 
 import pulumi_kubernetes as kubernetes
+import pulumi_tls as tls
 import pulumi_vault as vault
 from pulumi import Config, Output, ResourceOptions, export
 from pulumi_aws import ec2, get_caller_identity, iam
@@ -28,6 +30,7 @@ from ol_infrastructure.components.aws.eks import (
     OLEKSGatewayRouteConfig,
     OLEKSTrustRole,
     OLEKSTrustRoleConfig,
+    cluster_network_perimeter_policy_document,
 )
 from ol_infrastructure.components.aws.s3 import OLBucket, S3BucketConfig
 from ol_infrastructure.components.services.vault import (
@@ -39,10 +42,12 @@ from ol_infrastructure.components.services.vault import (
     OLVaultK8SStaticSecretConfig,
     OLVaultPostgresDatabaseConfig,
 )
+from ol_infrastructure.lib import k8s_egress
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     cached_image_uri,
     check_cluster_namespace,
+    irsa_service_account_annotations,
     setup_k8s_provider,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
@@ -138,32 +143,35 @@ open_metadata_service_account_name = "openmetadata"
 # user's tokens carry only what they now hold.
 #
 # To demote an admin: remove them from initialAdmins below. The om-auth-config
-# Job writes the shortened list into the authorizerConfiguration row, and the
+# init container writes the shortened list into the authorizerConfiguration row, and the
 # team-keycloak-sync job then clears their isAdmin within the hour (or
 # OpenMetadata does at their next login); revoke their personal access tokens by
 # hand if they should lose those too.
 open_metadata_use_roles_from_provider = True
 # CI's authenticationConfiguration row was seeded while this was still "public",
 # and public means the implicit flow, which ol-open_metadata-client no longer
-# allows. The auth-config Job reconciles the row to this value.
+# allows. om-auth-config reconciles the row to this value.
 open_metadata_client_type = "confidential"
 # The label on the login page's sign-in button. 2.1's login page refuses a
 # Custom OIDC configuration without one, and our stored rows were seeded empty,
-# so the auth-config Job writes it into the row as well.
+# so om-auth-config writes it into the row as well.
 open_metadata_provider_name = "MIT Open Learning"
 # The chart renders this into AUTHORIZER_ADMIN_PRINCIPALS in a Secret the server
-# reads through envFrom, with no checksum on the pods. It is an input to the
-# om-auth-config hash, whose pod annotation rolls the server when this changes:
-# the server only creates the admins at startup.
+# reads through envFrom, with no checksum on the pods. It is also in the
+# om-auth-config init container's environment, which rolls the server when this
+# changes: the server only creates the admins at startup.
 open_metadata_initial_admins = [
     "tmacey",
-    "shaidar",
     "mas48",
     "cpatti",
     "quazi",
     OPENMETADATA_PROVISIONER_USERNAME,
 ]
-# Used both for the chart's own ingestion pods and for the om-auth-config Job,
+# Anonymous OAuth client registration at /mcp/register. While this is off, an MCP
+# client that has not registered yet (e.g. mcp-remote on its first connection)
+# needs a personal access token: 2.1.2 has no other way to issue a client ID.
+open_metadata_mcp_dynamic_client_registration = False
+# Used both for the chart's own ingestion pods and for om-auth-config,
 # which borrows it for psycopg2 rather than carrying a second image.
 om_ingestion_image = (
     f"docker.getcollate.io/openmetadata/ingestion-base:{OPEN_METADATA_VERSION}"
@@ -781,11 +789,16 @@ open_metadata_llm_iam_policy = iam.Policy(
 # GetObject and DeleteObject and nothing else. Context Center file downloads
 # default to a 307 to a presigned URL, but the UI requests redirect=false and
 # gets the bytes through the server, so no browser script reads the bucket and
-# it needs no CORS. API clients that follow the redirect need only GetObject.
+# it needs no CORS. API clients that follow the redirect need only GetObject,
+# from wherever they are, so the IRSA role's network perimeter leaves reads of
+# this bucket's objects open.
+open_metadata_assets_bucket_name = (
+    f"ol-data-open-metadata-assets-{stack_info.env_suffix}"
+)
 open_metadata_assets_bucket = OLBucket(
     f"open-metadata-assets-bucket-{stack_info.env_suffix}",
     S3BucketConfig(
-        bucket_name=f"ol-data-open-metadata-assets-{stack_info.env_suffix}",
+        bucket_name=open_metadata_assets_bucket_name,
         versioning_enabled=True,
         # A document deleted through the UI stays restorable by version id for
         # 30 days, then stops being billed.
@@ -835,6 +848,12 @@ open_metadata_irsa_role = OLEKSTrustRole(
         role_name="open-metadata",
         service_account_name=open_metadata_service_account_name,
         service_account_namespace=open_metadata_namespace,
+        network_perimeter_policy_document=cluster_network_perimeter_policy_document(
+            cluster_stack,
+            presigned_s3_object_arns=[
+                f"arn:aws:s3:::{open_metadata_assets_bucket_name}/*"
+            ],
+        ),
         tags=aws_config.tags,
     ),
 )
@@ -867,126 +886,250 @@ open_metadata_assets_policy_attachment = iam.RolePolicyAttachment(
     opts=ResourceOptions(parent=open_metadata_irsa_role),
 )
 
-# Reconcile the two 2.0 session settings, clientType, useRolesFromProvider and
-# adminPrincipals into the database rows the server actually reads.  The
-# AUTHENTICATION_* entries in extraEnvs below and the authorizer Helm values only
-# bind on an install whose
+# Reconcile the two 2.0 session settings, clientType, useRolesFromProvider,
+# adminPrincipals and the MCP client registration switch into the database rows
+# the server actually reads.  The AUTHENTICATION_* entries in extraEnvs below and
+# the authorizer Helm values only bind on an install whose
 # `authenticationConfiguration` / `authorizerConfiguration` row does not exist
 # yet, because `SettingsCache.createDefaultConfiguration` seeds each row from the
 # YAML only when it is absent and `SecurityConfigurationManager` reads them back
 # from the database on every boot.  Our rows were written by 1.13.x.
 #
-# This is a dependency of the Helm release rather than a follower of it: the
-# server snapshots its auth configuration during startup, so the write has to
-# land before the release rolls the pods for the release's own rollout to pick
-# it up.  The Job name embeds a hash of the script and of the desired values so
-# that changing either recreates the Job and re-runs it; the script itself is
-# idempotent and does nothing when the rows already agree.  The same hash is a
-# pod annotation on the server, because a change that only touches the chart's
-# config Secret would not otherwise roll the pods.
-_auth_config_script = (
-    Path(__file__).parent / "scripts" / "om_auth_config.py"
-).read_text()
-_auth_config_hash = hashlib.sha256(
-    "".join(
-        [
-            _auth_config_script,
-            str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
-            str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
-            open_metadata_client_type,
-            open_metadata_provider_name,
-            json.dumps(open_metadata_use_roles_from_provider),
-            json.dumps(open_metadata_initial_admins),
-        ]
-    ).encode()
-).hexdigest()[:8]
+# This runs as an init container of the server, after the chart's migration one,
+# because the server snapshots these settings during startup and a new
+# environment has no settings table until the migrations have run. The script is
+# idempotent and does nothing when the rows already agree. It and its values are
+# part of the pod template, so changing either rolls the pods.
+om_auth_config_init_container = {
+    "name": "om-auth-config",
+    "image": om_ingestion_image,
+    "command": [
+        "python",
+        "-c",
+        (Path(__file__).parent / "scripts" / "om_auth_config.py").read_text(),
+    ],
+    "env": [
+        {"name": "OM_DB_HOST", "value": open_metadata_db.db_instance.address},
+        {"name": "OM_DB_PORT", "value": str(open_metadata_db_config.port)},
+        {"name": "OM_DB_NAME", "value": open_metadata_db_config.db_name},
+        {
+            "name": "OM_SESSION_EXPIRY_SECONDS",
+            "value": str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
+        },
+        {
+            "name": "OM_MAX_ACTIVE_SESSIONS_PER_USER",
+            "value": str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
+        },
+        {"name": "OM_CLIENT_TYPE", "value": open_metadata_client_type},
+        {"name": "OM_PROVIDER_NAME", "value": open_metadata_provider_name},
+        {
+            "name": "OM_USE_ROLES_FROM_PROVIDER",
+            "value": json.dumps(open_metadata_use_roles_from_provider),
+        },
+        {
+            "name": "OM_ADMIN_PRINCIPALS",
+            "value": json.dumps(open_metadata_initial_admins),
+        },
+        {
+            "name": "OM_MCP_DYNAMIC_CLIENT_REGISTRATION_ENABLED",
+            "value": json.dumps(open_metadata_mcp_dynamic_client_registration),
+        },
+    ],
+    "envFrom": [{"secretRef": {"name": db_creds_secret_name}}],
+    "resources": {
+        "requests": {"cpu": "100m", "memory": "128Mi"},
+        "limits": {"cpu": "500m", "memory": "256Mi"},
+    },
+    "securityContext": {
+        "runAsUser": 1000,
+        "runAsGroup": 1000,
+        "runAsNonRoot": True,
+    },
+}
 
-open_metadata_auth_config_job = kubernetes.batch.v1.Job(
-    f"open-metadata-{stack_info.name}-auth-config-job",
+# The RSA key the server signs its own JWTs with: bot tokens, PATs and login
+# sessions. Without keysSecret the chart uses the keypair bundled in the image,
+# which every OpenMetadata install shares, so a token minted by any of them
+# would verify here. The key lives in this stack's state, encrypted with the
+# stack's KMS key. Replacing it invalidates every token the server has issued:
+# run `./bootstrap/openmetadata-ops.sh regenerate-bot-tokens --skip-current` in
+# the server pod once it serves the new key, then `pulumi up --refresh` the
+# substructure stack, which reads the bot tokens only on refresh, so
+# secret-openmetadata/<bot> picks the new ones up. Leave --expiry at its
+# Unlimited default: the substructure stack refuses a system bot token that
+# expires.
+open_metadata_jwt_key = tls.PrivateKey(
+    f"open-metadata-{stack_info.name}-jwt-signing-key",
+    algorithm="RSA",
+    rsa_bits=2048,
+)
+
+
+def _pem_to_der_b64(pem: str) -> str:
+    """Return the base64 DER inside a PEM block, the form a Secret's data takes.
+
+    :param pem: A single PEM-armored key.
+    :returns: The base64 of the DER encoding, with no line breaks.
+    :rtype: str
+    """
+    return "".join(line for line in pem.strip().splitlines() if "-----" not in line)
+
+
+open_metadata_jwt_keys_secret = kubernetes.core.v1.Secret(
+    f"open-metadata-{stack_info.name}-jwt-keys-secret",
     metadata=kubernetes.meta.v1.ObjectMetaArgs(
-        name=f"om-auth-config-{_auth_config_hash}",
+        name="openmetadata-jwt-keys",
         namespace=open_metadata_namespace,
         labels=k8s_global_labels,
     ),
-    spec=kubernetes.batch.v1.JobSpecArgs(
-        template=kubernetes.core.v1.PodTemplateSpecArgs(
-            metadata=kubernetes.meta.v1.ObjectMetaArgs(
-                labels={**k8s_global_labels, "app": "om-auth-config"},
-            ),
-            spec=kubernetes.core.v1.PodSpecArgs(
-                restart_policy="OnFailure",
-                security_context=kubernetes.core.v1.PodSecurityContextArgs(
-                    run_as_user=1000,
-                    run_as_group=1000,
-                    run_as_non_root=True,
-                ),
-                containers=[
-                    kubernetes.core.v1.ContainerArgs(
-                        name="om-auth-config",
-                        image=om_ingestion_image,
-                        command=["python", "-c", _auth_config_script],
-                        env=[
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_HOST",
-                                value=open_metadata_db.db_instance.address,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_PORT",
-                                value=str(open_metadata_db_config.port),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_NAME",
-                                value=open_metadata_db_config.db_name,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_SESSION_EXPIRY_SECONDS",
-                                value=str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_MAX_ACTIVE_SESSIONS_PER_USER",
-                                value=str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_CLIENT_TYPE",
-                                value=open_metadata_client_type,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_PROVIDER_NAME",
-                                value=open_metadata_provider_name,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_USE_ROLES_FROM_PROVIDER",
-                                value=json.dumps(open_metadata_use_roles_from_provider),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_ADMIN_PRINCIPALS",
-                                value=json.dumps(open_metadata_initial_admins),
-                            ),
-                        ],
-                        env_from=[
-                            kubernetes.core.v1.EnvFromSourceArgs(
-                                secret_ref=kubernetes.core.v1.SecretEnvSourceArgs(
-                                    name=db_creds_secret_name,
-                                ),
-                            ),
-                        ],
-                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
-                            requests={"cpu": "100m", "memory": "128Mi"},
-                            limits={"cpu": "500m", "memory": "256Mi"},
-                        ),
-                    )
-                ],
-            ),
+    type="Opaque",
+    # The server reads these with PKCS8EncodedKeySpec and X509EncodedKeySpec,
+    # which take the DER inside the PKCS#8 and PKIX PEM forms unchanged.
+    data={
+        "private_key.der": open_metadata_jwt_key.private_key_pem_pkcs8.apply(
+            _pem_to_der_b64
         ),
-        backoff_limit=3,
-        ttl_seconds_after_finished=86400,  # auto-clean after 24 h
-    ),
-    opts=ResourceOptions(
-        parent=vault_k8s_resources,
-        delete_before_replace=True,
-        depends_on=[open_metadata_db, db_creds_secret],
-    ),
+        "public_key.der": open_metadata_jwt_key.public_key_pem.apply(_pem_to_der_b64),
+    },
 )
+# Derived from the public key so it changes whenever the key does, and a token
+# signed by an earlier key fails on the key id before the signature is checked.
+open_metadata_jwt_key_id = open_metadata_jwt_key.public_key_pem.apply(
+    lambda pem: hashlib.sha256(base64.b64decode(_pem_to_der_b64(pem))).hexdigest()[:32]
+)
+
+# The keys that encrypt the credentials OpenMetadata stores in its database, as a
+# comma-separated list. The server encrypts with the first and decrypts with any.
+# To replace the key, put a new one first and apply, which runs the re-encrypt Job
+# below; once that Job has succeeded, remove the old key and apply again.
+open_metadata_fernet_keys = open_metadata_config.require_secret("fernet_keys")
+open_metadata_fernet_keys_secret = kubernetes.core.v1.Secret(
+    f"open-metadata-{stack_info.name}-fernet-keys-secret",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name="openmetadata-fernet-keys",
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+    ),
+    type="Opaque",
+    string_data={"FERNET_KEY": open_metadata_fernet_keys},
+)
+open_metadata_fernet_keys_hash = Output.unsecret(
+    open_metadata_fernet_keys.apply(
+        lambda keys: hashlib.sha256(keys.encode()).hexdigest()[:8]
+    )
+)
+
+# The December 2026 attacker used OpenMetadata's test-connection workflows, which
+# fetch a URL the caller supplies, to reach the Dagster webserver and other
+# services inside the cluster. These policies let each pod out to public HTTPS and
+# to the private destinations listed here. Other namespaces' services and the
+# node metadata service are refused. Public hosts stay reachable on 443, because
+# a NetworkPolicy can't match hostnames and the connectors' hosts (AWS, Trino,
+# Superset, Keycloak) have no fixed addresses.
+#
+# Dagster and Airbyte are left out on purpose, matching the ingress policies in
+# their own stacks. Ingestion that calls either one's in-cluster Service fails
+# until it goes through their gateway hosts instead.
+#
+# Policies add up, so the server policy's selector has to exclude the pods the
+# narrower ones select.
+OPEN_METADATA_SERVER_PORT = 8585
+STARROCKS_FE_QUERY_PORT = 9030
+AUTOMATION_COMPONENT = "automation"
+INGESTION_COMPONENTS = ["ingestion", "application"]
+open_metadata_server_egress_rule = k8s_egress.pods_rule(
+    {
+        "app.kubernetes.io/instance": "open-metadata",
+        "app.kubernetes.io/name": "openmetadata",
+    },
+    [OPEN_METADATA_SERVER_PORT],
+)
+connector_egress_rules = [
+    k8s_egress.dns_rule(),
+    k8s_egress.public_https_rule(),
+    open_metadata_server_egress_rule,
+    k8s_egress.pods_rule(
+        {"app.kubernetes.io/component": "fe"},
+        [STARROCKS_FE_QUERY_PORT],
+        namespace="starrocks",
+    ),
+]
+kubernetes_api_egress_rule = k8s_egress.kubernetes_api_rule(
+    data_vpc["k8s_service_subnet_cidr"]
+)
+
+
+def _component_expression(
+    operator: str, components: list[str]
+) -> kubernetes.meta.v1.LabelSelectorArgs:
+    return kubernetes.meta.v1.LabelSelectorArgs(
+        match_expressions=[
+            kubernetes.meta.v1.LabelSelectorRequirementArgs(
+                key="app.kubernetes.io/component",
+                operator=operator,
+                values=components,
+            )
+        ]
+    )
+
+
+open_metadata_egress_policies = [
+    kubernetes.networking.v1.NetworkPolicy(
+        f"open-metadata-{policy_name}-{stack_info.env_suffix}",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name=f"open-metadata-{policy_name}",
+            namespace=open_metadata_namespace,
+            labels=k8s_global_labels,
+        ),
+        spec=kubernetes.networking.v1.NetworkPolicySpecArgs(
+            pod_selector=pod_selector,
+            policy_types=["Egress"],
+            egress=egress_rules,
+        ),
+    )
+    for policy_name, pod_selector, egress_rules in (
+        # Test-connection and other automation workflows, run on request.
+        (
+            "automation-egress",
+            _component_expression("In", [AUTOMATION_COMPONENT]),
+            connector_egress_rules,
+        ),
+        # Scheduled ingestion, and the applications the server runs in pods of the
+        # same image. The exit handler reads the main pod's status and logs from
+        # the Kubernetes API.
+        (
+            "ingestion-egress",
+            _component_expression("In", INGESTION_COMPONENTS),
+            [*connector_egress_rules, kubernetes_api_egress_rule],
+        ),
+        # Everything else: the server, the OMJob operator, and the Jobs that
+        # configure the server and clean up OMJobs. The database is in the
+        # applications VPC and OpenSearch in the data VPC. Neither has a fixed
+        # address, so the rules admit the port on the whole VPC less its pods.
+        (
+            "server-egress",
+            _component_expression(
+                "NotIn", [AUTOMATION_COMPONENT, *INGESTION_COMPONENTS]
+            ),
+            [
+                k8s_egress.dns_rule(),
+                k8s_egress.public_https_rule(),
+                kubernetes_api_egress_rule,
+                open_metadata_server_egress_rule,
+                k8s_egress.vpc_rule(
+                    apps_vpc["cidr"],
+                    [DEFAULT_POSTGRES_PORT],
+                    except_cidrs=apps_vpc["k8s_pod_subnet_cidrs"],
+                ),
+                k8s_egress.vpc_rule(
+                    data_vpc["cidr"],
+                    [DEFAULT_HTTPS_PORT],
+                    except_cidrs=data_vpc["k8s_pod_subnet_cidrs"],
+                ),
+            ],
+        ),
+    )
+]
 
 # Install the openmetadata helm chart
 # https://github.com/mitodl/ol-infrastructure/issues/2680
@@ -1009,7 +1152,10 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # component. The operator's pod template takes no labels at all.
             "commonLabels": k8s_labels.workload_labels(alert_tier=AlertTier.notify),
             "podAnnotations": {
-                "ol.mit.edu/om-auth-config": _auth_config_hash,
+                # The chart has no checksum annotation for the keys Secret, so
+                # without this a replaced key would not restart the server.
+                "ol.mit.edu/om-jwt-key-id": open_metadata_jwt_key_id,
+                "ol.mit.edu/om-fernet-keys": open_metadata_fernet_keys_hash,
             },
             "openmetadata": {
                 "config": {
@@ -1019,7 +1165,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                         "className": "org.openmetadata.service.security.DefaultAuthorizer",  # noqa: E501
                         "containerRequestFilter": "org.openmetadata.service.security.JwtFilter",  # noqa: E501
                         # Not bootstrap-only. The chart renders this into
-                        # adminPrincipals, the om-auth-config Job writes the same
+                        # adminPrincipals, om-auth-config writes the same
                         # list into the authorizerConfiguration row (the copy the
                         # API and logins read), and every
                         # OIDC login makes anyone in adminPrincipals an admin
@@ -1061,11 +1207,22 @@ open_metadata_application = kubernetes.helm.v3.Release(
                             # been running on: the stored authenticationConfiguration
                             # row has no top-level sessionExpiry, so
                             # SessionTimeoutResolver falls through to this one. Kept
-                            # at the same value the om-auth-config Job writes, so the
+                            # at the same value om-auth-config writes, so the
                             # fallback and the supported key agree and retiring it
                             # later changes nothing.
                             "sessionExpiry": str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
                         },
+                    },
+                    "jwtTokenConfiguration": {
+                        "enabled": True,
+                        "keysSecret": {
+                            "secretRef": open_metadata_jwt_keys_secret.metadata.name,
+                        },
+                        "keyId": open_metadata_jwt_key_id,
+                    },
+                    "fernetkey": {
+                        "secretRef": open_metadata_fernet_keys_secret.metadata.name,
+                        "secretKey": "FERNET_KEY",  # pragma: allowlist secret
                     },
                     "pipelineServiceClientConfig": {
                         "enabled": True,
@@ -1135,6 +1292,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # above) via the AWS default credential provider chain - no API key
             # needed, just the region and the IAM-auth flag below.
             # LOG_FORMAT=json enables JSON-structured Dropwizard server logs.
+            "extraInitContainers": [om_auth_config_init_container],
             "extraEnvs": [
                 {
                     "name": "SEMANTIC_SEARCH_ENABLED",
@@ -1228,7 +1386,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # These only bind on an install that has no
                 # `authenticationConfiguration` row yet, since that is the only case in
                 # which the server seeds the row from this YAML. On an existing install
-                # the om-auth-config Job above is what makes the values effective.
+                # om-auth-config above is what makes the values effective.
                 #
                 # Same 7 days as oidcConfiguration.sessionExpiry above. Set explicitly
                 # so the session length comes from the supported key instead of from
@@ -1274,9 +1432,9 @@ open_metadata_application = kubernetes.helm.v3.Release(
             "serviceAccount": {
                 "create": True,
                 "name": open_metadata_service_account_name,
-                "annotations": {
-                    "eks.amazonaws.com/role-arn": open_metadata_irsa_role.role.arn,
-                },
+                "annotations": irsa_service_account_annotations(
+                    open_metadata_irsa_role.role.arn
+                ),
             },
             # The chart defaults omjobOperator to 256Mi/128Mi, which is well under
             # what this actually uses. Measured on data-production over 7 days to
@@ -1315,6 +1473,11 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # thread is among the casualties, so its liveness probe turns
                 # that into a restart.
                 "healthCheck": {"enabled": True},
+                # Left empty, the chart watches every namespace and binds the
+                # operator to a ClusterRole that reads Secrets cluster-wide. Every
+                # OMJob and CronOMJob lives here, so a namespace list renders a
+                # Role/RoleBinding in this namespace only.
+                "env": {"watchNamespaces": open_metadata_namespace},
             },
             "envFrom": [
                 {
@@ -1338,16 +1501,98 @@ open_metadata_application = kubernetes.helm.v3.Release(
         depends_on=[
             open_metadata_db,
             db_creds_secret,
-            open_metadata_auth_config_job,
             oidc_config_secret,
             oidc_helm_secret,
+            open_metadata_jwt_keys_secret,
+            open_metadata_fernet_keys_secret,
             open_metadata_irsa_role,
             open_metadata_glue_policy_attachment,
             open_metadata_bedrock_policy_attachment,
             open_metadata_llm_policy_attachment,
             open_metadata_assets_policy_attachment,
             *connector_secrets,
+            *open_metadata_egress_policies,
         ],
+    ),
+)
+
+# Follows the release, so the server can already read the new key when values start
+# moving to it. It is idempotent, and fails while any value is still on another key.
+_fernet_reencrypt_script = (
+    Path(__file__).parent / "scripts" / "om_fernet_reencrypt.py"
+).read_text()
+_fernet_reencrypt_script_hash = hashlib.sha256(
+    _fernet_reencrypt_script.encode()
+).hexdigest()[:8]
+open_metadata_fernet_reencrypt_job = kubernetes.batch.v1.Job(
+    f"open-metadata-{stack_info.name}-fernet-reencrypt-job",
+    metadata=kubernetes.meta.v1.ObjectMetaArgs(
+        name=Output.concat(
+            "om-fernet-reencrypt-",
+            _fernet_reencrypt_script_hash,
+            "-",
+            open_metadata_fernet_keys_hash,
+        ),
+        namespace=open_metadata_namespace,
+        labels=k8s_global_labels,
+    ),
+    spec=kubernetes.batch.v1.JobSpecArgs(
+        template=kubernetes.core.v1.PodTemplateSpecArgs(
+            metadata=kubernetes.meta.v1.ObjectMetaArgs(
+                labels={**k8s_global_labels, "app": "om-fernet-reencrypt"},
+            ),
+            spec=kubernetes.core.v1.PodSpecArgs(
+                restart_policy="Never",
+                security_context=kubernetes.core.v1.PodSecurityContextArgs(
+                    run_as_user=1000,
+                    run_as_group=1000,
+                    run_as_non_root=True,
+                ),
+                containers=[
+                    kubernetes.core.v1.ContainerArgs(
+                        name="om-fernet-reencrypt",
+                        image=om_ingestion_image,
+                        command=["python", "-c", _fernet_reencrypt_script],
+                        env=[
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_HOST",
+                                value=open_metadata_db.db_instance.address,
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_PORT",
+                                value=str(open_metadata_db_config.port),
+                            ),
+                            kubernetes.core.v1.EnvVarArgs(
+                                name="OM_DB_NAME",
+                                value=open_metadata_db_config.db_name,
+                            ),
+                        ],
+                        env_from=[
+                            kubernetes.core.v1.EnvFromSourceArgs(
+                                secret_ref=kubernetes.core.v1.SecretEnvSourceArgs(
+                                    name=secret_name,
+                                ),
+                            )
+                            for secret_name in (
+                                db_creds_secret_name,
+                                open_metadata_fernet_keys_secret.metadata.name,
+                            )
+                        ],
+                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
+                            requests={"cpu": "100m", "memory": "256Mi"},
+                            limits={"memory": "512Mi"},
+                        ),
+                    )
+                ],
+            ),
+        ),
+        backoff_limit=3,
+        ttl_seconds_after_finished=SECONDS_IN_ONE_DAY,
+    ),
+    opts=ResourceOptions(
+        parent=vault_k8s_resources,
+        delete_before_replace=True,
+        depends_on=[open_metadata_application, db_creds_secret],
     ),
 )
 

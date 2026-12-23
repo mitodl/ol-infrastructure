@@ -21,6 +21,15 @@ from ol_infrastructure.applications.edxapp.config_builder import (
 from ol_infrastructure.components.aws.cache import OLAmazonCache
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
+# What the shared LMS celery worker consumes. high_mem is absent because it has a
+# dedicated worker. ora_workflow_update is where edx-platform routes the ORA
+# workflow tasks that the update_ora_workflows management command queues.
+LMS_DEFAULT_WORKER_CELERY_QUEUES = (
+    "edx.lms.core.default",
+    "edx.lms.core.high",
+    "edx.lms.core.ora_workflow_update",
+)
+
 # Served only by the dedicated CMS export celery worker (k8s_resources.py). Git
 # auto-exports and S3 course exports take tens of seconds to minutes, so on
 # edx.cms.core.default they held up Studio's short publish tasks.
@@ -35,6 +44,58 @@ def uses_cms_export_queue(stack_info: StackInfo) -> bool:
     keep exports on edx.cms.core.default.
     """
     return stack_info.env_suffix == "production"
+
+
+# AI video dubbing (ol-openedx-course-translations) runs only on MITx Online.
+# Its tasks are long (TTS, ffmpeg; polls run on the default queue), so where the dedicated
+# CMS dubbing celery worker exists (k8s_resources.py) they get their own queue.
+CMS_DUBBING_CELERY_QUEUE = "edx.cms.core.dubbing"
+DUBBED_VIDEOS_PREFIX = "media/dubbed-videos"
+
+
+def uses_video_dubbing(stack_info: StackInfo) -> bool:
+    """Whether this stack provisions the MediaConvert, Fastly and settings for dubbing."""
+    return stack_info.env_prefix == "mitxonline"
+
+
+def uses_cms_dubbing_queue(stack_info: StackInfo) -> bool:
+    """Whether dubbing tasks go to CMS_DUBBING_CELERY_QUEUE on its own worker.
+
+    Production and QA, so QA exercises the same worker, grace period and
+    shutdown behaviour; CI keeps dubbing on edx.cms.core.default.
+    """
+    return uses_video_dubbing(stack_info) and stack_info.env_suffix in {
+        "production",
+        "qa",
+    }
+
+
+def course_dubbing_settings(
+    stack_info: StackInfo,
+    edxapp_config: Config,
+    storage_bucket_name: str,
+    mediaconvert: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Build the COURSE_DUBBING CMS setting read by ol-openedx-course-translations.
+
+    Empty where mediaconvert is None, i.e. the stack does not dub. The OpenRouter
+    key is delivered separately, as COURSE_DUBBING_OPENROUTER_API_KEY in the
+    translations providers secret, so COURSE_DUBBING is never emitted twice.
+    """
+    if mediaconvert is None:
+        return {}
+    return {
+        "COURSE_DUBBING": {
+            "queue": CMS_DUBBING_CELERY_QUEUE
+            if uses_cms_dubbing_queue(stack_info)
+            else "edx.cms.core.default",
+            "storage_bucket": storage_bucket_name,
+            "storage_prefix": DUBBED_VIDEOS_PREFIX,
+            # Served by the edxapp Fastly service from the storage bucket.
+            "public_base_url": f"https://{edxapp_config.require_object('domains')['lms']}",
+            **mediaconvert,
+        }
+    }
 
 
 def browser_origins(stack_info: StackInfo, edxapp_config: Config) -> list[str]:
@@ -596,6 +657,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
     notes_stack: StackReference,
     opensearch_hostname: Output[str] | None,
     azure_openai_stack: StackReference | None = None,
+    course_dubbing_mediaconvert: dict[str, str] | None = None,
 ) -> EdxappConfigMaps:
     """Create all Kubernetes configmaps for EDXApp using dictionary-based configuration.
 
@@ -610,6 +672,8 @@ def create_k8s_configmaps(  # noqa: PLR0915
             environment's OpenSearch domain has been retired
         azure_openai_stack: StackReference on infrastructure/azure/openai, or None
             where Azure OpenAI is not wired up for this deployment
+        course_dubbing_mediaconvert: MediaConvert settings for video
+            dubbing, or None where uses_video_dubbing() is false
 
     Returns:
         EdxappConfigMaps dataclass containing all ConfigMap resources
@@ -724,6 +788,17 @@ def create_k8s_configmaps(  # noqa: PLR0915
             CMS_EXPORT_CELERY_QUEUE
         )
 
+    cms_general_config_content.update(
+        course_dubbing_settings(
+            stack_info, edxapp_config, storage_bucket_name, course_dubbing_mediaconvert
+        )
+    )
+
+    # cms/envs/production.py routes block structure cache updates to an LMS
+    # queue, but only finds one if this YAML key names lms. It
+    # adds that queue to CMS CELERY_QUEUES, so every CMS worker needs --queues.
+    cms_general_config_content["ALTERNATE_WORKER_QUEUES"] = "lms"
+
     cms_general_config_content["FEATURES"] = cms_features
 
     cms_general_config_map = kubernetes.core.v1.ConfigMap(
@@ -781,7 +856,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
         "ACE_ENABLED_POLICIES": ["bulk_email_optout"],
         "ACE_ROUTING_KEY": "edx.lms.core.default",
         "ADMIN": ["MITx Stacktrace Recipients", "cuddle-bunnies@mit.edu"],
-        "API_ACCESS_FROM_EMAIL": "api-requests@example.com",
+        "API_ACCESS_FROM_EMAIL": edxapp_config.require("sender_email_address"),
         "API_ACCESS_MANAGER_EMAIL": "api-access@example.com",
         "API_DOCUMENTATION_URL": "http://course-catalog-api-guide.readthedocs.io/en/latest/",
         "AUDIT_CERT_CUTOFF_DATE": None,
@@ -798,6 +873,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
         "GOOGLE_ANALYTICS_TRACKING_ID": "",
         "GOOGLE_SITE_VERIFICATION_ID": "",
         "HTTPS": "on",
+        "LMS_COMM_DEFAULT_FROM_EMAIL": edxapp_config.require("sender_email_address"),
         "LTI_AGGREGATE_SCORE_PASSBACK_DELAY": 60,
         "LTI_USER_EMAIL_DOMAIN": "lti.example.com",
         "MAILCHIMP_NEW_USER_LIST_ID": None,

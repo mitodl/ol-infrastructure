@@ -18,6 +18,7 @@ import sys
 import textwrap
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from ol_concourse.lib.models.pipeline import (
     AnonymousResource,
@@ -39,6 +40,7 @@ from ol_concourse.lib.resource_types import rclone
 from ol_concourse.lib.resources import git_repo, schedule
 from pydantic import BaseModel, Field, model_validator
 
+from bridge.lib.constants import LearnSession
 from ol_concourse.pipelines.pipeline_output import pipeline_json_with_user_data
 
 CANARY_DIRECTORY = Path(__file__).parent
@@ -154,6 +156,9 @@ class CanaryParams(BaseModel):
         schedule_stop: Optional daily window end, ``HH:MM``.
         schedule_days: Optional days to run, e.g. ``["Monday"]``.
         branch: Branch the specs are read from.
+        env: Further task environment the specs read, for expected values that
+            are derived from this repository's own definitions rather than
+            written into a spec. Never a credential; use ``credential_secret``.
         description: One or two sentences on the user journeys this property's
             canary exercises. Written into the pipeline's ``user_data`` -- see
             ``ol_concourse.pipelines.pipeline_output``.
@@ -171,6 +176,7 @@ class CanaryParams(BaseModel):
     schedule_stop: str | None = None
     schedule_days: list[str] | None = None
     branch: str = "main"
+    env: dict[str, str] = {}
     description: str = Field(
         description=(
             "Rendered as the pipeline's info-page description once "
@@ -186,21 +192,50 @@ class CanaryParams(BaseModel):
         return self
 
 
+def learn_session_env(env_suffix: str, base_url: str) -> dict[str, str]:
+    """Describe the shared Learn session for the specs that check it.
+
+    The expected cookie name, Domain and API host come from
+    :class:`~bridge.lib.constants.LearnSession`, the definition every stack
+    sharing the session builds its gateway config from, so the canary compares
+    the browser against that contract rather than against a copy of it.
+
+    :param env_suffix: The stack environment suffix the target runs, e.g. ``"qa"``.
+    :param base_url: The Learn frontend the canary targets, e.g.
+        ``https://rc.learn.mit.edu``. Its API host is the ``api.`` sibling.
+    :returns: Task environment for ``specs/mit-learn/helpers/learn-session.ts``.
+    """
+    session = LearnSession.for_host(env_suffix, f"api.{urlparse(base_url).hostname}")
+    return {
+        "CANARY_LEARN_SESSION_COOKIE": session.cookie_name,
+        "CANARY_LEARN_SESSION_DOMAIN": session.cookie_domain,
+        "CANARY_LEARN_API_URL": f"https://{session.api_host}",
+    }
+
+
+MIT_LEARN_RC_URL = "https://rc.learn.mit.edu"
+
 pipeline_params: dict[str, CanaryParams] = {
     "mit-learn": CanaryParams(
         canary_name="mit-learn",
-        base_url="https://rc.learn.mit.edu",
+        base_url=MIT_LEARN_RC_URL,
         # The Concourse credential's NAME, not a credential. Resolves from Vault at
         # secret-concourse/infrastructure/canary_mit_learn for pr-inf pipelines.
         credential_secret="canary_mit_learn",  # noqa: S106  # pragma: allowlist secret
+        # RC is the QA stack environment.
+        env=learn_session_env("qa", MIT_LEARN_RC_URL),
         description=(
             "Runs the MIT Learn (learn.mit.edu) Playwright canaries against RC "
             "every 10 minutes: an anonymous channel page render plus its "
             "resource-drawer deep link (the site's #1 route by traffic), a "
             "direct search URL with query and facet parameters (#2), the "
-            "homepage, and a signed-in login-then-search-from-header flow. "
-            "Journeys are ranked by production OTEL trace volume, not "
-            "intuition -- see specs/mit-learn/README.md."
+            "homepage, a signed-in login-then-search-from-header flow, a "
+            "check that the session login writes matches the shared Learn "
+            "session definition and is read by mit-learn, MITx Online and "
+            "learn-ai alike, and one check per group that its own login "
+            "route writes that same cookie and produces a session all three "
+            "read. Journeys are ranked by production OTEL trace "
+            "volume, not intuition -- see specs/mit-learn/README.md."
         ),
     ),
 }
@@ -239,6 +274,7 @@ def build_canary_pipeline(canary_name: str) -> Pipeline:
         "CANARY_BASE_URL": params.base_url,
         "CANARY_TIMEOUT": str(params.timeout),
         "CANARY_EXPECT_TIMEOUT": str(params.expect_timeout),
+        **params.env,
     }
     if params.credential_secret:
         # Resolved by Concourse's Vault credential manager at task start, so the

@@ -12,6 +12,7 @@ import threading
 import time
 from http.client import HTTPException
 from ssl import CERT_OPTIONAL
+from typing import TYPE_CHECKING
 
 from celery.schedules import crontab
 from flask import Flask, g
@@ -22,6 +23,9 @@ from jwt import InvalidTokenError, PyJWKClient, PyJWTError
 from sqlalchemy.engine import URL
 from superset.security import SupersetSecurityManager
 from superset.utils.encrypt import SQLAlchemyUtilsAdapter
+
+if TYPE_CHECKING:
+    from flask_appbuilder.security.sqla.models import User
 
 # Kubernetes: secrets are provided via env by Vault Secrets Operator
 SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -325,7 +329,7 @@ class CustomSsoSecurityManager(SupersetSecurityManager):
 
         return roles
 
-    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> object | None:
+    def _create_user_from_jwt(self, jwt_data: dict[str, object]) -> "User | None":
         """Create new Superset user from JWT claims (dynamic provisioning).
 
         This method is called when a valid JWT is received but the user does not
@@ -630,6 +634,14 @@ ENABLE_CORS = True
 HTTP_HEADERS = {"X-Frame-Options": "ALLOWALL"}
 
 
+LOG_RETENTION_DAYS = 180
+# Rows deleted per hourly run. Production logged about 6,800 rows a day in the 180
+# days to 2026-12-11, so this keeps up and clears a backlog in batches the
+# database absorbs. logs has no index on dttm, so each run scans the table for
+# rows past retention, which is why it runs hourly and not every minute.
+LOG_PRUNE_MAX_ROWS_PER_RUN = 50_000
+
+
 class CeleryConfig:  # pylint: disable=too-few-public-methods
     # Build redis URLs from env (REDIS_HOST/PORT provided by chart, REDIS_TOKEN from
     # env)
@@ -655,6 +667,17 @@ class CeleryConfig:  # pylint: disable=too-few-public-methods
         "reports.prune_log": {
             "task": "reports.prune_log",
             "schedule": crontab(minute=0, hour=0),
+        },
+        # The logs table keeps filter values, including learner emails typed into
+        # lookups. ol-data-platform loads it into the warehouse append-only, with
+        # that text cut out, so Superset itself needs only recent rows.
+        "prune_logs": {
+            "task": "prune_logs",
+            "schedule": crontab(minute=30, hour="*"),
+            "kwargs": {
+                "retention_period_days": LOG_RETENTION_DAYS,
+                "max_rows_per_run": LOG_PRUNE_MAX_ROWS_PER_RUN,
+            },
         },
     }
 

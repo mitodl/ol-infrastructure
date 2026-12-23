@@ -9,6 +9,7 @@ Job keeps inheriting the webapp's resources.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pulumi
 
@@ -36,7 +37,7 @@ from ol_infrastructure.components.services.k8s import (  # noqa: E402
 
 
 def _base_config(**overrides) -> OLApplicationK8sConfig:
-    defaults = {
+    defaults: dict[str, Any] = {
         "application_name": "myapp",
         "application_namespace": "myapp-ns",
         "application_image_repository": "registry.example.com/myapp",

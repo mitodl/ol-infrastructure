@@ -64,13 +64,17 @@ from ol_infrastructure.infrastructure.aws.eks.vpa import setup_vpa
 from ol_infrastructure.lib import pulumi_projects as projects
 from ol_infrastructure.lib.aws.eks_helper import (
     DISABLE_SCTP_USER_DATA,
+    IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
     access_entry_opts,
     get_cluster_version,
     get_eks_addon_version,
+    require_node_metadata_options,
 )
 from ol_infrastructure.lib.aws.iam_helper import (
     EKS_ADMIN_USERNAMES,
     IAM_POLICY_VERSION,
+    eks_network_perimeter_policy_document,
+    eks_network_perimeter_policy_name,
     lint_iam_policy,
 )
 from ol_infrastructure.lib.fastly import get_fastly_provider
@@ -384,6 +388,73 @@ control_plane_log_group = aws.cloudwatch.LogGroup(
     opts=ResourceOptions(retain_on_delete=True),
 )
 
+k8s_global_labels = {
+    "pulumi_managed": "true",
+    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
+    # TMM)
+    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
+}
+
+# The EKS-managed addons are not Helm releases, but each one's addon
+# configuration schema has a podLabels key. Setting it there rather than
+# patching the DaemonSet means an addon version bump carries the labels along
+# instead of reconciling them away.
+vpc_cni_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.aws_vpc_cni,
+    component=Component.agent,
+    # One pod per node, so a failure takes out pod networking on that node only.
+    alert_tier=AlertTier.notify,
+)
+kube_proxy_labels = cluster_addon_labels(
+    base_labels=k8s_global_labels,
+    stack_info=stack_info,
+    service=Services.kube_proxy,
+    component=Component.agent,
+    alert_tier=AlertTier.notify,
+)
+
+
+def csi_driver_configuration(
+    service: Services, node: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Addon configuration labeling a CSI driver's node and controller pods.
+
+    :param service: The CSI driver addon.
+    :param node: Further node DaemonSet settings, merged beside its podLabels.
+    :returns: The addon's ``configuration_values``.
+    """
+    return {
+        # A node plugin only serves volumes on its own node.
+        "node": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.agent,
+                alert_tier=AlertTier.notify,
+            ),
+            **(node or {}),
+        },
+        # Two replicas, and losing both blocks new attaches and provisioning
+        # but leaves every mounted volume serving.
+        "controller": {
+            "podLabels": cluster_addon_labels(
+                base_labels=k8s_global_labels,
+                stack_info=stack_info,
+                service=service,
+                component=Component.controller,
+                alert_tier=AlertTier.notify,
+            ),
+            # The add-on binds the controller's IRSA role through
+            # service_account_role_arn and manages that service account, so the
+            # shorter token lifetime goes on the controller pods instead.
+            "podAnnotations": IRSA_TOKEN_EXPIRATION_ANNOTATIONS,
+        },
+    }
+
+
 # Actually make the cluster
 cluster = eks.Cluster(
     f"{cluster_name}-eks-cluster",
@@ -400,6 +471,9 @@ cluster = eks.Cluster(
     endpoint_public_access=True,
     fargate=False,
     ip_family="ipv4",
+    kube_proxy_addon_options=eks.KubeProxyAddonOptionsArgs(
+        configuration_values={"podLabels": kube_proxy_labels},
+    ),
     kubernetes_service_ip_address_range=service_ip_block,
     provider_credential_opts=eks.KubeconfigOptionsArgs(role_arn=administrator_role.arn),
     service_role=cluster_role,
@@ -416,7 +490,10 @@ cluster = eks.Cluster(
     # Ref: https://github.com/aws/amazon-vpc-cni-k8s/blob/master/README.md
     vpc_cni_options=eks.VpcCniOptionsArgs(
         cni_external_snat=False,
-        configuration_values={"env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"}},
+        configuration_values={
+            "env": {"POD_SECURITY_GROUP_ENFORCING_MODE": "standard"},
+            "podLabels": vpc_cni_labels,
+        },
         custom_network_config=False,
         disable_tcp_early_demux=True,
         # Turns on the node agent that enforces Kubernetes NetworkPolicy. With
@@ -511,6 +588,50 @@ Output.all(ca=cluster_certificate_authority, address=cluster_address).apply(
 )
 
 ############################################################
+# Network perimeter for the cluster's node and workload roles
+############################################################
+# AWS API calls with credentials taken from a node or a pod work only from inside
+# this VPC: out through its NAT gateways, or through a VPC endpoint in this VPC.
+# The node role gets the policy here; OLEKSTrustRole attaches it to every IRSA
+# role, and stacks other than this one find it by its ARN.
+#
+# The policy only follows a NAT gateway address change when this stack is next
+# applied. Roles with a perimeter policy of their own (edxapp, OpenMetadata;
+# see network_perimeter_policy_document in OLEKSTrustRoleConfig) copy the
+# addresses from this stack's network_perimeter output, so after a NAT address
+# change their stacks have to be applied too, or those roles' calls are denied.
+network_perimeter_source_ips = Output.all(
+    target_vpc["k8s_nat_gateway_public_ips"], target_vpc["cidr_v6"]
+).apply(
+    lambda args: [f"{nat_ip}/32" for nat_ip in args[0]] + ([args[1]] if args[1] else [])
+)
+network_perimeter_policy_name = eks_network_perimeter_policy_name(cluster_name)
+network_perimeter_policy = aws.iam.Policy(
+    network_perimeter_policy_name,
+    name=network_perimeter_policy_name,
+    path=f"/ol-infrastructure/eks/{cluster_name}/",
+    description=(
+        f"Deny calls by {cluster_name} node and workload roles from outside "
+        "the cluster's VPC."
+    ),
+    policy=Output.all(network_perimeter_source_ips, target_vpc["id"]).apply(
+        lambda args: json.dumps(
+            eks_network_perimeter_policy_document(source_ips=args[0], vpc_id=args[1])
+        )
+    ),
+    tags=aws_config.tags,
+)
+network_perimeter_policy_arn = network_perimeter_policy.arn
+export(
+    "network_perimeter",
+    {
+        "policy_arn": network_perimeter_policy_arn,
+        "source_ips": network_perimeter_source_ips,
+        "vpc_id": target_vpc["id"],
+    },
+)
+
+############################################################
 # Configure node groups
 ############################################################
 # At least one node group must be defined.
@@ -547,6 +668,16 @@ for i, policy_arn in enumerate(managed_node_policy_arns):
         role=node_role.id,
         opts=ResourceOptions(parent=node_role),
     )
+# Covers AWS API calls only. The node role's EC2_LINUX access entry still lets
+# its credentials authenticate to the cluster's public endpoint from anywhere,
+# because EKS authenticates through sts:GetCallerIdentity and an explicit deny
+# does not block that call.
+aws.iam.RolePolicyAttachment(
+    f"{cluster_name}-eks-node-role-network-perimeter",
+    policy_arn=network_perimeter_policy_arn,
+    role=node_role.id,
+    opts=ResourceOptions(parent=node_role),
+)
 node_instance_profile = aws.iam.InstanceProfile(
     f"{cluster_name}-eks-node-instance-profile",
     role=node_role.name,
@@ -615,12 +746,6 @@ node_access_entry = aws.eks.AccessEntry(
 )
 
 # Initalize the k8s pulumi provider
-k8s_global_labels = {
-    "pulumi_managed": "true",
-    # Preserve the existing labels to avoid disruptions due to delete/create (2026-05-04
-    # TMM)
-    "pulumi_stack": f"infrastructure.aws.eks.{stack_info.env_prefix}.{stack_info.name}",
-}
 k8s_provider = kubernetes.Provider(
     "k8s-provider",
     kubeconfig=cluster.kubeconfig,
@@ -733,7 +858,11 @@ for ng_name, ng_config in configured_node_groups.items():
         max_size=ng_config["scaling"]["max"] or 5,
         min_size=ng_config["scaling"]["min"] or 2,
         taints=taint_list,
-        opts=ResourceOptions(parent=cluster, depends_on=cluster),
+        opts=ResourceOptions(
+            parent=cluster,
+            depends_on=cluster,
+            transforms=[require_node_metadata_options],
+        ),
     )
     node_groups.append(node_group)
 
@@ -847,6 +976,7 @@ if eks_config.get_bool("ebs_csi_provisioner"):
         policy_operator="StringEquals",
         role_name="ebs-csi-driver",
         service_account_identifier="system:serviceaccount:kube-system:ebs-csi-controller-sa",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     ebs_csi_driver_role = OLEKSTrustRole(
@@ -1118,6 +1248,7 @@ if eks_config.get_bool("ebs_csi_provisioner"):
             "aws-ebs-csi-driver", pinned_version=VERSIONS["EBS_CSI_DRIVER"]
         ),
         service_account_role_arn=ebs_csi_driver_role.role.arn,
+        configuration_values=csi_driver_configuration(Services.aws_ebs_csi_driver),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1142,6 +1273,7 @@ if eks_config.get_bool("efs_csi_provisioner"):
         policy_operator="StringLike",
         role_name="efs-csi-driver",
         service_account_identifier="system:serviceaccount:kube-system:efs-csi-*",
+        network_perimeter_policy_arn=network_perimeter_policy_arn,
         tags=aws_config.tags,
     )
     efs_csi_driver_role = OLEKSTrustRole(
@@ -1258,8 +1390,9 @@ if eks_config.get_bool("efs_csi_provisioner"):
         # guaranteed CPU share; the probe is widened to ~50s of grace, which still
         # restarts a genuinely wedged driver but not one that is merely slow to
         # answer under node contention.
-        configuration_values={
-            "node": {
+        configuration_values=csi_driver_configuration(
+            Services.aws_efs_csi_driver,
+            node={
                 "resources": {
                     "requests": {"cpu": "25m", "memory": "64Mi"},
                 },
@@ -1271,7 +1404,7 @@ if eks_config.get_bool("efs_csi_provisioner"):
                     "failureThreshold": 5,
                 },
             },
-        },
+        ),
         opts=ResourceOptions(
             parent=cluster,
             # Addons won't install properly if there are not nodes to schedule them on
@@ -1307,6 +1440,7 @@ setup_external_dns(
     operations_tolerations=operations_tolerations,
     versions=VERSIONS,
     eks_config=eks_config,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 cert_manager_release = setup_cert_manager(
@@ -1322,14 +1456,17 @@ cert_manager_release = setup_cert_manager(
     k8s_global_labels=k8s_global_labels,
     operations_tolerations=operations_tolerations,
     versions=VERSIONS,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 create_core_dns_resources(
     cluster_name=cluster_name,
+    stack_info=stack_info,
     k8s_global_labels=k8s_global_labels,
     k8s_provider=k8s_provider,
     cluster=cluster,
     node_groups=node_groups,
+    query_logging=eks_config.get_bool("coredns_query_logging") or False,
 )
 
 ############################################################
@@ -1354,6 +1491,7 @@ lb_controller = setup_aws_integrations(
     node_groups=node_groups,
     versions=VERSIONS,
     cert_manager=cert_manager_release,
+    network_perimeter_policy_arn=network_perimeter_policy_arn,
 )
 
 ############################################################

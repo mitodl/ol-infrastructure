@@ -26,6 +26,11 @@ config:
       # The Search Analytics API, for the one-time backfill of the 16 months
       # Search Console keeps from before the bulk export started.
     - searchconsole.googleapis.com
+      # The GA4 Data API (runReport) and Admin API (a property's creation
+      # date), for the backfill of GA4 history from before an export, or with
+      # no export (OCW).
+    - analyticsdata.googleapis.com
+    - analyticsadmin.googleapis.com
       # These are what the PROVIDER needs in order to read the resource types
       # this stack manages, not what an application consumes. They must
       # already be enabled before the first apply can succeed -- a stack
@@ -49,6 +54,36 @@ config:
       # Google's setup lists both, so both are declared.
     - sts.googleapis.com
     - iamcredentials.googleapis.com
+      # Holds the audit logs below. Enabled by hand 2026-12-21, during the
+      # December 2026 data platform compromise.
+    - logging.googleapis.com
+      # Holds the misuse_alerts policies below.
+    - monitoring.googleapis.com
+      # The attacker's Vertex AI calls in that compromise left no record,
+      # because Data Access logs were off. sts records which workload
+      # exchanged a token, iam which service account it became, and aiplatform
+      # the model calls made with it. iam also covers iamcredentials, which
+      # Google does not let you enable separately:
+      # https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds
+    audit_logs:
+      retention_days: 365
+      data_access_services:
+      - aiplatform.googleapis.com
+      - iam.googleapis.com
+      - sts.googleapis.com
+      # Pages on-call through Rootly when one of this project's service accounts
+      # is used from outside the clusters listed here, or tries to change IAM,
+      # and when anyone creates a service account key. Only the data clusters
+      # federate into this project; add a cluster here when another one does.
+    misuse_alerts:
+      trusted_eks_stacks:
+      - data.CI
+      - data.QA
+      - data.Production
+        # Manages this project's IAM, from Concourse workers whose public
+        # addresses change.
+      exempt_service_accounts:
+      - pulumi-gcp
     service_accounts:
       # The stack's own automation identity, adopted so the federation wiring
       # is reviewable here instead of living as console clicks nobody can
@@ -65,6 +100,12 @@ config:
       # recaptcha_keys; every refresh of a key needs it.
       project_roles:
       - roles/recaptchaenterprise.admin
+        # Creates the audit log bucket and sink. Keep it while audit_logs is set.
+      - roles/logging.configWriter
+        # Creates the alert policies and their channel. Keep both while
+        # misuse_alerts is set.
+      - roles/monitoring.alertPolicyEditor
+      - roles/monitoring.notificationChannelEditor
       iam_members:
         # Which workload may exchange its identity for this account's token.
         # The provider's attribute condition already restricts this to the
@@ -82,43 +123,41 @@ config:
         # ("does not exist"), so it is left out until a real group is chosen.
         # roles/owner does NOT confer it (verified 2026-08-19).
       # Vertex AI (Gemini) for the Dagster ml code location, one account per
-      # tier. The member is the eks-workloads pool subject for the
-      # dagster-user-code Kubernetes service account on that tier's data
-      # cluster; the "<provider>::" prefix comes from the pool's subject
-      # mapping (components/gcp/project.py). Every Dagster code location runs
-      # as dagster-user-code, so any of them can project that token and become
-      # this account. Same scope as Dagster's Bedrock grant. Narrowing it needs
-      # a separate Kubernetes SA per code location.
+      # tier. The member is the eks-workloads pool subject for ml's own
+      # Kubernetes service account, dagster-ml, on that tier's data cluster; the
+      # "<provider>::" prefix comes from the pool's subject mapping
+      # (components/gcp/project.py).
     - account_id: dagster-ml-production
       display_name: Dagster ml Production
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-ml
     - account_id: dagster-ml-qa
       display_name: Dagster ml QA
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-ml
     - account_id: dagster-ml-ci
       display_name: Dagster ml CI
       project_roles:
       - roles/aiplatform.user
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-ci::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-ci::system:serviceaccount:dagster:dagster-ml
       # The Dagster data_loading code location's dlt sources that read the GA4
-      # and Search Console exports in this project's BigQuery, and the Search
-      # Analytics API. Same federation and the same dagster-user-code scope as
-      # dagster-ml above, so ml can become this account and data_loading can
-      # become dagster-ml once both mount a token. QA reads the same production exports, because there
+      # and Search Console exports in this project's BigQuery, the Search
+      # Analytics API, and (production only) the GA4 Data and Admin APIs. Same
+      # federation, and the subject is data_loading's own service account,
+      # dagster-data-loading. QA reads the same production exports, because there
       # is no other copy. dataViewer is project-wide because the datasets are
       # created by the GA4 link and the Search Console export, not by this
-      # stack. The Search Analytics API needs no GCP role: a property owner
-      # adds the account as a user in Search Console (README.md).
+      # stack. The Search Analytics and GA4 APIs need no GCP role: a property
+      # owner adds the account as a user in Search Console, and a GA4
+      # Administrator adds it as Viewer on each GA4 property (README.md).
     - account_id: dagster-loading-production
       display_name: Dagster data_loading Production
       project_roles:
@@ -126,7 +165,7 @@ config:
       - roles/bigquery.readSessionUser
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-production::system:serviceaccount:dagster:dagster-data-loading
     - account_id: dagster-loading-qa
       display_name: Dagster data_loading QA
       project_roles:
@@ -134,7 +173,7 @@ config:
       - roles/bigquery.readSessionUser
       iam_members:
       - role: roles/iam.workloadIdentityUser
-        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-user-code
+        member: principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/data-qa::system:serviceaccount:dagster:dagster-data-loading
     project_iam_members:
       # Search Console's bulk export writes as this Google-managed account,
       # with the two roles its setup page names. The GA4 link grants its own
@@ -148,16 +187,32 @@ config:
       # cluster's service-account token issuer, read from its EKS stack.
     - pool_id: eks-workloads
       display_name: EKS workloads
+      # allowed_subjects becomes each provider's attribute condition, so a
+      # token for any other service account on the cluster is refused at the
+      # exchange. It must list every subject an iam_members binding above
+      # names for that provider.
       oidc_providers:
       - provider_id: data-production
         display_name: EKS data Production
         eks_stack: data.Production
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-data-loading
+        - system:serviceaccount:dagster:dagster-ml
+        # Disabled by hand 2026-12-21 during the December 2026 data platform
+        # compromise, after dagster-user-code tokens were replayed from outside
+        # AWS. Re-enabling it is part of restoring Dagster, a human decision.
+        disabled: true
       - provider_id: data-qa
         display_name: EKS data QA
         eks_stack: data.QA
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-data-loading
+        - system:serviceaccount:dagster:dagster-ml
       - provider_id: data-ci
         display_name: EKS data CI
         eks_stack: data.CI
+        allowed_subjects:
+        - system:serviceaccount:dagster:dagster-ml
       # The tier a credential serves is carried in its own name and restrictions,
       # not in the stack it is declared from. See README.md -- splitting these
       # across CI/QA/Production stacks would buy naming, not isolation, because

@@ -1,5 +1,4 @@
 # ruff: noqa: E501, PLR0913, FBT001
-# mypy: ignore-errors
 """Secret factory functions for edxapp Kubernetes secrets.
 
 This module provides factory functions and builders to eliminate boilerplate
@@ -7,14 +6,15 @@ when creating OLVaultK8SSecret resources, reducing code from 500+ lines to ~200.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
-from pulumi import Output, ResourceOptions
+from pulumi import Output, Resource, ResourceOptions
 
 from ol_infrastructure.components.services.vault import (
     OLVaultK8SResources,
     OLVaultK8SSecret,
     OLVaultK8SStaticSecretConfig,
+    OLVaultRestartTarget,
 )
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
@@ -42,6 +42,7 @@ class VaultSecretBuilder:
         namespace: str,
         k8s_global_labels: dict[str, str],
         vault_k8s_resources: OLVaultK8SResources,
+        restart_targets: list[OLVaultRestartTarget] | None = None,
     ):
         """Initialize secret builder with common parameters.
 
@@ -50,11 +51,13 @@ class VaultSecretBuilder:
             namespace: Kubernetes namespace for secrets
             k8s_global_labels: Labels to apply to all secrets
             vault_k8s_resources: Vault Kubernetes authentication resources
+            restart_targets: Workloads VSO rolls when a static secret changes
         """
         self.stack_info = stack_info
         self.namespace = namespace
         self.k8s_global_labels = k8s_global_labels
         self.vault_k8s_resources = vault_k8s_resources
+        self.restart_targets = restart_targets
 
     def get_resource_name(self, name: str) -> str:
         """Generate Pulumi resource name for secrets.
@@ -81,8 +84,9 @@ class VaultSecretBuilder:
         mount: str,
         path: str,
         templates: dict[str, str],
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
         resource_name: str | None = None,
+        depends_on: list[Resource] | None = None,
     ) -> OLVaultK8SSecret:
         """Create a static Vault secret (no Output.apply wrapper needed).
 
@@ -94,6 +98,7 @@ class VaultSecretBuilder:
             templates: Dict of filename -> template content
             mount_type: Vault mount type (kv-v1 or kv-v2)
             resource_name: Optional override for Pulumi resource name (defaults to name)
+            depends_on: Extra resources to apply before this secret
 
         Returns:
             OLVaultK8SSecret resource
@@ -114,8 +119,11 @@ class VaultSecretBuilder:
                 path=path,
                 templates=templates,
                 vaultauth=self.vault_k8s_resources.auth_name,
+                restart_targets=self.restart_targets,
             ),
-            opts=self.get_common_options(),
+            opts=ResourceOptions.merge(
+                self.get_common_options(), ResourceOptions(depends_on=depends_on)
+            ),
         )
 
     def create_dynamic(
@@ -218,7 +226,7 @@ class SecretRegistry:
         mount: str,
         path: str,
         templates: dict[str, str],
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     ) -> None:
         """Register a static Vault secret.
 
@@ -284,7 +292,7 @@ class SecretRegistry:
         path: str,
         templates: dict[str, str],
         condition: bool,
-        mount_type: str = "kv-v1",
+        mount_type: Literal["kv-v1", "kv-v2"] = "kv-v1",
     ) -> None:
         """Register a conditional Vault secret (only if condition is True).
 

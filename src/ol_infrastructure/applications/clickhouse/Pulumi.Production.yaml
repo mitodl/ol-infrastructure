@@ -48,6 +48,9 @@ config:
   # 2026-11-24 (see tls_listeners_enabled in __main__.py). Apply opik only
   # after the operator has restarted every replica onto 8443.
   clickhouse:tls_listeners_enabled: "true"
+  # Stays off until QA has run cluster queries as a non-default user with the
+  # secret on (see cluster_secret_enabled in __main__.py).
+  clickhouse:cluster_secret_enabled: "false" # pragma: allowlist secret
   # Vault-issued ClickHouse users (database-clickhouse mount). The password is
   # 40 random alphanumerics: it sits in a Go MySQL DSN, where @, / and : would
   # break parsing.

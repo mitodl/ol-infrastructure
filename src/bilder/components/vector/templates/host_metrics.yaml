@@ -66,7 +66,8 @@ sinks:
     - 'add_labels_to_host_metrics'
     type: prometheus_remote_write
     endpoint: https://prometheus-prod-10-prod-us-central-0.grafana.net/api/prom/push
-    healthcheck: false
+    healthcheck:
+      enabled: false
     auth:
       strategy: basic
       user: "${GRAFANA_CLOUD_PROMETHEUS_API_USER-prometheus}"

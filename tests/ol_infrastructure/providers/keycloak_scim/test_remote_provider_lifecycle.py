@@ -1,8 +1,9 @@
 """Create/adopt/update paths of the remote provider against a fake admin backend."""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
+import requests
 
 from ol_infrastructure.providers.keycloak_scim import remote_provider
 from ol_infrastructure.providers.keycloak_scim.remote_provider import (
@@ -425,7 +426,7 @@ def test_a_repeat_within_one_page_fails_loudly() -> None:
 
     with pytest.raises(RuntimeError, match="distinct ids"):
         remote_provider._list(
-            session,
+            cast("requests.Session", session),
             {"keycloak_url": KEYCLOAK_URL},
             "KeycloakResourceSchemaAttributes",
         )
@@ -436,7 +437,7 @@ def test_a_single_page_without_ids_is_returned() -> None:
 
     assert (
         remote_provider._list(
-            _OnePageSession(rows),
+            cast("requests.Session", _OnePageSession(rows)),
             {"keycloak_url": KEYCLOAK_URL},
             "ServiceProviderConfig",
         )
@@ -484,7 +485,7 @@ def test_listing_that_repeats_rows_across_pages_fails_loudly(
 
     with pytest.raises(RuntimeError, match="distinct ids"):
         remote_provider._list(
-            backend,
+            cast("requests.Session", backend),
             {"keycloak_url": KEYCLOAK_URL},
             "KeycloakResourceSchemaAttributes",
         )

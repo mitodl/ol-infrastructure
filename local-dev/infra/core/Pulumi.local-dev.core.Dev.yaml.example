@@ -27,6 +27,11 @@ config:
   # digest; local-dev/scripts/kc-theme-image.sh sets this to a locally built
   # ol-keycloakify theme image and removes it again with --reset.
   # ol-local-dev-core:keycloak_image: ""
+  # The shared Postgres's memory limit and max_connections. The code defaults
+  # (512Mi, 100) fit two `-n 4` runs of local-dev/scripts/test-in-pod.py
+  # beside the running stack; raise them to run more at once.
+  # ol-local-dev-core:postgres_memory_limit: "512Mi"
+  # ol-local-dev-core:postgres_max_connections: "100"
   # Chart, operator and image versions come from src/bridge/lib/versions.py,
   # which Renovate keeps current, not from stack config.
 encryptionsalt: v1:PidwC1BukA0=:v1:fQSvxydFUaIrKsEE:C/DV/mn+diHPVUfZrl/5F5QXOYhEuw==
