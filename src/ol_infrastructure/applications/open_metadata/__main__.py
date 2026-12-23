@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+from ipaddress import ip_network
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -1727,8 +1728,8 @@ omjob_cleanup_cron_job = kubernetes.batch.v1.CronJob(
 # server is up. Traefik matches the connection's own address, not X-Forwarded-For.
 gateway_route_filters: list[dict[str, Any]] = []
 if open_metadata_config.get_bool("restrict_access"):
-    # The workers' public addresses change when they are replaced. Deploy this
-    # stack again if that happens while access is restricted.
+    # The infra workers are replaced at least daily and get new public addresses,
+    # so deploy this stack right before each deploy of substructure/open_metadata.
     concourse_worker_cidrs = ec2.get_instances_output(
         filters=[
             ec2.GetInstancesFilterArgs(
@@ -1749,10 +1750,16 @@ if open_metadata_config.get_bool("restrict_access"):
         spec={
             "ipAllowList": {
                 "sourceRange": Output.all(
-                    # Kept secret because they can be people's home addresses.
-                    open_metadata_config.get_secret_object("admin_client_cidrs") or [],
+                    # A JSON list. Set it with --secret: these can be people's
+                    # home addresses, and this repository is public.
+                    open_metadata_config.require_secret_object("admin_client_cidrs"),
                     concourse_worker_cidrs,
-                ).apply(lambda cidrs: [*(cidrs[0] or []), *cidrs[1]])
+                ).apply(
+                    lambda cidrs: [
+                        *(str(ip_network(cidr)) for cidr in cidrs[0]),
+                        *cidrs[1],
+                    ]
+                )
             }
         },
     )
