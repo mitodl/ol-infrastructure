@@ -315,6 +315,15 @@ class TestSecretsDictToYamlTemplate:
 
         assert '{{ get .Secrets "password" }}' in yaml_output
 
+    @pytest.mark.parametrize("key", ["FERNET_KEYS", "RETIRED_USER_SALTS"])
+    def test_raw_list_templates_render_independently(self, key):
+        """Each list renders unquoted without the other, and stays in the dict."""
+        secrets = {key: '{{ get .Secrets "values" }}', "OTHER": "value"}
+        yaml_output = secrets_dict_to_yaml_template(secrets)
+
+        assert yaml_output == f'{key}: {{{{ get .Secrets "values" }}}}\nOTHER: value\n'
+        assert key in secrets
+
 
 class TestGetGeneralSecretsYaml:
     """Test general secrets YAML generation."""
@@ -364,3 +373,16 @@ class TestGetGeneralSecretsYaml:
         )
 
         assert lms_domain in yaml_output
+
+    def test_fernet_keys_render_as_json(self, mock_stack_info_mitxonline):
+        """More than one key has to reach edxapp as a list, not one string."""
+        yaml_output = get_general_secrets_yaml(
+            stack_info=mock_stack_info_mitxonline,
+            redis_hostname="redis.example.com",
+            lms_domain="mitxonline.example.com",
+        )
+
+        assert (
+            'FERNET_KEYS: {{ get .Secrets "fernet_keys" | toJson }}'
+            in yaml_output.splitlines()
+        )
