@@ -202,6 +202,94 @@ class TestAPIKeyProjectNumber:
         return component.api_keys["learn-ai-production"].project.apply(check)
 
 
+class TestAPIKeyServiceAccount:
+    """A key can be bound to a service account the stack declares."""
+
+    @staticmethod
+    def build_config(service_account: str | None) -> OLGCPProjectConfig:
+        return OLGCPProjectConfig(
+            project_id="mitol01",
+            project_number="32631020496",
+            labels=valid_labels(),
+            service_accounts=[
+                OLGCPServiceAccountConfig(
+                    account_id="edxapp-gemini-qa",
+                    display_name="edxapp Gemini QA",
+                    iam_members=[
+                        OLGCPServiceAccountIAMMemberConfig(
+                            role="roles/iam.serviceAccountUser",
+                            member="serviceAccount:pulumi-gcp@mitol01.iam.gserviceaccount.com",
+                        )
+                    ],
+                )
+            ],
+            api_keys=[
+                OLGCPAPIKeyConfig(
+                    key_name="edxapp-gemini-qa",
+                    display_name="edxapp Gemini QA",
+                    restrictions={
+                        "api_targets": [
+                            {"service": "generativelanguage.googleapis.com"}
+                        ]
+                    },
+                    service_account=service_account,
+                )
+            ],
+        )
+
+    def test_misspelled_field_rejected(self):
+        with pytest.raises(ValueError, match="service_acount"):
+            OLGCPAPIKeyConfig.model_validate(
+                {
+                    "key_name": "k",
+                    "display_name": "k",
+                    "restrictions": {
+                        "api_targets": [{"service": "youtube.googleapis.com"}]
+                    },
+                    "service_acount": "edxapp-gemini-qa",
+                }
+            )
+
+    def test_key_waits_for_the_grants_on_its_account(self, monkeypatch):
+        captured: dict[str, pulumi.ResourceOptions] = {}
+        original = gcp.projects.ApiKey
+
+        def capture(name, *args, **kwargs):
+            captured[name] = kwargs["opts"]
+            return original(name, *args, **kwargs)
+
+        monkeypatch.setattr(gcp.projects, "ApiKey", capture)
+        OLGCPProject("test-grants", self.build_config("edxapp-gemini-qa"))
+        opts = captured["test-grants-api-key-edxapp-gemini-qa"]
+        assert any(
+            isinstance(dependency, gcp.serviceaccount.IAMMember)
+            for dependency in opts.depends_on
+        )
+
+    def test_undeclared_account_rejected(self):
+        with pytest.raises(ValueError, match="service_accounts does not declare"):
+            self.build_config("someone-else")
+
+    @pytest.mark.parametrize(
+        ("service_account", "email"),
+        [
+            (
+                "edxapp-gemini-qa",
+                "edxapp-gemini-qa@mitol01.iam.gserviceaccount.com",
+            ),
+            (None, None),
+        ],
+    )
+    @pulumi.runtime.test
+    def test_key_carries_the_accounts_email(self, service_account, email):
+        component = OLGCPProject("test-bound-key", self.build_config(service_account))
+
+        def check(actual):
+            assert actual == email
+
+        return component.api_keys["edxapp-gemini-qa"].service_account_email.apply(check)
+
+
 class TestOLGCPProject:
     """Resource-level behaviour, checked through Pulumi mocks."""
 
