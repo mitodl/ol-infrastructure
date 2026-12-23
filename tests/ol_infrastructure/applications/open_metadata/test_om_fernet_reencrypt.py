@@ -9,6 +9,7 @@ import importlib
 import sys
 import types
 from collections.abc import Iterator
+from unittest import mock
 
 import pytest
 from cryptography.fernet import Fernet, InvalidToken
@@ -118,3 +119,13 @@ def test_every_column_is_rescanned_until_a_pass_moves_nothing(
 def test_an_unfinished_run_fails(reencrypt_module, monkeypatch, scan, message):
     with pytest.raises(RuntimeError, match=message):
         _run_passes(reencrypt_module, monkeypatch, [scan] * reencrypt_module.MAX_PASSES)
+
+
+@pytest.mark.parametrize("columns", [[], [("other", "json", "jsonb")]])
+def test_a_schema_without_openmetadatas_tables_fails(reencrypt_module, columns):
+    connection = mock.MagicMock()
+    connection.cursor.return_value.__enter__.return_value.fetchall.return_value = (
+        columns
+    )
+    with pytest.raises(RuntimeError, match="nothing was checked"):
+        reencrypt_module.columns_to_scan(connection)

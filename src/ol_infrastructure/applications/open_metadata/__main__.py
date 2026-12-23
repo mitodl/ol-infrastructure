@@ -1608,6 +1608,9 @@ open_metadata_application = kubernetes.helm.v3.Release(
     ),
 )
 
+# Production's first run, which moved every value, took 20 minutes.
+FERNET_REENCRYPT_DEADLINE_SECONDS = 2 * 60 * 60
+
 # Follows the release, so the server can already read the new key when values start
 # moving to it. It is idempotent, and fails while any value is still on another key.
 _fernet_reencrypt_script = (
@@ -1645,6 +1648,13 @@ open_metadata_fernet_reencrypt_job = kubernetes.batch.v1.Job(
                         name="om-fernet-reencrypt",
                         image=om_ingestion_image,
                         command=["python", "-c", _fernet_reencrypt_script],
+                        security_context=kubernetes.core.v1.SecurityContextArgs(
+                            allow_privilege_escalation=False,
+                            read_only_root_filesystem=True,
+                            capabilities=kubernetes.core.v1.CapabilitiesArgs(
+                                drop=["ALL"]
+                            ),
+                        ),
                         env=[
                             kubernetes.core.v1.EnvVarArgs(
                                 name="OM_DB_HOST",
@@ -1679,6 +1689,7 @@ open_metadata_fernet_reencrypt_job = kubernetes.batch.v1.Job(
             ),
         ),
         backoff_limit=3,
+        active_deadline_seconds=FERNET_REENCRYPT_DEADLINE_SECONDS,
         ttl_seconds_after_finished=SECONDS_IN_ONE_DAY,
     ),
     opts=ResourceOptions(

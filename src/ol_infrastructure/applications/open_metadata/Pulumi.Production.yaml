@@ -15,4 +15,4 @@ config:
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   open_metadata:fernet_keys:
-    secure: v1:yS7nykEZKheW1zEh:Hfi7KxRyyqLJmxs5HGOk/ipUrK3J8EL+1abMlTMzeN/7dzU4VIg0QKrzy+FjAnW3bne2Yd4buzCk+Amj0+8EgFEGlQwKuTd4gJ+fILfEiXgGELjpyEXdSKr35bzOZPt/S2QpBWajO4tm
+    secure: v1:D2xuI2YeLyPxwQ6g:JarGbYZJ2oVu764KMJpLvibMHRlm+uyhyx3Ldh0W7t4KlhX3ayAKsfE8FWhjwaRJHbuQPru646idBJO/
