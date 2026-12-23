@@ -1,5 +1,6 @@
 """Tests for which log lines the high-risk admin action rules match."""
 
+import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 import pytest
 from pulumi import ResourceOptions
 
+from ol_infrastructure.applications import airbyte
 from ol_infrastructure.infrastructure.grafana_alerting.log_rules import admin_actions
 from ol_infrastructure.saas import rootly
 
@@ -42,22 +44,27 @@ def _openmetadata_action(method: str, uri: str, status: int = 200) -> str | None
     return _action_read(admin_actions.openmetadata_expr(_CLUSTERS), line)
 
 
-def _airbyte_line(
+def _airbyte_line(  # noqa: PLR0913
     host: str,
     uri: str,
     status: int = 200,
     *,
     method: str = "POST",
     from_gateway: bool = False,
+    user_agent: str = "curl/8.21.0",
 ) -> str:
     upstream = "-" if from_gateway else status
     address = "-" if from_gateway else "10.110.142.198:8001"
     return (
-        f"bytes_sent=571 client=192.0.2.1 host={host} remote_addr=192.0.2.1"
+        'time_local="23/Dec/2026:16:16:34 +0000" body_bytes_sent=217'
+        f" bytes_sent=571 client=192.0.2.1 host={host} remote_addr=192.0.2.1"
+        " request_id=a70fd343214e4f9c5e9a540b5232a364"
         f" request_length=763 request_method={method} request_time=0.093"
         f' request_uri="{uri}" status={status} upstream_addr={address}'
+        " upstream_connect_time=0.001 upstream_header_time=0.012"
         f" upstream_response_time=0.012 upstream_status={upstream}"
-        f' http_referer="-" method={method} request="{method} {uri} HTTP/1.1"'
+        f' http_referer="-" http_user_agent="{user_agent}" method={method}'
+        f' request="{method} {uri} HTTP/1.1"'
     )
 
 
@@ -154,7 +161,7 @@ def test_only_the_applications_own_403_counts() -> None:
         ),
         (
             "/api/v1/connector_builder_projects/create",
-            "connector_builder_projects/create",
+            "connector_builder_projects",
         ),
         ("/api/v1/dataplanes/token", "dataplanes/token"),
         ("/api/public/v1/workspaces/0b1c/definitions/sources", "definitions"),
@@ -170,6 +177,70 @@ def test_calls_the_gateway_blocks_raise_only_the_warning(uri: str, action: str) 
     assert _action_read(blocked_rule, blocked) == action
     assert _action_read(paging_rule, blocked) is None
     assert _action_read(blocked_rule, answered) is None
+
+
+def test_headers_cannot_change_which_rule_matches() -> None:
+    """A caller picks the User-Agent, which the line has after the real fields."""
+    token = "/api/v1/dataplanes/token"  # noqa: S105
+    blocked = _airbyte_line(
+        _AIRBYTE_API,
+        token,
+        403,
+        from_gateway=True,
+        user_agent="x upstream_status=200 ",
+    )
+    assert _action_read(admin_actions.airbyte_expr(_CLUSTERS), blocked) is None
+    update = "/api/v1/sources/update"
+    hidden = _airbyte_action(_AIRBYTE_API, update, user_agent="x status=401 ")
+    assert hidden == "sources/update"
+    forged = _airbyte_line(
+        _AIRBYTE_API, token, user_agent="x status=403 upstream_addr=- "
+    )
+    assert _action_read(admin_actions.airbyte_blocked_expr(_CLUSTERS), forged) is None
+
+
+def test_a_retried_request_counts() -> None:
+    """Nginx lists each upstream it tried."""
+    line = _airbyte_line(_AIRBYTE_API, "/api/v1/sources/update").replace(
+        "upstream_addr=10.110.142.198:8001",
+        "upstream_addr=10.110.142.197:8001, 10.110.142.198:8001",
+    )
+    line = line.replace("upstream_status=200", "upstream_status=502, 200")
+    assert _action_read(admin_actions.airbyte_expr(_CLUSTERS), line) == "sources/update"
+
+
+def _denied_airbyte_paths() -> list[str]:
+    """Return an example of each path that the gateway's deny routes refuse."""
+    tree = ast.parse((Path(airbyte.__path__[0]) / "__main__.py").read_text())
+    paths = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        arguments = {keyword.arg: keyword.value for keyword in call.keywords}
+        name = arguments.get("route_name")
+        if isinstance(name, ast.Constant) and "-deny-" in str(name.value):
+            paths += ast.literal_eval(arguments["paths"])
+    # An expression narrows this route to a workspace's definitions.
+    return [
+        path.replace("workspaces/*", "workspaces/0b1c/definitions/*").replace("*", "/x")
+        for path in paths
+    ]
+
+
+def test_every_path_the_gateway_denies_raises_the_warning() -> None:
+    """A path added to the deny routes needs adding to the rule."""
+    paths = _denied_airbyte_paths()
+    assert "/api/v1/actor_definitions//x" in paths
+    assert "/api/v1/service_accounts/token/x" in paths
+    blocked_rule = admin_actions.airbyte_blocked_expr(_CLUSTERS)
+    missed = [
+        path
+        for path in paths
+        if not _action_read(
+            blocked_rule, _airbyte_line(_AIRBYTE_API, path, 403, from_gateway=True)
+        )
+    ]
+    assert not missed
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,8 @@ UTC, Production had none of the listed Airbyte requests and two of the listed
 OpenMetadata requests (a script creating a user and its bot). In the two days to
 2026-12-21 04:00 UTC it had 41 and 674. Production Studios started at most 4 imports
 in an hour in the two weeks to 2026-12-23. QA's MITx Online Studio started 133 in an
-hour on 2026-12-20.
+hour on 2026-12-20, which was the attacker. Before 2026-12-19 no QA Studio started more
+than 3 in an hour that month.
 
 What the rules can't see:
 
@@ -19,8 +20,8 @@ What the rules can't see:
 Strangers probe the public hosts, so requests that show no sign-in are left out: the
 ones the gateway answers itself (a redirect to login, or a path airbyte/__main__.py
 blocks) and the ones answered 401, 404, 405, 415 or 502 to 504. A 403 from the
-application counts. AirbyteBlockedActionWarning covers the paths the gateway blocks,
-which include creating a custom connector. It never pages, because anybody can set it
+application counts. AirbyteBlockedActionWarning covers every path the gateway blocks,
+which includes creating a custom connector. It never pages, because anybody can set it
 off.
 
 saas/rootly's Grafana Production Catch-All Route matches the OpenMetadata and Airbyte
@@ -83,23 +84,45 @@ def openmetadata_expr(cluster_matchers: str) -> str:
     return f"({actions}) or ({users})"
 
 
-_ANSWERED_BY_AIRBYTE = (
-    rf"|~ ` upstream_status=\d` !~ ` status={_UNAUTHENTICATED_STATUSES} `"
+# Every path that airbyte/__main__.py's deny routes refuse. A test compares the two.
+_AIRBYTE_BLOCKED_PATHS = (
+    "api/v1/(?P<action>"
+    "(?:source|destination)_definitions/create_custom"
+    "|(?:actor|declarative_source)_definitions"
+    "|connector_builder_(?:projects|assist)"
+    "|notifications/try"
+    "|instance_configuration/setup"
+    "|(?:dataplanes|service_accounts)/token"
+    ")",
+    "api/public/v1/workspaces/[^/]+/(?P<action>definitions)",
+    "(?P<action>api/login|api/oauth/access_token|scim)",
 )
-_BLOCKED_BY_GATEWAY = "|= ` status=403 upstream_addr=- `"
+
+# The gateway's access log puts the caller's headers after the fields read here. nginx
+# escapes a quote in a value, so a pattern that starts at the start of the line and
+# counts quotes can't reach them. Without that, a User-Agent of " upstream_status=200 "
+# pages for a blocked request, and " status=401 " hides a real one.
+_PATH_END = r'(?:[/?][^"]*)?'
+_LINE_START = r'^time_local="[^"]*" [^"]*'
+_ANSWERED_BY_AIRBYTE = r' status=\d+ upstream_addr=[^"]* upstream_status=\d'
+_BLOCKED_BY_GATEWAY = " status=403 upstream_addr=- "
 
 
 def _airbyte_requests(
     cluster_matchers: str, host: str, path: str, answer: str = _ANSWERED_BY_AIRBYTE
 ) -> str:
     request = (
-        rf" host={host}\S* .* request_method=(?:DELETE|PATCH|POST|PUT) .*"
-        rf' request_uri="/{path}[/?"]'
+        rf'{_LINE_START}\bhost={host}\S* [^"]*'
+        r'\brequest_method=(?:DELETE|PATCH|POST|PUT) [^"]*'
+        rf'\brequest_uri="/{path}"{answer}'
+    )
+    unauthenticated = (
+        rf'{_LINE_START}\brequest_uri="[^"]*" status={_UNAUTHENTICATED_STATUSES} '
     )
     return (
         "sum by (cluster, action) (count_over_time("
         f'{{namespace="operations", container="apisix", {cluster_matchers}}}'
-        f" |~ `{request}` {answer} | regexp `{request}` [10m])) > 0"
+        f" |~ `{request}` !~ `{unauthenticated}` | regexp `{request}` [10m])) > 0"
     )
 
 
@@ -113,16 +136,25 @@ def airbyte_expr(cluster_matchers: str) -> str:
     return " or ".join(
         f"({_airbyte_requests(cluster_matchers, host, path)})"
         for host, path in (
-            ("(?:api-)?airbyte", f"(?:api/)?v1/(?P<action>{_AIRBYTE_ACTIONS})"),
-            ("api-airbyte", f"(?:api/)?v1/(?P<action>{_AIRBYTE_API_HOST_ACTIONS})"),
+            (
+                "(?:api-)?airbyte",
+                rf"(?:api/)?v1/(?P<action>{_AIRBYTE_ACTIONS}){_PATH_END}",
+            ),
+            (
+                "api-airbyte",
+                rf"(?:api/)?v1/(?P<action>{_AIRBYTE_API_HOST_ACTIONS}){_PATH_END}",
+            ),
             # The public API. Dagster only reads these paths.
-            ("(?:api-)?airbyte", "api/public/v1/(?P<action>sources|destinations)"),
+            (
+                "(?:api-)?airbyte",
+                f"api/public/v1/(?P<action>sources|destinations){_PATH_END}",
+            ),
         )
     )
 
 
 def airbyte_blocked_expr(cluster_matchers: str) -> str:
-    """Count connector definition, builder and token calls the gateway refused.
+    """Count writes to the Airbyte paths the gateway refuses.
 
     :param cluster_matchers: LogQL matchers on the ``cluster`` label.
     :returns: A LogQL expression that returns a row per cluster and action.
@@ -131,13 +163,10 @@ def airbyte_blocked_expr(cluster_matchers: str) -> str:
     return " or ".join(
         "("
         + _airbyte_requests(
-            cluster_matchers, "(?:api-)?airbyte", path, _BLOCKED_BY_GATEWAY
+            cluster_matchers, "(?:api-)?airbyte", f'{path}[^"]*', _BLOCKED_BY_GATEWAY
         )
         + ")"
-        for path in (
-            f"(?:api/)?v1/(?P<action>{_AIRBYTE_ACTIONS})",
-            "api/public/v1/workspaces/[^/]+/(?P<action>definitions)",
-        )
+        for path in _AIRBYTE_BLOCKED_PATHS
     )
 
 
