@@ -1722,6 +1722,16 @@ omjob_cleanup_cron_job = kubernetes.batch.v1.CronJob(
     opts=ResourceOptions(depends_on=[omjob_cleanup_role_binding]),
 )
 
+
+def _checked_cidrs(cidrs: list[str]) -> list[str]:
+    """Return the CIDRs, or fail without putting any of them in the deploy log."""
+    try:
+        return [str(ip_network(cidr)) for cidr in cidrs]
+    except ValueError:
+        msg = "open_metadata:admin_client_cidrs must be a JSON list of CIDRs"
+        raise ValueError(msg) from None
+
+
 # While restrict_access is set, only the admin addresses and the Concourse workers
 # that deploy substructure/open_metadata get past the gateway. That stack applies
 # the admin-only policies through this API, so they can't be in place before the
@@ -1754,12 +1764,7 @@ if open_metadata_config.get_bool("restrict_access"):
                     # home addresses, and this repository is public.
                     open_metadata_config.require_secret_object("admin_client_cidrs"),
                     concourse_worker_cidrs,
-                ).apply(
-                    lambda cidrs: [
-                        *(str(ip_network(cidr)) for cidr in cidrs[0]),
-                        *cidrs[1],
-                    ]
-                )
+                ).apply(lambda cidrs: [*_checked_cidrs(cidrs[0]), *cidrs[1]])
             }
         },
     )
