@@ -315,6 +315,15 @@ class TestSecretsDictToYamlTemplate:
 
         assert '{{ get .Secrets "password" }}' in yaml_output
 
+    @pytest.mark.parametrize("key", ["FERNET_KEYS", "RETIRED_USER_SALTS"])
+    def test_raw_list_templates_render_independently(self, key):
+        """Each list renders unquoted without the other, and stays in the dict."""
+        secrets = {key: '{{ get .Secrets "values" }}', "OTHER": "value"}
+        yaml_output = secrets_dict_to_yaml_template(secrets)
+
+        assert yaml_output == f'{key}: {{{{ get .Secrets "values" }}}}\nOTHER: value\n'
+        assert key in secrets
+
 
 class TestGetGeneralSecretsYaml:
     """Test general secrets YAML generation."""

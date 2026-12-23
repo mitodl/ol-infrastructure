@@ -13,6 +13,8 @@ import yaml
 
 from ol_infrastructure.lib.pulumi_helper import StackInfo
 
+RAW_LIST_KEYS = ("FERNET_KEYS", "RETIRED_USER_SALTS")
+
 
 def build_base_general_secrets_dict(
     stack_info: StackInfo,
@@ -169,9 +171,13 @@ def secrets_dict_to_yaml_template(secrets: dict[str, Any]) -> str:
         YAML string suitable for Vault templating
     """
 
-    # Extract FERNET_KEYS to render it unquoted (as raw Vault template)
-    fernet_keys = secrets.pop("FERNET_KEYS", None)
-    retired_user_salts = secrets.pop("RETIRED_USER_SALTS", None)
+    # Vault renders these as lists, so they can't go in quoted like the rest.
+    raw_yaml = "".join(
+        f"{key}: {secrets[key]}\n" for key in RAW_LIST_KEYS if key in secrets
+    )
+    quoted_secrets = {
+        key: value for key, value in secrets.items() if key not in RAW_LIST_KEYS
+    }
 
     # Custom representer for strings (control quoting behavior)
     def _str_representer(dumper: Any, data: str) -> Any:
@@ -190,21 +196,10 @@ def secrets_dict_to_yaml_template(secrets: dict[str, Any]) -> str:
 
     # Dump to YAML
     yaml_output = yaml.dump(
-        secrets, Dumper=CustomDumper, default_flow_style=False, sort_keys=False
+        quoted_secrets, Dumper=CustomDumper, default_flow_style=False, sort_keys=False
     )
 
-    # Prepend FERNET_KEYS as unquoted Vault template
-    if fernet_keys:
-        yaml_output = (
-            f"FERNET_KEYS: {fernet_keys}\nRETIRED_USER_SALTS: {retired_user_salts}\n"
-            + yaml_output
-        )
-
-    # Restore FERNET_KEYS to dict in case it's used again
-    if fernet_keys:
-        secrets["FERNET_KEYS"] = fernet_keys
-
-    return yaml_output
+    return raw_yaml + yaml_output
 
 
 def get_database_credentials_template(db_address: str, db_port: int) -> tuple[str, str]:
