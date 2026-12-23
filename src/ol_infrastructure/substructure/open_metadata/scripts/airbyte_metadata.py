@@ -2,7 +2,28 @@
 
 import os
 
+from metadata.ingestion.source.pipeline.airbyte import connection
+from metadata.ingestion.source.pipeline.airbyte.client import AirbyteClient
 from metadata.workflow.metadata import MetadataWorkflow
+
+
+class GatewayAirbyteClient(AirbyteClient):
+    """Airbyte client that sends the key of the gateway route it reads through.
+
+    The connection schema has no field for a header, and a key given as the
+    connection's password would be stored in OpenMetadata with the service.
+    """
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.client.config.extra_headers = {
+            "X-Airbyte-Ingestion-Key": os.environ["AIRBYTE_GATEWAY_KEY"]
+        }
+
+
+# The workflow tests the connection while it is being created, so the client has to
+# be in place before then.
+connection.AirbyteClient = GatewayAirbyteClient
 
 config = {
     "source": {

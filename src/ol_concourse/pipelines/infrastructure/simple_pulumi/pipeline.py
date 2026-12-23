@@ -599,6 +599,9 @@ pipeline_params: dict[str, SimplePulumiParams] = {
             "src/ol_infrastructure/providers/",
             "src/ol_infrastructure/substructure/keycloak/openmetadata_provisioner.py",
             "src/ol_infrastructure/substructure/keycloak/ol_data_platform.py",
+            # The paths and headers the ingestion sends to the two gateway routes.
+            "src/ol_infrastructure/applications/airbyte/openmetadata_gateway.py",
+            "src/ol_infrastructure/applications/dagster/openmetadata_gateway.py",
         ],
         stages=["QA", "Production"],
         topology="preview-gated",

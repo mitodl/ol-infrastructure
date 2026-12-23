@@ -15,6 +15,7 @@ config:
   airbyte:target_vpc: data_vpc
   airbyte:web_host_domain: airbyte-qa.odl.mit.edu
   airbyte:api_host_domain: api-airbyte-qa.odl.mit.edu
+  airbyte:openmetadata_ingestion_route: true
   aws:region: us-east-1
   consul:address: https://consul-data-qa.odl.mit.edu
   vault:address: https://vault-qa.odl.mit.edu
