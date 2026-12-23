@@ -10,6 +10,8 @@ config:
   open_metadata:domain: "data.ol.mit.edu"
   # Remove once the restore after the December 2026 compromise is finished.
   open_metadata:restrict_access: true
+  open_metadata:admin_client_cidrs:
+    secure: v1:oKcsmDV5hjrRIgbJ:J2ttxJy1vk63awl/DA2wUzi47Bz2xLIuqDpDtdzwu28g0Sje
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   open_metadata:fernet_keys:
