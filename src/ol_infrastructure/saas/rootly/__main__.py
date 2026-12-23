@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pulumi_rootly as rootly
-from pulumi import Input, Output, ResourceOptions
+from pulumi import Input, Output, ResourceOptions, export
 
 from bridge.secrets.sops import read_yaml_secrets
 
@@ -4086,6 +4086,60 @@ alerts_source_platform_engineering_team_email_monitor = rootly.AlertsSource(
     source_type="email",
     status="connected",
     opts=rootly_alert_source_opts,
+)
+
+# Google Cloud Monitoring in mitol01, fed by infrastructure/gcp. `secret` is left
+# out so that Rootly generates it. The GCP stack reads it from the export below
+# as the password of its notification channel.
+alerts_source_google_cloud = rootly.AlertsSource(
+    "google-cloud",
+    alert_source_fields_attributes=[
+        {
+            "alertFieldId": "39b50c54-efa8-47fc-acc6-90f1455a8834",
+            "templateBody": "{{ alert.data.incident.policy_name }}",
+        },
+        {
+            "alertFieldId": "4a3add3c-5611-4dd9-ba65-4fb60b7f4fc6",
+            "templateBody": "{{ alert.data.incident.documentation.content }}",
+        },
+        {"alertFieldId": "45a09cf3-b0f2-43cf-b596-34aaab9279dc"},
+    ],
+    alert_urgency_id="5d357977-9dbe-42ad-b647-5a442cab3d96",
+    # Google repeats the notification while matching log entries keep arriving.
+    deduplicate_alerts_by_key=True,
+    deduplication_key_kind="payload",
+    deduplication_key_path="$.incident.incident_id",
+    name="Google Cloud",
+    owner_group_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
+    source_type="google_cloud",
+    opts=rootly_alert_source_opts,
+)
+export(
+    "google_cloud_webhook_password", Output.secret(alerts_source_google_cloud.secret)
+)
+
+# Every alert this source sends means a possible credential compromise, so it
+# pages at any hour.
+alert_route_google_cloud_catch_all_route = rootly.AlertRoute(
+    "google-cloud-catch-all-route",
+    alerts_source_ids=[alerts_source_google_cloud.id],
+    enabled=True,
+    name="Google Cloud Catch-All Route",
+    owning_team_ids=["9f00e9f1-2f13-470e-a856-50ab5003f260"],
+    rules=[
+        {
+            "destinations": [
+                {
+                    "targetId": "96629210-cc41-4e57-b059-b182a0f01c5b",
+                    "targetType": "EscalationPolicy",
+                }
+            ],
+            "fallbackRule": True,
+            "name": "Fallback Rule for Google Cloud Catch-All Route",
+            "position": 1,
+        },
+    ],
+    opts=rootly_opts,
 )
 
 alert_route_cloudwatch_catch_all_route = rootly.AlertRoute(
