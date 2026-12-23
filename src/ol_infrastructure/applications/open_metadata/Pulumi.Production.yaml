@@ -8,6 +8,8 @@ config:
   open_metadata:db_password:
     secure: v1:VBuj1zz2MEIjzO11:fLVl43FJeZjj22hWk+XAslezaPQDliDPaEOtSbEaI5f8SoyPcBJB7dZcgIIXaWlEn/ucGE7zDSsxxQY=
   open_metadata:domain: "data.ol.mit.edu"
+  # Remove once the restore after the December 2026 compromise is finished.
+  open_metadata:restrict_access: true
   vault:address: https://vault-production.odl.mit.edu
   vault_server:env_namespace: operations.production
   open_metadata:fernet_keys:

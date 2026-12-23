@@ -1721,6 +1721,52 @@ omjob_cleanup_cron_job = kubernetes.batch.v1.CronJob(
     opts=ResourceOptions(depends_on=[omjob_cleanup_role_binding]),
 )
 
+# While restrict_access is set, only the admin addresses and the Concourse workers
+# that deploy substructure/open_metadata get past the gateway. That stack applies
+# the admin-only policies through this API, so they can't be in place before the
+# server is up. Traefik matches the connection's own address, not X-Forwarded-For.
+gateway_route_filters: list[dict[str, Any]] = []
+if open_metadata_config.get_bool("restrict_access"):
+    # The workers' public addresses change when they are replaced. Deploy this
+    # stack again if that happens while access is restricted.
+    concourse_worker_cidrs = ec2.get_instances_output(
+        filters=[
+            ec2.GetInstancesFilterArgs(
+                name="tag:Name", values=["concourse-worker-infra-production"]
+            )
+        ],
+        instance_state_names=["running"],
+    ).public_ips.apply(lambda ips: [f"{ip}/32" for ip in sorted(ips)])
+    access_allowlist = kubernetes.apiextensions.CustomResource(
+        f"open-metadata-{stack_info.name}-access-allowlist",
+        api_version="traefik.io/v1alpha1",
+        kind="Middleware",
+        metadata=kubernetes.meta.v1.ObjectMetaArgs(
+            name="open-metadata-access-allowlist",
+            namespace=open_metadata_namespace,
+            labels=k8s_global_labels,
+        ),
+        spec={
+            "ipAllowList": {
+                "sourceRange": Output.all(
+                    # Kept secret because they can be people's home addresses.
+                    open_metadata_config.get_secret_object("admin_client_cidrs") or [],
+                    concourse_worker_cidrs,
+                ).apply(lambda cidrs: [*(cidrs[0] or []), *cidrs[1]])
+            }
+        },
+    )
+    gateway_route_filters.append(
+        {
+            "type": "ExtensionRef",
+            "extensionRef": {
+                "group": "traefik.io",
+                "kind": "Middleware",
+                "name": access_allowlist.metadata["name"],
+            },
+        }
+    )
+
 gateway_config = OLEKSGatewayConfig(
     cert_issuer="letsencrypt-production",
     cert_issuer_class="cluster-issuer",
@@ -1742,6 +1788,7 @@ gateway_config = OLEKSGatewayConfig(
             backend_service_name="openmetadata",  # sourced from the helm chart
             backend_service_namespace=open_metadata_namespace,
             backend_service_port=8585,  # sourced from the helm chart
+            filters=gateway_route_filters,
             hostnames=[open_metadata_config.require("domain")],
             name="open-metadata-https",
             listener_name="https",
