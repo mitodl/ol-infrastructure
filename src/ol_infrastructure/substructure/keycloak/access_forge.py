@@ -109,11 +109,13 @@ def create_access_forge_client(
     # (UsersResource.canCreateGroupMembers), and then manages only that group's
     # members. It can't add an existing user to the group, because that needs
     # manage-group-membership on the user.
+    # Attributes are left to Keycloak: the Production realm's SCIM extension
+    # stamps a meta.created attribute on each group.
     onboarded_group = keycloak.Group(
         "ol-access-forge-onboarded-users-group",
         realm_id=realm.id,
         name=ONBOARDED_USERS_GROUP,
-        opts=resource_options,
+        opts=resource_options.merge(ResourceOptions(ignore_changes=["attributes"])),
     )
     keycloak.GroupAdminPermissions(
         "ol-access-forge-onboarded-users-permission",
