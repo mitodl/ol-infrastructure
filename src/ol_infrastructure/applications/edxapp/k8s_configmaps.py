@@ -1132,7 +1132,7 @@ def create_k8s_configmaps(  # noqa: PLR0915
     # Delivered as flat top-level settings in its own config source rather than as a
     # second `TRANSLATIONS_PROVIDERS:` block. The init container concatenates the
     # config sources with `cat` instead of deep-merging them, so a second file emitting
-    # that key would silently clobber the deepl / openai / gemini / mistral providers --
+    # that key would silently clobber the openai / gemini / mistral providers --
     # last one wins, no error anywhere. ol-openedx-course-translations (0.11.0 and
     # later, from mitodl/open-edx-plugins) folds these into TRANSLATIONS_PROVIDERS in
     # Python, from its production plugin settings hook. The `v1` API version needs
