@@ -129,7 +129,7 @@ def provision_jupyterhub_deployment(  # noqa: PLR0913
         f"ol-{base_name}-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
         role_name=base_name,
         backend=cluster_stack.require_output("vault_auth_endpoint"),
-        bound_service_account_names=["*"],
+        bound_service_account_names=[f"{base_name}-vault"],
         bound_service_account_namespaces=[namespace],
         token_policies=[vault_policy.name],
     )

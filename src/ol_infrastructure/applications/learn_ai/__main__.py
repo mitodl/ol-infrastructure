@@ -660,7 +660,7 @@ learn_ai_vault_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"learn-ai-vault-auth-backend-role-{stack_info.env_suffix}",
     role_name="learn-ai",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=["learn-ai-vault"],
     bound_service_account_namespaces=[learn_ai_namespace],
     token_policies=[learn_ai_vault_policy.name],
 )

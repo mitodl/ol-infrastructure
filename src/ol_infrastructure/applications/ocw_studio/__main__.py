@@ -552,7 +552,7 @@ ocw_studio_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"ocw-studio-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
     role_name=Services.ocw_studio,
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=[f"{Services.ocw_studio}-vault"],
     bound_service_account_namespaces=[ocw_studio_namespace],
     token_policies=[ocw_studio_vault_policy.name],
 )

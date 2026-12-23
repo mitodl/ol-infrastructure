@@ -495,7 +495,7 @@ if k8s_deploy:
         f"xpro-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
         role_name=Services.xpro,
         backend=cluster_stack.require_output("vault_auth_endpoint"),
-        bound_service_account_names=["*"],
+        bound_service_account_names=[f"{Services.xpro}-vault"],
         bound_service_account_namespaces=[xpro_namespace],
         token_policies=[xpro_vault_policy.name],
     )

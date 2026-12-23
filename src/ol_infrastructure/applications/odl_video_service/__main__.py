@@ -808,7 +808,7 @@ ovs_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"ovs-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
     role_name=Services.odl_video_service,
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=[f"{Services.odl_video_service}-vault"],
     bound_service_account_namespaces=[ovs_namespace],
     token_policies=[ovs_k8s_vault_policy.name],
 )

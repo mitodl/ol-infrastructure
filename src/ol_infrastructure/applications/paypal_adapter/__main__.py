@@ -147,7 +147,7 @@ vault_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"paypal-adapter-vault-auth-backend-role-{stack_info.env_suffix}",
     role_name=APP_NAME,
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=[f"{APP_NAME}-vault"],
     bound_service_account_namespaces=[NAMESPACE],
     token_policies=[vault_policy.name],
 )

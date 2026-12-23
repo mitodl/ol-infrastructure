@@ -672,7 +672,7 @@ mitlearn_vault_k8s_auth_backend_role = vault.kubernetes.AuthBackendRole(
     f"ol-mitlearn-vault-k8s-auth-backend-role-{stack_info.env_suffix}",
     role_name="mitlearn",
     backend=cluster_stack.require_output("vault_auth_endpoint"),
-    bound_service_account_names=["*"],
+    bound_service_account_names=["mitlearn-vault"],
     bound_service_account_namespaces=[learn_namespace],
     token_policies=[mitlearn_vault_policy.name],
 )
