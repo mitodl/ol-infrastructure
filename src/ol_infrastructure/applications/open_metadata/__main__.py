@@ -1005,7 +1005,7 @@ om_audit_log_sidecar = {
 }
 
 # The RSA key the server signs its own JWTs with: bot tokens, PATs and login
-# sessions. Without keysSecret the chart uses the keypair bundled in the image,
+# sessions. Without the key paths the chart uses the keypair bundled in the image,
 # which every OpenMetadata install shares, so a token minted by any of them
 # would verify here. The key lives in this stack's state, encrypted with the
 # stack's KMS key. Replacing it invalidates every token the server has issued:
@@ -1015,6 +1015,8 @@ om_audit_log_sidecar = {
 # secret-openmetadata/<bot> picks the new ones up. Leave --expiry at its
 # Unlimited default: the substructure stack refuses a system bot token that
 # expires.
+_om_jwt_keys_volume_name = "jwt-keys"
+_om_jwt_keys_path = "/jwt-keys"
 open_metadata_jwt_key = tls.PrivateKey(
     f"open-metadata-{stack_info.name}-jwt-signing-key",
     algorithm="RSA",
@@ -1216,6 +1218,12 @@ open_metadata_application = kubernetes.helm.v3.Release(
             },
             "openmetadata": {
                 "config": {
+                    # The chart adds extraVolumeMounts and sidecars to these two
+                    # CronJobs as well, which would give them the signing keys and a
+                    # `tail -F` that never exits. It renders them suspended, and we
+                    # don't run them.
+                    "deployPipelinesConfig": {"enabled": False},
+                    "reindexConfig": {"enabled": False},
                     # Ref: https://docs.open-metadata.org/latest/deployment/security/keycloak/kubernetes
                     "authorizer": {
                         "enabled": True,
@@ -1272,9 +1280,10 @@ open_metadata_application = kubernetes.helm.v3.Release(
                     },
                     "jwtTokenConfiguration": {
                         "enabled": True,
-                        "keysSecret": {
-                            "secretRef": open_metadata_jwt_keys_secret.metadata.name,
-                        },
+                        "rsapublicKeyFilePath": f"{_om_jwt_keys_path}/public_key.der",
+                        "rsaprivateKeyFilePath": (
+                            f"{_om_jwt_keys_path}/private_key.der"
+                        ),
                         "keyId": open_metadata_jwt_key_id,
                     },
                     "fernetkey": {
@@ -1350,9 +1359,25 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # needed, just the region and the IAM-auth flag below.
             # LOG_FORMAT=json enables JSON-structured Dropwizard server logs.
             "extraInitContainers": [om_auth_config_init_container],
-            "extraVolumes": [{"name": _om_logs_volume_name, "emptyDir": {}}],
+            # The signing keys are mounted here and not through the chart's keysSecret.
+            # The chart indents its own mount differently from extraVolumeMounts, so
+            # setting both renders invalid YAML.
+            "extraVolumes": [
+                {"name": _om_logs_volume_name, "emptyDir": {}},
+                {
+                    "name": _om_jwt_keys_volume_name,
+                    "secret": {
+                        "secretName": open_metadata_jwt_keys_secret.metadata.name
+                    },
+                },
+            ],
             "extraVolumeMounts": [
-                {"name": _om_logs_volume_name, "mountPath": _om_logs_path}
+                {"name": _om_logs_volume_name, "mountPath": _om_logs_path},
+                {
+                    "name": _om_jwt_keys_volume_name,
+                    "mountPath": _om_jwt_keys_path,
+                    "readOnly": True,
+                },
             ],
             "sidecars": [om_audit_log_sidecar],
             "extraEnvs": [
