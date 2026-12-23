@@ -1,4 +1,4 @@
-"""The auth-config Job must leave each settings row carrying the desired keys.
+"""om-auth-config must leave each settings row carrying the desired keys.
 
 It merges only the keys that are missing or differ, so a row that already
 agrees is not written, and every other key in the row is kept. adminPrincipals
@@ -54,7 +54,6 @@ def om_auth_config(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType
     # The script runs in the OpenMetadata ingestion image, which ships
     # psycopg2; this repo's environment does not.
     fake_psycopg2 = types.ModuleType("psycopg2")
-    fake_psycopg2.errors = types.SimpleNamespace(UndefinedTable=Exception)  # ty: ignore[missing-attribute]  # stub module
     monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)

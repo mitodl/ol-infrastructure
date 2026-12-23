@@ -143,23 +143,23 @@ open_metadata_service_account_name = "openmetadata"
 # user's tokens carry only what they now hold.
 #
 # To demote an admin: remove them from initialAdmins below. The om-auth-config
-# Job writes the shortened list into the authorizerConfiguration row, and the
+# init container writes the shortened list into the authorizerConfiguration row, and the
 # team-keycloak-sync job then clears their isAdmin within the hour (or
 # OpenMetadata does at their next login); revoke their personal access tokens by
 # hand if they should lose those too.
 open_metadata_use_roles_from_provider = True
 # CI's authenticationConfiguration row was seeded while this was still "public",
 # and public means the implicit flow, which ol-open_metadata-client no longer
-# allows. The auth-config Job reconciles the row to this value.
+# allows. om-auth-config reconciles the row to this value.
 open_metadata_client_type = "confidential"
 # The label on the login page's sign-in button. 2.1's login page refuses a
 # Custom OIDC configuration without one, and our stored rows were seeded empty,
-# so the auth-config Job writes it into the row as well.
+# so om-auth-config writes it into the row as well.
 open_metadata_provider_name = "MIT Open Learning"
 # The chart renders this into AUTHORIZER_ADMIN_PRINCIPALS in a Secret the server
-# reads through envFrom, with no checksum on the pods. It is an input to the
-# om-auth-config hash, whose pod annotation rolls the server when this changes:
-# the server only creates the admins at startup.
+# reads through envFrom, with no checksum on the pods. It is also in the
+# om-auth-config init container's environment, which rolls the server when this
+# changes: the server only creates the admins at startup.
 open_metadata_initial_admins = [
     "tmacey",
     "mas48",
@@ -171,7 +171,7 @@ open_metadata_initial_admins = [
 # client that has not registered yet (e.g. mcp-remote on its first connection)
 # needs a personal access token: 2.1.2 has no other way to issue a client ID.
 open_metadata_mcp_dynamic_client_registration = False
-# Used both for the chart's own ingestion pods and for the om-auth-config Job,
+# Used both for the chart's own ingestion pods and for om-auth-config,
 # which borrows it for psycopg2 rather than carrying a second image.
 om_ingestion_image = (
     f"docker.getcollate.io/openmetadata/ingestion-base:{OPEN_METADATA_VERSION}"
@@ -895,124 +895,57 @@ open_metadata_assets_policy_attachment = iam.RolePolicyAttachment(
 # YAML only when it is absent and `SecurityConfigurationManager` reads them back
 # from the database on every boot.  Our rows were written by 1.13.x.
 #
-# This is a dependency of the Helm release rather than a follower of it: the
-# server snapshots its auth configuration during startup, so the write has to
-# land before the release rolls the pods for the release's own rollout to pick
-# it up.  The Job name embeds a hash of the script and of the desired values so
-# that changing either recreates the Job and re-runs it; the script itself is
-# idempotent and does nothing when the rows already agree.  The same hash is a
-# pod annotation on the server, because a change that only touches the chart's
-# config Secret would not otherwise roll the pods.
-_auth_config_script = (
-    Path(__file__).parent / "scripts" / "om_auth_config.py"
-).read_text()
-_auth_config_hash = hashlib.sha256(
-    "".join(
-        [
-            _auth_config_script,
-            str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
-            str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
-            open_metadata_client_type,
-            open_metadata_provider_name,
-            json.dumps(open_metadata_use_roles_from_provider),
-            json.dumps(open_metadata_initial_admins),
-            json.dumps(open_metadata_mcp_dynamic_client_registration),
-        ]
-    ).encode()
-).hexdigest()[:8]
-
-open_metadata_auth_config_job = kubernetes.batch.v1.Job(
-    f"open-metadata-{stack_info.name}-auth-config-job",
-    metadata=kubernetes.meta.v1.ObjectMetaArgs(
-        name=f"om-auth-config-{_auth_config_hash}",
-        namespace=open_metadata_namespace,
-        labels=k8s_global_labels,
-    ),
-    spec=kubernetes.batch.v1.JobSpecArgs(
-        template=kubernetes.core.v1.PodTemplateSpecArgs(
-            metadata=kubernetes.meta.v1.ObjectMetaArgs(
-                labels={**k8s_global_labels, "app": "om-auth-config"},
-            ),
-            spec=kubernetes.core.v1.PodSpecArgs(
-                restart_policy="OnFailure",
-                security_context=kubernetes.core.v1.PodSecurityContextArgs(
-                    run_as_user=1000,
-                    run_as_group=1000,
-                    run_as_non_root=True,
-                ),
-                containers=[
-                    kubernetes.core.v1.ContainerArgs(
-                        name="om-auth-config",
-                        image=om_ingestion_image,
-                        command=["python", "-c", _auth_config_script],
-                        env=[
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_HOST",
-                                value=open_metadata_db.db_instance.address,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_PORT",
-                                value=str(open_metadata_db_config.port),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_DB_NAME",
-                                value=open_metadata_db_config.db_name,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_SESSION_EXPIRY_SECONDS",
-                                value=str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_MAX_ACTIVE_SESSIONS_PER_USER",
-                                value=str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_CLIENT_TYPE",
-                                value=open_metadata_client_type,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_PROVIDER_NAME",
-                                value=open_metadata_provider_name,
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_USE_ROLES_FROM_PROVIDER",
-                                value=json.dumps(open_metadata_use_roles_from_provider),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_ADMIN_PRINCIPALS",
-                                value=json.dumps(open_metadata_initial_admins),
-                            ),
-                            kubernetes.core.v1.EnvVarArgs(
-                                name="OM_MCP_DYNAMIC_CLIENT_REGISTRATION_ENABLED",
-                                value=json.dumps(
-                                    open_metadata_mcp_dynamic_client_registration
-                                ),
-                            ),
-                        ],
-                        env_from=[
-                            kubernetes.core.v1.EnvFromSourceArgs(
-                                secret_ref=kubernetes.core.v1.SecretEnvSourceArgs(
-                                    name=db_creds_secret_name,
-                                ),
-                            ),
-                        ],
-                        resources=kubernetes.core.v1.ResourceRequirementsArgs(
-                            requests={"cpu": "100m", "memory": "128Mi"},
-                            limits={"cpu": "500m", "memory": "256Mi"},
-                        ),
-                    )
-                ],
-            ),
-        ),
-        backoff_limit=3,
-        ttl_seconds_after_finished=86400,  # auto-clean after 24 h
-    ),
-    opts=ResourceOptions(
-        parent=vault_k8s_resources,
-        delete_before_replace=True,
-        depends_on=[open_metadata_db, db_creds_secret],
-    ),
-)
+# This runs as an init container of the server, after the chart's migration one,
+# because the server snapshots these settings during startup and a new
+# environment has no settings table until the migrations have run. The script is
+# idempotent and does nothing when the rows already agree. It and its values are
+# part of the pod template, so changing either rolls the pods.
+om_auth_config_init_container = {
+    "name": "om-auth-config",
+    "image": om_ingestion_image,
+    "command": [
+        "python",
+        "-c",
+        (Path(__file__).parent / "scripts" / "om_auth_config.py").read_text(),
+    ],
+    "env": [
+        {"name": "OM_DB_HOST", "value": open_metadata_db.db_instance.address},
+        {"name": "OM_DB_PORT", "value": str(open_metadata_db_config.port)},
+        {"name": "OM_DB_NAME", "value": open_metadata_db_config.db_name},
+        {
+            "name": "OM_SESSION_EXPIRY_SECONDS",
+            "value": str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
+        },
+        {
+            "name": "OM_MAX_ACTIVE_SESSIONS_PER_USER",
+            "value": str(OPEN_METADATA_MAX_ACTIVE_SESSIONS_PER_USER),
+        },
+        {"name": "OM_CLIENT_TYPE", "value": open_metadata_client_type},
+        {"name": "OM_PROVIDER_NAME", "value": open_metadata_provider_name},
+        {
+            "name": "OM_USE_ROLES_FROM_PROVIDER",
+            "value": json.dumps(open_metadata_use_roles_from_provider),
+        },
+        {
+            "name": "OM_ADMIN_PRINCIPALS",
+            "value": json.dumps(open_metadata_initial_admins),
+        },
+        {
+            "name": "OM_MCP_DYNAMIC_CLIENT_REGISTRATION_ENABLED",
+            "value": json.dumps(open_metadata_mcp_dynamic_client_registration),
+        },
+    ],
+    "envFrom": [{"secretRef": {"name": db_creds_secret_name}}],
+    "resources": {
+        "requests": {"cpu": "100m", "memory": "128Mi"},
+        "limits": {"cpu": "500m", "memory": "256Mi"},
+    },
+    "securityContext": {
+        "runAsUser": 1000,
+        "runAsGroup": 1000,
+        "runAsNonRoot": True,
+    },
+}
 
 # The RSA key the server signs its own JWTs with: bot tokens, PATs and login
 # sessions. Without keysSecret the chart uses the keypair bundled in the image,
@@ -1219,7 +1152,6 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # component. The operator's pod template takes no labels at all.
             "commonLabels": k8s_labels.workload_labels(alert_tier=AlertTier.notify),
             "podAnnotations": {
-                "ol.mit.edu/om-auth-config": _auth_config_hash,
                 # The chart has no checksum annotation for the keys Secret, so
                 # without this a replaced key would not restart the server.
                 "ol.mit.edu/om-jwt-key-id": open_metadata_jwt_key_id,
@@ -1233,7 +1165,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                         "className": "org.openmetadata.service.security.DefaultAuthorizer",  # noqa: E501
                         "containerRequestFilter": "org.openmetadata.service.security.JwtFilter",  # noqa: E501
                         # Not bootstrap-only. The chart renders this into
-                        # adminPrincipals, the om-auth-config Job writes the same
+                        # adminPrincipals, om-auth-config writes the same
                         # list into the authorizerConfiguration row (the copy the
                         # API and logins read), and every
                         # OIDC login makes anyone in adminPrincipals an admin
@@ -1275,7 +1207,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                             # been running on: the stored authenticationConfiguration
                             # row has no top-level sessionExpiry, so
                             # SessionTimeoutResolver falls through to this one. Kept
-                            # at the same value the om-auth-config Job writes, so the
+                            # at the same value om-auth-config writes, so the
                             # fallback and the supported key agree and retiring it
                             # later changes nothing.
                             "sessionExpiry": str(OPEN_METADATA_SESSION_EXPIRY_SECONDS),
@@ -1360,6 +1292,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
             # above) via the AWS default credential provider chain - no API key
             # needed, just the region and the IAM-auth flag below.
             # LOG_FORMAT=json enables JSON-structured Dropwizard server logs.
+            "extraInitContainers": [om_auth_config_init_container],
             "extraEnvs": [
                 {
                     "name": "SEMANTIC_SEARCH_ENABLED",
@@ -1453,7 +1386,7 @@ open_metadata_application = kubernetes.helm.v3.Release(
                 # These only bind on an install that has no
                 # `authenticationConfiguration` row yet, since that is the only case in
                 # which the server seeds the row from this YAML. On an existing install
-                # the om-auth-config Job above is what makes the values effective.
+                # om-auth-config above is what makes the values effective.
                 #
                 # Same 7 days as oidcConfiguration.sessionExpiry above. Set explicitly
                 # so the session length comes from the supported key instead of from
@@ -1568,7 +1501,6 @@ open_metadata_application = kubernetes.helm.v3.Release(
         depends_on=[
             open_metadata_db,
             db_creds_secret,
-            open_metadata_auth_config_job,
             oidc_config_secret,
             oidc_helm_secret,
             open_metadata_jwt_keys_secret,

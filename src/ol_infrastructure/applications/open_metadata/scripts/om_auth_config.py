@@ -40,10 +40,10 @@ the top level, so every other key is preserved.
 
 Ordering matters as much as the write.  ``SecurityConfigurationManager``'s
 state and ``SessionService``'s copy of it are snapshots taken during startup,
-so a written value only takes effect on the next server start.  The Job that
-runs this is a dependency of the Helm release for that reason, and the server
-pods carry a hash of this Job's inputs as an annotation so that the release
-rolls them whenever it changes.
+so a written value only takes effect on the next server start.  This runs as an
+init container of the server for that reason, after the chart's own init
+container has migrated the database, so the table exists even in a new
+environment and the first server to start reads these values.
 """
 
 import json
@@ -52,7 +52,6 @@ import sys
 from typing import Any
 
 import psycopg2
-from psycopg2 import errors
 
 #: Desired top-level keys per settings row, supplied by the Pulumi stack so the
 #: values live in one place alongside the Helm values and ``extraEnvs`` that
@@ -121,8 +120,7 @@ def _reconcile_row(cursor, config_type: str, desired: dict[str, Any]) -> None:
 def main() -> None:
     """Reconcile every row in ``DESIRED``.
 
-    :raises psycopg2.Error: On any connection or statement failure other than
-        the settings table not existing yet.
+    :raises psycopg2.Error: On any connection or statement failure.
     """
     connection = psycopg2.connect(
         host=os.environ["OM_DB_HOST"],
@@ -134,19 +132,8 @@ def main() -> None:
     )
     try:
         with connection.cursor() as cursor:
-            try:
-                for config_type, desired in DESIRED.items():
-                    _reconcile_row(cursor, config_type, desired)
-            except errors.UndefinedTable:
-                # First deploy of an environment: the server's migration init
-                # container has not created the table yet.  The authentication
-                # and authorizer rows it goes on to seed come from the YAML,
-                # which already carries their values.  The MCP row does not, so
-                # a new environment needs this Job run again after its first
-                # deploy.
-                connection.rollback()
-                print("[ok]   no openmetadata_settings table yet, skipping")  # noqa: T201
-                return
+            for config_type, desired in DESIRED.items():
+                _reconcile_row(cursor, config_type, desired)
         connection.commit()
     finally:
         connection.close()
