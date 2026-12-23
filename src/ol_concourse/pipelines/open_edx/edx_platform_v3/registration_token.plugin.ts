@@ -39,10 +39,11 @@ export const accountBackend: AccountBackend = {
     } catch (error) {
       // A request that never completes (a timeout, a reset) fails with a call log
       // that lists the request headers, and the run's output is the build log.
-      if (error instanceof Error) {
-        error.message = error.message.replaceAll(token, '***');
-        error.stack = error.stack?.replaceAll(token, '***');
+      if (!(error instanceof Error)) {
+        throw new Error(String(error).replaceAll(token, '***'));
       }
+      error.message = error.message.replaceAll(token, '***');
+      error.stack = error.stack?.replaceAll(token, '***');
       throw error;
     }
   },
