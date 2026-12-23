@@ -8,6 +8,7 @@ request as Airbyte would receive it.
 from __future__ import annotations
 
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import urllib3
@@ -163,9 +164,19 @@ def _received(response):
 def test_the_connectors_reads_reach_airbyte_signed_in(send, path):
     echo = _received(send(path))
 
-    assert echo["uri"] == path
+    received, sent = urlsplit(echo["uri"]), urlsplit(path)
+    assert received.path == sent.path
+    assert parse_qs(received.query) == parse_qs(sent.query)
     assert echo["method"] == "GET"
     assert echo["headers"]["authorization"].startswith(f"Bearer {CLIENT_ID}-token-")
+
+
+def test_other_query_arguments_are_dropped(send):
+    echo = _received(
+        send(f"/api/public/v1/sources/{ID}?includeSecretCoordinates=true&limit=1")
+    )
+
+    assert urlsplit(echo["uri"]).query == "limit=1"
 
 
 def test_the_admin_token_is_reused(send):
@@ -217,6 +228,13 @@ def test_only_get_is_accepted(send, method):
 )
 def test_only_the_openmetadata_consumer_gets_in(send, key, status):
     assert send("/api/public/v1/workspaces", key=key)[0] == status
+
+
+def test_another_consumer_cannot_make_the_gateway_sign_in(send):
+    """On this host a sign-in answers 502, so 403 means there was none."""
+    path = "/api/public/v1/workspaces"
+
+    assert send(path, key=OTHER_CONSUMER_KEY, host="refused.test")[0] == 403
 
 
 def test_a_refused_admin_credential_is_a_gateway_error(send):

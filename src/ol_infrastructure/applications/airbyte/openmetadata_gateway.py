@@ -67,8 +67,10 @@ def openmetadata_route_plugins(
             name="consumer-restriction",
             config={"whitelist": [f"{namespace}_{OPENMETADATA_CONSUMER_NAME}"]},
         ),
+        # post, not pre: it signs in as Airbyte's admin, and a pre-function would run
+        # before consumer-restriction.
         OLApisixPluginConfig(
-            name="serverless-pre-function",
+            name="serverless-post-function",
             secretRef=admin_client_secret_name,
             config={
                 "phase": "access",

@@ -1,10 +1,11 @@
 -- Let a caller make a fixed set of Airbyte reads without holding Airbyte's
 -- admin credential.
 --
--- Attached as a serverless-pre-function in the `access` phase, after key-auth
--- and consumer-restriction have run in `rewrite`. Only GETs of the public API
--- paths below pass. The gateway trades the admin client credential for a token
--- and sends it upstream in place of any Authorization header the caller sent.
+-- Attached as a serverless-post-function in the `access` phase, so it runs after
+-- key-auth (`rewrite`) and consumer-restriction (`access`, higher priority). Only
+-- GETs of the public API paths below pass, with only the query arguments below.
+-- The gateway trades the admin client credential for a token and sends it upstream
+-- in place of any Authorization header the caller sent.
 --
 --   airbyte_server_url      where to request the token
 --   airbyte_path_prefix     prefix the route is served under, dropped upstream
@@ -15,6 +16,7 @@ local http = require("resty.http")
 
 local READS = "^/api/public/v1/(?:workspaces|connections|jobs"
     .. "|(?:sources|destinations)/[0-9a-fA-F-]{36})\\z"
+local ARGUMENTS = {"limit", "offset", "workspaceIds", "connectionId"}
 local TOKEN_PATH = "/api/public/v1/applications/token"
 local TIMEOUT_MS = 10000
 local EXPIRY_MARGIN_SECONDS = 30
@@ -70,5 +72,10 @@ return function(conf, ctx)
     end
 
     core.request.set_header(ctx, "Authorization", "Bearer " .. bearer)
-    ctx.var.upstream_uri = path .. (ctx.var.is_args or "") .. (ctx.var.args or "")
+    local sent, kept = ngx.req.get_uri_args(), {}
+    for _, name in ipairs(ARGUMENTS) do
+        kept[name] = sent[name]
+    end
+    local query = ngx.encode_args(kept)
+    ctx.var.upstream_uri = path .. (query ~= "" and "?" .. query or "")
 end
