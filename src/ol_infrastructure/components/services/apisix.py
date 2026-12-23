@@ -42,6 +42,9 @@ OIDC_ERROR_RECOVERY_LUA = (
 CANONICAL_HTTPS_REDIRECT_LUA = (
     Path(__file__).parent.joinpath("files", "canonical_https_redirect.lua").read_text()
 )
+LOG_GATEWAY_ACTOR_LUA = (
+    Path(__file__).parent.joinpath("files", "log_gateway_actor.lua").read_text()
+)
 STRIP_CLIENT_IDENTITY_HEADERS_LUA = (
     Path(__file__)
     .parent.joinpath("files", "strip_client_identity_headers.lua")
@@ -177,6 +180,24 @@ end"""
         # openid-connect plugin has set the cookies it *does* own so that
         # add_header appends to them rather than being overwritten.
         config={"phase": "header_filter", "functions": [cleanup_function]},
+    )
+
+
+def gateway_actor_log_plugin() -> OLApisixPluginConfig:
+    """Build a plugin that logs the signed-in user of each non-read request.
+
+    For a route with openid-connect whose application signs everyone in as one
+    shared account.  It also logs the UUIDs of the objects a JSON body names, and
+    none of the body's other values.  It logs usernames, so attach it to staff tools and not to
+    anything learners use.  Needs ``set_userinfo_header``, which is on by default.
+
+    :returns: A ``serverless-post-function`` plugin config to attach to routes.
+    :rtype: OLApisixPluginConfig
+    """
+    return OLApisixPluginConfig(
+        name="serverless-post-function",
+        secretRef=None,
+        config={"phase": "access", "functions": [LOG_GATEWAY_ACTOR_LUA]},
     )
 
 
