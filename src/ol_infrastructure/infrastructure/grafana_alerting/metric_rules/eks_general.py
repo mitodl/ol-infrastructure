@@ -713,7 +713,6 @@ def create(
             # per-job threshold. Membership is an explicit cronjob list; validate a
             # new entry against its `schedule` label on kube_cronjob_info before
             # adding it. Current inventory:
-            #   0/5 * * * *  cron-deploy-pipelines, cron-reindex   -> fast
             #   17 * * * *   witan-token-sync                      -> fast
             #   */15 * * * * witan-council-probe                   -> fast
             #   */15 * * * * gravitino-posture                     -> fast
@@ -759,15 +758,12 @@ def create(
             # KNOWN GAP, deliberate: this cannot see a CronJob that has never
             # succeeded at all, because kube-state-metrics omits
             # last_successful_time entirely until the first success -- an absent
-            # series is NoData, and no_data_state=OK keeps it silent. Two live
-            # CronJobs are in exactly that state today (open-metadata's
-            # cron-deploy-pipelines and cron-reindex in data-production have
-            # neither a last_successful_time nor a last_schedule_time). Catching
+            # series is NoData, and no_data_state=OK keeps it silent. Catching
             # that needs a separate `kube_cronjob_info unless
             # kube_cronjob_status_last_successful_time` rule, which is left out
-            # here because it would page immediately for those two pre-existing
-            # cases and for witan-break-glass. It also means a newly created
-            # CronJob is uncovered until its first successful run.
+            # here because it would alert immediately for witan-break-glass and
+            # for suspended CronJobs that have never run. It also means a newly
+            # created CronJob is uncovered until its first successful run.
             alerting.RuleGroupRuleArgs(
                 name="ScheduledJobStaleFastWarning",
                 condition="C",
@@ -781,7 +777,7 @@ def create(
                 datas=rd(
                     "max by (cluster, namespace, cronjob) (time() - "
                     "(kube_cronjob_status_last_successful_time"
-                    '{cluster=~".*-(ci|qa)", cronjob=~"cron-deploy-pipelines|cron-reindex|witan-token-sync|witan-council-probe|gravitino-posture|gravitino-reconcile|starrocks-group-sync|omnigraph-version-census"} > 0)) > 21600'
+                    '{cluster=~".*-(ci|qa)", cronjob=~"witan-token-sync|witan-council-probe|gravitino-posture|gravitino-reconcile|starrocks-group-sync|omnigraph-version-census"} > 0)) > 21600'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
@@ -797,7 +793,7 @@ def create(
                 datas=rd(
                     "max by (cluster, namespace, cronjob) (time() - "
                     "(kube_cronjob_status_last_successful_time"
-                    '{cluster=~".*-(production)", cronjob=~"cron-deploy-pipelines|cron-reindex|witan-token-sync|witan-council-probe|gravitino-posture|gravitino-reconcile|starrocks-group-sync|omnigraph-version-census"} > 0)) > 21600'
+                    '{cluster=~".*-(production)", cronjob=~"witan-token-sync|witan-council-probe|gravitino-posture|gravitino-reconcile|starrocks-group-sync|omnigraph-version-census"} > 0)) > 21600'
                 ),
             ),
             alerting.RuleGroupRuleArgs(
