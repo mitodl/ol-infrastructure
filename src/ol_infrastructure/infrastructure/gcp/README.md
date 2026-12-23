@@ -411,8 +411,7 @@ projected Kubernetes token, so there is no key material at rest.
   where an exchange comes from: a stolen token for an allowed subject still
   works until it expires.
 - `disabled: true` refuses every exchange through a provider and keeps its
-  config. `data-production` is disabled after the December 2026 data platform
-  compromise until Dagster is restored.
+  config. Use it to cut a cluster off in an emergency.
 - Grant `roles/iam.workloadIdentityUser` on a Google service account to
   `principal://iam.googleapis.com/projects/32631020496/locations/global/workloadIdentityPools/eks-workloads/subject/<provider_id>::system:serviceaccount:<namespace>:<name>`.
 - The pod projects a token whose audience is
