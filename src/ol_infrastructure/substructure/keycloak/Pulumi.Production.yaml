@@ -200,7 +200,7 @@ config:
     - authentication_type: BEARER
       authentication_token:
         secure: v1:kDZRbqo76iCYpTGk:VVakUHhcGzUjZteFp/P7xAqRGTopj7TySAOCnoHIMJrCqFCFTc9/c6HJttaDlWdB22+UxfyuxCk=
-  keycloak_realm:openmetadata-clients-enabled: false
+  keycloak_realm:openmetadata-clients-enabled: true
   # The team groups the sync job created before Pulumi declared them, adopted
   # on the first apply. Safe to delete once that apply has run.
   keycloak_realm:openmetadata-team-group-ids:
