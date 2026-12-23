@@ -1218,6 +1218,12 @@ open_metadata_application = kubernetes.helm.v3.Release(
             },
             "openmetadata": {
                 "config": {
+                    # The chart adds extraVolumeMounts and sidecars to these two
+                    # CronJobs as well, which would give them the signing keys and a
+                    # `tail -F` that never exits. It renders them suspended, and we
+                    # don't run them.
+                    "deployPipelinesConfig": {"enabled": False},
+                    "reindexConfig": {"enabled": False},
                     # Ref: https://docs.open-metadata.org/latest/deployment/security/keycloak/kubernetes
                     "authorizer": {
                         "enabled": True,
