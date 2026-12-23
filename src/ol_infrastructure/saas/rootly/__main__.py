@@ -4186,7 +4186,9 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
                             "propertyFieldName": "$.commonLabels.alertname",
                             "propertyFieldType": "payload",
                             "propertyFieldValues": [
-                                "PodLookedUpExfiltrationServiceCritical"
+                                "AirbyteHighRiskActionCritical",
+                                "OpenMetadataHighRiskActionCritical",
+                                "PodLookedUpExfiltrationServiceCritical",
                             ],
                         },
                     ],
@@ -4200,7 +4202,7 @@ alert_route_grafana_production_catch_all_route = rootly.AlertRoute(
                 }
             ],
             "fallbackRule": False,
-            "name": "Exfiltration lookups to Default Escalation Policy",
+            "name": "Possible compromise to Default Escalation Policy",
             "position": 1,
         },
         # `cluster` is a grouping label in grafana_alerting/alertmanager.py, so

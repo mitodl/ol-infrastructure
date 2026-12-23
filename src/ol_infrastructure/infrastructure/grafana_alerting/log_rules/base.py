@@ -52,6 +52,8 @@ Differences from the original YAML
 
 Sub-modules
 -----------
+  admin_actions — OpenMetadata, Airbyte and Studio actions the December 2026
+                 attacker used. Not a migration; written 2026-12-23.
   apisix_oidc  — OIDC callback failure rate at the gateway. Not a migration;
                  written 2026-08-14 against the APISIX access log.
   cert_manager — Source: grafana-alerts/loki-rules/cert-manager.yaml
@@ -97,6 +99,7 @@ from pulumiverse_grafana import alerting
 from pulumiverse_grafana.oss.folder import Folder
 
 from ol_infrastructure.infrastructure.grafana_alerting.log_rules import (
+    admin_actions,
     apisix_oidc,
     cert_manager,
     dagster_database,
@@ -208,6 +211,7 @@ def create(resource_opts: ResourceOptions) -> None:
     def rd(expr: str) -> list[alerting.RuleGroupRuleDataArgs]:
         return _rule_data(expr, loki_uid)
 
+    admin_actions.create(log_alerts_folder.uid, rd, resource_opts)
     apisix_oidc.create(log_alerts_folder.uid, rd, resource_opts)
     cert_manager.create(log_alerts_folder.uid, rd, resource_opts)
     dagster_database.create(log_alerts_folder.uid, rd, resource_opts)
