@@ -37,6 +37,8 @@ from psycopg2 import sql
 TOKEN_PATTERN = re.compile(r"fernet:(gAAAA[A-Za-z0-9_-]+=*)")
 MAX_PASSES = 5
 FETCH_BATCH_ROWS = 500
+# OpenMetadata always has this table, and old versions of encrypted settings are in it.
+EXPECTED_TABLE = "entity_extension"
 
 # pg_catalog rather than information_schema, which leaves out tables this user
 # cannot read. Here the SELECT on such a table fails instead.
@@ -65,6 +67,24 @@ _UPDATE_SQL = (
     "UPDATE {table} SET {column} = %s::{type} "
     "WHERE ctid = %s::tid AND {column}::text = %s"
 )
+
+
+def columns_to_scan(connection) -> list[tuple[str, str, str]]:
+    """List every column that can hold a Fernet value.
+
+    :returns: Table name, column name and type of each column.
+    :rtype: list[tuple[str, str, str]]
+    :raises RuntimeError: If OpenMetadata's tables are not in the current schema. A
+        scan of nothing would otherwise report every value as moved.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(_COLUMNS_SQL)
+        columns = cursor.fetchall()
+    connection.commit()
+    if EXPECTED_TABLE not in {table for table, _, _ in columns}:
+        msg = f"{EXPECTED_TABLE} is not in the current schema, so nothing was checked"
+        raise RuntimeError(msg)
+    return columns
 
 
 def parse_keys(raw: str) -> list[Fernet]:
@@ -224,10 +244,8 @@ def main() -> None:
         sslmode="require",
     )
     try:
-        with connection.cursor() as cursor:
-            cursor.execute(_COLUMNS_SQL)
-            columns = cursor.fetchall()
-        connection.commit()
+        columns = columns_to_scan(connection)
+        print(f"scanning {len(columns)} columns")  # noqa: T201
         reencrypt_all(connection, columns, keys)
     finally:
         connection.close()
