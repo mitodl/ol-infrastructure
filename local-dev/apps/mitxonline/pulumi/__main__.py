@@ -96,6 +96,7 @@ LOCAL_ENV_DEFAULTS = {
     # Redirect target for a first-time login (GatewayLoginView sends users whose
     # profile has completed_onboarding=False here); defaults to a legacy
     # mitxonline.odl.local:8013 host, which doesn't resolve in this stack.
+    "MITXONLINE_NEW_USER_LOGIN_URL": f"https://mitxonline.{root_domain}/create-profile",
     # Base of most Learn links and redirects mitxonline builds, such as the
     # post-purchase dashboard redirect. The default maps MITX_ONLINE_ENVIRONMENT
     # to a Learn host and falls back to https://learn.mit.edu, so "local" would
