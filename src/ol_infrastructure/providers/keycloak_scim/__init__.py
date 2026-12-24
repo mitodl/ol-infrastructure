@@ -8,18 +8,26 @@ from .remote_provider import (
     ScimUserAttribute,
 )
 from .service_provider import (
+    ScimBulkConfig,
+    ScimFilterConfig,
+    ScimPatchConfig,
     ScimServiceProviderConfig,
     ScimServiceProviderConfigProvider,
     ScimServiceProviderSpec,
+    ScimSupported,
 )
 
 __all__ = [
     "ScimAuthentication",
+    "ScimBulkConfig",
+    "ScimFilterConfig",
+    "ScimPatchConfig",
     "ScimRemoteProvider",
     "ScimRemoteProviderProvider",
     "ScimRemoteProviderSpec",
     "ScimServiceProviderConfig",
     "ScimServiceProviderConfigProvider",
     "ScimServiceProviderSpec",
+    "ScimSupported",
     "ScimUserAttribute",
 ]

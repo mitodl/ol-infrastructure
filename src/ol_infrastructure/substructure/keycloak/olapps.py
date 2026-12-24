@@ -635,6 +635,10 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         )
     # OL ANALYTICS API [END]
 
+    # The clients other modules reference, by clientId: the realm's inbound SCIM
+    # server admits these (scim.py).
+    olapps_clients: dict[str, keycloak.openid.Client] = {}
+
     # MIT LEARN [START]
     if keycloak_realm_config.get("olapps-mitlearn-client-secret"):
         olapps_mitlearn_client = keycloak.openid.Client(
@@ -668,6 +672,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
             web_origins=["+"],
             opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
         )
+        olapps_clients["ol-mitlearn-client"] = olapps_mitlearn_client
         keycloak.openid.ClientDefaultScopes(
             "olapps-mitlearn-client-default-scopes",
             realm_id="olapps",
@@ -849,6 +854,7 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ),
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
     )
+    olapps_clients["ol-mitxonline-client"] = olapps_mitxonline_client
     vault.generic.Secret(
         "olapps-mitxonline-client-vault-oidc-credentials",
         path="secret-mitxonline/keycloak-scim",
@@ -2362,4 +2368,4 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         )
         # OKTA-DEV [END] # noqa: ERA001
 
-    return ol_apps_realm
+    return ol_apps_realm, olapps_clients
