@@ -623,14 +623,12 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         client_secret=mitxonline_client_secret,
         enabled=True,
         access_type="CONFIDENTIAL",
-        standard_flow_enabled=True,
+        # The deployed shape (substructure/keycloak olapps.py): service account
+        # only. Gateway login goes through the mit-learn client.
+        standard_flow_enabled=False,
         implicit_flow_enabled=False,
         service_accounts_enabled=True,
-        # The deployed shape (substructure/keycloak Pulumi.*.yaml): Django's
-        # account-action return. Gateway login goes through the mit-learn client.
-        valid_redirect_uris=[
-            f"https://mitxonline.{root_domain}/account/action/complete*"
-        ],
+        valid_redirect_uris=[],
         opts=kc_opts.merge(ResourceOptions(delete_before_replace=True)),
     )
     keycloak.openid.ClientDefaultScopes(
