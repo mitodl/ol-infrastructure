@@ -125,9 +125,8 @@ RELOAD_IGNORE_DIRS = ["frontend", "static", "staticfiles"]
 LOCAL_AND_DEPLOYED_ENV = {
     "KEYCLOAK_REALM_NAME": "olapps",
     # The APISIX user middleware reads the X-Userinfo header the gateway injects
-    # and logs in (creating if needed) the Django user. The app defaults it to
-    # disabled, which leaves requests authenticated only by the gateway
-    # anonymous.
+    # and logs in (creating if needed) the Django user. Disabled, it leaves
+    # requests authenticated only by the gateway anonymous.
     "MITOL_APIGATEWAY_DISABLE_MIDDLEWARE": "false",
     # The refund sheet's column layout; a developer works against a copy of it.
     "MITOL_GOOGLE_SHEETS_REFUNDS_COMPLETED_DATE_COL": "12",
@@ -468,7 +467,7 @@ def _oidc_config(bindings: MitxonlineBindings, **settings: Any) -> OLApisixOIDCC
         oidc_session_idling_timeout=0,
         oidc_session_rolling_timeout=0,
         oidc_use_session_secret=True,
-        # ApisixRemoteUserOrgBackend reads auth_time from X-ID-Token so
+        # mitxonline reads the session's auth_time from X-ID-Token so
         # reconcile_user_orgs can skip org data older than the session.
         oidc_set_id_token_header=True,
         **settings,
