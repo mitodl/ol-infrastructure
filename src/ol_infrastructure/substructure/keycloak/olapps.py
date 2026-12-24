@@ -841,12 +841,12 @@ def create_olapps_realm(  # noqa: C901, PLR0912, PLR0913, PLR0915
         client_secret=keycloak_realm_config.get("olapps-mitxonline-client-secret"),
         enabled=True,
         access_type="CONFIDENTIAL",
-        standard_flow_enabled=True,
+        # Service account only. MITx Online's account-action flow, the one
+        # browser sign-in through this client, moved to MIT Learn.
+        standard_flow_enabled=False,
         **MANAGED_CLIENT_ARGS,
         service_accounts_enabled=True,
-        valid_redirect_uris=keycloak_realm_config.require_object(
-            "olapps-mitxonline-client-redirect-uris"
-        ),
+        valid_redirect_uris=[],
         opts=resource_options.merge(ResourceOptions(delete_before_replace=True)),
     )
     vault.generic.Secret(

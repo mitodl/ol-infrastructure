@@ -33,7 +33,6 @@ config:
     GA_TRACKING_ID: "UA-5145472-48"
     GTM_TRACKING_ID: "GTM-M47BLXN"
     KEYCLOAK_BASE_URL: "https://sso.ol.mit.edu"
-    KEYCLOAK_CLIENT_ID: "ol-mitxonline-client"
     HUBSPOT_MAX_CONCURRENT_TASKS: "2"
     LOGOUT_REDIRECT_URL: "https://courses.learn.mit.edu/logout"
     MAILGUN_FROM_EMAIL: "MITx Online <no-reply@mail.mitxonline.mit.edu>"
