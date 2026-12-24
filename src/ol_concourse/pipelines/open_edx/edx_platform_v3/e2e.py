@@ -204,6 +204,17 @@ def stage_deploy_job(job_names: list[str], deployment_name: str, stage: str) -> 
     return matches[0]
 
 
+# A failed Playwright API call prints its request and response headers, session
+# cookies included, and every redirect's URL, OAuth codes included. Masks those
+# header values and URL parameters, plus session, CSRF and JWT cookies written as
+# name=value and bare JWTs anywhere in a line. `-u` keeps the log live.
+_REDACT_LOG = r"""sed -u -E \
+  -e 's/((set-)?cookie|(proxy-)?authorization|x-csrf-?token)(["'"'"']?[[:space:]]*:[[:space:]]*).*/\1\4[redacted]/I' \
+  -e 's/([[:alnum:]_-]*(session_?id|csrf[[:alnum:]_]*token|jwt-cookie[[:alnum:]_-]*|(session|csrf)_mitxonline[[:alnum:]_]*))=[^;[:space:]"]+/\1=[redacted]/Ig' \
+  -e 's/([?&](code|state|session_state|access_token|id_token)=)[^&#[:space:]"]+/\1[redacted]/Ig' \
+  -e 's/eyJ[[:alnum:]_-]+\.[[:alnum:]_-]+(\.[[:alnum:]_-]*)?/[redacted-jwt]/g'"""  # noqa: E501
+
+
 def _run_script(target: E2ETarget) -> str:
     """Build the task script: wait for the stage, then run the pinned suite."""
     test_args = [f"--retries={target.retries}"]
@@ -231,7 +242,8 @@ def _run_script(target: E2ETarget) -> str:
             # The results are this build's log. Reports and traces stay in the
             # container: a trace records the admin sign-in's form fields and
             # session cookies, so none of it is uploaded anywhere.
-            f"npx playwright test {' '.join(test_args)}",
+            # pipefail (above) keeps the suite's exit status through the filter.
+            f"npx playwright test {' '.join(test_args)} 2>&1 | {_REDACT_LOG}",
         ]
     )
 
