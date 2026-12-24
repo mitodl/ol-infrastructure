@@ -623,8 +623,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         client_secret=mitxonline_client_secret,
         enabled=True,
         access_type="CONFIDENTIAL",
-        # The deployed shape (substructure/keycloak olapps.py): service account
-        # only. Gateway login goes through the mit-learn client.
+        # Service account only, with no redirect URIs, as in the deployed client
+        # (substructure/keycloak olapps.py). Gateway login goes through the
+        # mit-learn client.
         standard_flow_enabled=False,
         implicit_flow_enabled=False,
         service_accounts_enabled=True,
