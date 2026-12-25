@@ -12,6 +12,7 @@ from collections.abc import Iterable
 
 from pulumi import Output
 
+from bridge.lib.constants import LEARN_AI_OIDC_VAULT_PATH
 from ol_infrastructure.lib.opik import (
     OPIK_KEYCLOAK_SECRET_TEMPLATES,
     OPIK_SDK_VAULT_MOUNT,
@@ -106,7 +107,7 @@ def memory_exchange_secret() -> VaultSecret:
         kind="static",
         mount="secret-operations",
         mount_type="kv-v1",
-        path="sso/learn-ai",
+        path=LEARN_AI_OIDC_VAULT_PATH,
         env={
             "OL_LLM_MEMORY_EXCHANGE_CLIENT_ID": Template(
                 '{{ get .Secrets "client_id" }}'
