@@ -21,6 +21,7 @@ import lupa
 import pytest
 
 from ol_infrastructure.components.services.apisix import (
+    IDENTITY_PROOF_SECRET_KEY,
     OIDC_RECOVERY_SHARED_DICT,
     OLApisixPluginConfig,
     gateway_global_pre_function_plugin,
@@ -778,3 +779,40 @@ def test_cleanup_emits_one_deletion_per_scope_for_each_chunk():
 
     assert len(added) == 2
     assert all(header.startswith("session2=;") for header in added)
+
+
+def add_proof(conf: dict, client_value: str | None = None):
+    """Run add_gateway_proof.lua, returning the header it leaves and its errors."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(
+        """
+        sent, errors = {}, 0
+        package.loaded["apisix.core"] = {
+            log = {error = function() errors = errors + 1 end},
+            request = {set_header = function(_, k, v) sent[k] = v end},
+        }
+        """
+    )
+    lua.globals().sent["X-Gateway-Secret"] = client_value
+    (source,) = [
+        fn
+        for fn in oidc_gateway_pre_function_plugin(
+            identity_proof_secret_name="app-proof"  # pragma: allowlist secret
+        ).config["functions"]
+        if IDENTITY_PROOF_SECRET_KEY in fn
+    ]
+    lua.execute(source)(
+        lua.table_from(conf), lua.table_from({"var": lua.table_from({"host": "h"})})
+    )
+    return lua.globals().sent["X-Gateway-Secret"], lua.globals().errors
+
+
+def test_gateway_proof_replaces_a_client_value():
+    value = "gateway-value"
+
+    assert add_proof({IDENTITY_PROOF_SECRET_KEY: value}, "forged") == (value, 0)
+
+
+@pytest.mark.parametrize("conf", [{}, {IDENTITY_PROOF_SECRET_KEY: ""}])
+def test_gateway_proof_without_a_secret_clears_the_header_and_logs(conf):
+    assert add_proof(conf, "forged") == (None, 1)
