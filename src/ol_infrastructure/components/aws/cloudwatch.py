@@ -7,7 +7,7 @@ from ol_infrastructure.lib.aws.monitoring_helper import get_monitoring_sns_arn
 
 # "simple"
 class OLCloudWatchAlarmSimpleConfig(BaseModel):
-    """Abstract parent class of representing the configuration of
+    """Abstract parent class representing the configuration of
     an OL specific cloudwatch alarm.
     """
 
@@ -26,7 +26,7 @@ class OLCloudWatchAlarmSimpleConfig(BaseModel):
     treat_missing_data_as: str = "missing"
     unit: str | None = None
 
-    # TODO: MD 20230315 refactor to accomodate anomaly detection alerts  # noqa: FIX002, TD002
+    # TODO: MD 20230315 refactor to accommodate anomaly detection alerts  # noqa: FIX002, TD002
     @field_validator("comparison_operator")
     @classmethod
     def is_valid_comparison_operator(
@@ -40,7 +40,7 @@ class OLCloudWatchAlarmSimpleConfig(BaseModel):
             "LessThanOrEqualToThreshold",
         )
         if comparison_operator not in valid_basic_operators:
-            msg = f"comparison_operator: {comparison_operator} is not valid. Valid operators are: {{valid_basic_operators}}"  # noqa: E501
+            msg = f"comparison_operator: {comparison_operator} is not valid. Valid operators are: {valid_basic_operators}"  # noqa: E501
             raise ValueError(msg)
         return comparison_operator
 
@@ -60,7 +60,7 @@ class OLCloudWatchAlarmSimpleConfig(BaseModel):
     ) -> str:
         valid_treat_missing_data_as = ("missing", "ignore", "breaching", "notBreaching")
         if treat_missing_data_as not in valid_treat_missing_data_as:
-            msg = f"treat_missing_data_as: {treat_missing_data_as} is not valid. Valid settings are: {{valid_treat_missing_data_as}}"  # noqa: E501
+            msg = f"treat_missing_data_as: {treat_missing_data_as} is not valid. Valid settings are: {valid_treat_missing_data_as}"  # noqa: E501
             raise ValueError(msg)
         return treat_missing_data_as
 
@@ -69,7 +69,7 @@ class OLCloudWatchAlarmSimpleConfig(BaseModel):
     def is_valid_statistic(cls, statistic: str) -> str:
         valid_statistics = ("SampleCount", "Average", "Sum", "Minimum", "Maximum")
         if statistic not in valid_statistics:
-            msg = f"statistic: {statistic} is not valid. Valid statistics are: {{valid_statistics}}"  # noqa: E501
+            msg = f"statistic: {statistic} is not valid. Valid statistics are: {valid_statistics}"  # noqa: E501
             raise ValueError(msg)
         return statistic
 
