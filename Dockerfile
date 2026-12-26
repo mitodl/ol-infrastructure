@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:debian-slim as build
+FROM ghcr.io/astral-sh/uv:debian-slim@sha256:0b87012c8205662b20c0bd21ac93d06455e7b1d44a2c9a07ff41c02c397ce7c8 as build
 ENV DEBIAN_FRONTEND=non-interactive
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install --no-install-recommends -y git && apt-get clean && rm -r /var/lib/apt/lists/* && \
