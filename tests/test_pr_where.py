@@ -1,11 +1,10 @@
 """Regression tests for registry-driven, read-only SOPS deployment tracing."""
 
-import importlib.util
+import importlib
 import json
-import subprocess
 import sys
+import tomllib
 from dataclasses import replace
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -16,14 +15,10 @@ import pytest
 
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Load the extensionless script without invoking its CLI or external tools."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "where-is-my-pr"
-    loader = SourceFileLoader("where_is_my_pr", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, loader.name, module)
-    loader.exec_module(module)
+    """Import a fresh copy, so cached and recorded results don't leak between tests."""
+    name = "ol_infrastructure.cli.pr_where"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
     monkeypatch.setattr(
         module, "_gh_json", Mock(side_effect=AssertionError("GitHub call"))
     )
@@ -924,7 +919,7 @@ def test_unconsumed_repo_keeps_registry_message(
     """Fall back to the known-app list when no live pipeline consumes the repo."""
     monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=upstream_pr))
     monkeypatch.setattr(script, "_pipeline_configs", Mock(return_value=([], [])))
-    script.where_is_my_pr("https://github.com/mitodl/theme/pull/211")
+    script.pr_where("https://github.com/mitodl/theme/pull/211")
     assert (
         "No known deployment pipeline maps to mitodl/theme" in capsys.readouterr().out
     )
@@ -1009,6 +1004,7 @@ def test_unresolved_stage_keeps_build_link(
         Mock(return_value={"id": 7, "name": "12"}),
     )
     monkeypatch.setattr(script, "_traced_version", Mock(return_value=None))
+    script._add_target("theme", "arbitrary", "", "arbitrary")
     script._report_upstream_stage(upstream_pr, source, "QA", "apply-qa")
     output = capsys.readouterr().out
     assert "?  QA" in output
@@ -1243,54 +1239,58 @@ def test_bad_pr_url_is_explained(
     script: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A non-PR URL gets an example instead of a traceback."""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stop:
         script._fetch_pr_or_explain("https://github.com/mitodl/learn-ai")
+    assert stop.value.code == script.USAGE_ERROR
     assert "isn't a GitHub pull request URL" in capsys.readouterr().err
 
 
-def test_missing_packages_are_explained() -> None:
-    """Without the uv environment's packages, explain instead of a traceback."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "where-is-my-pr"
-    # -S hides site-packages, like running with a Python outside the venv.
-    result = subprocess.run(  # noqa: S603
-        [sys.executable, "-S", str(path), "https://github.com/mitodl/x/pull/1"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert result.returncode == 1
-    assert "can't import the 'cyclopts' package" in result.stderr
-    run_step = "uv run python scripts/where-is-my-pr https://github.com/mitodl/x/pull/1"
-    assert run_step in result.stderr
-    assert "Traceback" not in result.stderr
-
-
-@pytest.mark.parametrize(
-    ("in_checkout", "in_repo_venv", "have_uv", "expected", "absent"),
-    [
-        (True, False, True, "Set up the environment (once)", "Install uv"),
-        (True, True, True, "Update the environment", "Set up"),
-        (True, False, False, "Install uv", "Clone"),
-        (False, False, True, "git clone", "Update"),
-    ],
-)
-def test_environment_fix_steps(  # noqa: PLR0913
-    *,
+def test_json_goes_to_stdout_and_the_report_to_stderr(
     script: ModuleType,
-    in_checkout: bool,
-    in_repo_venv: bool,
-    have_uv: bool,
-    expected: str,
-    absent: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fit setup advice to what's missing: uv, the checkout, or a fresh sync."""
-    steps = " ".join(
-        script._environment_fix(
-            in_checkout=in_checkout, in_repo_venv=in_repo_venv, have_uv=have_uv
-        )
+    """--json prints one object with reached, not reached and unknown stages."""
+    app_pr = script.PullRequest(
+        owner="mitodl",
+        repo="learn-ai",
+        number=1,
+        title="Change it",
+        state="MERGED",
+        merged=True,
+        commit="a" * 40,
+        merged_at="2026-12-01T00:00:00Z",
     )
-    assert expected in steps
-    assert absent not in steps
-    # The run step works when pasted anywhere, not only from the repo root.
-    assert "&& uv run python scripts/where-is-my-pr" in steps
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=app_pr))
+    monkeypatch.setattr(script, "_fly_access", _logged_out(script))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    monkeypatch.setattr(
+        script, "_compare_status", Mock(side_effect=["ahead", "diverged", None])
+    )
+    with pytest.raises(SystemExit) as stop:
+        script.app(["https://github.com/mitodl/learn-ai/pull/1", "--json"])
+    assert not stop.value.code
+    shown = capsys.readouterr()
+    data = json.loads(shown.out)
+    assert data["pr"]["number"] == 1
+    assert data["concourse"] == {
+        "available": False,
+        "problem": "fly has no 'infrastructure' target yet",
+    }
+    (target,) = data["targets"]
+    assert target["pipeline"] == "learn-ai-pipeline"
+    assert [(s["stage"], s["reached"]) for s in target["stages"]] == [
+        ("CI", True),
+        ("RC / QA", False),
+        ("Production", None),
+    ]
+    assert "=== learn-ai (learn-ai-pipeline) ===" in shown.err
+
+
+def test_the_declared_command_exists() -> None:
+    """The import path that `ol pr where` runs has to resolve."""
+    root = Path(__file__).resolve().parents[1]
+    manifest = tomllib.loads((root / "pyproject.toml").read_text())
+    command = manifest["tool"]["gerefa"]["commands"]["pr where"]
+    module, name = command["run"].split(":")
+    assert callable(getattr(importlib.import_module(module), name))

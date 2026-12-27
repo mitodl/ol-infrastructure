@@ -119,6 +119,13 @@ include = [
 [tool.hatch.metadata]
 allow-direct-references = true
 
+# Commands for `ol`. The keys are documented in
+# https://github.com/mitodl/gerefa/blob/main/packages/gerefa/README.md
+[tool.gerefa.commands."pr where"]
+run = "ol_infrastructure.cli.pr_where:app"
+help = "Show which deployment stages a GitHub PR has reached"
+effect = "read"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -258,6 +265,8 @@ inline-quotes = "double"
 
 [tool.ruff.lint.per-file-ignores]
 "src/ol_concourse/**" = ["INP001"]
+# Commands print their results.
+"src/ol_infrastructure/cli/**" = ["T201", "C90", "E501", "FBT", "PLR"]
 # A local-dev app's Pulumi program is a script directory: an __init__.py there
 # would make it a package named `pulumi`, shadowing the SDK for ty and isort.
 "local-dev/apps/*/pulumi/**" = ["INP001"]
