@@ -577,6 +577,8 @@ def test_mixed_pr_keeps_existing_reports(
     monkeypatch.setattr(script, "_report_ol_infra_app", app_report)
     script._report_ol_infrastructure_pr(pr)
     app_report.assert_called_once_with(pr, "mitxonline")
+    assert script._report.unmapped_files == ["README.md"]
+    assert "Directly modified app dirs: mitxonline" in script._report.notes
     output = capsys.readouterr().out
     assert "applications/concourse/" in output
     assert (
@@ -882,6 +884,13 @@ def test_trace_deploy_back_to_release(
     assert "✓  QA           reached (apply-qa #12 used theme v1 @ bbbbbbbb)" in output
     assert "/jobs/apply-qa/builds/12?vars.x=%221%22" in output
     compare.assert_called_with("mitodl", "theme", "a" * 40, "b" * 40)
+    (target,) = script._report.targets
+    assert [(s.stage, s.reached) for s in target.stages] == [
+        ("Release", True),
+        ("Build", None),
+        ("QA", True),
+    ]
+    assert target.stages[2].build_url.endswith("/builds/12?vars.x=%221%22")
 
 
 def test_moving_tag_without_recorded_commit_is_unknown(
@@ -1294,3 +1303,73 @@ def test_the_declared_command_exists() -> None:
     command = manifest["tool"]["gerefa"]["commands"]["pr where"]
     module, name = command["run"].split(":")
     assert callable(getattr(importlib.import_module(module), name))
+
+
+def _run_json(
+    script: ModuleType, capsys: pytest.CaptureFixture[str], url: str
+) -> dict[str, Any]:
+    with pytest.raises(SystemExit) as stop:
+        script.app([url, "--json"])
+    assert not stop.value.code
+    return json.loads(capsys.readouterr().out)
+
+
+def test_json_ties_a_gap_to_its_target_and_forgets_the_last_pr(
+    script: ModuleType,
+    pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each unchecked app says why, and a second run starts empty."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=pr))
+    monkeypatch.setattr(script, "_fly_access", _logged_out(script))
+    monkeypatch.setattr(
+        script,
+        "_changed_files",
+        Mock(side_effect=[["src/ol_infrastructure/lib/x.py"], ["README.md"]]),
+    )
+    url = "https://github.com/mitodl/ol-infrastructure/pull/5809"
+    first = _run_json(script, capsys, url)
+    assert {t["name"] for t in first["targets"]} == set(script.APPS)
+    assert all("verify live builds" in t["unknowns"][0] for t in first["targets"])
+    assert first["unknowns"] == []
+
+    second = _run_json(script, capsys, url)
+    assert second["targets"] == []
+    assert second["notes"] == ["No changed files map to a known deployment pipeline."]
+    assert second["unmapped_files"] == ["README.md"]
+
+
+def test_json_says_when_no_pipeline_uses_the_repo(
+    script: ModuleType,
+    upstream_pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An empty target list comes with the reason."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=upstream_pr))
+    monkeypatch.setattr(script, "_pipeline_configs", Mock(return_value=([], [])))
+    data = _run_json(script, capsys, "https://github.com/mitodl/theme/pull/211")
+    assert data["targets"] == []
+    assert data["notes"] == ["No known deployment pipeline maps to mitodl/theme."]
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_github_failure_partway_is_not_a_finding(
+    script: ModuleType,
+    pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """A run that couldn't finish exits 2, with no JSON and no traceback."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=pr))
+    monkeypatch.setattr(
+        script, "_changed_files", Mock(side_effect=RuntimeError("gh failed: HTTP 502"))
+    )
+    with pytest.raises(SystemExit) as stop:
+        script.app(["https://github.com/mitodl/ol-infrastructure/pull/1", *flags])
+    assert stop.value.code == script.USAGE_ERROR
+    shown = capsys.readouterr()
+    assert "HTTP 502" in shown.err
+    assert "{" not in shown.out

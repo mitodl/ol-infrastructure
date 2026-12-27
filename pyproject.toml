@@ -266,7 +266,9 @@ inline-quotes = "double"
 [tool.ruff.lint.per-file-ignores]
 "src/ol_concourse/**" = ["INP001"]
 # Commands print their results.
-"src/ol_infrastructure/cli/**" = ["T201", "C90", "E501", "FBT", "PLR"]
+"src/ol_infrastructure/cli/**" = ["T201"]
+# Moved from scripts/, which ignores these.
+"src/ol_infrastructure/cli/pr_where.py" = ["C90", "E501", "FBT", "PLR"]
 # A local-dev app's Pulumi program is a script directory: an __init__.py there
 # would make it a package named `pulumi`, shadowing the SDK for ty and isort.
 "local-dev/apps/*/pulumi/**" = ["INP001"]
