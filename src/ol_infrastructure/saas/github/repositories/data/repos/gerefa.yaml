@@ -1,0 +1,26 @@
+---
+_custom_properties:
+  tier: standard
+_has_branch_protection: false
+_pushed_at: '2026-12-27T10:26:34Z'
+_ruleset_count: 1
+_visibility: public
+allow_merge_commit: false
+allow_rebase_merge: false
+allow_squash_merge: true
+archetype: library
+description: 'A reusable core for an organization''s command line: one command that
+  runs the tools each repo declares'
+has_discussions: false
+has_projects: true
+merge_commit_message: PR_TITLE
+merge_commit_title: MERGE_MESSAGE
+name: gerefa
+required_status_checks:
+- prek
+squash_merge_commit_message: COMMIT_MESSAGES
+squash_merge_commit_title: COMMIT_OR_PR_TITLE
+teams:
+  odl-engineering: maintain
+  odl-engineering-owners: admin
+web_commit_signoff_required: false

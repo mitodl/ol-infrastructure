@@ -283,6 +283,7 @@ library:
 - course-search-utils
 - django-aqueduct
 - eslint-config
+- gerefa
 - gwarek
 - hacksnack
 - handbook
