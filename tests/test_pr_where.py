@@ -891,6 +891,11 @@ def test_trace_deploy_back_to_release(
         ("QA", True),
     ]
     assert target.stages[2].url.endswith("/builds/12?vars.x=%221%22")
+    assert target.gated_on_preview
+
+    monkeypatch.setattr(script, "_latest_successful_build", Mock(return_value=None))
+    script._report_upstream_stage(upstream_pr, source, "QA", "apply-qa")
+    assert target.stages[-1].url.endswith("/jobs/apply-qa?vars.x=%221%22")
 
 
 def test_moving_tag_without_recorded_commit_is_unknown(
@@ -1373,6 +1378,26 @@ def test_github_failure_partway_is_not_a_finding(
     shown = capsys.readouterr()
     assert "HTTP 502" in shown.err
     assert "{" not in shown.out
+
+
+@pytest.mark.parametrize("report", ["_report_app", "_report_ol_infra_app"])
+def test_app_stages_link_the_build_or_the_job(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch, report: str
+) -> None:
+    """Link the checked build, or the job when there was no build to check."""
+    live = script.LiveStage(
+        reached=True, build_name="3", end_time=None, deployed_commit="b" * 40
+    )
+    monkeypatch.setattr(script, "_fly_ready", Mock(return_value=True))
+    monkeypatch.setattr(script, "_live_stage", Mock(side_effect=[live, live, None]))
+    monkeypatch.setattr(script, "_compare_status", Mock(return_value="ahead"))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    getattr(script, report)(pr, "mitxonline")
+    (target,) = script._report.targets
+    _, qa, production = target.stages
+    jobs = f"{target.url}/jobs/deploy-ol-application-mitxonline"
+    assert qa.url == f"{jobs}-qa/builds/3"
+    assert production.url == f"{jobs}-production"
 
 
 def test_a_passed_preview_is_not_a_deploy(

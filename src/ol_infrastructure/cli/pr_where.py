@@ -133,11 +133,7 @@ class SecretsRoute:
 
     def job_url(self, job: str, build: str | None = None) -> str:
         """Return a link, including the pipeline instance selector when present."""
-        tail = f"/jobs/{quote(job, safe='')}"
-        if build is not None:
-            tail += f"/builds/{quote(build, safe='')}"
-        path = _pipeline_path(self.pipeline, tail)
-        return f"{CONCOURSE_URL}{path}{self.instance_query}"
+        return _job_url(self.pipeline, job, build, self.instance_query)
 
 
 SECRETS_ENV_RE = re.compile(r"[.-](ci|qa|production)\.(yaml|yml|json|env)$")
@@ -407,7 +403,8 @@ class Stage:
     stage: str
     reached: bool | None
     detail: str
-    # The build that was checked, or the job when no build could be.
+    # The build that was checked, or the job when no build could be. None when no
+    # Concourse job stands for the stage (a GitHub release or deployment).
     url: str | None = None
 
 
@@ -529,6 +526,16 @@ def _fly_curl(path: str) -> Any | None:
 def _pipeline_path(pipeline: str, tail: str = "") -> str:
     """Construct a Concourse pipeline path shared by API and UI URLs."""
     return f"/teams/{CONCOURSE_TEAM}/pipelines/{quote(pipeline, safe='')}{tail}"
+
+
+def _job_url(
+    pipeline: str, job: str, build: str | None = None, instance_query: str = ""
+) -> str:
+    """Link to a job, or to one of its builds."""
+    tail = f"/jobs/{quote(job, safe='')}"
+    if build is not None:
+        tail += f"/builds/{quote(build, safe='')}"
+    return f"{CONCOURSE_URL}{_pipeline_path(pipeline, tail)}{instance_query}"
 
 
 def _latest_successful_build(
@@ -729,12 +736,18 @@ def _report_ol_infra_app(pr: PullRequest, app_name: str) -> None:
     ):
         live = _live_stage(pr, pipeline, job, [resource])
         if live is None:
-            _add_stage(label, None, f"no successful build found for {job}")
+            _add_stage(
+                label,
+                None,
+                f"no successful build found for {job}",
+                _job_url(pipeline, job),
+            )
             continue
         _add_stage(
             label,
             live.reached,
             f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
+            _job_url(pipeline, job, live.build_name),
         )
 
 
@@ -1196,13 +1209,16 @@ def _report_app(pr: PullRequest, app_name: str) -> None:
                 label,
                 live.reached,
                 f"build #{live.build_name} deployed {live.deployed_commit[:8]}",
+                _job_url(pipeline, job, live.build_name),
             )
             continue
         reached = _is_ancestor(_compare_status(pr.owner, pr.repo, pr.commit, branch))
-        if reached is None:
-            _add_stage(label, None, f"branch {branch!r} not used by this pipeline")
-        else:
-            _add_stage(label, reached, branch)
+        detail = (
+            f"branch {branch!r} not used by this pipeline"
+            if reached is None
+            else branch
+        )
+        _add_stage(label, reached, detail, _job_url(pipeline, job))
 
     for deployment in sorted(
         _matching_deployments(pr.owner, pr.repo, pr.commit),
@@ -1413,11 +1429,16 @@ def _report_upstream_stage(
     build = _latest_successful_build(
         source.pipeline.name, job, source.pipeline.instance_query
     )
+    query = source.pipeline.instance_query
     if build is None:
-        _add_stage(label, None, f"no successful {job} build found")
+        _add_stage(
+            label,
+            None,
+            f"no successful {job} build found",
+            _job_url(source.pipeline.name, job, instance_query=query),
+        )
         return
-    build_path = f"/jobs/{quote(job, safe='')}/builds/{quote(build['name'], safe='')}"
-    build_url = f"{CONCOURSE_URL}{source.url(build_path)}"
+    build_url = _job_url(source.pipeline.name, job, build["name"], query)
     version = _traced_version(source, build["id"], job)
     resolved = _version_commit(source, version) if version else None
     if resolved is None:
@@ -1482,6 +1503,7 @@ def _report_upstream_source(pr: PullRequest, source: UpstreamSource) -> None:
     )
     deploy_jobs = {r.job for r in routes}
     previews = {p for r in routes for p in r.previews}
+    target.gated_on_preview = bool(previews)
     for job in sorted(source.direct - deploy_jobs - previews):
         _report_upstream_stage(pr, source, "Build", job)
     for route in routes:
