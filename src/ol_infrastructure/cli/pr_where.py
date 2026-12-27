@@ -407,7 +407,8 @@ class Stage:
     stage: str
     reached: bool | None
     detail: str
-    build_url: str | None = None
+    # The build that was checked, or the job when no build could be.
+    url: str | None = None
 
 
 @dataclass
@@ -421,6 +422,8 @@ class Target:
     paths: list[str] = field(default_factory=list)
     stages: list[Stage] = field(default_factory=list)
     unknowns: list[str] = field(default_factory=list)
+    # A preview applies nothing, so only the Deploy stage says the PR is live.
+    gated_on_preview: bool = False
 
 
 @dataclass
@@ -452,17 +455,17 @@ def _add_target(
 
 
 def _add_stage(
-    label: str, reached: bool | None, detail: str, build_url: str | None = None
+    label: str, reached: bool | None, detail: str, url: str | None = None
 ) -> None:
     """Report a stage of the target added last."""
     print(_format_stage(label, reached, detail))
-    _record_stage(label, reached, detail, build_url)
+    _record_stage(label, reached, detail, url)
 
 
 def _record_stage(
-    label: str, reached: bool | None, detail: str, build_url: str | None = None
+    label: str, reached: bool | None, detail: str, url: str | None = None
 ) -> None:
-    _report.targets[-1].stages.append(Stage(label, reached, detail, build_url))
+    _report.targets[-1].stages.append(Stage(label, reached, detail, url))
 
 
 def _add_unknown(text: str, target: Target | None = None) -> None:
@@ -990,7 +993,7 @@ def _report_pulumi_deploy(
 ) -> None:
     """Report one discovered Pulumi deploy once, even when several files feed it."""
     name = f"{route.project} {route.stack}"
-    _add_target(
+    target = _add_target(
         name,
         route.pipeline,
         f"{CONCOURSE_URL}{_pipeline_path(route.pipeline)}{route.instance_query}",
@@ -1005,6 +1008,7 @@ def _report_pulumi_deploy(
         print(f"    Preview: {route.job_url(preview)}")
         _report_route_job(pr, route, preview, "Preview", inputs)
     if route.previews:
+        target.gated_on_preview = True
         print(
             "    Deploy is gated on preview; check its approval inputs. Preview does not apply changes."
         )
@@ -1019,7 +1023,7 @@ def _report_route_job(
     if live is None:
         detail = f"Could not verify a successful {label.lower()} build/input (API unavailable or no usable build in the last 10)."
         print(f"    ?  {detail}")
-        _record_stage(label, None, detail)
+        _record_stage(label, None, detail, route.job_url(job))
         return
     build_url = route.job_url(job, live.build_name)
     _add_stage(
@@ -1101,6 +1105,7 @@ def _report_pulumi_projects(pr: PullRequest, projects: dict[str, list[str]]) -> 
             _add_unknown(f"{project}: no Concourse deploy job discovered.")
             for path in paths:
                 print(f"        {path}")
+            _report.unmapped_files.extend(paths)
         for route in matches:
             _report_pulumi_deploy(pr, route, "Pulumi project", paths)
 

@@ -890,7 +890,7 @@ def test_trace_deploy_back_to_release(
         ("Build", None),
         ("QA", True),
     ]
-    assert target.stages[2].build_url.endswith("/builds/12?vars.x=%221%22")
+    assert target.stages[2].url.endswith("/builds/12?vars.x=%221%22")
 
 
 def test_moving_tag_without_recorded_commit_is_unknown(
@@ -1373,3 +1373,30 @@ def test_github_failure_partway_is_not_a_finding(
     shown = capsys.readouterr()
     assert "HTTP 502" in shown.err
     assert "{" not in shown.out
+
+
+def test_a_passed_preview_is_not_a_deploy(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record that a deploy waits on its preview, and link the unchecked job."""
+    route = script.SecretsRoute(
+        pipeline="p",
+        project="applications/x/",
+        stack="x.QA",
+        job="deploy",
+        resource="code",
+        input_name="code",
+        previews=("preview",),
+    )
+    live = script.LiveStage(
+        reached=True, build_name="3", end_time=None, deployed_commit="b" * 40
+    )
+    monkeypatch.setattr(script, "_live_stage", Mock(side_effect=[live, None]))
+    script._report_pulumi_deploy(pr, route, "Pulumi project", ["a.py"])
+    (target,) = script._report.targets
+    assert target.gated_on_preview
+    assert target.paths == ["a.py"]
+    assert [(s.stage, s.reached, s.url) for s in target.stages] == [
+        ("Preview", True, route.job_url("preview", "3")),
+        ("Deploy", None, route.job_url("deploy")),
+    ]
