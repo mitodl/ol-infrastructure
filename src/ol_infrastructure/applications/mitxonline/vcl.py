@@ -110,6 +110,14 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
 
     return [
         VclSnippet(
+            content="unset req.http.X-Is-Media;",
+            name="Drop the media marker from client requests",
+            # Before the redirects, which leave vcl_recv early, so a marker the
+            # client sent never reaches vcl_deliver.
+            priority=1,
+            type="recv",
+        ),
+        VclSnippet(
             content=uai_b2c_redirect_vcl,
             name="Redirect UAI B2C paths to MIT Learn",
             priority=100,
@@ -244,11 +252,9 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             content=textwrap.dedent(r"""
             declare local var.is_media_request BOOL;
             set var.is_media_request = false;
-            # Tells vcl_deliver, where local variables don't reach. Unset first
-            # so a client can't send it.
-            unset req.http.X-Is-Media;
             if( req.url ~ "^/media" ) {
               set var.is_media_request = true;
+              # Tells vcl_deliver, where local variables don't reach.
               set req.http.X-Is-Media = "1";
               set req.url = regsub(req.url, "^/media/(.*)$", "/\1");
               unset req.http.Cookie;

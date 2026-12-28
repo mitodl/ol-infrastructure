@@ -19,6 +19,16 @@ sub test_client_media_marker_is_dropped {
   assert.is_notset(req.http.X-Is-Media);
 }
 
+// @scope: recv
+// @suite: the marker is dropped from redirected requests too
+sub test_client_media_marker_is_dropped_on_redirect {
+  set req.http.X-Is-Media = "1";
+  set req.url = "/catalog/";
+  testing.call_subroutine("vcl_recv");
+  assert.error(604);
+  assert.is_notset(req.http.X-Is-Media);
+}
+
 // @scope: deliver
 // @suite: signature images are marked noindex
 sub test_signature_is_noindex {
