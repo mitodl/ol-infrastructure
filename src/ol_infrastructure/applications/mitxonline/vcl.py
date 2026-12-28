@@ -253,6 +253,18 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             priority=200,
             type="recv",
         ),
+        VclSnippet(
+            # Certificates are public, so their signature images are too, but
+            # they shouldn't turn up in image search (hq#14969). The path has no
+            # /media here: the snippet above strips it. Don't disallow the path
+            # in robots.txt instead: crawlers would then never see this header.
+            content=textwrap.dedent("""\
+            if (req.url.path ~ "^/signatures/") {
+              set resp.http.X-Robots-Tag = "noindex, noimageindex";
+            }"""),
+            name="Keep signature images out of search engines",
+            type="deliver",
+        ),
         PERMANENT_REDIRECT_NO_STORE,
     ]
 
