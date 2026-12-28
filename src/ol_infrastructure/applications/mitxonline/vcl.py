@@ -244,8 +244,12 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             content=textwrap.dedent(r"""
             declare local var.is_media_request BOOL;
             set var.is_media_request = false;
+            # Tells vcl_deliver, where local variables don't reach. Unset first
+            # so a client can't send it.
+            unset req.http.X-Is-Media;
             if( req.url ~ "^/media" ) {
               set var.is_media_request = true;
+              set req.http.X-Is-Media = "1";
               set req.url = regsub(req.url, "^/media/(.*)$", "/\1");
               unset req.http.Cookie;
             }"""),
@@ -259,7 +263,7 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             # /media here: the snippet above strips it. Don't disallow the path
             # in robots.txt instead: crawlers would then never see this header.
             content=textwrap.dedent("""\
-            if (req.url.path ~ "^/signatures/") {
+            if (req.http.X-Is-Media && req.url.path ~ "^/signatures/") {
               set resp.http.X-Robots-Tag = "noindex, noimageindex";
             }"""),
             name="Keep signature images out of search engines",
