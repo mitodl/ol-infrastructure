@@ -1399,6 +1399,11 @@ def test_app_stages_link_the_build_or_the_job(
     assert qa.url == f"{jobs}-qa/builds/3"
     assert production.url == f"{jobs}-production"
 
+    # Its pipeline has none of the jobs these stages look for.
+    monkeypatch.setattr(script, "_live_stage", Mock(return_value=None))
+    getattr(script, report)(pr, "ocw-hugo-themes")
+    assert [s.url for s in script._report.targets[-1].stages] == [None] * 3
+
 
 def test_a_passed_preview_is_not_a_deploy(
     script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch

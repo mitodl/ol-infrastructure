@@ -84,7 +84,7 @@ from urllib.parse import quote, urlencode
 
 import cyclopts
 
-from bridge.settings.apps import APPS, github_repo, repo_main_branch
+from bridge.settings.apps import APPS, github_repo, release_kind, repo_main_branch
 from ol_concourse.pipelines.constants import PULUMI_WATCHED_PATHS
 from ol_concourse.pipelines.secrets_map import (
     DEPLOY_CREDENTIAL_SECRETS,
@@ -404,7 +404,8 @@ class Stage:
     reached: bool | None
     detail: str
     # The build that was checked, or the job when no build could be. None when no
-    # Concourse job stands for the stage (a GitHub release or deployment).
+    # known Concourse job stands for the stage (a GitHub release or deployment, or
+    # an app that releases by tag).
     url: str | None = None
 
 
@@ -419,7 +420,7 @@ class Target:
     paths: list[str] = field(default_factory=list)
     stages: list[Stage] = field(default_factory=list)
     unknowns: list[str] = field(default_factory=list)
-    # A preview applies nothing, so only the Deploy stage says the PR is live.
+    # A preview applies nothing, so only a deploy job's stage says the PR is live.
     gated_on_preview: bool = False
 
 
@@ -536,6 +537,17 @@ def _job_url(
     if build is not None:
         tail += f"/builds/{quote(build, safe='')}"
     return f"{CONCOURSE_URL}{_pipeline_path(pipeline, tail)}{instance_query}"
+
+
+def _app_job_url(app_name: str, job: str, build: str | None = None) -> str | None:
+    """Link to an app pipeline's job, unless the app releases by tag.
+
+    Those pipelines name their jobs differently (``release_job_names``), so the
+    jobs this module looks for don't exist there.
+    """
+    if release_kind(app_name) == "tag":
+        return None
+    return _job_url(f"{app_name}-pipeline", job, build)
 
 
 def _latest_successful_build(
@@ -740,14 +752,14 @@ def _report_ol_infra_app(pr: PullRequest, app_name: str) -> None:
                 label,
                 None,
                 f"no successful build found for {job}",
-                _job_url(pipeline, job),
+                _app_job_url(app_name, job),
             )
             continue
         _add_stage(
             label,
             live.reached,
             f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
-            _job_url(pipeline, job, live.build_name),
+            _app_job_url(app_name, job, live.build_name),
         )
 
 
@@ -1209,7 +1221,7 @@ def _report_app(pr: PullRequest, app_name: str) -> None:
                 label,
                 live.reached,
                 f"build #{live.build_name} deployed {live.deployed_commit[:8]}",
-                _job_url(pipeline, job, live.build_name),
+                _app_job_url(app_name, job, live.build_name),
             )
             continue
         reached = _is_ancestor(_compare_status(pr.owner, pr.repo, pr.commit, branch))
@@ -1218,7 +1230,7 @@ def _report_app(pr: PullRequest, app_name: str) -> None:
             if reached is None
             else branch
         )
-        _add_stage(label, reached, detail, _job_url(pipeline, job))
+        _add_stage(label, reached, detail, _app_job_url(app_name, job))
 
     for deployment in sorted(
         _matching_deployments(pr.owner, pr.repo, pr.commit),
