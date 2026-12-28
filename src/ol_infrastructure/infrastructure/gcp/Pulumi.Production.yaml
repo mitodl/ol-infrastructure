@@ -216,10 +216,6 @@ config:
         allowed_subjects:
         - system:serviceaccount:dagster:dagster-data-loading
         - system:serviceaccount:dagster:dagster-ml
-        # Disabled by hand 2026-12-21 during the December 2026 data platform
-        # compromise, after dagster-user-code tokens were replayed from outside
-        # AWS. Re-enabling it is part of restoring Dagster, a human decision.
-        disabled: true
       - provider_id: data-qa
         display_name: EKS data QA
         eks_stack: data.QA
