@@ -34,61 +34,11 @@ from collections.abc import Callable
 from pulumi import Input, ResourceOptions
 from pulumiverse_grafana import alerting
 
-# Registered domains; each also matches its subdomains. Add an incident's
-# exfiltration and staging domains to one of these two lists.
-PASTE_DOMAINS = (
-    "0x0.st",
-    "catbox.moe",
-    "dpaste.com",
-    "file.io",
-    "gofile.io",
-    "ix.io",
-    "paste.ee",
-    "paste.rs",
-    "pastebin.com",
-    "rentry.co",
-    "temp.sh",
-    "termbin.com",
-    "tmpfiles.org",
-    "transfer.sh",
+from ol_infrastructure.lib.exfiltration_domains import (
+    CAPTURE_AND_TUNNEL_DOMAINS,
+    EXFILTRATION_DOMAINS,
+    PASTE_DOMAINS,
 )
-CAPTURE_AND_TUNNEL_DOMAINS = (
-    # Request capture
-    "beeceptor.com",
-    "pipedream.net",
-    "requestbin.com",
-    "requestbin.net",
-    "requestcatcher.com",
-    "requestrepo.com",
-    "webhook.site",
-    # Out-of-band interaction servers (interactsh, Burp Collaborator, dnslog)
-    "burpcollaborator.net",
-    "dnslog.cn",
-    "interact.sh",
-    "oast.fun",
-    "oast.live",
-    "oast.me",
-    "oast.online",
-    "oast.pro",
-    "oast.site",
-    "oastify.com",
-    # Tunnels
-    "bore.pub",
-    "devtunnels.ms",
-    "lhr.life",
-    "localhost.run",
-    "loca.lt",
-    "ngrok-free.app",
-    "ngrok-free.dev",
-    "ngrok.app",
-    "ngrok.dev",
-    "ngrok.io",
-    "pinggy.link",
-    "serveo.net",
-    "serveousercontent.com",
-    "trycloudflare.com",
-)
-EXFILTRATION_DOMAINS = PASTE_DOMAINS + CAPTURE_AND_TUNNEL_DOMAINS
 
 _NON_PROD_CLUSTERS = 'cluster=~".*-(ci|qa)"'
 _LEARNER_CLUSTER = 'cluster="applications-production"'
