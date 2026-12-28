@@ -824,9 +824,16 @@ if k8s_deploy:
         )
 
 
-# VCL expression for the legacy program redirects: the request's query string,
-# with its "?", or nothing when there is none.
-REDIRECT_QUERY_STRING = 'if(req.url.qs == "", "", "?" + req.url.qs)'
+# Retired program runs, each redirected to its program's page. These are snippets
+# rather than Fastly response objects because Fastly only gives a response object
+# its 301 after the deliver snippets have run, so
+# permanent_redirect_no_store_snippet() would never see it.
+RETIRED_PROGRAM_RUNS_TABLE = """table retired_program_runs {
+  "/programs/program-v1:xPRO+LASERx+R1/": "/programs/program-v1:xPRO+LASERx/",
+  "/programs/program-v1:xPRO+QCF+R5/": "/programs/program-v1:xPRO+QCF/",
+  "/programs/program-v1:xPRO+QCR+R2/": "/programs/program-v1:xPRO+QCR/",
+  "/programs/program-v1:xPRO+SysEngx+R7/": "/programs/program-v1:xPRO+SysEngx/",
+}"""
 
 xpro_service = fastly.ServiceVcl(
     "xpro-service",
@@ -852,48 +859,8 @@ xpro_service = fastly.ServiceVcl(
     comment="",
     conditions=[
         fastly.ServiceVclConditionArgs(
-            name="Set location for LASERx redirect",
-            statement='req.url.path == "/programs/program-v1:xPRO+LASERx+R1/" && resp.status == 301',  # noqa: E501
-            type="RESPONSE",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="Set location for QCF redirect",
-            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/" && resp.status == 301',  # noqa: E501
-            type="RESPONSE",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="Set location for QCR redirect",
-            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/" && resp.status == 301',  # noqa: E501
-            type="RESPONSE",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="Set location for SysEngx redirect",
-            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/" && resp.status == 301',  # noqa: E501
-            type="RESPONSE",
-        ),
-        fastly.ServiceVclConditionArgs(
             name="Wagtail Images",
             statement='req.url.path ~ "^/images/"',
-            type="REQUEST",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="path is LASERx",
-            statement='req.url.path == "/programs/program-v1:xPRO+LASERx+R1/"',
-            type="REQUEST",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="path is QCF",
-            statement='req.url.path == "/programs/program-v1:xPRO+QCF+R5/"',
-            type="REQUEST",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="path is QCR",
-            statement='req.url.path == "/programs/program-v1:xPRO+QCR+R2/"',
-            type="REQUEST",
-        ),
-        fastly.ServiceVclConditionArgs(
-            name="path is SysEngx",
-            statement='req.url.path == "/programs/program-v1:xPRO+SysEngx+R7/"',
             type="REQUEST",
         ),
         fastly.ServiceVclConditionArgs(
@@ -952,42 +919,6 @@ xpro_service = fastly.ServiceVcl(
     headers=[
         fastly.ServiceVclHeaderArgs(
             action="set",
-            destination="http.Location",
-            name="Location for LASERx redirect",
-            priority=10,
-            response_condition="Set location for LASERx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+LASERx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
-            type="response",
-        ),
-        fastly.ServiceVclHeaderArgs(
-            action="set",
-            destination="http.Location",
-            name="Location for QCF redirect",
-            priority=10,
-            response_condition="Set location for QCF redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCF/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
-            type="response",
-        ),
-        fastly.ServiceVclHeaderArgs(
-            action="set",
-            destination="http.Location",
-            name="Location for SysEngx redirect",
-            priority=10,
-            response_condition="Set location for SysEngx redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+SysEngx/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
-            type="response",
-        ),
-        fastly.ServiceVclHeaderArgs(
-            action="set",
-            destination="http.Location",
-            name="location for QCR redirect",
-            priority=10,
-            response_condition="Set location for QCR redirect",
-            source=f'"https://{frontend_domain}/programs/program-v1:xPRO+QCR/" + {REDIRECT_QUERY_STRING}',  # noqa: E501
-            type="response",
-        ),
-        fastly.ServiceVclHeaderArgs(
-            action="set",
             cache_condition="path starts with /images cache condition",
             destination="http.Cache-Control",
             name="extend images max age",
@@ -1020,32 +951,6 @@ xpro_service = fastly.ServiceVcl(
             xff="leave",
         ),
     ],
-    response_objects=[
-        fastly.ServiceVclResponseObjectArgs(
-            name="Redirect to LASERx",
-            request_condition="path is LASERx",
-            response="Moved Permanently",
-            status=301,
-        ),
-        fastly.ServiceVclResponseObjectArgs(
-            name="Redirect to QCF product page",
-            request_condition="path is QCF",
-            response="Moved Permanently",
-            status=301,
-        ),
-        fastly.ServiceVclResponseObjectArgs(
-            name="Redirect to SysEngx product page",
-            request_condition="path is SysEngx",
-            response="Moved Permanently",
-            status=301,
-        ),
-        fastly.ServiceVclResponseObjectArgs(
-            name="redirect to QCR",
-            request_condition="path is QCR",
-            response="Moved Permanently",
-            status=301,
-        ),
-    ],
     snippets=[
         *security_txt_snippets(),
         vcl_snippet(
@@ -1065,6 +970,30 @@ set bereq.http.x-forwarded-host = "{frontend_domain}";""",  # noqa: E501
 set bereq.http.x-forwarded-host = "{frontend_domain}";""",  # noqa: E501
             name="Set x-forwarded-host - pass",
             type="pass",
+        ),
+        vcl_snippet(
+            content=RETIRED_PROGRAM_RUNS_TABLE,
+            name="Retired program runs table",
+            type="init",
+        ),
+        vcl_snippet(
+            content="""if (table.contains(retired_program_runs, req.url.path)) {
+  error 601 "retired run";
+}""",
+            name="Redirect retired program runs",
+            type="recv",
+        ),
+        vcl_snippet(
+            content=f"""if (obj.status == 601 && obj.response == "retired run") {{
+  set obj.status = 301;
+  set obj.response = "Moved Permanently";
+  set obj.http.Location = "https://{frontend_domain}"
+    + table.lookup(retired_program_runs, req.url.path)
+    + if(req.url.qs == "", "", "?" + req.url.qs);
+  return(deliver);
+}}""",
+            name="Respond with retired program run redirect",
+            type="error",
         ),
         permanent_redirect_no_store_snippet(),
     ],
