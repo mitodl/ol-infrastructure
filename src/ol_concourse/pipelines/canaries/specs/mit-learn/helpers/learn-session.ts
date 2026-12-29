@@ -1,4 +1,10 @@
-import { expect, type Browser, type BrowserContext, type Cookie } from "@playwright/test"
+import {
+  type Browser,
+  type BrowserContext,
+  type Cookie,
+  expect,
+  type Page,
+} from "@playwright/test"
 
 /**
  * The shared Learn session this environment's gateways are configured with.
@@ -23,6 +29,89 @@ export function learnSession(): { cookieName: string; cookieDomain: string; apiU
   return { cookieName, cookieDomain, apiUrl }
 }
 
+const REQUEST_TIMEOUT_MS = 15_000
+
+/** Each group's current-user endpoint on the Learn API host. All answer 200 when anonymous. */
+const learnUserRoutes = {
+  learn: { group: "mit-learn", path: "/api/v0/users/me/" },
+  mitxonline: { group: "MITx Online", path: "/mitxonline/api/v0/users/current_user/" },
+  learnAi: { group: "learn-ai", path: "/ai/me/" },
+} as const
+
+/**
+ * Ask a group who the user is, with the context's cookies.
+ *
+ * Uses Node's fetch, not `context.request`. Playwright records each of its own
+ * requests as a step, and a failed one's step holds the request headers,
+ * session cookie included, in the published HTML report even when the error is
+ * caught.
+ */
+async function currentUser(
+  context: BrowserContext,
+  { group, path }: { group: string; path: string },
+): Promise<Record<string, unknown>> {
+  const url = `${learnSession().apiUrl}${path}`
+  const cookies = await context.cookies(url)
+  const response = await fetch(url, {
+    headers: { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; ") },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch(() => null)
+  expect(response?.status ?? "no response", `${group} answers ${path}`).toBe(200)
+  return response!.json()
+}
+
+/**
+ * Wait for the page to be at `url`, ignoring the query.
+ *
+ * For any step that passes through a login or logout, in place of
+ * `toHaveURL()`. A redirect that stops early leaves the browser on a URL
+ * holding an ID token or an authorization code, and `toHaveURL()` prints the
+ * whole URL into the published results.
+ */
+export async function expectPageAt(page: Page, url: URL, timeout?: number): Promise<void> {
+  const place = ({ origin, pathname }: URL) => `${origin}${pathname}`
+  await expect
+    .poll(() => place(new URL(page.url())), { message: "the browser ends on the page", timeout })
+    .toBe(place(url))
+}
+
+/** Assert that no route group sharing the Learn session still sees a user. */
+export async function expectNoLearnSession(context: BrowserContext): Promise<void> {
+  for (const route of Object.values(learnUserRoutes)) {
+    const user = await currentUser(context, route)
+    // Not the value itself: it identifies the canary account, and the message
+    // is published with the build.
+    expect.soft(!user.global_id, `${route.group} sees no user after logout`).toBe(true)
+  }
+}
+
+/** Wait for the user to be logged in again after {@link expireGatewaySession}. */
+export async function expectLearnSessionRestored(context: BrowserContext): Promise<void> {
+  // toPass() rather than expect.poll(), which gives up on the first failed
+  // request instead of trying again.
+  await expect(async () => {
+    const user = await currentUser(context, learnUserRoutes.learn)
+    expect(!!user.global_id, "the page logged the user in again").toBe(true)
+  }).toPass({ timeout: 15_000, intervals: [1_000] })
+}
+
+/**
+ * End the gateway session in this browser, leaving Keycloak's alone.
+ *
+ * Deletes the cookie rather than waiting out its 14 days. Every gateway cookie
+ * on a Learn host goes, so a chunk of a split session is not left behind.
+ */
+export async function expireGatewaySession(context: BrowserContext): Promise<void> {
+  const { cookieDomain } = learnSession()
+  const gatewayCookies = (await context.cookies()).filter(
+    (cookie) => cookie.name.includes("_apisix_session") && onLearnHost(cookie, cookieDomain),
+  )
+  expect(gatewayCookies.length, "there is a gateway session to expire").toBeGreaterThan(0)
+  for (const { name, domain, path } of gatewayCookies) {
+    await context.clearCookies({ name, domain, path })
+  }
+}
+
 /**
  * Assert that every route group sharing the Learn session resolves the same
  * user from it, and that the browser then holds exactly the session cookie the
@@ -38,13 +127,7 @@ export function learnSession(): { cookieName: string; cookieDomain: string; apiU
  * then.
  */
 export async function expectSharedLearnSession(context: BrowserContext): Promise<void> {
-  const { cookieName, cookieDomain, apiUrl } = learnSession()
-
-  async function me(path: string, group: string): Promise<Record<string, unknown>> {
-    const response = await context.request.get(`${apiUrl}${path}`)
-    await expect(response, `${group} answers ${path}`).toBeOK()
-    return response.json()
-  }
+  const { cookieName, cookieDomain } = learnSession()
 
   // One user, seen the same way by each route group the Learn frontend calls
   // with this cookie. Each answers 200 when anonymous too, so the body is what
@@ -54,11 +137,11 @@ export async function expectSharedLearnSession(context: BrowserContext): Promise
   // stack moved.
   // Each global_id is asserted present before it is compared, so two groups that
   // both answer anonymous cannot pass as "the same user" on undefined.
-  const learn = await me("/api/v0/users/me/", "mit-learn")
+  const learn = await currentUser(context, learnUserRoutes.learn)
   expect.soft(learn.is_authenticated, "mit-learn sees the session").toBe(true)
   expect.soft(learn.global_id, "mit-learn has a global_id for the user").toBeTruthy()
 
-  const mitxonline = await me("/mitxonline/api/v0/users/current_user/", "MITx Online")
+  const mitxonline = await currentUser(context, learnUserRoutes.mitxonline)
   expect
     .soft(mitxonline.is_authenticated, "MITx Online's /mitxonline routes see the session")
     .toBe(true)
@@ -66,7 +149,7 @@ export async function expectSharedLearnSession(context: BrowserContext): Promise
   expect.soft(mitxonline.global_id, "MITx Online resolves the same user").toBe(learn.global_id)
 
   // Anonymous, learn-ai answers {"anonymous": true} and carries no global_id.
-  const learnAi = await me("/ai/me/", "learn-ai")
+  const learnAi = await currentUser(context, learnUserRoutes.learnAi)
   expect.soft(learnAi.global_id, "learn-ai has a global_id for the user").toBeTruthy()
   expect
     .soft(learnAi.global_id, "learn-ai's /ai routes resolve the same user")
@@ -120,12 +203,17 @@ export async function expectLoginWritesLearnSession(
   const idpCookies = session.cookies.filter((cookie) => !onLearnHost(cookie, cookieDomain))
   const context = await browser.newContext({ storageState: { cookies: idpCookies, origins: [] } })
   try {
-    // context.request follows the redirects through Keycloak and back to the
-    // gateway callback, and keeps each Set-Cookie in the context's jar.
-    const response = await context.request.get(`${apiUrl}${route.path}`)
+    // The navigation follows the redirects through Keycloak and back to the
+    // gateway callback, and "commit" is the first response that isn't one. Not
+    // context.request, for the reason given on currentUser(). A failure shows up
+    // as the missing cookie below.
+    const page = await context.newPage()
+    await page.goto(`${apiUrl}${route.path}`, { waitUntil: "commit" }).catch(() => null)
+    // Without the query, which can hold an authorization code.
+    const endedAt = page.url().split("?")[0]
     expect(
       await gatewaySessionCookies(context, cookieDomain),
-      `${route.group}'s login at ${route.path} (ended at ${response.url()}) writes the Learn session cookie`,
+      `${route.group}'s login at ${route.path} (ended at ${endedAt}) writes the Learn session cookie`,
     ).toEqual([`${cookieName}; Domain=${cookieDomain}`])
     await expectSharedLearnSession(context)
   } finally {

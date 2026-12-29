@@ -234,7 +234,10 @@ pipeline_params: dict[str, CanaryParams] = {
             "session definition and is read by mit-learn, MITx Online and "
             "learn-ai alike, and one check per group that its own login "
             "route writes that same cookie and produces a session all three "
-            "read. Journeys are ranked by production OTEL trace "
+            "read. It also logs out three ways and checks that Keycloak asks "
+            "for credentials afterwards, and carries on from a dashboard tab "
+            "and a search after the gateway session has expired. "
+            "Journeys are ranked by production OTEL trace "
             "volume, not intuition -- see specs/mit-learn/README.md."
         ),
     ),

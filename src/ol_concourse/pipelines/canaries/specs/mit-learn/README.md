@@ -17,6 +17,8 @@ not assumed — see [Where the journeys come from](#where-the-journeys-come-from
 | `hubspot-tracking.spec.ts` | HubSpot tracking script (`js.hs-scripts.com`) loads on the homepage | `/` — rides the #3 homepage render | anonymous | Active |
 | `login-and-search.spec.ts` | Log in, reach the dashboard, then search from the header box | `/dashboard` — #11 by volume at 121/day, but **#1 by cost of silent failure** | signed in | Active |
 | `shared-session.spec.ts` | Login writes the shared Learn session cookie under the name and Domain `LearnSession` defines, mit-learn, MITx Online (`/mitxonline/*`) and learn-ai (`/ai/*`) all resolve the same user from it, and each group's own login route writes that same cookie | No route of its own; it guards every signed-in call those three make through the shared gateway session | signed in | Active |
+| `logout.spec.ts` | Logging out from the user menu, from a link with `next`, and after the gateway session has expired each leaves no Learn, MITx Online or learn-ai session, and the next Log In asks for an email | No route of its own; a Keycloak session left behind signs the next person at a shared computer in as the previous one, and nothing on the page shows it | signed in, one login per test | Active |
+| `expired-session.spec.ts` | When the gateway session has expired and Keycloak's hasn't, opening a dashboard tab and logging in from a search both bring the user back to where they were | `/dashboard/*` and `/search` (#2) | signed in | Active |
 
 The two search journeys are deliberately separate rather than merged. They fail for
 different reasons: `login-and-search.spec.ts` covers typing into the homepage header
@@ -41,6 +43,11 @@ assumed:
 Both are worth having — the certificate view is the highest human-signal route on the
 whole property at 0.2% bot traffic, and the B2B dashboard is contractual and spans two
 services. They are follow-ups, not omissions.
+
+Two login checks were left out on purpose. That `/onboarding?next=` only follows Learn and
+OCW addresses is unit tested in mit-learn, and checking it here would submit the onboarding
+form, and so rewrite the account's profile, every 10 minutes. Logging out on MITx Online's
+own host is a different property with its own gateway session.
 
 ## Where the journeys come from
 
@@ -93,15 +100,16 @@ not when the suite gets longer.
 | File | Purpose |
 |---|---|
 | `helpers/sign-in.ts` | Drives the real multi-screen Keycloak login from the homepage |
-| `helpers/signed-in-test.ts` | `test` whose `page` fixture is already signed in |
+| `helpers/signed-in-test.ts` | `test` whose `page` fixture is already signed in, and `ownSessionTest` for journeys that log out |
 | `helpers/fixtures.ts` | Every piece of live content the journeys depend on, with the argument for each |
 | `helpers/learn-session.ts` | The shared Learn session check, against the cookie name, Domain and API host `pipeline.py` renders from `bridge.lib.constants.LearnSession` |
 
 A journey that needs a session imports `test` from `helpers/signed-in-test` and takes
 the ordinary `{ page }` fixture — do not call `signIn` yourself. The session is
 established once per worker and reused, so adding a third signed-in journey costs no
-extra logins. Journeys that must be anonymous, like `homepage.spec.ts`, keep importing
-`@playwright/test` directly.
+extra logins. The exception is a journey that logs out: that ends the Keycloak session too,
+so it imports `ownSessionTest` and pays for a login of its own. Journeys that must be
+anonymous, like `homepage.spec.ts`, keep importing `@playwright/test` directly.
 
 The session is held in memory and deliberately never written to disk: a `storageState`
 file carries live tokens and this project's failure artifacts are published. For the
@@ -205,6 +213,7 @@ false page, so a new dependency goes in both places or neither:
 | `login-and-search.spec.ts`, `search-direct-url.spec.ts` | A search for `mathematics` returns at least one **course** | Nothing contractual — see below |
 | `channel-and-drawer.spec.ts` | The channel `/c/unit/ocw` exists and its index is non-empty | A unit channel is an offeror, so it exists as long as OCW is published at all |
 | `channel-and-drawer.spec.ts` | **No specific resource.** The resource under test is read off whichever card the index returns first | — |
+| `expired-session.spec.ts` | A search filtered to courses and programs returns at least one of either | Nothing contractual, but an index with neither is an outage |
 
 That query is deliberately broad: MIT's catalogue not containing a single mathematics
 course is not a realistic content change, so the assertion is a real signal about search

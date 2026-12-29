@@ -21,6 +21,8 @@ not assert on them either.
   - [Search by URL](#search-by-url)
   - [Signed in: login, dashboard, header search](#signed-in-login-dashboard-header-search)
   - [Signed in: the shared Learn session](#signed-in-the-shared-learn-session)
+  - [Signed in: logging out](#signed-in-logging-out)
+  - [Signed in: carrying on after the session expires](#signed-in-carrying-on-after-the-session-expires)
 - [What a failure looks like](#what-a-failure-looks-like)
 - [Keeping this page current](#keeping-this-page-current)
 
@@ -29,7 +31,7 @@ not assert on them either.
 ## mit-learn
 
 Pipeline `canary-mit-learn`, job `run-mit-learn-canary`, every 10 minutes, Chromium
-only. Eleven tests in six spec files, running serially with one retry. The journeys are
+only. Sixteen tests in eight spec files, running serially with one retry. The journeys are
 ranked by the production traffic they stand in for; see the property
 [README](../specs/mit-learn/README.md#journeys) for that ranking.
 
@@ -201,7 +203,8 @@ count. A leftover announcement from the All tab cannot satisfy that.
 `specs/mit-learn/shared-session.spec.ts`: signed in, reusing the worker's login from
 `helpers/signed-in-test.ts`. Nothing it asserts is on screen, so there are no pictures,
 and it keeps no trace on failure either: every request carries a live session cookie.
-The trace override gives the file its own worker, so a run signs in twice.
+The trace override gives the file its own worker, so it signs in once more than it would
+otherwise. With the two specs below, a run signs in six times.
 
 mit-learn, learn-ai's `/ai/*`, MITx Online's `/mitxonline/*` and ol-analytics-api's Learn
 host all read one APISIX session cookie, but each stack configures its gateway
@@ -237,6 +240,49 @@ expected one. The gateway writes that cookie before redirecting to Keycloak, to 
 OIDC state, so a login that stopped at a sign-in screen would pass on the cookie alone.
 Steps 1 and 2 then run again in the same context, so all three groups must resolve the
 user from the session that login wrote.
+
+### Signed in: logging out
+
+`specs/mit-learn/logout.spec.ts`: signed in, with a login per test, because logging out
+ends the Keycloak session the other journeys in a worker share. Keycloak's logout URL
+carries the ID token, which holds the account's address, so the file keeps no trace,
+screenshot or video, and there are no pictures here.
+
+Three ways out, one test each:
+
+**1. Log Out in the user menu.** The gateway still has a session, so Keycloak must not ask
+for a confirmation. The journey never clicks one, so a page asking for it fails the test.
+
+**2. A logout link with `next`.** `/logout?next=<Learn>/search` on the API host lands on
+`/search`. The link has to be absolute: a relative one resolves to the API host.
+
+**3. The same link after the gateway session has expired.** The journey deletes the
+gateway's cookies and keeps Keycloak's, to stand in for a gateway session that ran out
+first. With no ID token to send, Keycloak asks the user to confirm. The journey clicks Logout and
+lands on `/search`.
+
+All three then make the same checks. The header offers **Log In**. mit-learn, MITx Online
+and learn-ai each see no user. Clicking **Log In** reaches Keycloak's email screen. That
+last click is the reason for the spec: if Keycloak's session survived, the page looks
+logged out, and the click signs the next person in as the previous one.
+
+### Signed in: carrying on after the session expires
+
+`specs/mit-learn/expired-session.spec.ts`: signed in, reusing a worker's login. As above,
+the gateway's cookies are deleted and Keycloak's kept, so logging in again needs no
+password. The redirects carry live codes and cookies, so there are no recordings or
+pictures.
+
+**1. Opening a dashboard tab.** From `/dashboard/profile`, clicking **Settings** is a
+client-side route change, so the first sign of the expired session is an API call being
+refused. The user must be logged in again and end on Settings, not on an error page or the
+dashboard's home. The session itself is checked, because the header goes on showing the
+cached user. The tab is Settings because its requests are refused without a session. My
+Lists answers an anonymous caller with an empty list.
+
+**2. Logging in from a search.** An anonymous visitor who bookmarks a result is offered a
+login that returns to the same search. The search carries `resource_type` twice, and both
+values must still be there afterwards.
 
 ---
 

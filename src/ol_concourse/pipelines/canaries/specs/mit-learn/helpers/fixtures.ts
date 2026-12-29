@@ -46,3 +46,12 @@ export const CHANNEL_TITLE = "MIT OpenCourseWare"
  * identical from a user's seat, is — and is worth paging on.
  */
 export const SEARCH_QUERY = "mathematics"
+
+/**
+ * Two resource types to filter a search by at once.
+ *
+ * `expired-session.spec.ts` needs a search with a repeated parameter and one
+ * result to bookmark. An index with neither a course nor a program in it is an
+ * outage, not a content change.
+ */
+export const SEARCH_RESOURCE_TYPES = ["course", "program"] as const
