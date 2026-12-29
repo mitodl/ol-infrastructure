@@ -22,7 +22,6 @@ config:
     secure: v1:Iozn2qrhdgmfpCXw:1H82fWngqaTZzOrgGp+jykq0+p/YOKTs5KE7rIPxhGZ1PbjCQ8Clz9+JzXqLQfCu
   eks:apisix_domains:
   - api-learn-ai.ol.mit.edu
-  - api-pay.ol.mit.edu
   - api.learn.mit.edu
   - api.mitxonline.mit.edu
   - authoring.nb.learn.mit.edu

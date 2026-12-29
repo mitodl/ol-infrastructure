@@ -474,17 +474,8 @@ Nothing was destroyed only by luck: an unrelated `InvalidChangeBatch` error on t
 upgrade by writing both prefixes, then dropped the alpha keys once every cluster was
 on v0.23.0.
 
-**Expected Domains (CI environment):**
-- `api-pay-ci.ol.mit.edu`
-- `api-learn-ai-ci.ol.mit.edu`
-- `api.ci.learn.mit.edu`
-- `nb.ci.learn.mit.edu`
-- `authoring.nb.ci.learn.mit.edu`
-- `ci.mitxonline.mit.edu`
-- `api.ci.mitxonline.mit.edu`
-- `studio-backend.ci.learn.mit.edu`
-- `courses-backend.ci.learn.mit.edu`
-- `preview.courses.ci.learn.mit.edu`
+The domains are the `eks:apisix_domains` list in each stack's config, e.g.
+`Pulumi.applications.CI.yaml`.
 
 All domains will resolve to the NLB's IP addresses.
 
