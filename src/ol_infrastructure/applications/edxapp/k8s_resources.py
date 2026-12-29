@@ -2862,8 +2862,7 @@ def create_k8s_resources(  # noqa: C901
         edxapp_config.require("backend_studio_domain"),
         edxapp_config.require_object("domains")["studio"],
     ]
-    # Unset where browsers register learners directly (residential MITx), and on
-    # mitxonline QA, where the end-to-end suite registers its own learners.
+    # Unset where browsers register learners directly (residential MITx).
     registration_token = edxapp_config.get_object("registration_token")
     registration_consumer = (
         create_registration_consumer(

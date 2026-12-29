@@ -73,6 +73,9 @@ config:
     studio: studio.courses.rc.learn.mit.edu
   edxapp:backend_lms_domain: courses-backend.rc.learn.mit.edu
   edxapp:backend_studio_domain: studio-backend.rc.learn.mit.edu
+  edxapp:registration_token:
+    vault_path: mitxonline-qa/mitxonline-registration-access-token
+    vault_key: value
   edxapp:backend_preview_domain: preview-backend.rc.learn.mit.edu
   edxapp:mitxonline_domain: rc.mitxonline.mit.edu
   edxapp:enrollment_webhook_service_worker_username: mitxonline-service-worker-api
