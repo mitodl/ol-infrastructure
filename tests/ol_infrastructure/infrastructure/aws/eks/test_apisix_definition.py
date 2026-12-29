@@ -223,6 +223,15 @@ def test_memory_limit_defaults_to_double_the_request():
     ] == {"memory": "1Gi"}
 
 
+def test_worker_count_does_not_follow_node_size():
+    nginx = apisix_helm_values(_fleet())["apisix"]["nginx"]
+
+    # "auto" is one worker per node vCPU, each with its own memory baseline.
+    assert nginx["workerProcesses"] != "auto"
+    # With a fixed count, affinity would pin every pod on a node to CPUs 0..N-1.
+    assert nginx["enableCPUAffinity"] is False
+
+
 def test_admission_webhook_is_on_unless_turned_off():
     assert apisix_helm_values(_fleet())["ingress-controller"]["webhook"] == {
         "enabled": True
