@@ -7,6 +7,8 @@ to look at, and Production's preview and deploy keep waiting on the stage's depl
 job alone.
 """
 
+from pathlib import Path
+
 from ol_concourse.lib.models.fragment import PipelineFragment
 from ol_concourse.lib.models.pipeline import (
     AnonymousResource,
@@ -41,6 +43,10 @@ E2E_SUITE_REF = "1db53056cf5eb2bdd41c9bf21e915664bee2471f"  # pragma: allowlist 
 # "browserType.launch: Executable doesn't exist" -- if the two ever differ.
 E2E_PLAYWRIGHT_IMAGE_TAG = "v1.65.1-noble"
 
+# An account backend, in the suite's plugin format, that sends the gateway's
+# registration token when it creates a learner.
+REGISTRATION_TOKEN_PLUGIN = Path(__file__).parent / "registration_token.plugin.ts"
+
 
 class E2ETarget(BaseModel):
     """One edxapp stage the suite runs against.
@@ -55,6 +61,12 @@ class E2ETarget(BaseModel):
             superuser that has an LMS password, with ``username`` and
             ``password`` keys. Surfaced to the suite as ``ADMIN_USERNAME`` and
             ``ADMIN_PASSWORD``.
+        registration_token_credential: Name of the Concourse credential whose
+            ``registration_access_token`` key holds the X-Access-Token the
+            stage's gateway asks for on account creation (edxapp's
+            registration_gateway.py). Learners are then created through
+            ``REGISTRATION_TOKEN_PLUGIN``, in place of the ``ACCOUNT_BACKEND``
+            in ``settings``.
         grep_invert: What to leave out, as ``--grep-invert`` takes it (tags, spec
             paths or titles): surfaces the stage does not deploy, or replaces
             with its own, and specs that fail on the stage for a known reason
@@ -71,6 +83,7 @@ class E2ETarget(BaseModel):
     stage: str
     settings: dict[str, str]
     admin_credential: str
+    registration_token_credential: str | None = None
     grep_invert: str | None = None
     workers: int = 2
     retries: int = 1
@@ -101,7 +114,6 @@ E2E_TARGETS: list[E2ETarget] = [
             # registration and login APIs, which mitxonline's
             # MITX_REDIRECT_ALLOW_RE_LIST leaves open (`api`, `user_api`). No
             # Keycloak access needed.
-            "ACCOUNT_BACKEND": "automatic",
             # No authn MFE (AUTHN_MICROFRONTEND_URL is unset): sign-in goes
             # through the ol-oauth2 SSO backend. Special exams are on for every
             # deployment (config_builder.py's ENABLE_SPECIAL_EXAMS). lehrer's
@@ -141,6 +153,7 @@ E2E_TARGETS: list[E2ETarget] = [
         # The Concourse credential's NAME, not a credential. Resolves from Vault
         # at secret-concourse/infrastructure/e2e_mitxonline_rc for pr-inf.
         admin_credential="e2e_mitxonline_rc",  # pragma: allowlist secret
+        registration_token_credential="e2e_mitxonline_rc",  # noqa: S106  # pragma: allowlist secret
         # MFEs mitxonline does not deploy: account (ACCOUNT_MICROFRONTEND_URL is
         # None), learner dashboard (no LEARNER_HOME_MICROFRONTEND_URL), catalog
         # and profile (neither is in Pulumi.mitxonline.QA.yaml's enabled_mfes).
@@ -209,6 +222,15 @@ def _run_script(target: E2ETarget) -> str:
     test_args = [f"--retries={target.retries}"]
     if target.grep_invert:
         test_args.append(f'--grep-invert "{target.grep_invert}"')
+    write_plugin = (
+        [
+            f"cat > plugins/{REGISTRATION_TOKEN_PLUGIN.name} <<'PLUGIN'",
+            REGISTRATION_TOKEN_PLUGIN.read_text().rstrip("\n"),
+            "PLUGIN",
+        ]
+        if target.registration_token_credential
+        else []
+    )
     return "\n".join(
         [
             "set -euo pipefail",
@@ -223,6 +245,7 @@ def _run_script(target: E2ETarget) -> str:
             f"git clone --quiet {E2E_SUITE_URI} suite",
             "cd suite",
             f"git checkout --quiet {E2E_SUITE_REF}",
+            *write_plugin,
             # The image does not ship @playwright/test, so npm ci is mandatory.
             "npm ci",
             # A no-op while the suite's Playwright matches the image; see
@@ -238,6 +261,19 @@ def _run_script(target: E2ETarget) -> str:
 
 def _run_task(target: E2ETarget) -> TaskStep:
     """Build the task both jobs run: wait for the stage, then run the pinned suite."""
+    registration_params = (
+        {
+            "ACCOUNT_BACKEND": "registration-token",
+            "CUSTOM_ACCOUNT_BACKEND_PLUGINS": (
+                f"./plugins/{REGISTRATION_TOKEN_PLUGIN.name}"
+            ),
+            "REGISTRATION_ACCESS_TOKEN": (
+                f"(({target.registration_token_credential}.registration_access_token))"
+            ),
+        }
+        if target.registration_token_credential
+        else {}
+    )
     return TaskStep(
         task=Identifier("run-end-to-end-tests"),
         timeout=target.timeout,
@@ -257,6 +293,7 @@ def _run_task(target: E2ETarget) -> TaskStep:
                 # so the values never appear in the pipeline definition.
                 "ADMIN_USERNAME": f"(({target.admin_credential}.username))",
                 "ADMIN_PASSWORD": f"(({target.admin_credential}.password))",
+                **registration_params,
             },
             run=Command(path="bash", args=["-c", _run_script(target)]),
         ),
