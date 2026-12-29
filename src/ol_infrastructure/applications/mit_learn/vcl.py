@@ -199,7 +199,9 @@ def mit_learn_snippets(
               # The image optimizer reads its parameters from the query string
               if (!req.http.X-Fastly-Imageopto-Api) {
                 set req.url = querystring.remove(req.url);
-                if (req.url !~ "\.[^/]+$") {
+                # Letters and digits only: the dot in a course slug such as
+                # 14.126-game-theory-spring-2024 does not start an extension
+                if (req.url !~ "\.[a-zA-Z0-9]+$") {
                   set req.url = regsub(req.url, "/?$", "/index.html");
                 }
               }
