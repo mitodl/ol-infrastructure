@@ -730,6 +730,11 @@ bindings = definition.MitxonlineBindings(
         # link is a login through Learn's gateway client and /login route.
         "B2B_IDP_LOGIN_CLIENT_ID": LearnSession.client_id,
         "B2B_IDP_LOGIN_REDIRECT_URI": f"https://{learn_backend_domain}/login",
+        # Hosts login and logout may send a user on to (next). The request's own
+        # host is always allowed.
+        "MITOL_APIGATEWAY_ALLOWED_REDIRECT_HOSTS": (
+            f"{frontend_domain},{learn_frontend_domain}"
+        ),
         # Media URLs go through Fastly's /media/ route, which signs its S3 requests,
         # so they keep working once the bucket is private.
         **(

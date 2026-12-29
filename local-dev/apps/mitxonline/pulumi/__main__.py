@@ -114,6 +114,9 @@ LOCAL_ENV_DEFAULTS = {
             *frontend_slot_origins(root_domain),
         ]
     ),
+    "MITOL_APIGATEWAY_ALLOWED_REDIRECT_HOSTS": (
+        f"mitxonline.{root_domain},learn.{root_domain}"
+    ),
     # The trailing "&" is deliberate: the view appends "?redirect_url=..." to this
     # value, and it keeps no_redirect parsing as exactly "1".
     # With the openedx app enabled, the deployed envs' https://lms.<root domain>/logout
@@ -128,7 +131,6 @@ LOCAL_ENV_DEFAULTS = {
     # Site config
     "MITX_ONLINE_ENVIRONMENT": "local",
     "MITX_ONLINE_ADMIN_EMAIL": "admin@ol.test",
-    "EXPOSE_OIDC_LOGIN": "True",
     # Keycloak
     "KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}",
     # Django's own Keycloak client (account actions). Gateway login uses the
