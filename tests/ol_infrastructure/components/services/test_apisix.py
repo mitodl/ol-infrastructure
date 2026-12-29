@@ -781,6 +781,23 @@ def test_canonical_redirect_runs_before_error_recovery():
     assert "oidc_error_recovery" in sources[1]
 
 
+def test_identity_proof_is_off_by_default():
+    plugin = oidc_gateway_pre_function_plugin()
+
+    assert plugin.secret_ref is None
+    assert apisix_module.ADD_GATEWAY_PROOF_LUA not in plugin.config["functions"]
+
+
+def test_identity_proof_reads_its_secret_through_the_secret_ref():
+    """The route names the Secret; the value never appears in the route spec."""
+    k8s_name = "app-proof"
+    plugin = oidc_gateway_pre_function_plugin(identity_proof_secret_name=k8s_name)
+
+    assert plugin.model_dump(by_alias=True)["secretRef"] == k8s_name
+    assert plugin.config["functions"][-1] == apisix_module.ADD_GATEWAY_PROOF_LUA
+    assert apisix_module.IDENTITY_PROOF_SECRET_KEY not in plugin.config
+
+
 def test_canonical_redirect_status_reaches_the_config_block():
     config = oidc_gateway_pre_function_plugin(canonical_redirect_status=301).config
 
