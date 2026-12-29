@@ -124,7 +124,9 @@ GUARDDUTY_MEDIUM_SEVERITY = 4
 # Add a destination to the values of the entry for its finding types: a second
 # entry for the same types would make both page. Remove a value once its link is
 # fixed (https://github.com/mitodl/ocw-studio/issues/3434), and its entry with the
-# last value. With no entries left, remove this block and its uses in the rules.
+# last value. With no entries left, remove the link_checker names and put the plain
+# severity >= GUARDDUTY_HIGH_SEVERITY branch back in the page rule, or most
+# high-severity findings stop paging.
 link_checker_namespace = "ocw-studio"
 link_checker_destinations: list[dict[str, Any]] = [
     {
