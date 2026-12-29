@@ -16,7 +16,7 @@ APISIX access log instead, because it is the only place those requests are
 timed.
 
 WHAT IS NOT HERE AND WHY:
-  - Static asset delivery. Production sets fastly_cutover: true, so
+  - Static asset delivery. Production sets fastly_enabled: true, so
     notebook_core.js and the rest of /static/ come from Fastly and no longer
     reach APISIX (298 /static/ requests in an hour, against 23,792 for
     /api/contents, on 2026-12-07). The old UI dashboard's "notebook_core JS

@@ -357,5 +357,4 @@ for deployment_config in deployment_configs:
             stack_info,
             domain_name=deployment_config["domain"],
             origin_domain=deployment_config["origin_domain"],
-            cutover=deployment_config.get("fastly_cutover", False),
         )
