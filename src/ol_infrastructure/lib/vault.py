@@ -5,6 +5,7 @@
 # to be passed to Vault are wrapped in 4 pairs of braces. TMM 2020-09-01
 
 import json
+import re
 from enum import Enum
 from functools import lru_cache, partial
 from pathlib import Path
@@ -301,6 +302,88 @@ def with_rds_iam_readonly_grant(
                 RDS_IAM_READONLY_GRANT_STATEMENT,
             ],
         },
+    }
+
+
+# Lowercase, unquoted-style Postgres identifiers only. This also keeps `$` out,
+# which string.Template would otherwise treat as a placeholder.
+_PG_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
+def _quote_pg_identifier(identifier: str) -> str:
+    if not _PG_IDENTIFIER.fullmatch(identifier):
+        msg = f"Invalid Postgres identifier: {identifier!r}"
+        raise ValueError(msg)
+    return f'"{identifier}"'
+
+
+def postgres_redacted_role_statements(
+    allowlist: dict[str, list[str]],
+) -> dict[str, dict[str, list[Template]]]:
+    """Build an `mcp_redacted` role that can SELECT only allowlisted columns.
+
+    `allowlist` maps public-schema table names to the columns the role may read.
+    Grants go straight onto each per-credential user, with no shared group role,
+    so a column dropped from the allowlist is gone from credentials issued after
+    the change. Credentials already issued keep their grants until the lease
+    expires, which with the backend's default TTLs is months. An allowlisted
+    column that no longer exists makes issuance fail, which fails closed. Column
+    grants, unlike views, don't block Django's DROP COLUMN.
+
+    The read-only and timeout settings are role defaults that a session can
+    override with SET, so they don't enforce read-only access. PUBLIC can still
+    execute the large-object functions (lo_create, lo_from_bytea), CONNECT to
+    every other database on the instance, and on databases upgraded from before
+    PG15, CREATE in their public schema. DROP OWNED only cleans up the database
+    Vault is connected to. Revoking those PUBLIC privileges and shortening the
+    lease TTL have to ship with whatever wires this role into a database
+    backend. So does removing the developer policy's access to that backend's
+    readonly role, which reads every column.
+    """
+    if not allowlist:
+        msg = "allowlist must name at least one table"
+        raise ValueError(msg)
+    grants = []
+    for table, columns in sorted(allowlist.items()):
+        if not columns:
+            msg = f"allowlist entry for {table!r} has no columns"
+            raise ValueError(msg)
+        quoted_columns = ", ".join(_quote_pg_identifier(col) for col in columns)
+        grants.append(
+            Template(
+                f'GRANT SELECT ({quoted_columns}) ON public.{_quote_pg_identifier(table)} TO "{{{{name}}}}";'
+            )
+        )
+    return {
+        "mcp_redacted": {
+            "create": [
+                Template(
+                    """
+                    CREATE USER "{{name}}" WITH PASSWORD '{{password}}'
+                    VALID UNTIL '{{expiration}}' CONNECTION LIMIT 3;
+                    """
+                ),
+                Template("""GRANT USAGE ON SCHEMA public TO "{{name}}";"""),
+                *grants,
+                Template(
+                    """ALTER ROLE "{{name}}" SET default_transaction_read_only = on;"""
+                ),
+                Template("""ALTER ROLE "{{name}}" SET statement_timeout = '30s';"""),
+                Template(
+                    """ALTER ROLE "{{name}}" SET idle_in_transaction_session_timeout = '60s';"""
+                ),
+            ],
+            # DROP OWNED needs the privileges of the role being dropped, which the
+            # non-superuser RDS master that created it lacks; join it first. DROP
+            # OWNED also revokes the column privileges.
+            "revoke": [
+                Template("""GRANT "{{name}}" TO CURRENT_USER;"""),
+                Template("""DROP OWNED BY "{{name}}";"""),
+                Template("""DROP USER "{{name}}";"""),
+            ],
+            "renew": [],
+            "rollback": [],
+        }
     }
 
 
