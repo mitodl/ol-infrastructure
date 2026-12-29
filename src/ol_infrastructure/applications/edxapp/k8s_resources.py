@@ -44,7 +44,7 @@ from ol_infrastructure.applications.edxapp.k8s_configmaps import (
     uses_cms_export_queue,
 )
 from ol_infrastructure.applications.edxapp.k8s_network_policies import (
-    create_cms_celery_egress_policy,
+    create_edxapp_egress_policy,
 )
 from ol_infrastructure.applications.edxapp.k8s_secrets import create_k8s_secrets
 from ol_infrastructure.applications.edxapp.meilisearch import (
@@ -2750,7 +2750,7 @@ def create_k8s_resources(  # noqa: C901
             cms_dubbing_celery_deployment=cms_dubbing_celery_deployment,
         )
 
-    create_cms_celery_egress_policy(
+    create_edxapp_egress_policy(
         stack_info=stack_info,
         namespace=namespace,
         labels=k8s_global_labels,
