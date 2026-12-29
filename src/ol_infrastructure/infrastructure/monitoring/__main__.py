@@ -121,8 +121,10 @@ GUARDDUTY_MEDIUM_SEVERITY = 4
 # notify instead. Anything else these finding types report still pages, and so
 # does a known destination when Runtime Monitoring sees another namespace contact
 # it. The EC2 finding types don't name the pod, so they match on destination only.
-# Remove an entry once its link is fixed:
-# https://github.com/mitodl/ocw-studio/issues/3434
+# Add a destination to the values of the entry for its finding types: a second
+# entry for the same types would make both page. Remove a value once its link is
+# fixed (https://github.com/mitodl/ocw-studio/issues/3434), and its entry with the
+# last value. With no entries left, remove this block and its uses in the rules.
 link_checker_namespace = "ocw-studio"
 link_checker_destinations: list[dict[str, Any]] = [
     {
@@ -200,6 +202,13 @@ link_checker_finding_types = [
     for destination in link_checker_destinations
     for finding_type in (destination["ec2_type"], destination["runtime_type"])
 ]
+if (
+    not link_checker_finding_types
+    or len(set(link_checker_finding_types)) != len(link_checker_finding_types)
+    or not all(destination["values"] for destination in link_checker_destinations)
+):
+    msg = "link_checker_destinations needs one entry per finding type, with values"
+    raise ValueError(msg)
 # A finding without the field that would identify it pages.
 high_severity_except_link_checker = [
     {"type": [{"anything-but": link_checker_finding_types}]},
