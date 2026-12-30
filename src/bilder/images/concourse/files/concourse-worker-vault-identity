@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Point this worker's Vault agent at its pool's own Vault role and worker key.
+
+Every worker pool shares the concourse-worker Vault role and the TSA worker key
+it reads, except a pool whose builds must not hold that key (e.g. one that runs
+pull request code). Such a pool logs in to Vault with an AWS auth role of its
+own and registers with a worker key the TSA accepts only for its Concourse
+team. cloud-init writes the role and the key's Vault path to
+/etc/default/concourse-vault, and this rewrites the agent's config to use them
+before vault.service starts. Without that file the unit is skipped.
+"""
+
+import json
+from pathlib import Path
+
+POOL_SETTINGS = Path("/etc/default/concourse-vault")
+AGENT_CONFIG = Path("/etc/vault/vault.json")
+SHARED_WORKER_KEY = 'secret "secret-concourse/worker"'
+
+
+def main() -> None:
+    settings = dict(
+        line.split("=", 1)
+        for line in POOL_SETTINGS.read_text().splitlines()
+        if line.strip()
+    )
+    pool_worker_key = f'secret "{settings["CONCOURSE_WORKER_KEY_SECRET"]}"'
+    config = json.loads(AGENT_CONFIG.read_text())
+    config["auto_auth"]["method"]["config"]["role"] = settings["CONCOURSE_VAULT_ROLE"]
+    for template in config["template"]:
+        template["contents"] = template["contents"].replace(
+            SHARED_WORKER_KEY, pool_worker_key
+        )
+    if not any(pool_worker_key in template["contents"] for template in config["template"]):
+        msg = f"No Vault agent template reads {SHARED_WORKER_KEY} in {AGENT_CONFIG}"
+        raise ValueError(msg)
+    AGENT_CONFIG.write_text(json.dumps(config, indent=2))
+
+
+if __name__ == "__main__":
+    main()

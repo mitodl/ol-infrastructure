@@ -287,7 +287,10 @@ So the implementation changes the rule, not only the tuple:
   and no other environment's engine registers it.
 - A new read-only query-engine policy lets the CI engine read the QA lake, so slim data
   CI can `--defer` unchanged upstream models to QA relations while writing its own
-  subgraph to CI. QA gains nothing.
+  subgraph to CI. QA gains nothing. (Superseded 2026-12-04: CI builds don't defer,
+  since dbt-starrocks lake nodes carry no `database` and deferred parents resolve
+  inside `ol_data_lake_ci`. They build parents from fixtures, and CI no longer
+  registers the QA lake, so PR builds can't read data QA is still changing.)
 - `applications/starrocks` gets a `ci` entry in `_DATA_LAKE_STACK_NAMES`, and the CI CN
   (currently 1 core / 2Gi, fixed at one replica) is sized for real builds.
 

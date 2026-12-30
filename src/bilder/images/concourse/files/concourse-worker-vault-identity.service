@@ -1,0 +1,16 @@
+[Unit]
+Description=Point the Vault agent at this worker pool's own Vault role and worker key
+ConditionPathExists=/etc/default/concourse-vault
+# cloud-init writes /etc/default/concourse-vault (write_files). The network
+# stage was renamed cloud-init-network.service in newer cloud-init; ordering
+# after a unit that doesn't exist is a no-op.
+After=cloud-init.service cloud-init-network.service
+Before=vault.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/concourse-worker-vault-identity
+
+[Install]
+# If the rewrite fails, the agent doesn't start on the shared role's config.
+RequiredBy=vault.service
