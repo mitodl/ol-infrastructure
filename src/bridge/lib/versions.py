@@ -233,7 +233,7 @@ MIMIR_VERSION = "3.2.7"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
 ALLOY_VERSION = "v1.23.0"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
-GRAFANA_VERSION = "13.4.0"
+GRAFANA_VERSION = "13.4.1"
 # The -slim variant: no bundled local models. Embeddings come from Bedrock.
 # renovate: datasource=docker depName=hindsight-api packageName=ghcr.io/vectorize-io/hindsight-api
 HINDSIGHT_VERSION = "1.3.2-slim"
