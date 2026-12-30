@@ -104,150 +104,20 @@ guardduty_finding_pattern = {
     "source": ["aws.guardduty"],
     "detail-type": ["GuardDuty Finding"],
 }
-# Page on high severity, and on finding types that mean someone is actively
-# using our credentials or attacking us even when GuardDuty rates them below
-# high (Kali Linux API calls are severity 5).
-guardduty_page_type_prefixes = [
+# Medium and high severity findings notify through the warning topic, and none
+# page: GuardDuty has produced too many false positives to wake someone for. The
+# Rootly stack demotes them to Medium urgency (CLOUDWATCH_GUARDDUTY_URGENCY_RULES
+# there), because an alert from the warning topic is High urgency by default and
+# would still page.
+#
+# These finding types mean someone may be using our credentials or attacking us, so
+# they notify even when GuardDuty rates them low.
+guardduty_attack_type_prefixes = [
     "PenTest:",
     "AttackSequence:",
     "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration",
 ]
-GUARDDUTY_HIGH_SEVERITY = 7
 GUARDDUTY_MEDIUM_SEVERITY = 4
-
-# OCW Studio's weekly link checker sends a HEAD request to every external link in
-# course content. Some old links now lead to domains on GuardDuty's threat lists,
-# and each one pages. Findings for the destinations traced to a course link
-# notify instead. Anything else these finding types report still pages, and so
-# does a known destination when Runtime Monitoring sees another namespace contact
-# it. The EC2 finding types don't name the pod, so they match on destination only.
-# Add a destination to the values of the entry for its finding types: a second
-# entry for the same types would make both page. Remove a value once its link is
-# fixed (https://github.com/mitodl/ocw-studio/issues/3434), and its entry with the
-# last value. With no entries left, remove the link_checker names and put the plain
-# severity >= GUARDDUTY_HIGH_SEVERITY branch back in the page rule, or most
-# high-severity findings stop paging.
-link_checker_namespace = "ocw-studio"
-link_checker_destinations: list[dict[str, Any]] = [
-    {
-        "ec2_type": "Backdoor:EC2/C&CActivity.B",
-        "runtime_type": "Backdoor:Runtime/C&CActivity.B",
-        "field": (
-            "networkConnectionAction",
-            "remoteIpDetails",
-            "ipAddressV4",
-        ),
-        # accrochages.drone.ws, a parked domain
-        "values": ["185.53.179.149"],
-    },
-    {
-        "ec2_type": "Trojan:EC2/DriveBySourceTraffic!DNS",
-        "runtime_type": "Trojan:Runtime/DriveBySourceTraffic!DNS",
-        "field": ("dnsRequestAction", "domain"),
-        # looked up right after a check of a link to omnilogos.com
-        "values": ["xoilaczhz.co"],
-    },
-]
-
-
-def event_pattern_json(pattern: dict[str, Any]) -> str:
-    """Serialize an event pattern, refusing one PutRule would reject.
-
-    ``aws events test-event-pattern`` accepts patterns past PutRule's length
-    limit, so only a deploy would otherwise find out.
-
-    :param pattern: The event pattern.
-    :returns: The compact JSON pattern.
-    :rtype: str
-    """
-    max_event_pattern_length = 2048
-    serialized = json.dumps(pattern, separators=(",", ":"))
-    if len(serialized) > max_event_pattern_length:
-        msg = (
-            f"Event pattern is {len(serialized)} characters, over EventBridge's"
-            f" {max_event_pattern_length}"
-        )
-        raise ValueError(msg)
-    return serialized
-
-
-def finding_action(field: tuple[str, ...], match: list[Any]) -> dict[str, Any]:
-    """Match one field of a GuardDuty finding's action.
-
-    :param field: The path to the field below ``detail.service.action``.
-    :param match: The EventBridge match for the field.
-    :returns: A ``detail`` pattern.
-    :rtype: dict[str, Any]
-    """
-    pattern: Any = match
-    for key in reversed(("service", "action", *field)):
-        pattern = {key: pattern}
-    return pattern
-
-
-def finding_namespace(match: list[Any]) -> dict[str, Any]:
-    """Match the Kubernetes namespace of a GuardDuty runtime finding.
-
-    :param match: The EventBridge match for the namespace.
-    :returns: A ``detail`` pattern.
-    :rtype: dict[str, Any]
-    """
-    return {
-        "resource": {
-            "kubernetesDetails": {"kubernetesWorkloadDetails": {"namespace": match}}
-        }
-    }
-
-
-link_checker_finding_types = [
-    finding_type
-    for destination in link_checker_destinations
-    for finding_type in (destination["ec2_type"], destination["runtime_type"])
-]
-if (
-    not link_checker_finding_types
-    or len(set(link_checker_finding_types)) != len(link_checker_finding_types)
-    or not all(destination["values"] for destination in link_checker_destinations)
-):
-    msg = "link_checker_destinations needs one entry per finding type, with values"
-    raise ValueError(msg)
-# A finding without the field that would identify it pages.
-high_severity_except_link_checker = [
-    {"type": [{"anything-but": link_checker_finding_types}]},
-    {
-        "type": [
-            destination["runtime_type"] for destination in link_checker_destinations
-        ],
-        **finding_namespace(
-            [{"exists": False}, {"anything-but": link_checker_namespace}]
-        ),
-    },
-    *(
-        {
-            "type": [destination["ec2_type"], destination["runtime_type"]],
-            **finding_action(
-                destination["field"],
-                [{"exists": False}, {"anything-but": destination["values"]}],
-            ),
-        }
-        for destination in link_checker_destinations
-    ),
-]
-link_checker_findings = [
-    pattern
-    for destination in link_checker_destinations
-    for pattern in (
-        {
-            "type": [destination["ec2_type"]],
-            **finding_action(destination["field"], destination["values"]),
-        },
-        {
-            "type": [destination["runtime_type"]],
-            **finding_namespace([link_checker_namespace]),
-            **finding_action(destination["field"], destination["values"]),
-        },
-    )
-]
 
 guardduty_forwarding_role = iam.Role(
     "monitoring-guardduty-finding-forwarding-role",
@@ -348,59 +218,22 @@ guardduty_finding_as_alarm = json.dumps(
     }
 )
 
-guardduty_page_rule = cloudwatch.EventRule(
-    "monitoring-guardduty-findings-page",
-    name="guardduty-findings-page",
-    description="Page on-call for high-severity and attack GuardDuty findings",
-    event_pattern=event_pattern_json(
-        {
-            **guardduty_finding_pattern,
-            "detail": {
-                "$or": [
-                    *(
-                        {
-                            "severity": [{"numeric": [">=", GUARDDUTY_HIGH_SEVERITY]}],
-                            **pattern,
-                        }
-                        for pattern in high_severity_except_link_checker
-                    ),
-                    {
-                        "type": [
-                            {"prefix": prefix}
-                            for prefix in guardduty_page_type_prefixes
-                        ]
-                    },
-                ]
-            },
-        }
-    ),
-    tags=aws_config.tags,
-)
 guardduty_warning_rule = cloudwatch.EventRule(
     "monitoring-guardduty-findings-warning",
     name="guardduty-findings-warning",
-    description="Notify on GuardDuty findings that need a look but don't page",
-    event_pattern=event_pattern_json(
+    description="Notify on medium and high severity and attack GuardDuty findings",
+    event_pattern=json.dumps(
         {
             **guardduty_finding_pattern,
             "detail": {
                 "$or": [
+                    {"severity": [{"numeric": [">=", GUARDDUTY_MEDIUM_SEVERITY]}]},
                     {
-                        "severity": [
-                            {
-                                "numeric": [
-                                    ">=",
-                                    GUARDDUTY_MEDIUM_SEVERITY,
-                                    "<",
-                                    GUARDDUTY_HIGH_SEVERITY,
-                                ]
-                            }
-                        ],
                         "type": [
-                            {"anything-but": {"prefix": guardduty_page_type_prefixes}}
-                        ],
+                            {"prefix": prefix}
+                            for prefix in guardduty_attack_type_prefixes
+                        ]
                     },
-                    *link_checker_findings,
                 ]
             },
         }
@@ -560,6 +393,27 @@ service_account_token_exchange = {
     "eventName": ["AssumeRoleWithWebIdentity"],
     "userIdentity": {"identityProvider": [{"prefix": eks_oidc_provider_prefix}]},
 }
+
+
+def event_pattern_json(pattern: dict[str, Any]) -> str:
+    """Serialize an event pattern, refusing one PutRule would reject.
+
+    ``aws events test-event-pattern`` accepts patterns past PutRule's length
+    limit, so only a deploy would otherwise find out.
+
+    :param pattern: The event pattern.
+    :returns: The compact JSON pattern.
+    :rtype: str
+    """
+    max_event_pattern_length = 2048
+    serialized = json.dumps(pattern, separators=(",", ":"))
+    if len(serialized) > max_event_pattern_length:
+        msg = (
+            f"Event pattern is {len(serialized)} characters, over EventBridge's"
+            f" {max_event_pattern_length}"
+        )
+        raise ValueError(msg)
+    return serialized
 
 
 def outside_vpc_pattern(*sessions: dict[str, Any]) -> Output[str]:
@@ -756,14 +610,13 @@ for rule_name, rule, input_paths, alarm_template in cloudtrail_page_rules:
         ),
     )
 
-for tier, guardduty_rule, other_rules, topic in (
+for tier, rules, topic in (
     (
         "critical",
-        guardduty_page_rule,
         [rule for _, rule, _, _ in cloudtrail_page_rules],
         critical_notifications_sns_topic,
     ),
-    ("warning", guardduty_warning_rule, [], warning_notifications_sns_topic),
+    ("warning", [guardduty_warning_rule], warning_notifications_sns_topic),
 ):
     # Replaces the topic's default policy, so it restates the account-owner
     # statement SNS creates by default before granting EventBridge publish.
@@ -800,27 +653,24 @@ for tier, guardduty_rule, other_rules, topic in (
                         "Action": "sns:Publish",
                         "Resource": topic.arn,
                         "Condition": {
-                            "ArnEquals": {
-                                "aws:SourceArn": [
-                                    rule.arn for rule in [guardduty_rule, *other_rules]
-                                ]
-                            }
+                            "ArnEquals": {"aws:SourceArn": [rule.arn for rule in rules]}
                         },
                     },
                 ],
             }
         ),
     )
-    cloudwatch.EventTarget(
-        f"monitoring-guardduty-findings-{tier}-target",
-        rule=guardduty_rule.name,
-        target_id=f"{tier}-notifications-topic",
-        arn=topic.arn,
-        input_transformer=cloudwatch.EventTargetInputTransformerArgs(
-            input_paths=guardduty_finding_input_paths,
-            input_template=guardduty_finding_as_alarm,
-        ),
-    )
+
+cloudwatch.EventTarget(
+    "monitoring-guardduty-findings-warning-target",
+    rule=guardduty_warning_rule.name,
+    target_id="warning-notifications-topic",
+    arn=warning_notifications_sns_topic.arn,
+    input_transformer=cloudwatch.EventTargetInputTransformerArgs(
+        input_paths=guardduty_finding_input_paths,
+        input_template=guardduty_finding_as_alarm,
+    ),
+)
 
 ### Fastly Logs shippting to S3
 fastly_logging_bucket_name = monitoring_config.get("fastly_logging_bucket_name")

@@ -138,6 +138,20 @@ CLOUDWATCH_DAGSTER_DB_URGENCY_RULES = [
     },
 ]
 
+# GuardDuty findings, which infrastructure/monitoring shapes into alarms named
+# "GuardDuty <type> <id>". They produce too many false positives to page for.
+# Medium posts them to #devops-warnings without paging; outside business hours
+# they wait until the next business morning.
+CLOUDWATCH_GUARDDUTY_URGENCY_RULES = [
+    {
+        "alertUrgencyId": "fce5c971-6660-4ad9-90eb-e75122055f50",
+        "jsonPath": "$.Message.AlarmName",
+        "kind": "payload",
+        "operator": "contains",
+        "value": "GuardDuty ",
+    },
+]
+
 # Per https://docs.rootly.com/integrations/aws-cloudwatch -- "Rootly uses the
 # alarm ARN as the external identifier for the alert, ensuring that repeated
 # alarm triggers update the same alert and that alerts are resolved when the
@@ -3353,6 +3367,7 @@ alerts_source_cloudwatch_warning = rootly.AlertsSource(
     alert_source_urgency_rules_attributes=[
         *CLOUDWATCH_NON_PROD_URGENCY_RULES,
         *CLOUDWATCH_DAGSTER_DB_URGENCY_RULES,
+        *CLOUDWATCH_GUARDDUTY_URGENCY_RULES,
     ],
     alert_urgency_id="5d357977-9dbe-42ad-b647-5a442cab3d96",
     deduplicate_alerts_by_key=False,
