@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Keycloak image for testing an unreleased ol-keycloakify theme in the local-dev
 # stack. local-dev/scripts/kc-theme-image.sh drives this build; usage is under
 # "Testing a local ol-keycloakify build" in local-dev/README.md. The build

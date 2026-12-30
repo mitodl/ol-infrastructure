@@ -1,6 +1,6 @@
 # Original : https://raw.githubusercontent.com/taylorsilva/dcind/main/Dockerfile
 
-FROM alpine:3
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Install Docker and Docker Compose
 # hadolint ignore=DL3018
