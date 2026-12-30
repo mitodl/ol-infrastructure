@@ -156,7 +156,7 @@ NOTEBOOK_PUBLISHER_VERSION = "2026.12.17.421.1"
 # renovate: datasource=helm depName=k8s-monitoring packageName=k8s-monitoring registryUrl=https://grafana.github.io/helm-charts
 GRAFANA_K8S_MONITORING_CHART_VERSION = "4.6.4"
 # renovate: datasource=helm depName=loki packageName=loki registryUrl=https://grafana.github.io/helm-charts
-LOKI_CHART_VERSION = "7.7.0"
+LOKI_CHART_VERSION = "7.8.0"
 # renovate: datasource=helm depName=mimir-distributed packageName=mimir-distributed registryUrl=https://grafana.github.io/helm-charts
 MIMIR_DISTRIBUTED_CHART_VERSION = "6.2.3"
 # renovate: datasource=docker depName=pdc-agent packageName=grafana/pdc-agent
