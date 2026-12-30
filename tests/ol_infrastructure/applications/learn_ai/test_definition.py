@@ -449,12 +449,19 @@ def test_the_prefixed_group_logs_out_through_learn():
     assert config.oidc_post_logout_redirect_uri == "https://api.learn.mit.test/logout/"
 
 
-def test_deployed_routes_read_oidc_credentials_from_the_mitlearn_vault_client():
-    for config_fn in (definition.direct_oidc_config, definition.prefixed_oidc_config):
-        creds = config_fn(_deployed_bindings()).credentials
+def test_deployed_prefixed_routes_read_the_shared_learn_client():
+    creds = definition.prefixed_oidc_config(_deployed_bindings()).credentials
 
-        assert isinstance(creds, OLApisixOIDCVaultCredentials)
-        assert (creds.path, creds.vaultauth) == ("sso/mitlearn", "learn-ai-auth")
+    assert isinstance(creds, OLApisixOIDCVaultCredentials)
+    assert (creds.path, creds.vaultauth) == ("sso/mitlearn", "learn-ai-auth")
+
+
+def test_deployed_direct_routes_read_learn_ais_own_client():
+    # Not the shared Learn client: this host's session is learn-ai's alone.
+    creds = definition.direct_oidc_config(_deployed_bindings()).credentials
+
+    assert isinstance(creds, OLApisixOIDCVaultCredentials)
+    assert (creds.path, creds.vaultauth) == ("sso/learn-ai", "learn-ai-auth")
 
 
 def test_local_routes_read_oidc_credentials_from_the_bound_secret():

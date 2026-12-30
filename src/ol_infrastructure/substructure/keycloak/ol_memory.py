@@ -5,8 +5,8 @@ audience, normally obtained by standard token exchange (RFC 8693) from that
 learner's session token, requesting the audience scope. The service takes the
 learner from the token's ``sub`` and the app from its ``azp``, so each app needs
 a client whose secret only that app holds. ol-mitlearn-client does not qualify:
-mit-learn, learn-ai, mitxonline, ol-analytics-api and jupyterhub all read its
-secret. mit-learn exchanges through ol-mitlearn-memory-client instead, and the
+mit-learn, learn-ai's /ai/* routes, mitxonline and ol-analytics-api all read
+its secret. mit-learn exchanges through ol-mitlearn-memory-client instead, and the
 session tokens of ol-mitlearn-client name both exchanging clients as audiences.
 Two client-credentials grants sit beside that: the general scope, for memory that
 belongs to no learner, and the admin client, for the forget path on account
@@ -60,8 +60,8 @@ def create_ol_memory_resources(
 
     :param realm_id: The olapps realm.
     :param learn_ai_client: ol-learn-ai-client, named as an audience on the
-        tokens of ol-mitlearn-client, which learn-ai's routes log learners in
-        through.
+        tokens of ol-mitlearn-client, which learn-ai's /ai/* routes on Learn's
+        host log learners in through.
     :param resource_options: Options carrying the Keycloak provider.
     :returns: The scopes app clients attach.
     :rtype: OLMemoryScopes
@@ -125,10 +125,12 @@ def create_ol_memory_resources(
         opts=resource_options,
     )
 
-    # learn-ai's routes log learners in through ol-mitlearn-client, so learn-ai
-    # holds tokens issued to that client. Keycloak lets a client exchange only a
-    # token it is the azp or an audience of, so mit-learn's tokens name learn-ai
-    # too, and learn-ai exchanges as itself.
+    # learn-ai's /ai/* routes on Learn's host log learners in through
+    # ol-mitlearn-client, so learn-ai holds tokens issued to that client there.
+    # Keycloak lets a client exchange only a token it is the azp or an audience
+    # of, so mit-learn's tokens name learn-ai too, and learn-ai exchanges as
+    # itself. learn-ai's own host logs in as ol-learn-ai-client, so its tokens
+    # need no audience: learn-ai is their azp.
     learn_ai_audience_scope = _exchanger_audience_scope(
         "olapps-ol-learn-ai-audience",
         name=LEARN_AI_AUDIENCE_SCOPE_NAME,
@@ -174,8 +176,8 @@ def create_ol_memory_resources(
         exchanger=mitlearn_memory_client,
         resource_options=resource_options,
     )
-    # A sibling of sso/mitlearn, not beneath it: policies granting
-    # sso/mitlearn/* (jupyterhub's) would otherwise read it.
+    # A sibling of sso/mitlearn, not beneath it, so a policy granting
+    # sso/mitlearn/* can't read it.
     vault.generic.Secret(
         "olapps-ol-mitlearn-memory-client-vault-credentials",
         path="secret-operations/sso/mitlearn-memory",
