@@ -225,7 +225,7 @@ LITELLM_VERSION = "1.114.1"
 # prerelease pin (a -rc.N suffix only matches the same suffix), and the same
 # rule keeps it from proposing the -preview.N tags RustFS also publishes.
 # renovate: datasource=docker depName=rustfs packageName=rustfs/rustfs
-RUSTFS_VERSION = "1.0.7"
+RUSTFS_VERSION = "1.1.0"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
 LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
