@@ -104,15 +104,19 @@ guardduty_finding_pattern = {
     "source": ["aws.guardduty"],
     "detail-type": ["GuardDuty Finding"],
 }
-# Page on high severity, and on finding types that mean someone is actively
-# using our credentials or attacking us even when GuardDuty rates them below
-# high (Kali Linux API calls are severity 5).
-guardduty_page_type_prefixes = [
+# Medium and high severity findings notify through the warning topic, and none
+# page: GuardDuty has produced too many false positives to wake someone for. The
+# Rootly stack demotes them to Medium urgency (CLOUDWATCH_GUARDDUTY_URGENCY_RULES
+# there), because an alert from the warning topic is High urgency by default and
+# would still page.
+#
+# These finding types mean someone may be using our credentials or attacking us, so
+# they notify even when GuardDuty rates them low.
+guardduty_attack_type_prefixes = [
     "PenTest:",
     "AttackSequence:",
     "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration",
 ]
-GUARDDUTY_HIGH_SEVERITY = 7
 GUARDDUTY_MEDIUM_SEVERITY = 4
 
 guardduty_forwarding_role = iam.Role(
@@ -195,8 +199,10 @@ guardduty_finding_input_paths = {
 }
 guardduty_finding_as_alarm = json.dumps(
     {
-        # The Rootly CloudWatch sources key alerts on the alarm ARN, which is
-        # the finding's ARN here: one alert per finding, not one per type.
+        # Rootly identifies an alert by its alarm ARN, which is the finding's ARN
+        # here, so findings of the same type stay separate alerts. The warning
+        # source doesn't reliably merge repeats, so an updated finding may open
+        # another alert.
         "AlarmName": "GuardDuty <type> <id>",
         "AlarmArn": "<arn>",
         "AlarmDescription": "<title>",
@@ -214,47 +220,23 @@ guardduty_finding_as_alarm = json.dumps(
     }
 )
 
-guardduty_page_rule = cloudwatch.EventRule(
-    "monitoring-guardduty-findings-page",
-    name="guardduty-findings-page",
-    description="Page on-call for high-severity and attack GuardDuty findings",
+guardduty_warning_rule = cloudwatch.EventRule(
+    "monitoring-guardduty-findings-warning",
+    name="guardduty-findings-warning",
+    description="Notify on medium and high severity and attack GuardDuty findings",
     event_pattern=json.dumps(
         {
             **guardduty_finding_pattern,
             "detail": {
                 "$or": [
-                    {"severity": [{"numeric": [">=", GUARDDUTY_HIGH_SEVERITY]}]},
+                    {"severity": [{"numeric": [">=", GUARDDUTY_MEDIUM_SEVERITY]}]},
                     {
                         "type": [
                             {"prefix": prefix}
-                            for prefix in guardduty_page_type_prefixes
+                            for prefix in guardduty_attack_type_prefixes
                         ]
                     },
                 ]
-            },
-        }
-    ),
-    tags=aws_config.tags,
-)
-guardduty_warning_rule = cloudwatch.EventRule(
-    "monitoring-guardduty-findings-warning",
-    name="guardduty-findings-warning",
-    description="Notify on medium-severity GuardDuty findings that don't page",
-    event_pattern=json.dumps(
-        {
-            **guardduty_finding_pattern,
-            "detail": {
-                "severity": [
-                    {
-                        "numeric": [
-                            ">=",
-                            GUARDDUTY_MEDIUM_SEVERITY,
-                            "<",
-                            GUARDDUTY_HIGH_SEVERITY,
-                        ]
-                    }
-                ],
-                "type": [{"anything-but": {"prefix": guardduty_page_type_prefixes}}],
             },
         }
     ),
@@ -630,14 +612,13 @@ for rule_name, rule, input_paths, alarm_template in cloudtrail_page_rules:
         ),
     )
 
-for tier, guardduty_rule, other_rules, topic in (
+for tier, rules, topic in (
     (
         "critical",
-        guardduty_page_rule,
         [rule for _, rule, _, _ in cloudtrail_page_rules],
         critical_notifications_sns_topic,
     ),
-    ("warning", guardduty_warning_rule, [], warning_notifications_sns_topic),
+    ("warning", [guardduty_warning_rule], warning_notifications_sns_topic),
 ):
     # Replaces the topic's default policy, so it restates the account-owner
     # statement SNS creates by default before granting EventBridge publish.
@@ -674,27 +655,24 @@ for tier, guardduty_rule, other_rules, topic in (
                         "Action": "sns:Publish",
                         "Resource": topic.arn,
                         "Condition": {
-                            "ArnEquals": {
-                                "aws:SourceArn": [
-                                    rule.arn for rule in [guardduty_rule, *other_rules]
-                                ]
-                            }
+                            "ArnEquals": {"aws:SourceArn": [rule.arn for rule in rules]}
                         },
                     },
                 ],
             }
         ),
     )
-    cloudwatch.EventTarget(
-        f"monitoring-guardduty-findings-{tier}-target",
-        rule=guardduty_rule.name,
-        target_id=f"{tier}-notifications-topic",
-        arn=topic.arn,
-        input_transformer=cloudwatch.EventTargetInputTransformerArgs(
-            input_paths=guardduty_finding_input_paths,
-            input_template=guardduty_finding_as_alarm,
-        ),
-    )
+
+cloudwatch.EventTarget(
+    "monitoring-guardduty-findings-warning-target",
+    rule=guardduty_warning_rule.name,
+    target_id="warning-notifications-topic",
+    arn=warning_notifications_sns_topic.arn,
+    input_transformer=cloudwatch.EventTargetInputTransformerArgs(
+        input_paths=guardduty_finding_input_paths,
+        input_template=guardduty_finding_as_alarm,
+    ),
+)
 
 ### Fastly Logs shippting to S3
 fastly_logging_bucket_name = monitoring_config.get("fastly_logging_bucket_name")
