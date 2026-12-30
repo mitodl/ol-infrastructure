@@ -584,6 +584,25 @@ if video_dubbing_enabled:
         "mediaconvert_role_arn": mediaconvert_role_arn,
     }
 
+# Courses are moving from xPRO to MITx Online. An export has no thumbnail images,
+# so copy_video_thumbnails (ol-openedx-course-utilities) reads them from xPRO's
+# bucket. Remove this once the migration is done.
+# https://github.com/mitodl/hq/issues/14215
+xpro_thumbnail_statements = (
+    [
+        {
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": (
+                "arn:aws:s3:::xpro-production-edxapp-storage/media/video-images/*"
+            ),
+        }
+    ]
+    if stack_info.env_prefix == "mitxonline"
+    and stack_info.env_suffix in ("qa", "production")
+    else []
+)
+
 edxapp_policy_document = {
     "Version": IAM_POLICY_VERSION,
     "Statement": [
@@ -636,6 +655,7 @@ edxapp_policy_document = {
             "Resource": "*",
         },
         *edxapp_mediaconvert_statements,
+        *xpro_thumbnail_statements,
     ],
 }
 
