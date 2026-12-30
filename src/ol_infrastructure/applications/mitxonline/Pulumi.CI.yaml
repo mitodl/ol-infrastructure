@@ -35,7 +35,6 @@ config:
     MITOL_HUBSPOT_API_ID_PREFIX: "mitxonline-ci"
     MITOL_PAYMENT_GATEWAY_CYBERSOURCE_REST_API_ENVIRONMENT: "apitest.cybersource.com"
     MITOL_PAYMENT_GATEWAY_CYBERSOURCE_SECURE_ACCEPTANCE_URL: "https://testsecureacceptance.cybersource.com/pay"
-    MITXONLINE_NEW_USER_LOGIN_URL: https://ci.mitxonline.mit.edu/create-profile
     MITX_ONLINE_BASE_URL: "https://ci.mitxonline.mit.edu"
     MITX_ONLINE_ENVIRONMENT: "ci"
     MITX_ONLINE_LOG_LEVEL: "INFO"
