@@ -199,8 +199,10 @@ guardduty_finding_input_paths = {
 }
 guardduty_finding_as_alarm = json.dumps(
     {
-        # The Rootly CloudWatch sources key alerts on the alarm ARN, which is
-        # the finding's ARN here: one alert per finding, not one per type.
+        # Rootly identifies an alert by its alarm ARN, which is the finding's ARN
+        # here, so findings of the same type stay separate alerts. The warning
+        # source doesn't reliably merge repeats, so an updated finding may open
+        # another alert.
         "AlarmName": "GuardDuty <type> <id>",
         "AlarmArn": "<arn>",
         "AlarmDescription": "<title>",
