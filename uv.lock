@@ -3,9 +3,9 @@ revision = 5
 requires-python = ">=3.14, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
 ]
@@ -1596,7 +1596,7 @@ requires-dist = [
     { name = "pulumi-rootly", editable = "sdks/rootly" },
     { name = "pulumi-tls", specifier = ">=5.0.0,<6" },
     { name = "pulumi-vault", specifier = ">=7,<8" },
-    { name = "pulumiverse-grafana", specifier = ">=2.0.0,<3" },
+    { name = "pulumiverse-grafana", specifier = ">=3.2,<4" },
     { name = "pulumiverse-heroku", specifier = ">=1.0.3,<2" },
     { name = "pulumiverse-sentry", specifier = "==0.0.9" },
     { name = "pydantic", specifier = ">=2,<3" },
@@ -2225,16 +2225,16 @@ wheels = [
 
 [[package]]
 name = "pulumiverse-grafana"
-version = "2.47.1"
+version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pulumi" },
     { name = "semver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/1d/1eaf286eae955355d87130867927aa5c3e2f6a21062c7978f4374593796e/pulumiverse_grafana-2.47.1.tar.gz", hash = "sha256:307d99ac068e0db26d926a9e21b9c8177b66ba8b58be870c62aa6ff19e43e0ee", size = 658682, upload-time = "2026-12-08T19:40:51.503Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/3c/1c10cea8ed4163caf8b44d10eb7d93119c84c2999b0881508bd55be52a71/pulumiverse_grafana-3.2.0.tar.gz", hash = "sha256:e75121cd4fab05115d2f40e4b07f220e847138c86e1430106bafa311c42456dd", size = 629682, upload-time = "2026-12-17T07:23:39.854Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/9a/1f2d301a996cc401873f998a4ee3d7326155b7d54efd10ca444500b91013/pulumiverse_grafana-2.47.1-py3-none-any.whl", hash = "sha256:45a3b8810ffd73c48bfdc21998d58a1c2a189b3b668c3a6c60745baf24d3a5cb", size = 931598, upload-time = "2026-12-08T19:40:50.092Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/60/48fbe3c0c8c2b3c2b331eab4a05e8ed4a71d38dd845be3d781fb1c00379f/pulumiverse_grafana-3.2.0-py3-none-any.whl", hash = "sha256:5c87d2714e261b8f65075f0c80ff7341d846edb55050133df73943b8453df4c0", size = 894401, upload-time = "2026-12-17T07:23:37.955Z" },
 ]
 
 [[package]]
