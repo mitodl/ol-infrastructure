@@ -56,8 +56,8 @@ config:
   - ["ol_openedx_chat.contact_us_enabled", "--create", "--everyone"]
   edxapp:canvas_base_url: https://canvas.mit.edu
   edxapp:use_extracted_html_block: "false"
-  edxapp:appzi_url: "https://w.appzi.io/w.js?token=Q2pSI"
   edxapp:business_unit: mitxonline
+  edxapp:contact_us_support_api_url: "https://api.learn.mit.edu/ai/http/support_agent/"
   edxapp:db_password:
     secure: v1:Za4LI6RKfAW7jLJh:hlthF86wmGH6VSiBHgehE8mY11hDfOUK/uYZADbodhCVuS8RSXoCoHtrRrBDNMXunQmHLABw4SM=
   edxapp:db_use_blue_green: "true"

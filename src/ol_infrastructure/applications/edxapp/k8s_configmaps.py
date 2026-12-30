@@ -617,6 +617,11 @@ def _build_interpolated_config_dict(
             "mitLearnBaseUrl": f"https://{edxapp_config.require('mit_learn_domain')}",
             "marketingSiteBaseUrl": f"https://{marketing_domain}",
         }
+        # Chat endpoint for the Site Project's AskTIM Support launcher, which does
+        # not render without it.
+        config["FRONTEND_SITE_CONFIG"]["commonAppConfig"]["mitolSupport"] = {
+            "apiUrl": edxapp_config.get("contact_us_support_api_url") or "",
+        }
 
     return config
 
@@ -1013,7 +1018,9 @@ def create_k8s_configmaps(  # noqa: PLR0915
     # LMS interpolated configuration
     lms_interpolated_config_name = "82-lms-interpolated-config-yaml"
     lms_interpolated_config = {
-        "APPZI_URL": edxapp_config.get("appzi_url", ""),
+        "CONTACT_US_SUPPORT_API_URL": edxapp_config.get(
+            "contact_us_support_api_url", ""
+        ),
         "SITE_NAME": edxapp_config.require_object("domains")["lms"],
         "SESSION_COOKIE_NAME": f"{env_name}-edx-lms-sessionid",
         "MIT_LEARN_SUPPORT_SITE_LINK": "https://support.learn.mit.edu/",

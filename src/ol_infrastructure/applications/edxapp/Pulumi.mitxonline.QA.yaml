@@ -60,6 +60,7 @@ config:
   edxapp:canvas_base_url: https://mit.test.instructure.com
   edxapp:use_extracted_html_block: "false"
   edxapp:business_unit: mitxonline
+  edxapp:contact_us_support_api_url: "https://api.rc.learn.mit.edu/ai/http/support_agent/"
   edxapp:db_password:
     secure: v1:xHUw5WC3aN02zuAj:0BozwDxrtF0OA7wkYuv4R4CCnSHYdgXt+vi6/3eP9zwJgHgQO20+8sQfg7rXPC9SIUobEA==
   edxapp:dns_zone: learn
