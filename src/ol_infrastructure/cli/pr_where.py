@@ -1,10 +1,8 @@
-#!/usr/bin/env python3
 """Show which deployment pipeline stages a GitHub PR has reached.
 
-Run it from an ol-infrastructure checkout with ``uv run python
-scripts/where-is-my-pr <PR URL>``. Started any other way (a Python without the repo's packages, an
-older Python, or a copy outside the checkout), it says how to fix that instead
-of failing on an import.
+Run it as ``ol pr where <PR URL>``, or from this checkout as ``uv run python -m
+ol_infrastructure.cli.pr_where <PR URL>``. ``--json`` prints the result as one JSON
+object on stdout and moves the readable report to stderr.
 
 Maps a PR's GitHub repo to its ol-infrastructure Concourse pipeline via the
 canonical app registry (``bridge.settings.apps``), then checks git ancestry
@@ -66,107 +64,41 @@ is pipeline evidence, not proof a particular key was written to Vault. No SOPS
 decryption or Vault read-back is performed.
 """
 
-# Everything up to the environment check below has to run on old Pythons
-# (e.g. 3.8), so it can explain the problem instead of failing first.
 from __future__ import annotations
 
 import json
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from contextlib import redirect_stdout
+from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Annotated, Any, NoReturn
 from urllib.parse import quote, urlencode
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-# Keep in step with requires-python in pyproject.toml.
-MIN_PYTHON = (3, 14)
-UV_INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/"
+import cyclopts
 
-
-def _environment_fix(
-    *, in_checkout: bool, in_repo_venv: bool, have_uv: bool
-) -> list[str]:
-    """List the steps to run this script in the ol-infrastructure uv environment."""
-    repo = (
-        shlex.quote(str(REPO_ROOT)) if in_checkout else "<your ol-infrastructure clone>"
-    )
-    args = " ".join(shlex.quote(arg) for arg in sys.argv[1:]) or "<PR URL>"
-    steps = [] if have_uv else [f"Install uv: {UV_INSTALL_URL}"]
-    if not in_checkout:
-        steps.append(
-            "This copy isn't inside an ol-infrastructure checkout, which it "
-            "needs for the app registry. Clone it if you haven't: "
-            "git clone https://github.com/mitodl/ol-infrastructure.git"
-        )
-    if in_repo_venv:
-        steps.append(f"Update the environment: cd {repo} && uv sync")
-    else:
-        steps.append(f"Set up the environment (once): cd {repo} && uv sync")
-    steps.append(
-        f"Run the script through uv: cd {repo} && "
-        f"uv run python scripts/where-is-my-pr {args}"
-    )
-    return steps
-
-
-def _wrong_environment(problem: str) -> NoReturn:
-    """Stop before the third-party imports, explaining how to run under uv."""
-    in_checkout = (REPO_ROOT / "src" / "bridge").is_dir()
-    venv = (REPO_ROOT / ".venv").resolve()
-    in_repo_venv = in_checkout and Path(sys.prefix).resolve() == venv
-    print(
-        f"where-is-my-pr has to run in the ol-infrastructure Python "
-        f"environment, but {problem}.",
-        file=sys.stderr,
-    )
-    if in_repo_venv:
-        print("That environment looks out of date.", file=sys.stderr)
-    print("To fix this:", file=sys.stderr)
-    steps = _environment_fix(
-        in_checkout=in_checkout,
-        in_repo_venv=in_repo_venv,
-        have_uv=bool(shutil.which("uv")),
-    )
-    for number, step in enumerate(steps, start=1):
-        print(f"  {number}. {step}", file=sys.stderr)
-    sys.exit(1)
-
-
-if sys.version_info < MIN_PYTHON:
-    _wrong_environment(
-        f"it was started with Python {platform.python_version()} "
-        f"({sys.executable}), and it needs {'.'.join(map(str, MIN_PYTHON))} or "
-        "newer"
-    )
-
-sys.path.insert(0, str(REPO_ROOT / "src"))
-try:
-    from functools import cache  # Python 3.9+
-
-    import cyclopts
-
-    from bridge.settings.apps import APPS, github_repo, repo_main_branch
-    from ol_concourse.pipelines.constants import PULUMI_WATCHED_PATHS
-    from ol_concourse.pipelines.secrets_map import (
-        DEPLOY_CREDENTIAL_SECRETS,
-        PROJECT_SECRETS,
-        SECRETS_ROOT,
-    )
-except ModuleNotFoundError as error:
-    missing = f"the '{error.name}' package" if error.name else "a required package"
-    _wrong_environment(f"{sys.executable} can't import {missing}")
+from bridge.settings.apps import APPS, github_repo, release_kind, repo_main_branch
+from ol_concourse.pipelines.constants import PULUMI_WATCHED_PATHS
+from ol_concourse.pipelines.secrets_map import (
+    DEPLOY_CREDENTIAL_SECRETS,
+    PROJECT_SECRETS,
+    SECRETS_ROOT,
+)
 
 app = cyclopts.App(
     help="Show which ol-infrastructure deployment pipeline stages a GitHub PR has reached."
 )
+
+# The exit code `ol` commands use when they couldn't run, as opposed to 1 for a
+# check that ran and found a problem.
+USAGE_ERROR = 2
 
 CONCOURSE_URL = "https://cicd.odl.mit.edu"
 CONCOURSE_TEAM = "infrastructure"
@@ -201,11 +133,7 @@ class SecretsRoute:
 
     def job_url(self, job: str, build: str | None = None) -> str:
         """Return a link, including the pipeline instance selector when present."""
-        tail = f"/jobs/{quote(job, safe='')}"
-        if build is not None:
-            tail += f"/builds/{quote(build, safe='')}"
-        path = _pipeline_path(self.pipeline, tail)
-        return f"{CONCOURSE_URL}{path}{self.instance_query}"
+        return _job_url(self.pipeline, job, build, self.instance_query)
 
 
 SECRETS_ENV_RE = re.compile(r"[.-](ci|qa|production)\.(yaml|yml|json|env)$")
@@ -468,6 +396,87 @@ def _diagnose_fly_access() -> FlyAccess:
     return _no_role_access(user)
 
 
+@dataclass
+class Stage:
+    """Whether one stage has the PR. ``reached`` is None when that is unknown."""
+
+    stage: str
+    reached: bool | None
+    detail: str
+    # The build that was checked, or the job when no build could be. None when no
+    # known Concourse job stands for the stage (a GitHub release or deployment, or
+    # an app that releases by tag).
+    url: str | None = None
+
+
+@dataclass
+class Target:
+    """A deployment the PR feeds, and how far it got there."""
+
+    name: str
+    pipeline: str
+    url: str
+    # The PR's files that feed this deployment, where they were matched one by one.
+    paths: list[str] = field(default_factory=list)
+    stages: list[Stage] = field(default_factory=list)
+    unknowns: list[str] = field(default_factory=list)
+    # A preview applies nothing, so only a deploy job's stage says the PR is live.
+    gated_on_preview: bool = False
+
+
+@dataclass
+class Report:
+    """What ``--json`` prints: the same findings as the readable report."""
+
+    targets: list[Target] = field(default_factory=list)
+    # Anything that couldn't be checked, so a gap doesn't read as "not deployed".
+    unknowns: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    unmapped_files: list[str] = field(default_factory=list)
+
+    def clear(self) -> None:
+        """Forget the previous PR."""
+        for findings in vars(self).values():
+            findings.clear()
+
+
+_report = Report()
+
+
+def _add_target(
+    name: str, pipeline: str, url: str, heading: str, paths: list[str] | None = None
+) -> Target:
+    print(f"\n=== {heading} ===")
+    target = Target(name, pipeline, url, paths or [])
+    _report.targets.append(target)
+    return target
+
+
+def _add_stage(
+    label: str, reached: bool | None, detail: str, url: str | None = None
+) -> None:
+    """Report a stage of the target added last."""
+    print(_format_stage(label, reached, detail))
+    _record_stage(label, reached, detail, url)
+
+
+def _record_stage(
+    label: str, reached: bool | None, detail: str, url: str | None = None
+) -> None:
+    _report.targets[-1].stages.append(Stage(label, reached, detail, url))
+
+
+def _add_unknown(text: str, target: Target | None = None) -> None:
+    """Report a gap in one target's checks, or in the whole run's."""
+    print(f"    ?  {text}")
+    (target or _report).unknowns.append(text)
+
+
+def _add_note(text: str) -> None:
+    print(f"\n{text}")
+    _report.notes.append(text)
+
+
 @cache
 def _fly_access() -> FlyAccess:
     """Diagnose Concourse access once per run."""
@@ -518,6 +527,27 @@ def _fly_curl(path: str) -> Any | None:
 def _pipeline_path(pipeline: str, tail: str = "") -> str:
     """Construct a Concourse pipeline path shared by API and UI URLs."""
     return f"/teams/{CONCOURSE_TEAM}/pipelines/{quote(pipeline, safe='')}{tail}"
+
+
+def _job_url(
+    pipeline: str, job: str, build: str | None = None, instance_query: str = ""
+) -> str:
+    """Link to a job, or to one of its builds."""
+    tail = f"/jobs/{quote(job, safe='')}"
+    if build is not None:
+        tail += f"/builds/{quote(build, safe='')}"
+    return f"{CONCOURSE_URL}{_pipeline_path(pipeline, tail)}{instance_query}"
+
+
+def _app_job_url(app_name: str, job: str, build: str | None = None) -> str | None:
+    """Link to an app pipeline's job, unless the app releases by tag.
+
+    Those pipelines name their jobs differently (``release_job_names``), so the
+    jobs this module looks for don't exist there.
+    """
+    if release_kind(app_name) == "tag":
+        return None
+    return _job_url(f"{app_name}-pipeline", job, build)
 
 
 def _latest_successful_build(
@@ -702,11 +732,12 @@ def _report_ol_infra_app(pr: PullRequest, app_name: str) -> None:
     fallback beyond "is it merged to main", which is checked once already.
     """
     pipeline = f"{app_name}-pipeline"
-    print(f"\n=== {app_name} ({pipeline}) ===")
-    print(f"    {CONCOURSE_URL}/teams/{CONCOURSE_TEAM}/pipelines/{pipeline}")
+    url = f"{CONCOURSE_URL}{_pipeline_path(pipeline)}"
+    target = _add_target(app_name, pipeline, url, f"{app_name} ({pipeline})")
+    print(f"    {url}")
 
     if not _fly_ready():
-        _print_fly_login_hint("verify live builds")
+        _print_fly_login_hint("verify live builds", target)
         return
 
     resource = f"ol-infra-{app_name}"
@@ -717,14 +748,18 @@ def _report_ol_infra_app(pr: PullRequest, app_name: str) -> None:
     ):
         live = _live_stage(pr, pipeline, job, [resource])
         if live is None:
-            print(f"    ?  {label:<12} no successful build found for {job}")
-            continue
-        print(
-            _format_stage(
+            _add_stage(
                 label,
-                live.reached,
-                f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
+                None,
+                f"no successful build found for {job}",
+                _app_job_url(app_name, job),
             )
+            continue
+        _add_stage(
+            label,
+            live.reached,
+            f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
+            _app_job_url(app_name, job, live.build_name),
         )
 
 
@@ -938,9 +973,9 @@ def _pulumi_routes() -> tuple[list[SecretsRoute], list[str]]:
     return _discover_pulumi_routes()
 
 
-def _print_fly_login_hint(action: str) -> None:
+def _print_fly_login_hint(action: str, target: Target | None = None) -> None:
     summary = _fly_access().summary or f"no access to Concourse '{CONCOURSE_TEAM}'"
-    print(f"    ?  Can't {action}: {summary}.")
+    _add_unknown(f"Can't {action}: {summary}.", target)
     print("       See 'Concourse access' above for how to fix this.")
 
 
@@ -982,7 +1017,14 @@ def _report_pulumi_deploy(
     pr: PullRequest, route: SecretsRoute, heading: str, paths: list[str]
 ) -> None:
     """Report one discovered Pulumi deploy once, even when several files feed it."""
-    print(f"\n=== {heading}: {route.project} {route.stack} ({route.pipeline}) ===")
+    name = f"{route.project} {route.stack}"
+    target = _add_target(
+        name,
+        route.pipeline,
+        f"{CONCOURSE_URL}{_pipeline_path(route.pipeline)}{route.instance_query}",
+        f"{heading}: {name} ({route.pipeline})",
+        paths,
+    )
     for path in paths:
         print(f"    {path}")
     print(f"    -> Pulumi {PULUMI_ROOT}/{route.project} (stack {route.stack})")
@@ -991,6 +1033,7 @@ def _report_pulumi_deploy(
         print(f"    Preview: {route.job_url(preview)}")
         _report_route_job(pr, route, preview, "Preview", inputs)
     if route.previews:
+        target.gated_on_preview = True
         print(
             "    Deploy is gated on preview; check its approval inputs. Preview does not apply changes."
         )
@@ -1003,18 +1046,18 @@ def _report_route_job(
 ) -> None:
     live = _live_stage(pr, route.pipeline, job, inputs, route.instance_query)
     if live is None:
-        print(
-            f"    ?  Could not verify a successful {label.lower()} build/input (API unavailable or no usable build in the last 10)."
-        )
+        detail = f"Could not verify a successful {label.lower()} build/input (API unavailable or no usable build in the last 10)."
+        print(f"    ?  {detail}")
+        _record_stage(label, None, detail, route.job_url(job))
         return
-    print(
-        _format_stage(
-            label,
-            live.reached,
-            f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
-        )
+    build_url = route.job_url(job, live.build_name)
+    _add_stage(
+        label,
+        live.reached,
+        f"build #{live.build_name} used ol-infra {live.deployed_commit[:8]}",
+        build_url,
     )
-    print(f"    Build: {route.job_url(job, live.build_name)}")
+    print(f"    Build: {build_url}")
 
 
 def _report_sops_secrets(pr: PullRequest, paths: list[str]) -> None:
@@ -1022,14 +1065,16 @@ def _report_sops_secrets(pr: PullRequest, paths: list[str]) -> None:
     print(
         "\nSOPS routing uses PROJECT_SECRETS candidate consumers (directory-level watches)."
     )
-    print(
-        "Successful deploy ancestry is pipeline evidence, not proof a key was written to Vault."
-    )
+    caveat = "Successful deploy ancestry is pipeline evidence, not proof a key was written to Vault."
+    print(caveat)
+    _report.notes.append(caveat)
     consumers = {path: _secret_projects(path) for path in paths}
     for path, projects in consumers.items():
         print(f"    {path}")
         if projects:
-            print(f"      Candidate projects: {', '.join(sorted(projects))}")
+            candidates = ", ".join(sorted(projects))
+            print(f"      Candidate projects: {candidates}")
+            _report.notes.append(f"{path}: candidate projects {candidates}")
         else:
             relative = path.removeprefix(f"{SECRETS_ROOT}/")
             credential_only = any(
@@ -1038,10 +1083,14 @@ def _report_sops_secrets(pr: PullRequest, paths: list[str]) -> None:
             )
             if credential_only:
                 print("      Provider credentials only; no content deploy expected.")
+                _report.notes.append(
+                    f"{path}: provider credentials only, no content deploy expected"
+                )
             else:
                 print(
                     "      ?  No registered Pulumi consumer; deployment route unknown."
                 )
+                _report.unknowns.append(f"{path}: no registered Pulumi consumer")
     if not any(consumers.values()):
         return
     if not _fly_ready():
@@ -1049,13 +1098,13 @@ def _report_sops_secrets(pr: PullRequest, paths: list[str]) -> None:
         return
     routes, failures = _pulumi_routes()
     for failure in failures:
-        print(f"    ?  Could not inspect {failure}; discovery is incomplete.")
+        _add_unknown(f"Could not inspect {failure}; discovery is incomplete.")
     grouped: dict[SecretsRoute, list[str]] = {}
     for path, projects in consumers.items():
         matches = _routes_for_secret(path, routes)
         for project in sorted(projects - {r.project for r in matches}):
-            print(
-                f"    ?  {path}: no matching deploy discovered for {project} in this file's scope."
+            _add_unknown(
+                f"{path}: no matching deploy discovered for {project} in this file's scope."
             )
         for route in set(matches):
             grouped.setdefault(route, []).append(path)
@@ -1065,8 +1114,8 @@ def _report_sops_secrets(pr: PullRequest, paths: list[str]) -> None:
 
 def _report_pulumi_projects(pr: PullRequest, projects: dict[str, list[str]]) -> None:
     """Trace Pulumi code changes for projects that aren't in the app registry."""
-    print(
-        "\nPulumi projects changed outside the app registry: "
+    _add_note(
+        "Pulumi projects changed outside the app registry: "
         f"{', '.join(sorted(projects))}"
     )
     if not _fly_ready():
@@ -1074,13 +1123,14 @@ def _report_pulumi_projects(pr: PullRequest, projects: dict[str, list[str]]) -> 
         return
     routes, failures = _pulumi_routes()
     for failure in failures:
-        print(f"    ?  Could not inspect {failure}; discovery is incomplete.")
+        _add_unknown(f"Could not inspect {failure}; discovery is incomplete.")
     for project, paths in sorted(projects.items()):
         matches = sorted((r for r in routes if r.project == project), key=_route_order)
         if not matches:
-            print(f"    ?  {project}: no Concourse deploy job discovered.")
+            _add_unknown(f"{project}: no Concourse deploy job discovered.")
             for path in paths:
                 print(f"        {path}")
+            _report.unmapped_files.extend(paths)
         for route in matches:
             _report_pulumi_deploy(pr, route, "Pulumi project", paths)
 
@@ -1094,10 +1144,10 @@ def _report_ol_infrastructure_pr(pr: PullRequest) -> None:
     impacted = direct | (set(APPS) if shared_hit else set())
 
     if direct:
-        print(f"\nDirectly modified app dirs: {', '.join(sorted(direct))}")
+        _add_note(f"Directly modified app dirs: {', '.join(sorted(direct))}")
     if shared_hit:
-        print(
-            "\nShared infrastructure code changed (one of "
+        _add_note(
+            "Shared infrastructure code changed (one of "
             f"{', '.join(PULUMI_WATCHED_PATHS)}) -- every app pipeline's "
             "ol-infra-{app} resource picks this up."
         )
@@ -1107,12 +1157,13 @@ def _report_ol_infrastructure_pr(pr: PullRequest) -> None:
         _report_pulumi_projects(pr, projects)
 
     if not impacted and not secret_paths and not projects:
-        print("\nNo changed files map to a known deployment pipeline.")
+        _add_note("No changed files map to a known deployment pipeline.")
 
     for app_name in sorted(impacted):
         _report_ol_infra_app(pr, app_name)
 
     if other:
+        _report.unmapped_files.extend(other)
         print("\nOther changed files (no known deployment pipeline mapping):")
         for path in other:
             print(f"    {path}")
@@ -1128,14 +1179,15 @@ def _format_stage(label: str, reached: bool | None, detail: str) -> str:
 
 def _report_app(pr: PullRequest, app_name: str) -> None:
     pipeline = f"{app_name}-pipeline"
-    print(f"\n=== {app_name} ({pipeline}) ===")
-    print(f"    {CONCOURSE_URL}/teams/{CONCOURSE_TEAM}/pipelines/{pipeline}")
+    url = f"{CONCOURSE_URL}{_pipeline_path(pipeline)}"
+    _add_target(app_name, pipeline, url, f"{app_name} ({pipeline})")
+    print(f"    {url}")
 
     stages = (
         (
             "CI",
             repo_main_branch(app_name),
-            f"build-{app_name}-image-from-main",
+            f"build-{app_name}-image-from-{repo_main_branch(app_name)}",
             [
                 f"{app_name}-{repo_main_branch(app_name)}",
             ],
@@ -1165,28 +1217,29 @@ def _report_app(pr: PullRequest, app_name: str) -> None:
             else None
         )
         if live is not None:
-            print(
-                _format_stage(
-                    label,
-                    live.reached,
-                    f"build #{live.build_name} deployed {live.deployed_commit[:8]}",
-                )
+            _add_stage(
+                label,
+                live.reached,
+                f"build #{live.build_name} deployed {live.deployed_commit[:8]}",
+                _app_job_url(app_name, job, live.build_name),
             )
             continue
         reached = _is_ancestor(_compare_status(pr.owner, pr.repo, pr.commit, branch))
-        if reached is None:
-            print(f"    ?  {label:<12} branch {branch!r} not used by this pipeline")
-        else:
-            print(_format_stage(label, reached, branch))
+        detail = (
+            f"branch {branch!r} not used by this pipeline"
+            if reached is None
+            else branch
+        )
+        _add_stage(label, reached, detail, _app_job_url(app_name, job))
 
     for deployment in sorted(
         _matching_deployments(pr.owner, pr.repo, pr.commit),
         key=lambda d: d["created_at"],
     ):
-        print(
-            f"    \u2713  {deployment['environment']:<12} "
-            f"deployment {deployment['ref']} @ {deployment['created_at']}"
-        )
+        environment = deployment["environment"]
+        detail = f"deployment {deployment['ref']} @ {deployment['created_at']}"
+        print(f"    \u2713  {environment:<12} {detail}")
+        _record_stage(environment, True, detail)
 
 
 # Hops from a deploy build back to the build that fetched the PR's repo
@@ -1388,37 +1441,49 @@ def _report_upstream_stage(
     build = _latest_successful_build(
         source.pipeline.name, job, source.pipeline.instance_query
     )
+    query = source.pipeline.instance_query
     if build is None:
-        print(f"    ?  {label:<12} no successful {job} build found")
+        _add_stage(
+            label,
+            None,
+            f"no successful {job} build found",
+            _job_url(source.pipeline.name, job, instance_query=query),
+        )
         return
-    build_path = f"/jobs/{quote(job, safe='')}/builds/{quote(build['name'], safe='')}"
-    build_url = f"       {CONCOURSE_URL}{source.url(build_path)}"
+    build_url = _job_url(source.pipeline.name, job, build["name"], query)
     version = _traced_version(source, build["id"], job)
     resolved = _version_commit(source, version) if version else None
     if resolved is None:
-        print(
-            f"    ?  {label:<12} could not trace {job} #{build['name']} "
-            f"to a {source.resource} version"
+        _add_stage(
+            label,
+            None,
+            f"could not trace {job} #{build['name']} to a {source.resource} version",
+            build_url,
         )
-        print(build_url)
+        print(f"       {build_url}")
         return
     commit, description = resolved
     reached = _is_ancestor(_compare_status(pr.owner, pr.repo, pr.commit, commit))
-    print(
-        _format_stage(
-            label, reached, f"{job} #{build['name']} used {pr.repo} {description}"
-        )
+    _add_stage(
+        label,
+        reached,
+        f"{job} #{build['name']} used {pr.repo} {description}",
+        build_url,
     )
-    print(build_url)
+    print(f"       {build_url}")
 
 
 def _report_upstream_source(pr: PullRequest, source: UpstreamSource) -> None:
     """Report a pipeline that consumes the PR's repo as an upstream input."""
     pipeline = source.pipeline
-    print(
-        f"\n=== {pipeline.name} ({source.resource_type} resource {source.resource}) ==="
+    url = f"{CONCOURSE_URL}{source.url()}"
+    target = _add_target(
+        f"{pr.owner}/{pr.repo}",
+        pipeline.name,
+        url,
+        f"{pipeline.name} ({source.resource_type} resource {source.resource})",
     )
-    print(f"    {CONCOURSE_URL}{source.url()}")
+    print(f"    {url}")
 
     if source.resource_type == "github-release":
         latest = _fly_curl(
@@ -1430,13 +1495,13 @@ def _report_upstream_source(pr: PullRequest, source: UpstreamSource) -> None:
             else None
         )
         if resolved is None:
-            print(f"    ?  {'Release':<12} could not resolve the latest release")
+            _add_stage("Release", None, "could not resolve the latest release")
         else:
             commit, description = resolved
             reached = _is_ancestor(
                 _compare_status(pr.owner, pr.repo, pr.commit, commit)
             )
-            print(_format_stage("Release", reached, f"latest is {description}"))
+            _add_stage("Release", reached, f"latest is {description}")
 
     routes = sorted(
         (
@@ -1450,13 +1515,14 @@ def _report_upstream_source(pr: PullRequest, source: UpstreamSource) -> None:
     )
     deploy_jobs = {r.job for r in routes}
     previews = {p for r in routes for p in r.previews}
+    target.gated_on_preview = bool(previews)
     for job in sorted(source.direct - deploy_jobs - previews):
         _report_upstream_stage(pr, source, "Build", job)
     for route in routes:
         label = route.stack.rpartition(".")[2] or route.stack
         _report_upstream_stage(pr, source, label, route.job)
     if not routes:
-        print("    ?  No Pulumi deploy job consumes this resource.")
+        _add_unknown("No Pulumi deploy job consumes this resource.", target)
 
 
 def _report_upstream_pipelines(pr: PullRequest) -> bool:
@@ -1466,7 +1532,7 @@ def _report_upstream_pipelines(pr: PullRequest) -> bool:
     """
     configs, failures = _pipeline_configs()
     for failure in failures:
-        print(f"    ?  Could not inspect {failure}; discovery is incomplete.")
+        _add_unknown(f"Could not inspect {failure}; discovery is incomplete.")
     sources = [
         source
         for found in sorted(configs, key=lambda c: (c.name, c.instance_query))
@@ -1483,7 +1549,7 @@ def _fail(summary: str, fix: tuple[str, ...]) -> NoReturn:
     print("To fix this:", file=sys.stderr)
     for number, step in enumerate(fix, start=1):
         print(f"  {number}. {step}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(USAGE_ERROR)
 
 
 def _fetch_pr_or_explain(url: str) -> PullRequest:
@@ -1523,16 +1589,8 @@ def _fetch_pr_or_explain(url: str) -> PullRequest:
         )
 
 
-@app.default
-def where_is_my_pr(pr_url: str) -> None:
-    """Show which ol-infrastructure deployment pipeline stages a GitHub PR has reached.
-
-    Parameters
-    ----------
-    pr_url:
-        A GitHub pull request URL, e.g. https://github.com/mitodl/mitxonline/pull/3801
-    """
-    pr = _fetch_pr_or_explain(pr_url)
+def _trace(pr: PullRequest) -> None:
+    """Print the readable report for a PR, recording the findings as it goes."""
     print(f"PR #{pr.number} - {pr.owner}/{pr.repo}: {pr.title}")
     if pr.merged:
         print(f"Merged {pr.merged_at} (commit {pr.commit[:8]})")
@@ -1556,14 +1614,55 @@ def where_is_my_pr(pr_url: str) -> None:
         if _report_upstream_pipelines(pr):
             return
         known = ", ".join(f"{name} ({github_repo(name)})" for name in sorted(APPS))
-        print(
-            f"\nNo known deployment pipeline maps to {pr.owner}/{pr.repo}.\n"
-            f"Known app repos: {known}"
-        )
+        _add_note(f"No known deployment pipeline maps to {pr.owner}/{pr.repo}.")
+        print(f"Known app repos: {known}")
         return
 
     for app_name in matching:
         _report_app(pr, app_name)
+
+
+@app.default
+def pr_where(
+    pr_url: str,
+    *,
+    json_output: Annotated[bool, cyclopts.Parameter("--json", negative=())] = False,
+) -> None:
+    """Show which ol-infrastructure deployment pipeline stages a GitHub PR has reached.
+
+    Parameters
+    ----------
+    pr_url:
+        A GitHub pull request URL, e.g. https://github.com/mitodl/mitxonline/pull/3801
+    json_output:
+        Print one JSON object on stdout, and the readable report on stderr.
+    """
+    pr = _fetch_pr_or_explain(pr_url)
+    _report.clear()
+    try:
+        with redirect_stdout(sys.stderr if json_output else sys.stdout):
+            _trace(pr)
+    except (GhNotFoundError, RuntimeError) as error:
+        _fail(
+            f"a GitHub request failed partway through ({error})",
+            ("Try again. If it keeps failing, check: gh auth status",),
+        )
+    if not json_output:
+        return
+    access = _fly_access()
+    print(
+        json.dumps(
+            {
+                "pr": asdict(pr),
+                "concourse": {
+                    "available": access.ok,
+                    "problem": access.summary or None,
+                },
+                **asdict(_report),
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

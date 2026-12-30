@@ -1,11 +1,10 @@
 """Regression tests for registry-driven, read-only SOPS deployment tracing."""
 
-import importlib.util
+import importlib
 import json
-import subprocess
 import sys
+import tomllib
 from dataclasses import replace
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -13,17 +12,16 @@ from unittest.mock import Mock
 
 import pytest
 
+from bridge.settings.apps import APPS, release_kind
+from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import build_app_pipeline
+
 
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Load the extensionless script without invoking its CLI or external tools."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "where-is-my-pr"
-    loader = SourceFileLoader("where_is_my_pr", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, loader.name, module)
-    loader.exec_module(module)
+    """Import a fresh copy, so cached and recorded results don't leak between tests."""
+    name = "ol_infrastructure.cli.pr_where"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
     monkeypatch.setattr(
         module, "_gh_json", Mock(side_effect=AssertionError("GitHub call"))
     )
@@ -582,6 +580,8 @@ def test_mixed_pr_keeps_existing_reports(
     monkeypatch.setattr(script, "_report_ol_infra_app", app_report)
     script._report_ol_infrastructure_pr(pr)
     app_report.assert_called_once_with(pr, "mitxonline")
+    assert script._report.unmapped_files == ["README.md"]
+    assert "Directly modified app dirs: mitxonline" in script._report.notes
     output = capsys.readouterr().out
     assert "applications/concourse/" in output
     assert (
@@ -887,6 +887,18 @@ def test_trace_deploy_back_to_release(
     assert "✓  QA           reached (apply-qa #12 used theme v1 @ bbbbbbbb)" in output
     assert "/jobs/apply-qa/builds/12?vars.x=%221%22" in output
     compare.assert_called_with("mitodl", "theme", "a" * 40, "b" * 40)
+    (target,) = script._report.targets
+    assert [(s.stage, s.reached) for s in target.stages] == [
+        ("Release", True),
+        ("Build", None),
+        ("QA", True),
+    ]
+    assert target.stages[2].url.endswith("/builds/12?vars.x=%221%22")
+    assert target.gated_on_preview
+
+    monkeypatch.setattr(script, "_latest_successful_build", Mock(return_value=None))
+    script._report_upstream_stage(upstream_pr, source, "QA", "apply-qa")
+    assert target.stages[-1].url.endswith("/jobs/apply-qa?vars.x=%221%22")
 
 
 def test_moving_tag_without_recorded_commit_is_unknown(
@@ -924,7 +936,7 @@ def test_unconsumed_repo_keeps_registry_message(
     """Fall back to the known-app list when no live pipeline consumes the repo."""
     monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=upstream_pr))
     monkeypatch.setattr(script, "_pipeline_configs", Mock(return_value=([], [])))
-    script.where_is_my_pr("https://github.com/mitodl/theme/pull/211")
+    script.pr_where("https://github.com/mitodl/theme/pull/211")
     assert (
         "No known deployment pipeline maps to mitodl/theme" in capsys.readouterr().out
     )
@@ -1009,6 +1021,7 @@ def test_unresolved_stage_keeps_build_link(
         Mock(return_value={"id": 7, "name": "12"}),
     )
     monkeypatch.setattr(script, "_traced_version", Mock(return_value=None))
+    script._add_target("theme", "arbitrary", "", "arbitrary")
     script._report_upstream_stage(upstream_pr, source, "QA", "apply-qa")
     output = capsys.readouterr().out
     assert "?  QA" in output
@@ -1243,54 +1256,194 @@ def test_bad_pr_url_is_explained(
     script: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A non-PR URL gets an example instead of a traceback."""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stop:
         script._fetch_pr_or_explain("https://github.com/mitodl/learn-ai")
+    assert stop.value.code == script.USAGE_ERROR
     assert "isn't a GitHub pull request URL" in capsys.readouterr().err
 
 
-def test_missing_packages_are_explained() -> None:
-    """Without the uv environment's packages, explain instead of a traceback."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "where-is-my-pr"
-    # -S hides site-packages, like running with a Python outside the venv.
-    result = subprocess.run(  # noqa: S603
-        [sys.executable, "-S", str(path), "https://github.com/mitodl/x/pull/1"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert result.returncode == 1
-    assert "can't import the 'cyclopts' package" in result.stderr
-    run_step = "uv run python scripts/where-is-my-pr https://github.com/mitodl/x/pull/1"
-    assert run_step in result.stderr
-    assert "Traceback" not in result.stderr
-
-
-@pytest.mark.parametrize(
-    ("in_checkout", "in_repo_venv", "have_uv", "expected", "absent"),
-    [
-        (True, False, True, "Set up the environment (once)", "Install uv"),
-        (True, True, True, "Update the environment", "Set up"),
-        (True, False, False, "Install uv", "Clone"),
-        (False, False, True, "git clone", "Update"),
-    ],
-)
-def test_environment_fix_steps(  # noqa: PLR0913
-    *,
+def test_json_goes_to_stdout_and_the_report_to_stderr(
     script: ModuleType,
-    in_checkout: bool,
-    in_repo_venv: bool,
-    have_uv: bool,
-    expected: str,
-    absent: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fit setup advice to what's missing: uv, the checkout, or a fresh sync."""
-    steps = " ".join(
-        script._environment_fix(
-            in_checkout=in_checkout, in_repo_venv=in_repo_venv, have_uv=have_uv
-        )
+    """--json prints one object with reached, not reached and unknown stages."""
+    app_pr = script.PullRequest(
+        owner="mitodl",
+        repo="learn-ai",
+        number=1,
+        title="Change it",
+        state="MERGED",
+        merged=True,
+        commit="a" * 40,
+        merged_at="2026-12-01T00:00:00Z",
     )
-    assert expected in steps
-    assert absent not in steps
-    # The run step works when pasted anywhere, not only from the repo root.
-    assert "&& uv run python scripts/where-is-my-pr" in steps
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=app_pr))
+    monkeypatch.setattr(script, "_fly_access", _logged_out(script))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    monkeypatch.setattr(
+        script, "_compare_status", Mock(side_effect=["ahead", "diverged", None])
+    )
+    with pytest.raises(SystemExit) as stop:
+        script.app(["https://github.com/mitodl/learn-ai/pull/1", "--json"])
+    assert not stop.value.code
+    shown = capsys.readouterr()
+    data = json.loads(shown.out)
+    assert data["pr"]["number"] == 1
+    assert data["concourse"] == {
+        "available": False,
+        "problem": "fly has no 'infrastructure' target yet",
+    }
+    (target,) = data["targets"]
+    assert target["pipeline"] == "learn-ai-pipeline"
+    assert [(s["stage"], s["reached"]) for s in target["stages"]] == [
+        ("CI", True),
+        ("RC / QA", False),
+        ("Production", None),
+    ]
+    assert "=== learn-ai (learn-ai-pipeline) ===" in shown.err
+
+
+def test_the_declared_command_exists() -> None:
+    """The import path that `ol pr where` runs has to resolve."""
+    root = Path(__file__).resolve().parents[1]
+    manifest = tomllib.loads((root / "pyproject.toml").read_text())
+    command = manifest["tool"]["gerefa"]["commands"]["pr where"]
+    module, name = command["run"].split(":")
+    assert callable(getattr(importlib.import_module(module), name))
+
+
+def _run_json(
+    script: ModuleType, capsys: pytest.CaptureFixture[str], url: str
+) -> dict[str, Any]:
+    with pytest.raises(SystemExit) as stop:
+        script.app([url, "--json"])
+    assert not stop.value.code
+    return json.loads(capsys.readouterr().out)
+
+
+def test_json_ties_a_gap_to_its_target_and_forgets_the_last_pr(
+    script: ModuleType,
+    pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each unchecked app says why, and a second run starts empty."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=pr))
+    monkeypatch.setattr(script, "_fly_access", _logged_out(script))
+    monkeypatch.setattr(
+        script,
+        "_changed_files",
+        Mock(side_effect=[["src/ol_infrastructure/lib/x.py"], ["README.md"]]),
+    )
+    url = "https://github.com/mitodl/ol-infrastructure/pull/5809"
+    first = _run_json(script, capsys, url)
+    assert {t["name"] for t in first["targets"]} == set(script.APPS)
+    assert all("verify live builds" in t["unknowns"][0] for t in first["targets"])
+    assert first["unknowns"] == []
+
+    second = _run_json(script, capsys, url)
+    assert second["targets"] == []
+    assert second["notes"] == ["No changed files map to a known deployment pipeline."]
+    assert second["unmapped_files"] == ["README.md"]
+
+
+def test_json_says_when_no_pipeline_uses_the_repo(
+    script: ModuleType,
+    upstream_pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An empty target list comes with the reason."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=upstream_pr))
+    monkeypatch.setattr(script, "_pipeline_configs", Mock(return_value=([], [])))
+    data = _run_json(script, capsys, "https://github.com/mitodl/theme/pull/211")
+    assert data["targets"] == []
+    assert data["notes"] == ["No known deployment pipeline maps to mitodl/theme."]
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_github_failure_partway_is_not_a_finding(
+    script: ModuleType,
+    pr: object,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """A run that couldn't finish exits 2, with no JSON and no traceback."""
+    monkeypatch.setattr(script, "_fetch_pr", Mock(return_value=pr))
+    monkeypatch.setattr(
+        script, "_changed_files", Mock(side_effect=RuntimeError("gh failed: HTTP 502"))
+    )
+    with pytest.raises(SystemExit) as stop:
+        script.app(["https://github.com/mitodl/ol-infrastructure/pull/1", *flags])
+    assert stop.value.code == script.USAGE_ERROR
+    shown = capsys.readouterr()
+    assert "HTTP 502" in shown.err
+    assert "{" not in shown.out
+
+
+@pytest.mark.parametrize("report", ["_report_app", "_report_ol_infra_app"])
+def test_app_stages_link_the_build_or_the_job(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch, report: str
+) -> None:
+    """Link the checked build, or the job when there was no build to check."""
+    live = script.LiveStage(
+        reached=True, build_name="3", end_time=None, deployed_commit="b" * 40
+    )
+    monkeypatch.setattr(script, "_fly_ready", Mock(return_value=True))
+    monkeypatch.setattr(script, "_live_stage", Mock(side_effect=[live, live, None]))
+    monkeypatch.setattr(script, "_compare_status", Mock(return_value="ahead"))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    getattr(script, report)(pr, "mitxonline")
+    (target,) = script._report.targets
+    _, qa, production = target.stages
+    jobs = f"{target.url}/jobs/deploy-ol-application-mitxonline"
+    assert qa.url == f"{jobs}-qa/builds/3"
+    assert production.url == f"{jobs}-production"
+
+    # Its pipeline has none of the jobs these stages look for.
+    monkeypatch.setattr(script, "_live_stage", Mock(return_value=None))
+    getattr(script, report)(pr, "ocw-hugo-themes")
+    assert [s.url for s in script._report.targets[-1].stages] == [None] * 3
+
+
+@pytest.mark.parametrize("app", [a for a in APPS if release_kind(a) == "k8s"])
+def test_app_stages_link_jobs_the_pipeline_has(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    """Name each job as the pipeline generator does."""
+    monkeypatch.setattr(script, "_live_stage", Mock(return_value=None))
+    monkeypatch.setattr(script, "_compare_status", Mock(return_value="ahead"))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    script._report_app(pr, app)
+    (target,) = script._report.targets
+    linked = {stage.url.rpartition("/")[2] for stage in target.stages}
+    assert linked <= {str(job.name) for job in build_app_pipeline(app).jobs or []}
+
+
+def test_a_passed_preview_is_not_a_deploy(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record that a deploy waits on its preview, and link the unchecked job."""
+    route = script.SecretsRoute(
+        pipeline="p",
+        project="applications/x/",
+        stack="x.QA",
+        job="deploy",
+        resource="code",
+        input_name="code",
+        previews=("preview",),
+    )
+    live = script.LiveStage(
+        reached=True, build_name="3", end_time=None, deployed_commit="b" * 40
+    )
+    monkeypatch.setattr(script, "_live_stage", Mock(side_effect=[live, None]))
+    script._report_pulumi_deploy(pr, route, "Pulumi project", ["a.py"])
+    (target,) = script._report.targets
+    assert target.gated_on_preview
+    assert target.paths == ["a.py"]
+    assert [(s.stage, s.reached, s.url) for s in target.stages] == [
+        ("Preview", True, route.job_url("preview", "3")),
+        ("Deploy", None, route.job_url("deploy")),
+    ]
