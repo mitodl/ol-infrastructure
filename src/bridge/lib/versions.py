@@ -51,7 +51,7 @@ PAYPAL_ADAPTER_IMAGE_DIGEST = "sha256:6c1142f4cd5d004d07b533756fb31d541ad181da74
 # order for the renovate-digest manager.
 # renovate-digest: datasource=docker depName=mitodl-keycloak packageName=mitodl/keycloak
 LOCAL_DEV_KEYCLOAK_IMAGE_VERSION = "latest"
-LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:07f413ece04a425e343b00168fb0f1a14dfe746b6d1dfa0109636ac2202e11da"  # pragma: allowlist secret
+LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST = "sha256:c49161b506d8a425ee387cc553807746f47ca698edb5d2789e7e9170d216657a"  # pragma: allowlist secret
 # renovate: datasource=helm depName=apisix packageName=apisix registryUrl=https://apache.github.io/apisix-helm-chart
 APISIX_CHART_VERSION = "3.1.0"
 # renovate: datasource=helm depName=aws-load-balancer-controller packageName=aws-load-balancer-controller registryUrl=https://aws.github.io/eks-charts
