@@ -13,6 +13,7 @@ READ_ONLY_ACCESS_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 # Groups and policies for console users that infrastructure/aws/iam creates.
 # Under /ol-infrastructure/ so the Concourse infra worker can manage them.
 CONSOLE_GROUP_PATH = "/ol-infrastructure/console/"
+CONSOLE_REQUIRE_MFA_POLICY_NAME = "console-require-mfa"
 
 # All users with admin access to AWS
 ADMIN_USERNAMES = [
