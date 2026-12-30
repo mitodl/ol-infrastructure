@@ -3,9 +3,9 @@ revision = 5
 requires-python = ">=3.14, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
 ]
@@ -1619,7 +1619,7 @@ dev = [
     { name = "pytest", specifier = ">=9.0.1,<10" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
-    { name = "pytest-testinfra", specifier = ">=10.0.0,<11" },
+    { name = "pytest-testinfra", specifier = ">=11,<12" },
     { name = "ruff", specifier = ">=0.12,<1" },
     { name = "tomlkit", specifier = ">=0.15.3" },
     { name = "types-boto3", specifier = ">=1.42.65" },
@@ -2521,14 +2521,14 @@ wheels = [
 
 [[package]]
 name = "pytest-testinfra"
-version = "10.2.2"
+version = "11.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pytest" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/33/15/b650133bb3eb3509704c7605348bec4205b6a399f7a79874ced6c30a3e15/pytest_testinfra-10.2.2.tar.gz", hash = "sha256:537fd5eb88da618c1f461248aa20594cf8d44512e8519b239837e83875e1e9cd", size = 76153, upload-time = "2025-03-30T09:06:02.224Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f7/0e/3db3dd38d7c30a01e8af2d39841b62e8cbbe73f79dfd2e6590c458aa8f53/pytest_testinfra-11.0.0.tar.gz", hash = "sha256:715da9377f65c951bd1d47d73b12a283281ad6947b2b0a6a58fdc89eb3be959e", size = 77607, upload-time = "2026-12-22T20:45:05.799Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/75/8b002ad110ae4a71bce9bb47020ee77176e27defe99ce6d7b62e52debeb9/pytest_testinfra-10.2.2-py3-none-any.whl", hash = "sha256:b785602b0aa868c858e4ef121a8cc0d13a81c04b74ec0364d70969540f8e7c31", size = 76912, upload-time = "2025-03-30T09:06:00.358Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/7d/f1c41cdc3005f8bf2085150d2bd81791b3da205704af372094998e824bcb/pytest_testinfra-11.0.0-py3-none-any.whl", hash = "sha256:bab1be9534e4e4799f9ba8bf05ce894ef3021f8045fb70dab27df8aaecc35a32", size = 77360, upload-time = "2026-12-22T20:45:04.526Z" },
 ]
 
 [[package]]
