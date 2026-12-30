@@ -229,7 +229,7 @@ RUSTFS_VERSION = "1.0.7"
 # renovate: datasource=docker depName=loki packageName=grafana/loki
 LOKI_VERSION = "3.7.11"
 # renovate: datasource=docker depName=mimir packageName=grafana/mimir
-MIMIR_VERSION = "3.2.7"
+MIMIR_VERSION = "3.2.8"
 # renovate: datasource=docker depName=alloy packageName=grafana/alloy
 ALLOY_VERSION = "v1.23.0"
 # renovate: datasource=docker depName=grafana packageName=grafana/grafana
