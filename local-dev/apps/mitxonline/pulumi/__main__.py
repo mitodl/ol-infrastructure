@@ -131,12 +131,6 @@ LOCAL_ENV_DEFAULTS = {
     "EXPOSE_OIDC_LOGIN": "True",
     # Keycloak
     "KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}",
-    # Django's own Keycloak client (account actions). Gateway login uses the
-    # mit-learn client, and the admin API mitxonline-b2b-client (see
-    # supplied_by in secrets.yaml). Deployed stacks set the ID in their vars and
-    # no secret.
-    "KEYCLOAK_CLIENT_ID": "ol-mitxonline-client",
-    "KEYCLOAK_CLIENT_SECRET": "local-dev-mitxonline-secret",  # pragma: allowlist secret
     # scim_sync's target, as each deployed stack's vars set it. The client pair
     # comes from mitxonline-keycloak-scim (supplied_by in secrets.yaml).
     "MITOL_SCIM_KEYCLOAK_BASE_URL": f"https://sso.ol.{root_domain}/realms/olapps/",

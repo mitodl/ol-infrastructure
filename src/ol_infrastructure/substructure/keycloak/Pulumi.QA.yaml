@@ -55,8 +55,6 @@ config:
   - "https://nb.rc.learn.mit.edu/*"
   - "https://authoring.nb.rc.learn.mit.edu/*"
   - "https://binder.rc.learn.mit.edu/*"
-  keycloak_realm:olapps-mitxonline-client-redirect-uris:
-  - "https://rc.mitxonline.mit.edu/account/action/complete*"
   keycloak_realm:olapps-open-discussions-client-redirect-uris: ["https://discussions-rc.odl.mit.edu/*"]
   keycloak_realm:ol-platform-engineering-airbyte-redirect-uris: ["https://airbyte-qa.odl.mit.edu/*"]
   keycloak_realm:ol-platform-engineering-concourse-redirect-uris: ["https://cicd-qa.odl.mit.edu/sky/issuer/callback"]
