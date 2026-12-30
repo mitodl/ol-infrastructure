@@ -12,6 +12,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from bridge.settings.apps import APPS, release_kind
+from ol_concourse.pipelines.infrastructure.k8s_apps.pipeline import build_app_pipeline
+
 
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
@@ -1403,6 +1406,20 @@ def test_app_stages_link_the_build_or_the_job(
     monkeypatch.setattr(script, "_live_stage", Mock(return_value=None))
     getattr(script, report)(pr, "ocw-hugo-themes")
     assert [s.url for s in script._report.targets[-1].stages] == [None] * 3
+
+
+@pytest.mark.parametrize("app", [a for a in APPS if release_kind(a) == "k8s"])
+def test_app_stages_link_jobs_the_pipeline_has(
+    script: ModuleType, pr: object, monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    """Name each job as the pipeline generator does."""
+    monkeypatch.setattr(script, "_live_stage", Mock(return_value=None))
+    monkeypatch.setattr(script, "_compare_status", Mock(return_value="ahead"))
+    monkeypatch.setattr(script, "_matching_deployments", Mock(return_value=[]))
+    script._report_app(pr, app)
+    (target,) = script._report.targets
+    linked = {stage.url.rpartition("/")[2] for stage in target.stages}
+    assert linked <= {str(job.name) for job in build_app_pipeline(app).jobs or []}
 
 
 def test_a_passed_preview_is_not_a_deploy(

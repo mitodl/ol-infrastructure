@@ -1187,7 +1187,7 @@ def _report_app(pr: PullRequest, app_name: str) -> None:
         (
             "CI",
             repo_main_branch(app_name),
-            f"build-{app_name}-image-from-main",
+            f"build-{app_name}-image-from-{repo_main_branch(app_name)}",
             [
                 f"{app_name}-{repo_main_branch(app_name)}",
             ],
