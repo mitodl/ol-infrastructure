@@ -30,6 +30,9 @@ from ol_infrastructure.substructure.keycloak.org_flows import (
     create_organization_browser_flows,
     create_organization_first_broker_login_flows,
 )
+from ol_infrastructure.substructure.keycloak.required_actions import (
+    create_required_actions,
+)
 
 # The session.secret every gateway OIDC Secret carries. It has to be one value
 # across Secrets: mit-learn's routes and mitxonline's /mitxonline/* routes on
@@ -231,20 +234,9 @@ def create_olapps_dev_realm(  # noqa: PLR0913, PLR0915
         opts=kc_opts,
     )
 
-    for alias, default in [
-        ("CONFIGURE_TOTP", False),
-        ("VERIFY_EMAIL", verify_email),
-        ("UPDATE_EMAIL", False),
-        ("UPDATE_PASSWORD", False),
-    ]:
-        keycloak.RequiredAction(
-            f"ol-apps-{alias.lower().replace('_', '-')}",
-            realm_id=realm.realm,
-            alias=alias,
-            default_action=default,
-            enabled=True,
-            opts=kc_opts,
-        )
+    create_required_actions(
+        "ol-apps", realm.realm, verify_email=verify_email, opts=kc_opts
+    )
 
     # -------------------------------------------------------------------------
     # User Profile (mirrors production)
