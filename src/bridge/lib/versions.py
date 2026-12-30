@@ -89,7 +89,7 @@ KARPENTER_CHART_VERSION = "1.15.5"
 # renovate: datasource=helm depName=keda packageName=keda registryUrl=https://kedacore.github.io/charts
 KEDA_CHART_VERSION = "2.21.2"
 # renovate: datasource=helm depName=kubewatch packageName=kubewatch registryUrl=https://robusta-charts.storage.googleapis.com
-KUBEWATCH_CHART_VERSION = "3.5.0"
+KUBEWATCH_CHART_VERSION = "4.0.0"
 # renovate: datasource=helm depName=label-studio packageName=label-studio registryUrl=https://charts.heartex.com
 LABEL_STUDIO_CHART_VERSION = "2.0.15"
 # renovate: datasource=helm depName=meilisearch packageName=meilisearch registryUrl=https://meilisearch.github.io/meilisearch-kubernetes
