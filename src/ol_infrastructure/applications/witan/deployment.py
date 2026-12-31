@@ -512,6 +512,7 @@ def create_serving_tier(  # noqa: PLR0913
     sentry_dsn_secret: Resource,
     migration_job: Resource | None,
     service_version: str,
+    claim_lease_seconds: str,
     remote_write_max_inflight: str = "",
     remote_write_queue_seconds: str = "",
     remote_call_budget_seconds: str = "",
@@ -809,6 +810,13 @@ def create_serving_tier(  # noqa: PLR0913
                                             key=sentry_dsn_secret_key,
                                         )
                                     ),
+                                ),
+                                # witan refuses to start on a value that is not
+                                # a positive integer, so a bad one fails the
+                                # rollout and the old pod keeps serving.
+                                kubernetes.core.v1.EnvVarArgs(
+                                    name="WITAN_CLAIM_LEASE_SECONDS",
+                                    value=claim_lease_seconds,
                                 ),
                                 # Client-side write admission, per graph, inside
                                 # this pod. Only emitted when the stack sets a

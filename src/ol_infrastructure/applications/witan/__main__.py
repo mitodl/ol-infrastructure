@@ -390,6 +390,13 @@ WITAN_REMOTE_CALL_BUDGET_SECONDS = (
     witan_config.get("remote_call_budget_seconds") or "120"
 )
 
+# How long a task claim holds before another session may take the task. Two hours
+# rather than witan's one-hour default, for work that runs past an hour without
+# renewing its claim. The cost is that a task whose holder died stays held for up
+# to two hours. Clients read the length off each claim's `lease_seconds`, so
+# changing it here needs no client release.
+WITAN_CLAIM_LEASE_SECONDS = witan_config.get("claim_lease_seconds") or "7200"
+
 # Container resources, per stack. The environments differ in corpus size and so
 # in what a write costs, and an incident retune should not need a code release.
 #
@@ -973,6 +980,7 @@ witan_serving_tier = create_serving_tier(
     remote_write_max_inflight=WITAN_REMOTE_WRITE_MAX_INFLIGHT,
     remote_write_queue_seconds=WITAN_REMOTE_WRITE_QUEUE_SECONDS,
     remote_call_budget_seconds=WITAN_REMOTE_CALL_BUDGET_SECONDS,
+    claim_lease_seconds=WITAN_CLAIM_LEASE_SECONDS,
     cpu_request=WITAN_CPU_REQUEST,
     memory_request=WITAN_MEMORY_REQUEST,
     memory_limit=WITAN_MEMORY_LIMIT,
