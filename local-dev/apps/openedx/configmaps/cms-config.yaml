@@ -9,6 +9,8 @@ metadata:
 data:
   # Port 6380 takes the password without TLS: these pods don't mount local-dev's
   # CA bundle, so they can't verify the certificate on 6379.
+  # lehrer builds CACHES (DB 3) from these keys too, so the cache needs no
+  # override of its own.
   CELERY_BROKER_HOSTNAME: "valkey.local-infra.svc.cluster.local:6380"
   CELERY_BROKER_USER: "default"
   CELERY_BROKER_PASSWORD: "localdev"  # pragma: allowlist secret
