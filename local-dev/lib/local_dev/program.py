@@ -56,7 +56,7 @@ JOB_TYPE = "kubernetes:batch/v1:Job"
 # value but re-arms the timer on every Job or Pod event (pulumi-kubernetes
 # 4.34.2, provider/pkg/await/job.go: `time.After` inside the select loop), so
 # a crash-looping migrate pod keeps either timeout from ever firing. Tilt's
-# 300 s apply timeout (the root Tiltfile's update_settings) then kills
+# 900 s apply timeout (the root Tiltfile's update_settings) then kills
 # `pulumi up` mid-create and the developer sees a timeout, not the migrate
 # error. So the Job fails fast instead. Kubernetes' default backoffLimit of 6
 # retries for about ten minutes; three attempts still cover a pod that starts

@@ -112,7 +112,8 @@ os.putenv("LOCAL_DEV_ENABLED_APPS", ",".join(enabled_apps))
 # it followed the selection, selecting the first of those apps or dropping the
 # last changed every resource's definition, and Tilt rebuilt every image. For
 # other resources the longer limit only delays the error from a hung apply.
-update_settings(k8s_upsert_timeout_secs=300)
+# mitxonline's migrations from an empty database took 5m19s on a new cluster.
+update_settings(k8s_upsert_timeout_secs=900)
 
 # Every service hostname, CORS origin, APISIX route, and Keycloak redirect URI
 # derives from this value, the same one local-dev/tiltlib.star substitutes into
