@@ -1391,6 +1391,16 @@ def test_unchecked_authors_handles_a_description_containing_by():
     assert github.unchecked_authors(body) == {"dev@example.com"}
 
 
+def test_unchecked_authors_names_both_owners_of_a_fix():
+    """A Renovate fix's line names its primary and backup owner (hq#14415)."""
+    body = (
+        "- [ ] **Update dependency django [SECURITY]** (#4301)"
+        " by alice@example.com,bob@example.com\n"
+        "- [x] **Lock file maintenance** (#4302) by carol@example.com,dan@x.com\n"
+    )
+    assert github.unchecked_authors(body) == {"alice@example.com", "bob@example.com"}
+
+
 INFRA_GATE_BODY = (
     """<!-- ol-infrastructure-revision: """
     + "c" * 40

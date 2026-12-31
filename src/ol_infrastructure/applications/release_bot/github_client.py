@@ -529,13 +529,15 @@ def unchecked_authors(body: str) -> set[str]:
 
     The release resource writes each item as "- [ ] <description> by
     <author>", where <author> is the commit author's email. This is what makes
-    "still waiting on ..." possible instead of a bare unchecked count.
+    "still waiting on ..." possible instead of a bare unchecked count. A
+    security fix or lock file refresh names its owners instead, primary first,
+    as comma-separated emails (hq#14415); each of them counts as outstanding.
     """
     authors = set()
     for line in body.splitlines():
         match = _UNCHECKED_ITEM_RE.match(line.rstrip())
         if match:
-            authors.add(match.group("author"))
+            authors.update(filter(None, match.group("author").split(",")))
     return authors
 
 
