@@ -32,8 +32,8 @@ data:
   # Each app needs its own Valkey DBs, or Celery and RedBeat pick up another
   # app's tasks. The allocation is listed under Shared Valkey in
   # local-dev/ARCHITECTURE.md.
-  REDIS_URL: "redis://valkey.local-infra.svc.cluster.local:6379/10"
-  CELERY_BROKER_URL: "redis://valkey.local-infra.svc.cluster.local:6379/11"
+  REDIS_URL: "rediss://default:localdev@valkey.local-infra.svc.cluster.local:6379/10?ssl_cert_reqs=required"  # pragma: allowlist secret
+  CELERY_BROKER_URL: "rediss://default:localdev@valkey.local-infra.svc.cluster.local:6379/11?ssl_cert_reqs=required"  # pragma: allowlist secret
   REDIS_MAX_CONNECTIONS: "65000"
 
   # AWS stub values (no real S3 in local dev — videos won't transcode)

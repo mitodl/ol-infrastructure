@@ -32,8 +32,8 @@ data:
   # The allocation is listed under Shared Valkey in local-dev/ARCHITECTURE.md.
   # The Django cache shares the broker DB because settings.py points CACHES at
   # CELERY_BROKER_URL.
-  CELERY_BROKER_URL: "redis://valkey.local-infra.svc.cluster.local:6379/13"
-  CELERY_RESULT_BACKEND: "redis://valkey.local-infra.svc.cluster.local:6379/14"
+  CELERY_BROKER_URL: "rediss://default:localdev@valkey.local-infra.svc.cluster.local:6379/13?ssl_cert_reqs=required"  # pragma: allowlist secret
+  CELERY_RESULT_BACKEND: "rediss://default:localdev@valkey.local-infra.svc.cluster.local:6379/14?ssl_cert_reqs=required"  # pragma: allowlist secret
 
   # OpenSearch. The index name is required (settings.py raises without it).
   # One shard: the app default of 5 leaves a single-node cluster with more

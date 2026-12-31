@@ -44,6 +44,7 @@ from local_dev.program import (
     start_after_live_update,
     warn_leftover_app_env_local,
 )
+from local_dev.valkey import valkey_celery_url, valkey_url
 from ol_infrastructure.applications.learn_ai import definition
 from ol_infrastructure.applications.learn_ai.vault_secrets import secret_env_names
 from ol_infrastructure.components.services.apisix import (
@@ -164,9 +165,9 @@ LOCAL_ENV_DEFAULTS = {
     # Valkey: this app's logical DBs are 8 and 9. Each app needs its own, or
     # Celery and RedBeat pick up another app's tasks; the allocation is listed
     # under Shared Valkey in local-dev/ARCHITECTURE.md.
-    "REDIS_URL": "redis://valkey.local-infra.svc.cluster.local:6379/8",
-    "REDIS_DOMAIN": "redis://valkey.local-infra.svc.cluster.local:6379/8",
-    "CELERY_BROKER_URL": "redis://valkey.local-infra.svc.cluster.local:6379/9",
+    "REDIS_URL": valkey_url(8),
+    "REDIS_DOMAIN": valkey_url(8),
+    "CELERY_BROKER_URL": valkey_celery_url(9),
     # mit-learn API (for AI to call back)
     "MIT_LEARN_API_PROXY_BASE_URL": (
         "http://mitlearn-webapp.mit-learn.svc.cluster.local:8060/api/"
