@@ -37,6 +37,7 @@ from local_dev.program import (
     start_after_live_update,
     warn_leftover_app_env_local,
 )
+from local_dev.valkey import valkey_celery_url, valkey_url
 from ol_infrastructure.applications.mitxonline import definition
 from ol_infrastructure.applications.mitxonline.vault_secrets import secret_env_names
 from ol_infrastructure.components.services.apisix import (
@@ -152,9 +153,9 @@ LOCAL_ENV_DEFAULTS = {
     # Valkey: this app's logical DBs are 6 and 7. Each app needs its own, or
     # Celery and RedBeat pick up another app's tasks; the allocation is listed
     # under Shared Valkey in local-dev/ARCHITECTURE.md.
-    "REDIS_URL": "redis://valkey.local-infra.svc.cluster.local:6379/6",
-    "CELERY_BROKER_URL": "redis://valkey.local-infra.svc.cluster.local:6379/7",
-    "CELERY_RESULT_BACKEND": "redis://valkey.local-infra.svc.cluster.local:6379/7",
+    "REDIS_URL": valkey_url(6),
+    "CELERY_BROKER_URL": valkey_celery_url(7),
+    "CELERY_RESULT_BACKEND": valkey_celery_url(7),
     # Email
     "EMAIL_BACKEND": "django.core.mail.backends.smtp.EmailBackend",
     "EMAIL_HOST": "mailpit.local-infra.svc.cluster.local",

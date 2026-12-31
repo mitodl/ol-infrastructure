@@ -32,7 +32,7 @@ can produce the local app manifests) to the whole stack.
 | Keycloak operator | 26.7.4, CR `v2beta1`, behind APISIX over HTTP | 26.7.4, CR `v2beta1`, behind Traefik over HTTPS | version pin, CRD list helper |
 | Keycloak realm | 861 lines, credentials in k8s Secrets | about 1800 lines, credentials in Vault | flow builders |
 | Postgres | CloudNativePG 1.25.0, one shared cluster, version unpinned | RDS per app, major 15 (mit_learn, mitxonline) or 18 | none |
-| Valkey | `7.2.14-alpine`, no TLS, no auth, shared | ElastiCache Valkey 7.2, TLS and auth token, per app | none |
+| Valkey | 7.2, TLS and password (Open edX: password only), shared | ElastiCache Valkey 7.2, TLS and auth token, per app | none |
 | OpenSearch | chart 3.4.0, security plugin off | AWS OpenSearch 3.3 | none |
 | Qdrant | v1.19.1, one pod, no API key | Qdrant Cloud v1.19.1, API key | version pin |
 | Tika | image from chart 3.2.2 (`3.2.2.0-full`), no auth | chart 3.2.2, access token, behind APISIX | version pin |
@@ -46,7 +46,7 @@ Every platform version in `local-dev/infra` now comes from
 moves both columns. The nginx sidecar tags in the hand-written app manifests
 are still hardcoded; the sidecar goes away with the app definitions.
 
-Two of these change behaviour an application developer depends on.
+One of these changes behaviour an application developer depends on.
 
 - Gateway API CRDs. Local has the `apisix` Gateway that `OLApisixHTTPRoute`
   attaches to, but its Gateway API CRDs are the standard-channel copy the
@@ -54,8 +54,6 @@ Two of these change behaviour an application developer depends on.
   `GATEWAY_API_VERSION`, so a route that uses an experimental-only field is
   not supported locally. ADR 0002 makes Gateway API routes the direction for
   every app.
-- Redis without TLS or auth. Deployed apps connect with `rediss://` and a
-  token. That connection handling is never run locally.
 
 ### Applications
 
@@ -328,7 +326,9 @@ In dependency order:
   but running Traefik locally for one service costs more than it buys; what
   applications see (an HTTPS issuer URL on the Keycloak hostname) matches.
 - Postgres, Valkey, OpenSearch. Pin to the deployed versions. Enable TLS and
-  auth on Valkey and the security plugin on OpenSearch.
+  auth on Valkey and the security plugin on OpenSearch. Valkey is done, except
+  that Open edX connects on a second port without TLS until lehrer's pods
+  mount the CA bundle.
 - Object storage. Decided 2026-09-28: RustFS, already installed for
   ocw-studio, becomes the `object-storage` capability. Each app stack that
   uses S3 when deployed (mit-learn, mitxonline, odl-video-service,

@@ -61,6 +61,7 @@ from bridge.lib.versions import (
     LOCAL_DEV_KEYCLOAK_IMAGE_DIGEST,
 )
 from local_dev.ca import default_caroot, load_local_ca
+from local_dev.valkey import VALKEY_HOST
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -283,7 +284,7 @@ k8s.core.v1.ConfigMap(
     opts=_k8s(depends_on=[ingress.apisix]),
 )
 
-create_cache(_k8s, namespaces["local-infra"])
+create_cache(_k8s, namespaces["local-infra"], local_ca, ingress.local_ca_issuer)
 
 search = create_search(
     _k8s,
@@ -375,7 +376,7 @@ identity = create_identity_core(
 pulumi.export("keycloak_url", keycloak_url)
 pulumi.export("keycloak_hostname", keycloak_hostname)
 pulumi.export("postgres_host", "local-pg-rw.local-infra.svc.cluster.local")
-pulumi.export("valkey_host", "valkey.local-infra.svc.cluster.local")
+pulumi.export("valkey_host", VALKEY_HOST)
 pulumi.export("qdrant_url", "http://qdrant.local-infra.svc.cluster.local:6333")
 pulumi.export("qdrant_dashboard_url", f"https://qdrant.{root_domain}/dashboard")
 pulumi.export(

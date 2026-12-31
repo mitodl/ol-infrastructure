@@ -12,9 +12,13 @@ metadata:
   namespace: openedx
 data:
   # Valkey comes from this cluster's shared local-infra namespace instead of a
-  # per-stack copy in the openedx namespace. These two keys are the
+  # per-stack copy in the openedx namespace. The CELERY_BROKER_* keys are the
   # composition; without them lehrer installs its own (manage_infra).
-  CELERY_BROKER_HOSTNAME: "valkey.local-infra.svc.cluster.local"
+  # Port 6380 takes the password without TLS: these pods don't mount local-dev's
+  # CA bundle, so they can't verify the certificate on 6379.
+  CELERY_BROKER_HOSTNAME: "valkey.local-infra.svc.cluster.local:6380"
+  CELERY_BROKER_USER: "default"
+  CELERY_BROKER_PASSWORD: "localdev"  # pragma: allowlist secret
   # lehrer leaves the vhost empty, which is DB 0 (mit-learn's broker). The LMS
   # and Studio share one broker, so both override files use 12. The allocation
   # is listed under Shared Valkey in local-dev/ARCHITECTURE.md.
