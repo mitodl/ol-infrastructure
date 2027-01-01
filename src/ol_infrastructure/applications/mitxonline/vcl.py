@@ -110,6 +110,14 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
 
     return [
         VclSnippet(
+            content="unset req.http.X-Is-Media;",
+            name="Drop the media marker from client requests",
+            # Before the redirects, which leave vcl_recv early, so a marker the
+            # client sent never reaches vcl_deliver.
+            priority=1,
+            type="recv",
+        ),
+        VclSnippet(
             content=uai_b2c_redirect_vcl,
             name="Redirect UAI B2C paths to MIT Learn",
             priority=100,
@@ -246,6 +254,8 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             set var.is_media_request = false;
             if( req.url ~ "^/media" ) {
               set var.is_media_request = true;
+              # Tells vcl_deliver, where local variables don't reach.
+              set req.http.X-Is-Media = "1";
               set req.url = regsub(req.url, "^/media/(.*)$", "/\1");
               unset req.http.Cookie;
             }"""),
@@ -254,6 +264,18 @@ def mitxonline_snippets(learn_frontend_domain: str) -> list[VclSnippet]:
             type="recv",
         ),
         PERMANENT_REDIRECT_NO_STORE,
+        VclSnippet(
+            # Anyone can already read these files. Without this, Fastly could
+            # cache a response to a request with no Origin, which S3 sends
+            # without CORS headers, and serve it to MIT Learn's certificate page,
+            # which loads signatures with crossorigin="anonymous".
+            content=textwrap.dedent("""\
+            if (req.http.X-Is-Media) {
+              set resp.http.Access-Control-Allow-Origin = "*";
+            }"""),
+            name="CORS for media",
+            type="deliver",
+        ),
     ]
 
 
