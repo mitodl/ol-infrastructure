@@ -152,6 +152,15 @@ db_admin_username = starrocks_config.require("db_admin_username")
 #     error comes from a block already on local disk growing. If the volume
 #     does not exist, StarRocks turns remote spill off and
 #     disable_spill_to_local_disk with it, so spill goes local again.
+#   enable_pipeline_event_scheduler: on by default. When a query enters low-memory
+#     mode, 4.2.1 can leave local-exchange readers asleep with rows waiting, and
+#     the query hangs until its timeout (StarRocks/starrocks#88642). dbt's
+#     tfact_certificate build hung this way on 2027-01-01; run as a read-only
+#     SELECT that day, it hung in 4 of 4 runs with the scheduler on and took under
+#     5 s in 4 of 4 with it off. Materialized view refreshes still run with it
+#     on, because a TaskRun resets to the globals. Remove this once we run a
+#     release whose LocalExchangeSourceOperator::enter_release_memory_mode()
+#     calls notify_all_sources().
 SPILL_STORAGE_VOLUME = "spill_volume"
 PLANNER_OPTIMIZE_TIMEOUT_MS = 30_000
 BATCH_SESSION_PROPERTIES = {
@@ -160,6 +169,7 @@ BATCH_SESSION_PROPERTIES = {
     "session.enable_spill_to_remote_storage": "true",
     "session.spill_storage_volume": SPILL_STORAGE_VOLUME,
     "session.disable_spill_to_local_disk": "true",
+    "session.enable_pipeline_event_scheduler": "false",
 }
 _batch_session_properties_sql = ", ".join(
     f'"{key}" = "{value}"' for key, value in BATCH_SESSION_PROPERTIES.items()
